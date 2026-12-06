@@ -98,6 +98,7 @@ pub(crate) fn list(cx: &mut Cx, args: ListPages) -> Option<Control> {
                 true
             }
         });
+        let min_scan = cx.core.plans.next_scan(p.id);
         cx.core.plans.page_waits.push(Wait {
             project: p.id,
             link: cx.link.clone(),
@@ -105,6 +106,7 @@ pub(crate) fn list(cx: &mut Cx, args: ListPages) -> Option<Control> {
             since: args.since,
             cursor: args.cursor,
             agent: matches!(cx.who, Caller::Session(_)),
+            min_scan,
         });
         cx.core.plans.signal(p.id);
         Ok(())
@@ -118,10 +120,17 @@ pub(crate) struct Wait {
     since: Option<String>,
     cursor: Option<PageCursor>,
     agent: bool,
+    min_scan: u64,
 }
-pub(crate) fn answer(core: &mut Core, project: ProjectId, index: Result<PageIndex, Error>) {
+pub(crate) fn answer(
+    core: &mut Core,
+    project: ProjectId,
+    scan: u64,
+    index: Result<PageIndex, Error>,
+) {
     core.plans.page_waits.retain(|w| {
         if w.project != project
+            || scan < w.min_scan
             || index
                 .as_ref()
                 .is_ok_and(|i| Some(&i.version) == w.since.as_ref())

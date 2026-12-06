@@ -238,11 +238,22 @@ fn a_large_project_leaves_room_for_the_board_and_terminals() {
     peak = peak.max(session).max(sampler.join().unwrap());
     #[cfg(unix)]
     {
-        let soft = fs::read_to_string(s.data.0.join("limit"))
-            .unwrap()
-            .trim()
-            .parse::<u64>()
-            .unwrap();
+        let probe = s.data.0.join("limit");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let soft = loop {
+            if let Ok(raw) = fs::read_to_string(&probe)
+                && raw.ends_with('\n')
+                && let Ok(value) = raw.trim().parse::<u64>()
+            {
+                break value;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {}",
+                probe.display()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
         let mut inherited = libc::rlimit {
             rlim_cur: 0,
             rlim_max: 0,
@@ -283,6 +294,7 @@ fn a_board_reader_observes_external_changes_and_can_move_its_project() {
     assert!(empty.preview.is_none());
     list.since = Some(empty.version);
     let waiting = s.w.send::<call::PagesList>(&list);
+    s.w.sync();
     fs::write(root.join("Procfile"), "web: app serve\r\n").unwrap();
     let changed = s.w.reply::<call::PagesList>(waiting).unwrap();
     assert!(
@@ -297,11 +309,18 @@ fn a_board_reader_observes_external_changes_and_can_move_its_project() {
     list.since = Some(changed.version);
     let moved = project.0.join("renamed");
     fs::rename(&root, &moved).unwrap();
-    assert!(s.w.call::<call::PagesList>(&list).is_err());
+    assert_eq!(
+        s.w.call::<call::PagesList>(&list).unwrap_err().code,
+        align52_proto::call::Code::Gone
+    );
+    list.since = None;
+    assert_eq!(
+        s.w.call::<call::PagesList>(&list).unwrap_err().code,
+        align52_proto::call::Code::Gone
+    );
     s.w.sync();
     assert!(!root.exists());
     fs::rename(moved, &root).unwrap();
-    list.since = None;
     assert!(s.w.ok::<call::PagesList>(&list).preview.is_some());
     s.core.stop();
 }

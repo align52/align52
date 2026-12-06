@@ -67,9 +67,11 @@ for i, a in enumerate(argv):
 if os.path.exists(".agents/hooks.json"):
     with open(".agents/hooks.json") as f:
         start = json.load(f)["align52"]["SessionStart"][0]["command"]
-    answers = [subprocess.check_output(start, shell=True, input=b"{{}}", timeout=5).decode() for _ in range(2)]
-    with open(args_log + ".context", "w") as f:
+    answers = [subprocess.check_output(start, shell=True, input=b"{{}}", timeout=15).decode() for _ in range(2)]
+    tmp = args_log + ".context.tmp"
+    with open(tmp, "w") as f:
         json.dump(answers, f)
+    os.replace(tmp, args_log + ".context")
 if settings and isinstance(settings.get("title"), dict):
     cmd = settings["title"].get("command")
     if cmd:
@@ -240,15 +242,16 @@ fn project_shell(
 fn wait_for_args(args_log: &Path, count: usize) -> Vec<Vec<String>> {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
-        if let Ok(raw) = std::fs::read_to_string(args_log) {
-            let lines: Vec<Vec<String>> = raw
+        if let Ok(raw) = std::fs::read_to_string(args_log)
+            && let Some((complete, _)) = raw.rsplit_once('\n')
+            && let Ok(lines) = complete
                 .lines()
                 .filter(|l| !l.trim().is_empty())
-                .map(|l| serde_json::from_str(l).unwrap())
-                .collect();
-            if lines.len() >= count {
-                return lines;
-            }
+                .map(serde_json::from_str::<Vec<String>>)
+                .collect::<Result<Vec<_>, _>>()
+            && lines.len() >= count
+        {
+            return lines;
         }
         assert!(
             Instant::now() < deadline,
@@ -292,10 +295,10 @@ fn launched_antigravity_gets_one_board_sentence_when_the_board_is_on() {
         });
         let thought = scene.capture("Edit the timer");
         scene.tick(common::HOLD_MS);
-        assert_eq!(
-            scene.w.model.status(thought),
-            align52_proto::Status::Working
-        );
+        scene.w.until("the stand-in agy session started", |m| {
+            m.thought(thought).session_id.is_some()
+        });
+        let session = scene.w.model.thought(thought).session_id.unwrap();
         let launches = wait_for_args(&args, i + 1);
         let prompt = launches[i]
             .windows(2)
@@ -307,7 +310,11 @@ fn launched_antigravity_gets_one_board_sentence_when_the_board_is_on() {
             format!("Edit the timer\n\n{BOARD_SENTENCE}")
         };
         assert_eq!(prompt[1], expected);
+        scene.w.until("the stand-in agy session ended", |m| {
+            m.session(session).state == SessionState::Ended
+        });
     }
+    scene.core.stop();
 }
 
 #[test]

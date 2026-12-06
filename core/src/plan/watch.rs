@@ -17,6 +17,7 @@ struct Entry {
     #[cfg(unix)]
     watcher: Paths,
     wake: Arc<Notify>,
+    started: u64,
 }
 impl Entry {
     fn on_demand(&self) -> bool {
@@ -48,6 +49,9 @@ impl Plans {
         if let Some(entry) = self.entries.remove(&id) {
             entry.wake.notify_one();
         }
+    }
+    pub(crate) fn next_scan(&self, id: ProjectId) -> u64 {
+        self.entries.get(&id).map_or(0, |e| e.started + 1)
     }
     pub fn signal(&self, id: ProjectId) {
         if let Some(e) = self.entries.get(&id) {
@@ -93,6 +97,7 @@ pub(super) fn open(core: &mut Core, id: ProjectId, root: &Path) -> Result<(), Er
                 Paths::new("Pages", move || signal.notify_one())
             },
             wake: wake.clone(),
+            started: 0,
         },
     );
     let me = core.me.clone();
@@ -120,35 +125,47 @@ pub(super) fn open(core: &mut Core, id: ProjectId, root: &Path) -> Result<(), Er
                 wake.notified().await;
             }
             let Some(service) = me.upgrade() else { return };
-            let should_scan = {
-                let core = service.borrow();
-                if !core
+            let scan_id = {
+                let mut core = service.borrow_mut();
+                let has_waiter = core.plans.page_waits.iter().any(|w| w.project == id);
+                let Some(entry) = core
                     .plans
                     .entries
-                    .get(&id)
-                    .is_some_and(|e| Arc::ptr_eq(&e.wake, &wake))
-                {
+                    .get_mut(&id)
+                    .filter(|e| Arc::ptr_eq(&e.wake, &wake))
+                else {
                     return;
+                };
+                if cfg!(windows) && !has_waiter {
+                    None
+                } else {
+                    entry.started += 1;
+                    Some(entry.started)
                 }
-                !cfg!(windows) || core.plans.page_waits.iter().any(|w| w.project == id)
             };
             drop(service);
-            if !should_scan {
+            let Some(scan_id) = scan_id else {
                 continue;
-            }
+            };
             let scan = root.clone();
-            let result = tokio::task::spawn_blocking(move || {
-                let index = locked(&scan, |store| store.current_pages())?;
-                Ok::<_, Error>(Scan {
-                    #[cfg(unix)]
-                    paths: watch_paths(&scan, &index)?,
-                    index,
-                    command: dev_server::command(&scan),
-                })
+            let (result, missing) = match tokio::task::spawn_blocking(move || {
+                let read = locked(&scan, |store| {
+                    let index = store.current_pages()?;
+                    Ok::<_, Error>(Scan {
+                        #[cfg(unix)]
+                        paths: watch_paths(&scan, &index)?,
+                        index,
+                        command: dev_server::command(&scan),
+                    })
+                });
+                let missing = folder_missing(&scan);
+                (read, missing)
             })
             .await
-            .map_err(files::read_err)
-            .and_then(|r| r);
+            {
+                Ok(outcome) => outcome,
+                Err(error) => (Err(files::read_err(error)), false),
+            };
             let Some(service) = me.upgrade() else { return };
             let mut core = service.borrow_mut();
             let settings = crate::effects::read(&mut core, |tx| tx.plan_settings(id));
@@ -162,10 +179,18 @@ pub(super) fn open(core: &mut Core, id: ProjectId, root: &Path) -> Result<(), Er
             else {
                 return;
             };
-            if result.is_err() && matches!(root.try_exists(), Ok(false)) {
-                pages::service::answer(&mut core, id, result.map(|s| s.index));
-                core.plans.close(id);
-                return;
+            if missing {
+                pages::service::answer(
+                    &mut core,
+                    id,
+                    scan_id,
+                    Err(Error::new(Code::Gone, NO_PROJECT)),
+                );
+                if core.plans.page_waits.iter().all(|w| w.project != id) {
+                    core.plans.close(id);
+                    return;
+                }
+                continue;
             }
             let index = result.and_then(|scan| {
                 let mut index = scan.index;
@@ -199,10 +224,20 @@ pub(super) fn open(core: &mut Core, id: ProjectId, root: &Path) -> Result<(), Er
                 entry.watcher.update(&scan.paths, 96);
                 Ok(index)
             });
-            pages::service::answer(&mut core, id, index);
+            pages::service::answer(&mut core, id, scan_id, index);
         }
     });
     Ok(())
+}
+
+fn folder_missing(root: &Path) -> bool {
+    match fs::metadata(root) {
+        Ok(meta) => !meta.is_dir(),
+        Err(e) => matches!(
+            e.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+        ),
+    }
 }
 
 struct Scan {
@@ -243,4 +278,25 @@ fn watch_paths(
         watches::file(&mut paths, &root.join(name));
     }
     Ok(paths)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_missing_distinguishes_directories_from_absent_or_file_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("project");
+        fs::create_dir(&project).unwrap();
+        assert!(!folder_missing(&project));
+
+        let moved = dir.path().join("moved");
+        fs::rename(&project, &moved).unwrap();
+        assert!(folder_missing(&project));
+
+        fs::write(&project, b"not a directory").unwrap();
+        assert!(folder_missing(&project));
+        assert!(folder_missing(&project.join("nested")));
+    }
 }
