@@ -261,3 +261,47 @@ fn a_large_project_leaves_room_for_the_board_and_terminals() {
     drop(reader);
     s.core.stop();
 }
+
+#[test]
+fn a_board_reader_observes_external_changes_and_can_move_its_project() {
+    let data = Folder::new("pages-move");
+    let project = Folder::new("board");
+    let root = project.0.join("project");
+    fs::create_dir_all(root.join(".align52/project/pages")).unwrap();
+    // Start from inside the project, as a CLI starting its own core may do.
+    let relative_data = Path::new("../..").join(data.0.file_name().unwrap());
+    let mut serve = client::serve_command(Path::new(EXE), &relative_data);
+    serve.current_dir(&root);
+    let core = Core::start_command(serve, &data.0, &[], &[], Duration::from_secs(30));
+    let mut s = Scene::in_folder(core, data, &root, "fixture");
+    let mut list = ListPages {
+        project_id: Some(s.project),
+        since: None,
+        cursor: None,
+    };
+    let empty = s.w.ok::<call::PagesList>(&list);
+    assert!(empty.preview.is_none());
+    list.since = Some(empty.version);
+    let waiting = s.w.send::<call::PagesList>(&list);
+    fs::write(root.join("Procfile"), "web: app serve\r\n").unwrap();
+    let changed = s.w.reply::<call::PagesList>(waiting).unwrap();
+    assert!(
+        changed
+            .preview
+            .unwrap()
+            .command
+            .unwrap()
+            .iter()
+            .any(|arg| arg == "app serve")
+    );
+    list.since = Some(changed.version);
+    let moved = project.0.join("renamed");
+    fs::rename(&root, &moved).unwrap();
+    assert!(s.w.call::<call::PagesList>(&list).is_err());
+    s.w.sync();
+    assert!(!root.exists());
+    fs::rename(moved, &root).unwrap();
+    list.since = None;
+    assert!(s.w.ok::<call::PagesList>(&list).preview.is_some());
+    s.core.stop();
+}

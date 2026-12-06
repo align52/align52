@@ -45,7 +45,12 @@ mod sys;
 mod terminal;
 #[cfg(unix)]
 pub mod terminal_owner;
+#[cfg(unix)]
 mod watch;
+
+/// The spelling used for a fixture program's working directory.
+#[cfg(feature = "fixtures")]
+pub use terminal::process::folder as working_folder;
 
 /// The test role that stands in for a program in a terminal (design §13),
 /// and the lines it prints.

@@ -194,6 +194,7 @@ impl Terminals {
     }
 }
 
+#[cfg(unix)]
 pub(crate) const INPUTS: &[&str] = &[
     "package.json",
     "pnpm-lock.yaml",

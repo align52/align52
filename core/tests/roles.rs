@@ -901,13 +901,11 @@ struct Started<'a>(&'a Path);
 
 impl Drop for Started<'_> {
     fn drop(&mut self) {
-        let retire = align52_proto::Retire {
-            expected_terminal_set: None,
-            when: align52_proto::When::Now,
-        };
-        // No panic here: it would abort the test that is already failing.
-        if let Some(mut c) = device(self.0) {
-            let _ = c.call::<call::CoreRetire>(&retire);
+        if let Some(mut c) = device(self.0)
+            && let Err(error) = common::retire_detached(&mut c, self.0)
+            && !std::thread::panicking()
+        {
+            panic!("retiring the fixture core: {error}");
         }
     }
 }
@@ -969,7 +967,10 @@ fn event_start_to_exit() {
 #[test]
 fn page_turns_for_five_fixture_agents() {
     use serde_json::{Value, json};
-    let mut scene = Scene::new("five-page-hooks");
+    let _alone = alone();
+    let data = Folder::new("five-page-hooks");
+    let core = Core::start_patient(&data.0, &[], &[], Duration::from_secs(240));
+    let mut scene = Scene::on(core, data);
     let (_, _, token) = started(&mut scene, "Describe the clock");
     let root = scene.data.0.join("app");
     let source = root.join("clock.rs");
@@ -994,6 +995,7 @@ fn page_turns_for_five_fixture_agents() {
         .unwrap()
     };
     for agent in ["claude", "codex", "agy", "opencode", "pi"] {
+        note(&format!("page turns: {agent}"));
         let (begin, end) = match agent {
             "claude" | "codex" => (
                 fixture(&format!("{agent}/user-prompt-submit.json")),
@@ -1054,7 +1056,7 @@ fn page_turns_for_five_fixture_agents() {
                 assert!(out.is_empty(), "{agent}: {out}");
             }
         }
-        assert_eq!(index()["clock"]["described_files_changed"], true);
+        assert_eq!(index()["clock"]["described_files_changed"], true, "{agent}");
         show();
         event(&begin);
         write(5, 0);
@@ -1065,7 +1067,7 @@ fn page_turns_for_five_fixture_agents() {
         event(&begin);
         write(6, 1);
         assert!(event(&end).is_empty(), "{agent}: unrelated symbol");
-        assert_eq!(index()["clock"]["described_files_changed"], true);
+        assert_eq!(index()["clock"]["described_files_changed"], true, "{agent}");
         show();
         event(&begin);
         std::fs::write(
@@ -1074,7 +1076,11 @@ fn page_turns_for_five_fixture_agents() {
         )
         .unwrap();
         assert!(event(&end).is_empty());
-        assert_eq!(index()["clock"]["described_files_changed"], false);
+        assert_eq!(
+            index()["clock"]["described_files_changed"],
+            false,
+            "{agent}"
+        );
     }
     command(
         &[
@@ -1091,6 +1097,7 @@ fn page_turns_for_five_fixture_agents() {
         command(&["read", "absent"], "")
             .contains("Could not locate clock.rs:missing. Tracking the whole file.")
     );
+    scene.core.stop();
 }
 
 #[test]
@@ -1127,8 +1134,15 @@ fn foreign_adopted_sessions_get_no_project_brief() {
 fn board_levels_in_five_dialects() {
     use align52_proto::{BoardLevel, ProjectOptions, ProjectSettings};
     use serde_json::json;
+    let _alone = alone();
+    let open = |prefix| {
+        let data = Folder::new(prefix);
+        let core = Core::start_patient(&data.0, &[], &[], Duration::from_secs(240));
+        Scene::on(core, data)
+    };
     for agent in ["claude", "codex", "agy", "opencode", "pi"] {
-        let mut scene = Scene::new("board-level");
+        note(&format!("board level: {agent}"));
+        let mut scene = open("board-level");
         let root = scene.data.0.join("app");
         let settings = |scene: &mut Scene, level| {
             scene.w.ok::<call::SettingsProject>(&ProjectOptions {
@@ -1248,11 +1262,13 @@ fn board_levels_in_five_dialects() {
                 .contains("Showed schema")
         );
         assert!(command(&["read", "schema"], "").contains("CREATE TABLE"));
+        scene.core.stop();
 
         // A fresh run that showed or renewed a page must stay quiet, even if its first
         // change followed the show. A different run's page does not consume its reminder.
         for renew in [false, true] {
-            let mut shown = Scene::new("already-shown");
+            note(&format!("board level: {agent} renew={renew}"));
+            let mut shown = open("already-shown");
             settings(&mut shown, BoardLevel::Remind);
             let dir = shown.data.0.join("app");
             if renew {
@@ -1265,7 +1281,11 @@ fn board_levels_in_five_dialects() {
                 let mut proc = role(&shown.data.0, &token, args);
                 proc.current_dir(&dir).env("ALIGN52_PAGES_EXE", EXE);
                 let out = run(proc, body);
-                assert!(out.status.success(), "{}", text(&out.stderr));
+                assert!(
+                    out.status.success(),
+                    "{agent} renew={renew} {args:?}: {}",
+                    text(&out.stderr)
+                );
                 text(&out.stdout)
             };
             let event = |payload: &serde_json::Value| {
@@ -1294,8 +1314,23 @@ fn board_levels_in_five_dialects() {
                 "{agent}"
             );
             assert!(event(&end).is_empty());
+            shown.core.stop();
         }
     }
+}
+
+#[test]
+fn passive_page_hook_does_not_start_a_core() {
+    let data = Folder::new("page-hook-stopped");
+    let out = run(
+        role(&data.0, &SHELL, &["hook", "claude", "pages"]),
+        r#"{"hook_event_name":"UserPromptSubmit"}"#,
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(out.stdout.is_empty(), "{}", text(&out.stdout));
+    assert!(out.stderr.is_empty(), "{}", text(&out.stderr));
+    assert!(!data.0.join("starts").exists());
+    assert!(!data.0.join("core.lock").exists());
 }
 
 #[test]

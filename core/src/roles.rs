@@ -125,7 +125,7 @@ pub fn hook(args: Vec<OsString>) -> ExitCode {
             let event: serde_json::Value = serde_json::from_slice(&payload).unwrap_or_default();
             if std::env::var_os(TOKEN).is_some()
                 && let Some(hook) = agents::page_turn::boundary(agent.id(), &event)
-                && let Ok(mut client) = session("hook", Vec::new())
+                && let Ok(mut client) = running_session("hook")
                 && let Ok(Ok(reply)) = client.call::<call::SessionPageHook>(&hook)
                 && let Some(out) = agents::page_turn::output(agent.id(), &hook, reply)
             {
@@ -137,7 +137,7 @@ pub fn hook(args: Vec<OsString>) -> ExitCode {
             let event: serde_json::Value = serde_json::from_slice(&payload).unwrap_or_default();
             if event["parent_tool_call_id"].is_null()
                 && event["agent_id"].is_null()
-                && let Ok(mut client) = session("hook", Vec::new())
+                && let Ok(mut client) = running_session("hook")
                 && let Ok(Ok(reply)) =
                     client.call::<call::SessionPageHook>(&align52_proto::PageHook::Start)
                 && let Some(text) = reply.context
@@ -148,6 +148,7 @@ pub fn hook(args: Vec<OsString>) -> ExitCode {
             }
             return Ok(());
         }
+        let mut connected: Option<Client> = None;
         let event: serde_json::Value = serde_json::from_slice(&payload).unwrap_or_default();
         let startup = match agent.id() {
             "claude" | "codex" => {
@@ -158,29 +159,34 @@ pub fn hook(args: Vec<OsString>) -> ExitCode {
             _ => false,
         };
         if startup
-            && let Ok(mut client) = session("hook", Vec::new())
-            && let Ok(Ok(reply)) =
-                client.call::<call::SessionPageHook>(&align52_proto::PageHook::Start)
-            && let Some(text) = reply.context
+            && let Ok(mut client) = connected.take().map_or_else(|| running_session("hook"), Ok)
+            && let Ok(reply) = client.call::<call::SessionPageHook>(&align52_proto::PageHook::Start)
         {
-            let out = if matches!(agent.id(), "claude" | "codex") {
-                serde_json::json!({"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":text}})
-            } else {
-                serde_json::json!({"context":text})
-            };
-            writeln!(io::stdout(), "{out}").map_err(|e| Fail(FAILED, e.to_string()))?;
+            connected = Some(client);
+            if let Ok(reply) = reply
+                && let Some(text) = reply.context
+            {
+                let out = if matches!(agent.id(), "claude" | "codex") {
+                    serde_json::json!({"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":text}})
+                } else {
+                    serde_json::json!({"context":text})
+                };
+                writeln!(io::stdout(), "{out}").map_err(|e| Fail(FAILED, e.to_string()))?;
+            }
         }
         crate::usage::record_hook_diagnostic(agent.id(), args, &payload);
         // A refused direct write never becomes activity.
         // The core being unavailable cannot veto a tool ("How agents use the surface").
-        if matches!(agent.id(), "claude" | "codex") {
-            let event: serde_json::Value = serde_json::from_slice(&payload).unwrap_or_default();
-            if std::env::var_os("ALIGN52_PAGES_EXE").is_some()
-                && let Some(hook) = agents::page_turn::boundary(agent.id(), &event)
-                && std::env::current_dir()
-                    .is_ok_and(|cwd| agents::page_hooks::registered(&cwd, agent.id()))
-                && let Ok(mut client) = session("hook", Vec::new())
-                && let Ok(Ok(reply)) = client.call::<call::SessionPageHook>(&hook)
+        if matches!(agent.id(), "claude" | "codex")
+            && std::env::var_os("ALIGN52_PAGES_EXE").is_some()
+            && let Some(hook) = agents::page_turn::boundary(agent.id(), &event)
+            && std::env::current_dir()
+                .is_ok_and(|cwd| agents::page_hooks::registered(&cwd, agent.id()))
+            && let Ok(mut client) = connected.take().map_or_else(|| running_session("hook"), Ok)
+            && let Ok(reply) = client.call::<call::SessionPageHook>(&hook)
+        {
+            connected = Some(client);
+            if let Ok(reply) = reply
                 && let Some(out) = agents::page_turn::output(agent.id(), &hook, reply)
             {
                 writeln!(io::stdout(), "{out}").map_err(|e| Fail(FAILED, e.to_string()))?;
@@ -190,13 +196,12 @@ pub fn hook(args: Vec<OsString>) -> ExitCode {
         // failed draws nothing and passes the limits on.
         if agent.id() == "claude" && args.first().is_some_and(|a| a == "status-line") {
             if let Some(limits) = crate::usage::from_status_line(&payload)
-                && let Ok(mut client) = session("hook", Vec::new())
+                && let Ok(mut client) = connected.take().map_or_else(|| running_session("hook"), Ok)
             {
                 let _ = client.call::<call::SessionTurnUsage>(&limits);
             }
             return Ok(());
         }
-        let mut connected = None;
         // “Settings › Agents”: forward only measured numbers. A missing reading or a core without
         // this call must never change the answer an agent gets from its hook.
         let usage = crate::usage::from_hook(agent.id(), &payload);
@@ -205,10 +210,16 @@ pub fn hook(args: Vec<OsString>) -> ExitCode {
                 .take()
                 .map_or_else(|| session("hook", Vec::new()), Ok)
         {
+            let mut open = true;
             for row in usage {
-                let _ = client.call::<call::SessionUsage>(&row);
+                if client.call::<call::SessionUsage>(&row).is_err() {
+                    open = false;
+                    break;
+                }
             }
-            connected = Some(client);
+            if open {
+                connected = Some(client);
+            }
         }
         // “Usage”: a turn's end has the core read its session's files on
         // from where it stopped, after the answer.
@@ -216,8 +227,8 @@ pub fn hook(args: Vec<OsString>) -> ExitCode {
             && let Ok(mut client) = connected
                 .take()
                 .map_or_else(|| session("hook", Vec::new()), Ok)
+            && client.call::<call::SessionTurnUsage>(&turn).is_ok()
         {
-            let _ = client.call::<call::SessionTurnUsage>(&turn);
             connected = Some(client);
         }
         let mut connect = || {
@@ -286,8 +297,7 @@ pub fn said(answer: &Answer, choices: &[String]) -> String {
     }
 }
 
-/// A connection with the session token of the terminal this runs in.
-pub fn session(role: &str, abilities: Vec<String>) -> Result<Client, Fail> {
+fn session_hello(role: &str, abilities: Vec<String>) -> Result<(PathBuf, Hello), Fail> {
     let outside = |name| {
         Fail(
             OUTSIDE,
@@ -304,16 +314,10 @@ pub fn session(role: &str, abilities: Vec<String>) -> Result<Client, Fail> {
     };
     let token = token.into_string().map_err(|_| not_token())?;
     let token: Secret = serde_json::from_value(Value::String(token)).map_err(|_| not_token())?;
-    let data = Path::new(&socket).parent().unwrap_or(Path::new(""));
-    let exe = program()
-        .map_err(|e| Fail(UNREACHABLE, format!("this program cannot find itself: {e}")))?;
-    #[cfg_attr(not(feature = "fixtures"), allow(unused_mut))]
-    let mut serve = client::serve_command(&exe, data);
-    // The tests' way to have a core a role starts know their token.
-    #[cfg(feature = "fixtures")]
-    if let Some(extra) = std::env::var_os("ALIGN52_FIXTURE_SERVE") {
-        serve.args(extra.to_string_lossy().split_whitespace());
-    }
+    let data = Path::new(&socket)
+        .parent()
+        .unwrap_or(Path::new(""))
+        .to_owned();
     let hello = Hello {
         v: Versions(VERSION, VERSION),
         role: Role::Cli,
@@ -321,14 +325,13 @@ pub fn session(role: &str, abilities: Vec<String>) -> Result<Client, Fail> {
         auth: Some(Auth::Session { token }),
         abilities,
     };
-    // “Agents on a local model”: the session token admits a terminal to the
-    // running service. A sandbox may allow that socket and read-only access
-    // to the service folder. Only starting a service needs its startup lock.
-    let joined = match client::connect(data) {
-        Ok(stream) => Client::hello(stream, hello),
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Err(e),
-        Err(_) => client::admit(serve, data, hello),
-    };
+    Ok((data, hello))
+}
+
+fn session_reply(
+    data: &Path,
+    joined: io::Result<Result<Client, align52_proto::Refuse>>,
+) -> Result<Client, Fail> {
     match joined {
         Ok(Ok(c)) => Ok(c),
         Ok(Err(_)) => Err(Fail(
@@ -347,6 +350,35 @@ pub fn session(role: &str, abilities: Vec<String>) -> Result<Client, Fail> {
             format!("Cannot reach Align52 at {}: {e}. Retry from the task’s current Align52 terminal.", data.display()),
         )),
     }
+}
+
+/// A connection to an already-running core using the terminal's session token.
+fn running_session(role: &str) -> Result<Client, Fail> {
+    let (data, hello) = session_hello(role, Vec::new())?;
+    session_reply(&data, client::admit_running(&data, hello))
+}
+
+/// A connection with the session token of the terminal this runs in.
+pub fn session(role: &str, abilities: Vec<String>) -> Result<Client, Fail> {
+    let (data, hello) = session_hello(role, abilities)?;
+    let exe = program()
+        .map_err(|e| Fail(UNREACHABLE, format!("this program cannot find itself: {e}")))?;
+    #[cfg_attr(not(feature = "fixtures"), allow(unused_mut))]
+    let mut serve = client::serve_command(&exe, &data);
+    // The tests' way to have a core a role starts know their token.
+    #[cfg(feature = "fixtures")]
+    if let Some(extra) = std::env::var_os("ALIGN52_FIXTURE_SERVE") {
+        serve.args(extra.to_string_lossy().split_whitespace());
+    }
+    // “Agents on a local model”: the session token admits a terminal to the
+    // running service. A sandbox may allow that socket and read-only access
+    // to the service folder. Only starting a service needs its startup lock.
+    let joined = match client::connect(&data) {
+        Ok(stream) => Client::hello(stream, hello),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Err(e),
+        Err(_) => client::admit(serve, &data, hello),
+    };
+    session_reply(&data, joined)
 }
 
 /// `align52 preview <file or address>`: shows a file, or a web address of

@@ -184,8 +184,7 @@ impl Work {
 
 /// A path as git takes it: on Windows without the `\\?\` of a canonical one.
 fn plain(path: impl AsRef<Path>) -> PathBuf {
-    let path = path.as_ref().to_string_lossy();
-    PathBuf::from(path.strip_prefix(r"\\?\").unwrap_or(&path).to_owned())
+    align52_core::working_folder(path.as_ref().into())
 }
 
 fn write(path: &Path, text: &str) {

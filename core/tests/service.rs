@@ -66,10 +66,6 @@ fn clients_start_the_core_on_demand_without_waiting_in_a_loop() {
         assert_eq!(c.welcome.core, core);
         status(c);
     }
-    let retire = Retire {
-        expected_terminal_set: None,
-        when: When::Now,
-    };
     // With a shared version only a device retires the core.
     let stream = client::connect_or_start(Path::new(EXE), &data.0).unwrap();
     let hello = Hello {
@@ -86,7 +82,7 @@ fn clients_start_the_core_on_demand_without_waiting_in_a_loop() {
         abilities: Vec::new(),
     };
     let mut host = Client::hello(stream, hello).unwrap().unwrap();
-    host.call::<call::CoreRetire>(&retire).unwrap().unwrap();
+    retire_detached(&mut host, &data.0).unwrap();
     dropped(&mut clients[1]);
 }
 

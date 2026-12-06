@@ -20,9 +20,9 @@ impl Dir {
         let _ = fs::remove_dir_all(&path);
         fs::create_dir_all(&path).unwrap();
         // Canonical, as the core names the copies of projects; on Windows as a person writes it, without `\\?\`.
-        let path = fs::canonicalize(&path).unwrap();
-        let text = path.to_str().unwrap();
-        Dir(PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(text)))
+        Dir(align52_core::working_folder(
+            fs::canonicalize(path).unwrap(),
+        ))
     }
 }
 

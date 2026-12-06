@@ -51,11 +51,12 @@ fn tracked(root: &Path, file: &str) -> Result<bool, Error> {
     if !root.ancestors().any(|p| p.join(".git").exists()) {
         return Ok(false);
     }
-    let out = std::process::Command::new("git")
-        .current_dir(root)
+    let mut cmd = std::process::Command::new("git");
+    cmd.current_dir(root)
         .args(["-c", "core.fsmonitor=false", "ls-files", "-z", "--", file])
-        .output()
-        .map_err(invalid)?;
+        .stdin(std::process::Stdio::null());
+    crate::sys::no_window(&mut cmd);
+    let out = cmd.output().map_err(invalid)?;
     if !out.status.success() {
         return Err(invalid("Git could not check the settings file."));
     }
@@ -289,11 +290,12 @@ pub fn finish_worker(data: &Path, root: &Path) -> Result<bool, Error> {
             if !current.lines().any(|line| line == start) {
                 continue;
             }
-            let output = std::process::Command::new("git")
-                .current_dir(root)
-                .args(["show", &format!(":./{file}")])
-                .output()
-                .map_err(invalid)?;
+            let mut cmd = std::process::Command::new("git");
+            cmd.current_dir(root)
+                .args(["-c", "core.fsmonitor=false", "show", &format!(":./{file}")])
+                .stdin(std::process::Stdio::null());
+            crate::sys::no_window(&mut cmd);
+            let output = cmd.output().map_err(invalid)?;
             let indexed = String::from_utf8_lossy(&output.stdout);
             let block = indexed
                 .lines()

@@ -42,9 +42,9 @@ graphviz-rust = { version = "0.9.10", default-features = false }
 # job from the start and a batch file's arguments are written for the command
 # prompt.
 # “The code registry” uses exact vnode registrations on macOS. No command
-# or fixture terminal loads CoreFoundation. Other services watch shallow
-# directories with inotify or ReadDirectoryChangesW.
-[target.'cfg(not(target_os = "macos"))'.dependencies]
+# or fixture terminal loads CoreFoundation. Linux watches shallow directories
+# with inotify. Windows reads on demand so project folders can move.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 notify = { version = "8", default-features = false }
 
 [target.'cfg(unix)'.dependencies]

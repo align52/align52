@@ -1,16 +1,10 @@
 //! One watcher per open project. Session and device readers share the same index.
 use super::*;
 use crate::terminal::dev_server;
-use crate::{
-    conn::Link,
-    serve::Core,
-    watch::{self as watches, Paths},
-};
-use std::{
-    collections::{BTreeSet, HashMap},
-    rc::Rc,
-    sync::Arc,
-};
+#[cfg(unix)]
+use crate::watch::{self as watches, Paths};
+use crate::{conn::Link, serve::Core};
+use std::{collections::HashMap, rc::Rc, sync::Arc};
 use tokio::sync::Notify;
 #[derive(Default)]
 pub(crate) struct Plans {
@@ -20,9 +14,21 @@ pub(crate) struct Plans {
 }
 struct Entry {
     fixed: Option<dev_server::Probe>,
+    #[cfg(unix)]
     watcher: Paths,
     wake: Arc<Notify>,
 }
+impl Entry {
+    fn on_demand(&self) -> bool {
+        // ReadDirectoryChangesW keeps a directory handle inside the project,
+        // which prevents Windows from renaming its ancestor.
+        #[cfg(windows)]
+        return true;
+        #[cfg(unix)]
+        return self.watcher.on_demand();
+    }
+}
+
 impl Plans {
     pub fn left(&mut self, link: &Rc<Link>) {
         self.page_waits.retain(|w| !Rc::ptr_eq(&w.link, link));
@@ -75,14 +81,17 @@ pub(super) fn open(core: &mut Core, id: ProjectId, root: &Path) -> Result<(), Er
         return Ok(());
     }
     let wake = Arc::new(Notify::new());
-    let signal = wake.clone();
-    let mut watcher = Paths::new("Pages", move || signal.notify_one());
-    watcher.update(&BTreeSet::from([root.to_owned()]), 96);
+    // The first scan installs native watches where available.
+    wake.notify_one();
     core.plans.entries.insert(
         id,
         Entry {
             fixed: None,
-            watcher,
+            #[cfg(unix)]
+            watcher: {
+                let signal = wake.clone();
+                Paths::new("Pages", move || signal.notify_one())
+            },
             wake: wake.clone(),
         },
     );
@@ -101,7 +110,7 @@ pub(super) fn open(core: &mut Core, id: ProjectId, root: &Path) -> Result<(), Er
                 else {
                     return;
                 };
-                entry.watcher.on_demand() && core.plans.page_waits.iter().any(|w| w.project == id)
+                entry.on_demand() && core.plans.page_waits.iter().any(|w| w.project == id)
             };
             drop(service);
             if fallback {
@@ -110,30 +119,32 @@ pub(super) fn open(core: &mut Core, id: ProjectId, root: &Path) -> Result<(), Er
             } else {
                 wake.notified().await;
             }
+            let Some(service) = me.upgrade() else { return };
+            let should_scan = {
+                let core = service.borrow();
+                if !core
+                    .plans
+                    .entries
+                    .get(&id)
+                    .is_some_and(|e| Arc::ptr_eq(&e.wake, &wake))
+                {
+                    return;
+                }
+                !cfg!(windows) || core.plans.page_waits.iter().any(|w| w.project == id)
+            };
+            drop(service);
+            if !should_scan {
+                continue;
+            }
             let scan = root.clone();
             let result = tokio::task::spawn_blocking(move || {
                 let index = locked(&scan, |store| store.current_pages())?;
-                let mut paths = BTreeSet::new();
-                let path = files::path(&scan, &format!("{DIR}/{}", pages::INDEX))?;
-                watches::file(&mut paths, &path);
-                if let Some(parent) = path.ancestors().skip(1).find(|p| p.is_dir()) {
-                    paths.insert(parent.into());
-                }
-                for page in &index.pages {
-                    for name in page
-                        .followed_file
-                        .iter()
-                        .chain(page.anchors.iter().map(|a| &a.path))
-                    {
-                        if let Ok(path) = files::path(&scan, name) {
-                            watches::file(&mut paths, &path);
-                        }
-                    }
-                }
-                for name in dev_server::INPUTS {
-                    watches::file(&mut paths, &scan.join(name));
-                }
-                Ok::<_, Error>((index, paths, dev_server::command(&scan)))
+                Ok::<_, Error>(Scan {
+                    #[cfg(unix)]
+                    paths: watch_paths(&scan, &index)?,
+                    index,
+                    command: dev_server::command(&scan),
+                })
             })
             .await
             .map_err(files::read_err)
@@ -151,7 +162,13 @@ pub(super) fn open(core: &mut Core, id: ProjectId, root: &Path) -> Result<(), Er
             else {
                 return;
             };
-            let index = result.and_then(|(mut index, paths, auto)| {
+            if result.is_err() && matches!(root.try_exists(), Ok(false)) {
+                pages::service::answer(&mut core, id, result.map(|s| s.index));
+                core.plans.close(id);
+                return;
+            }
+            let index = result.and_then(|scan| {
+                let mut index = scan.index;
                 let settings = settings?;
                 if entry.fixed.as_ref().map(|p| &p.address) != settings.preview_address.as_ref() {
                     entry.fixed = settings
@@ -170,7 +187,7 @@ pub(super) fn open(core: &mut Core, id: ProjectId, root: &Path) -> Result<(), Er
                     .dev_command
                     .as_deref()
                     .map(dev_server::shell_command)
-                    .or(auto);
+                    .or(scan.command);
                 if command.is_some() || !servers.is_empty() {
                     let preview = DevPreview { servers, command };
                     index.version.push_str(&agreement::digest(
@@ -178,11 +195,52 @@ pub(super) fn open(core: &mut Core, id: ProjectId, root: &Path) -> Result<(), Er
                     ));
                     index.preview = Some(preview);
                 }
-                entry.watcher.update(&paths, 96);
+                #[cfg(unix)]
+                entry.watcher.update(&scan.paths, 96);
                 Ok(index)
             });
             pages::service::answer(&mut core, id, index);
         }
     });
     Ok(())
+}
+
+struct Scan {
+    index: PageIndex,
+    command: Option<Vec<String>>,
+    #[cfg(unix)]
+    paths: std::collections::BTreeSet<PathBuf>,
+}
+
+#[cfg(unix)]
+fn watch_paths(
+    root: &Path,
+    index: &PageIndex,
+) -> Result<std::collections::BTreeSet<PathBuf>, Error> {
+    let mut paths = std::collections::BTreeSet::new();
+    let path = files::path(root, &format!("{DIR}/{}", pages::INDEX))?;
+    watches::file(&mut paths, &path);
+    if let Some(parent) = path
+        .ancestors()
+        .skip(1)
+        .take_while(|p| p.starts_with(root))
+        .find(|p| p.is_dir())
+    {
+        paths.insert(parent.into());
+    }
+    for page in &index.pages {
+        for name in page
+            .followed_file
+            .iter()
+            .chain(page.anchors.iter().map(|a| &a.path))
+        {
+            if let Ok(path) = files::path(root, name) {
+                watches::file(&mut paths, &path);
+            }
+        }
+    }
+    for name in dev_server::INPUTS {
+        watches::file(&mut paths, &root.join(name));
+    }
+    Ok(paths)
 }

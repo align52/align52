@@ -817,6 +817,26 @@ pub fn status(c: &mut Client) {
     assert_eq!(status.terminals, 0);
 }
 
+/// A role started this fixture, so the test has no Child to wait on. A
+/// retirement reply can precede the last SQLite and process handles closing.
+pub fn retire_detached(c: &mut Client, data: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let process = watchdog::started_process(data);
+    c.call::<call::CoreRetire>(&Retire {
+        expected_terminal_set: None,
+        when: When::Now,
+    })?
+    .map_err(std::io::Error::other)?;
+    #[cfg(windows)]
+    {
+        watchdog::wait_for_exit(process?)
+    }
+    #[cfg(unix)]
+    {
+        std::fs::File::open(data.join("core.lock"))?.lock_shared()
+    }
+}
+
 /// The core closed this connection.
 pub fn dropped(c: &mut Client) {
     loop {
@@ -1133,9 +1153,7 @@ impl Drop for Screen {
 /// without the `\\?\` a canonical path begins with there.
 #[allow(dead_code)]
 pub fn kept(folder: impl AsRef<Path>) -> PathBuf {
-    let path = std::fs::canonicalize(folder).unwrap();
-    let text = path.to_string_lossy();
-    PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned())
+    align52_core::working_folder(std::fs::canonicalize(folder).unwrap())
 }
 
 /// A core with a project and its fixtures selected, the router answering

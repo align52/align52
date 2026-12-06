@@ -97,6 +97,30 @@ pub fn admit(serve: Command, data: &Path, hello: Hello) -> io::Result<Result<Cli
     Client::hello(stream, hello)
 }
 
+/// Connects to an already-running core on `data` and says hello without
+/// starting a new one. Passive hooks use this because recovery on a freshly
+/// started core ends earlier sessions, so spawning one only wastes their bound.
+pub fn admit_running(data: &Path, hello: Hello) -> io::Result<Result<Client, Refuse>> {
+    match connect(data) {
+        Ok(stream) => Client::hello(stream, hello),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Err(e),
+        Err(e) => {
+            let file = File::open(data.join("core.lock")).map_err(|_| e)?;
+            if !matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)) {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotConnected,
+                    "no core holds the folder",
+                ));
+            }
+            drop(file);
+            let gate = open(&data.join("start.lock"))?;
+            gate.lock()?;
+            let stream = connect(data)?;
+            Client::hello(stream, hello)
+        }
+    }
+}
+
 /// Connects, with `start.lock` held until the caller lets it go. A client
 /// holds it shared while it connects, and a starting core holds it alone
 /// until it listens, so a client waits for a core that is starting. A client

@@ -478,11 +478,20 @@ fn windows_folder(path: PathBuf) -> PathBuf {
 }
 
 #[test]
-fn network_folders_keep_their_share_when_given_to_a_windows_program() {
+fn windows_working_folders_preserve_shares_case_and_short_names() {
     for (raw, expected) in [
         (r"\\?\UNC\server\share\work", r"\\server\share\work"),
         (r"\\?\D:\work", r"D:\work"),
         (r"\\server\share\work", r"\\server\share\work"),
+        (
+            r"\\?\C:\Users\RUNNER~1\Mixed Case",
+            r"C:\Users\RUNNER~1\Mixed Case",
+        ),
+        (
+            r"\\?\UNC\BuildHost\Team Share\App",
+            r"\\BuildHost\Team Share\App",
+        ),
+        (r"c:\src\Mixed Case", r"c:\src\Mixed Case"),
         (r"\\?\Volume{123}\", r"\\?\Volume{123}\"),
     ] {
         assert_eq!(windows_folder(raw.into()), PathBuf::from(expected));

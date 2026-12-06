@@ -65,3 +65,50 @@ impl Watchdog {
         Watchdog { _armed: armed }
     }
 }
+
+// Both detached-start tests own an empty data directory and start exactly one
+// fixture core. Open its process while it is still connected, before retiring it.
+#[cfg(windows)]
+pub fn started_process(
+    data: &std::path::Path,
+) -> std::io::Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    };
+    let pid = std::fs::read_to_string(data.join("starts"))?
+        .trim()
+        .parse::<u32>()
+        .map_err(std::io::Error::other)?;
+    // SAFETY: OpenProcess returns a new owned handle or null on error.
+    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid) };
+    if handle.is_null() {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `handle` is non-null and uniquely owned by this caller.
+    Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+}
+
+#[cfg(windows)]
+pub fn wait_for_exit(process: std::os::windows::io::OwnedHandle) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::{
+        Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+        System::Threading::{TerminateProcess, WaitForSingleObject},
+    };
+    // SAFETY: the owned process handle stays live throughout this bounded wait.
+    match unsafe { WaitForSingleObject(process.as_raw_handle(), 10_000) } {
+        WAIT_OBJECT_0 => Ok(()),
+        WAIT_TIMEOUT => {
+            // SAFETY: the handle was opened with PROCESS_TERMINATE | PROCESS_SYNCHRONIZE.
+            unsafe {
+                TerminateProcess(process.as_raw_handle(), 1);
+                WaitForSingleObject(process.as_raw_handle(), 5_000);
+            }
+            Err(std::io::Error::other(
+                "the retired fixture core is still running",
+            ))
+        }
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}

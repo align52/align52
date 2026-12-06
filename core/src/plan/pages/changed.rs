@@ -10,13 +10,31 @@ pub(super) struct Baseline {
     exceptions: BTreeMap<String, Option<String>>,
 }
 
+fn inside_git(root: &Path) -> bool {
+    root.ancestors().any(|p| p.join(".git").exists())
+}
+
 fn git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    let output = Command::new("git")
-        .current_dir(root)
+    let mut cmd = Command::new("git");
+    cmd.current_dir(root)
         .args(["-c", "core.fsmonitor=false"])
         .args(args)
-        .output()
-        .ok()?;
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(std::process::Stdio::null());
+    for name in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_NAMESPACE",
+    ] {
+        cmd.env_remove(name);
+    }
+    crate::sys::no_window(&mut cmd);
+    let output = cmd.output().ok()?;
     output.status.success().then_some(output.stdout)
 }
 fn project_file(root: &Path, name: &str) -> Option<PathBuf> {
@@ -35,7 +53,7 @@ fn digest(root: &Path, name: &str) -> Option<String> {
 impl Baseline {
     pub(super) fn take(root: &Path) -> Option<Self> {
         let mut baseline = Self::default();
-        if git(root, &["rev-parse", "--is-inside-work-tree"]).is_some() {
+        if inside_git(root) && git(root, &["rev-parse", "--is-inside-work-tree"]).is_some() {
             baseline.git = true;
             baseline.head = git(root, &["rev-parse", "--verify", "HEAD"])
                 .and_then(|b| String::from_utf8(b).ok())
@@ -174,5 +192,40 @@ impl Baseline {
             return None;
         }
         Some(name)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inside_git_finds_only_real_git_markers_and_plain_folders_stay_local() {
+        let dir = tempfile::tempdir().unwrap();
+        let plain = dir.path().join("plain");
+        let nested = plain.join("sub");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("timer.ts"), "one\r\n").unwrap();
+        assert!(!inside_git(&nested));
+        let baseline = Baseline::take(&plain).unwrap();
+        assert!(!baseline.git);
+        assert_eq!(baseline.changed(&plain, &nested.join("timer.ts")), None);
+        fs::write(nested.join("timer.ts"), "two\r\n").unwrap();
+        assert_eq!(
+            baseline
+                .changed(&plain, &nested.join("timer.ts"))
+                .as_deref(),
+            Some("sub/timer.ts")
+        );
+
+        let repo = dir.path().join("repo");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::create_dir_all(repo.join("src")).unwrap();
+        assert!(inside_git(&repo.join("src")));
+
+        let worktree = dir.path().join("worktree");
+        fs::create_dir_all(&worktree).unwrap();
+        fs::write(worktree.join(".git"), "gitdir: ../repo/.git/worktrees/w\n").unwrap();
+        assert!(inside_git(&worktree));
     }
 }

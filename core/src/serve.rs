@@ -174,6 +174,17 @@ pub fn run(opts: Options) -> io::Result<()> {
 async fn serve(opts: Options, limit_error: Option<io::Error>) -> io::Result<()> {
     let moving = crate::move_gate::enter(&opts.data)?;
     sys::prepare(&opts.data)?;
+    // A hook can start the service from inside its project. Resolve a relative
+    // data argument before leaving that cwd, which Windows holds open.
+    let opts = if opts.data.is_relative() {
+        Options {
+            data: std::fs::canonicalize(&opts.data)?,
+            ..opts
+        }
+    } else {
+        opts
+    };
+    std::env::set_current_dir(&opts.data)?;
     #[cfg(feature = "fixtures")]
     {
         // Every start, for the test that counts how many a burst of clients made.

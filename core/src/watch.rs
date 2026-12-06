@@ -17,7 +17,6 @@ use std::{
 static BUDGET: AtomicUsize = AtomicUsize::new(1024);
 static RESERVED: AtomicUsize = AtomicUsize::new(0);
 
-#[cfg(unix)]
 pub fn service_budget(soft: libc::rlim_t) {
     BUDGET.store((soft / 2).min(1024) as usize, Ordering::Relaxed);
 }
@@ -33,20 +32,11 @@ pub(crate) struct Paths {
     retry: Option<std::time::Instant>,
 }
 
-#[cfg(unix)]
 type Identity = (u64, u64);
-#[cfg(unix)]
 fn identity(m: &std::fs::Metadata) -> Identity {
     use std::os::unix::fs::MetadataExt;
     (m.dev(), m.ino())
 }
-#[cfg(not(unix))]
-type Identity = Option<std::time::SystemTime>;
-#[cfg(not(unix))]
-fn identity(m: &std::fs::Metadata) -> Identity {
-    m.created().ok()
-}
-
 impl Paths {
     pub fn new(label: &'static str, wake: impl Fn() + Send + Sync + 'static) -> Self {
         Self {
@@ -177,8 +167,8 @@ impl Drop for Paths {
     }
 }
 
-// Directory notifications include immediate children's writes on Linux and
-// Windows. macOS vnode notifications also need the file for an in-place save.
+// Directory notifications include immediate children's writes on Linux.
+// macOS vnode notifications also need the file for an in-place save.
 pub(crate) fn file(paths: &mut std::collections::BTreeSet<PathBuf>, path: &Path) {
     if let Some(parent) = path.parent() {
         paths.insert(parent.into());
