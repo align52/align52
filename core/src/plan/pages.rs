@@ -22,7 +22,7 @@ pub(crate) fn stored_file(bytes: &[u8]) -> String {
 }
 
 pub(super) fn decode(raw: Option<&str>) -> Result<Index, Error> {
-    let index: Index = raw
+    let mut index: Index = raw
         .map(serde_json::from_str)
         .transpose()
         .map(Option::unwrap_or_default)
@@ -32,6 +32,14 @@ pub(super) fn decode(raw: Option<&str>) -> Result<Index, Error> {
         .any(|(name, page)| page.files.is_empty() || key(page) != *name)
     {
         return Err(files::read_err("invalid page index"));
+    }
+    // Older clients could store a native Windows separator in --describes.
+    for page in index.values_mut() {
+        for anchor in &mut page.anchors {
+            if anchor.path.contains('\\') {
+                anchor.path = anchor.path.replace('\\', "/");
+            }
+        }
     }
     Ok(index)
 }
@@ -904,7 +912,7 @@ impl Plan {
                     .split_once(':')
                     .map_or((s.as_str(), None), |(p, s)| (p, Some(s.to_owned())));
                 PageAnchor {
-                    path: path.into(),
+                    path: path.replace('\\', "/"),
                     symbol,
                     fingerprint: None,
                     seen: None,
@@ -955,7 +963,8 @@ impl Plan {
         Ok((action, place, answer))
     }
     pub(crate) fn end_pages(&self, session: SessionId, agent: &str) -> Result<(), Error> {
-        let mut index = decode(files::document(&self.root, INDEX)?.as_deref())?;
+        let mut before = files::document(&self.root, INDEX)?;
+        let mut index = decode(before.as_deref())?;
         let drafts = index
             .iter()
             .filter(|(_, p)| {
@@ -966,11 +975,11 @@ impl Plan {
             .map(|(k, _)| k.clone())
             .collect::<Vec<_>>();
         for k in drafts {
-            let before = encode(&index)?;
             let page = index.get_mut(&k).unwrap();
             let row = record::line(agent, "Page", "moved to the idea bin", &k, &k);
             bin_page(page, &row.id);
             self.write_page_action(before, &index, row)?;
+            before = encode(&index)?;
         }
         Ok(())
     }

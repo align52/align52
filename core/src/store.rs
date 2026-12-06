@@ -1136,9 +1136,10 @@ impl<'s> Tx<'s> {
 
     pub(crate) fn has_live_session_in(&self, folder: &Path) -> Result<bool> {
         let sessions: Vec<Session> = self.all(Table::Sessions, "WHERE state <> 'ended'", [])?;
+        let folder = crate::terminal::folder(folder.into());
         Ok(sessions
-            .iter()
-            .any(|s| Path::new(&s.cwd).starts_with(folder)))
+            .into_iter()
+            .any(|s| crate::terminal::folder(s.cwd.into()).starts_with(&folder)))
     }
 
     /// “Keeping work”. An idle agent may keep its terminal attached while its

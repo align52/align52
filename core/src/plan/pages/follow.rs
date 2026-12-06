@@ -101,11 +101,13 @@ pub(super) fn source(root: &Path, hint: Option<&str>, form: &str, input: &[u8]) 
     ) {
         return None;
     }
-    let source = Path::new(hint?);
+    // The project lock uses the ordinary drive or UNC spelling. Wire clients may
+    // send the verbatim spelling returned by Windows canonicalize.
+    let source = crate::terminal::folder(PathBuf::from(hint?));
     let rel = if source.is_absolute() {
         source.strip_prefix(root).ok()?
     } else {
-        source
+        source.as_path()
     };
     let rel = rel
         .iter()
@@ -167,7 +169,7 @@ mod tests {
     #[test]
     fn nine_definition_forms_follow_only_the_submitted_project_file() {
         let cases = [
-            ("api.yaml", "openapi: 3.1.0", "openapi"),
+            ("api.yaml", "openapi: 3.1.0\r\npaths: {}\r\n", "openapi"),
             ("events.yml", "asyncapi: 3.0.0", "asyncapi"),
             (
                 "schema.json",

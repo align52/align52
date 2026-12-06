@@ -124,14 +124,26 @@ fn edit_plugin(current: &str, installed: &str, replacement: Option<&str>) -> Opt
     if current.contains(installed) {
         return Some(current.replacen(installed, replacement.unwrap_or(""), 1));
     }
+    fn body(s: &str) -> Option<&str> {
+        s.strip_suffix("\r\n").or_else(|| s.strip_suffix('\n'))
+    }
     let mut owned = installed.split_inclusive('\n').peekable();
     let mut updated = replacement.map(|text| text.split_inclusive('\n'));
     let mut result = String::new();
     for line in current.split_inclusive('\n') {
-        if owned.peek() == Some(&line) {
+        if owned
+            .peek()
+            .is_some_and(|next| line == *next || (body(line).is_some() && body(line) == body(next)))
+        {
             owned.next();
             if let Some(lines) = &mut updated {
-                result.push_str(lines.next()?);
+                let next = lines.next()?;
+                if let Some(text) = body(next) {
+                    result.push_str(text);
+                    result.push_str(if line.ends_with("\r\n") { "\r\n" } else { "\n" });
+                } else {
+                    result.push_str(next);
+                }
             }
         } else {
             result.push_str(line);
@@ -192,7 +204,7 @@ pub(crate) fn update(
                     });
             if edited.is_some() {
                 owner.plugin = on.then_some(plugin);
-                edited
+                edited.filter(|s| on || !owner.created || !s.is_empty())
             } else if on {
                 return Ok(false);
             } else {
@@ -280,6 +292,20 @@ pub(crate) fn finish_worker(data: &Path, root: &Path) -> Result<bool, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn edited_plugin_keeps_personal_crlf_lines_and_the_checkouts_line_endings() {
+        let installed = "flag=true\nrun()\n";
+        let current = "// mine\r\nflag=true\r\n// keep\r\nrun()\r\n";
+        assert_eq!(
+            edit_plugin(current, installed, Some("flag=false\nrun()\n")).as_deref(),
+            Some("// mine\r\nflag=false\r\n// keep\r\nrun()\r\n")
+        );
+        assert_eq!(
+            edit_plugin(current, installed, None).as_deref(),
+            Some("// mine\r\n// keep\r\n")
+        );
+    }
+
     #[test]
     fn install_reinstall_and_remove_preserve_personal_hooks_and_plugins() {
         for agent in AGENTS {

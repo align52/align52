@@ -77,6 +77,30 @@ async function main() {
       await page.keyboard.press('Escape');
       await page.waitForTimeout(200);
     }
+    // A service error belongs to the recording that was released. Dismiss its
+    // own row, then check that the next task can choose an agent again.
+    const reason = 'The speech service failed (500): The model is on fire';
+    const before = await page.evaluate(error => {
+      __fake.records.hears = { error };
+      return __ws.records.thoughts.size;
+    }, reason);
+    await page.mouse.move(...(await talkKeyCentre(page)));
+    await page.mouse.down();
+    await page.waitForFunction(() => document.querySelector('.sheet #capture-input')?.placeholder === 'Listening'
+      && document.querySelector('.sheet .hear')?.dataset.phase === 'recording');
+    await page.waitForFunction(() => Number(document.querySelector('.sheet .lvl')?.style.getPropertyValue('--l')) > 0.2);
+    // Release a hold (a short click would latch the microphone).
+    await page.waitForTimeout(600);
+    await page.mouse.up();
+    const failure = page.locator('.sheet .way.failed');
+    await failure.getByText(reason, {exact:true}).waitFor();
+    await hold(page, state(page).then(s => !s.hears && !s.live && s.rows === 1), 'a failed recording did not release its microphone');
+    await failure.getByRole('button', {name:/Dismiss/}).click();
+    await failure.waitFor({state:'detached'});
+    await page.waitForFunction(() => !__ws.records.dictations.size);
+    await hold(page, page.evaluate(count => __ws.records.thoughts.size === count, before), 'the failed recording captured a thought');
+    await page.locator('.sheet .cap-agent').click();
+    await page.locator('.sheet .agent-list:popover-open').waitFor();
     await page.context().close();
     // Words spoken into a question's reply, ⌥Space held on the keyboard: they go into the field, and nothing is sent.
     page = await open(browser, { label: 'workspace', records: Object.assign(flow(scene('busy'), 'off'), { hears: { text: 'retry it three times' } }), url: server.url, dpr: 1 });

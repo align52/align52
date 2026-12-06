@@ -100,9 +100,10 @@ impl Turns {
         if self.0.contains_key(&id) {
             return Ok(());
         }
+        let checkout = crate::terminal::folder(checkout.to_owned());
         let before = locked(root, |p| {
-            anchors::observe(&p, checkout, None, |_| false)?;
-            anchors::begin(root, checkout)
+            anchors::observe(&p, &checkout, None, |_| false)?;
+            anchors::begin(root, &checkout)
         })?;
         let mut shared = false;
         for active in self.0.values_mut().filter(|a| a.checkout == checkout) {
@@ -114,11 +115,11 @@ impl Turns {
             Active {
                 editing_turn: None,
                 shown: BTreeMap::new(),
-                checkout: checkout.into(),
                 before,
                 baseline: remind
-                    .then(|| super::changed::Baseline::take(checkout))
+                    .then(|| super::changed::Baseline::take(&checkout))
                     .flatten(),
+                checkout,
                 shells: BTreeMap::new(),
                 shared,
                 paths: BTreeSet::new(),
@@ -135,7 +136,7 @@ impl Turns {
         let paths: Vec<_> = paths
             .into_iter()
             .map(|p| cwd.join(p))
-            .map(|p| crate::terminal::folder(p.canonicalize().unwrap_or(p)))
+            .map(receipt_path)
             .filter(|p| p.starts_with(&checkout))
             .collect();
         for (session, active) in self.0.iter_mut().filter(|(_, a)| a.checkout == checkout) {
@@ -178,10 +179,11 @@ impl Turns {
         };
         let text = locked(root, |p| {
             anchors::observe(&p, &active.checkout, Some(&active.before), |path| {
-                let file = active.checkout.join(path);
-                !quiet
-                    && (!active.shared
-                        || (active.paths.contains(&file) && !active.other_paths.contains(&file)))
+                if quiet || !active.shared {
+                    return !quiet;
+                }
+                let file = receipt_path(active.checkout.join(path));
+                active.paths.contains(&file) && !active.other_paths.contains(&file)
             })
         })?;
         self.0.remove(&id);
@@ -189,8 +191,14 @@ impl Turns {
     }
 }
 
+// Apply the same identity to a reported edit and its anchor, including when a
+// deleted file can no longer be canonicalized.
+fn receipt_path(path: PathBuf) -> PathBuf {
+    crate::terminal::folder(path.canonicalize().unwrap_or(path))
+}
+
 pub(crate) fn checkout<'a>(root: &'a Path, cwd: &'a Path) -> Option<&'a Path> {
-    if cwd.starts_with(root)
+    if crate::terminal::folder(cwd.into()).starts_with(root)
         && cwd
             .canonicalize()
             .is_ok_and(|p| crate::terminal::folder(p).starts_with(root))
@@ -382,7 +390,8 @@ mod tests {
     fn overlapping_turns_attribute_a_change_once_and_leave_contested_files_flagged() {
         let folder = tempfile::tempdir().unwrap();
         let root = folder.path().canonicalize().unwrap();
-        let file = root.join("clock.rs");
+        fs::create_dir(root.join("src")).unwrap();
+        let file = root.join("src").join("clock.rs");
         fs::write(&file, "fn clock() { tick(0); }").unwrap();
         for name in ["minute", "dial"] {
             let submit = ShowPage {
@@ -394,7 +403,7 @@ mod tests {
                 title: None,
                 pieces: vec![],
                 threads: vec![],
-                anchors: vec!["clock.rs:clock".into()],
+                anchors: vec![r"src\clock.rs:clock".into()],
             };
             locked(&root, |p| {
                 p.edit_pages(
@@ -408,6 +417,15 @@ mod tests {
             })
             .unwrap();
         }
+        // Reopen one page from a pre-normalization index.
+        let index_file = files::path(&root, &format!("{DIR}/{INDEX}")).unwrap();
+        let raw = fs::read_to_string(&index_file).unwrap();
+        assert!(raw.contains("src/clock.rs"));
+        fs::write(
+            index_file,
+            raw.replacen("src/clock.rs", r"src\\clock.rs", 1),
+        )
+        .unwrap();
         let mut turns = Turns::default();
         let first = SessionId::try_from(Uuid::now_v7()).unwrap();
         let second = SessionId::try_from(Uuid::now_v7()).unwrap();
@@ -415,7 +433,7 @@ mod tests {
             turns.begin(id, &root, &root, false).unwrap();
         }
         fs::write(&file, "fn clock() { tick(1); }").unwrap();
-        turns.writes(second, &root, vec!["clock.rs".into()]);
+        turns.writes(second, &root, vec!["src/clock.rs".into()]);
         assert_eq!(turns.end(first, &root, false).unwrap(), None);
         assert!(
             turns
@@ -429,7 +447,7 @@ mod tests {
             turns.begin(id, &root, &root, false).unwrap();
         }
         for id in [first, second] {
-            turns.writes(id, &root, vec!["clock.rs".into()]);
+            turns.writes(id, &root, vec!["src/clock.rs".into()]);
         }
         fs::write(&file, "fn renamed() {}").unwrap();
         assert_eq!(turns.end(first, &root, false).unwrap(), None);

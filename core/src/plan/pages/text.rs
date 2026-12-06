@@ -77,7 +77,7 @@ pub(super) fn detect(file: &str, text: &str) -> Option<&'static str> {
     if pattern!(r"(?i)^(?:(?:flowchart|graph)\s+(?:TB|TD|BT|RL|LR)|stateDiagram(?:-v2)?|sequenceDiagram|erDiagram|timeline|classDiagram|xychart(?:-beta)?)\b").is_match(body) { return Some("mermaid"); }
     if (text.starts_with("$$") && text[2..].contains("$$")) || (text.starts_with("\\[") && text.contains("\\]")) ||
         pattern!(r"^\\(?:begin\{(?:equation|align|aligned|gather|gathered|multline|cases|pmatrix|bmatrix|vmatrix|matrix|array|split)\*?\}|(?:documentclass|frac|dfrac|int|iint|oint|sum|prod|lim|sqrt|displaystyle)\b)").is_match(text) { return Some("latex"); }
-    if pattern!(r"(?m)^(?: {0,3}(?:#{1,6}\s+\S|[-*+]\s+\[[ xX]\]\s+\S|\x60{3,}|~{3,})|[^\n]*\|[^\n]*\n[ \t|]*:?-{2,}:?[ \t]*\||[^\s#<>\x60][^\n]*\n {0,3}(?:={2,}|-{3,})[ \t]*$)").is_match(text) { return Some("markdown"); }
+    if pattern!(r"(?mR)^(?: {0,3}(?:#{1,6}\s+\S|[-*+]\s+\[[ xX]\]\s+\S|\x60{3,}|~{3,})|[^\n]*\|[^\n]*\n[ \t|]*:?-{2,}:?[ \t]*\||[^\s#<>\x60][^\n]*\n {0,3}(?:={2,}|-{3,})[ \t]*$)").is_match(text) { return Some("markdown"); }
     if !text.starts_with(['{', '[', '<', '#', '\\']) {
         for delimiter in [',', '\t'] {
             let widths: Vec<_> = text
@@ -238,4 +238,17 @@ pub(super) fn selectors(form: &str, text: &str) -> Vec<String> {
     let mut seen = HashSet::new();
     names.retain(|name| !name.is_empty() && seen.insert(name.clone()));
     names
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn setext_heading_in_plain_text_accepts_crlf_with_a_body() {
+        assert_eq!(
+            detect("guide.txt", "Guide\r\n=====\r\nBody\r\n"),
+            Some("markdown")
+        );
+    }
 }

@@ -408,8 +408,8 @@ try {
             Pass 'who runs a thought is one control with the agent mark and name, no weight control and no row of rings'
         } else { Fail 'the Composer agent control' $last }
         $null = Js "(document.querySelector('.sheet .cap-agent')?.click(), 1)"
-        if (Has "String(!!document.querySelector('.sheet .agent-list'))" 'true' 4) {
-            $other = Js "document.querySelector('.sheet .agent-list [role=option]:not([data-agent=fixture]):not([data-s=off])')?.dataset.agent ?? ''" 2
+        if (Has "String(!!document.querySelector('.sheet .agent-list:popover-open'))" 'true' 4) {
+            $other = Js "document.querySelector('.sheet .agent-list [role=option][data-agent^=fixture-]:not([data-s=off])')?.dataset.agent ?? ''" 2
             if ($other) {
                 $null = Js "(document.querySelector('.sheet .agent-list [data-agent=$other]')?.click(), 1)"
                 if ((Has "document.querySelector('.sheet .cap-agent')?.dataset.agent ?? ''" $other 4) -and "$(Js "__ws.records.prefs.get('agent')?.value + ' ' + __speech.cap.agent" 2)" -eq "fixture $other") {
@@ -420,10 +420,25 @@ try {
                 $null = Js "(document.querySelector('.sheet .agent-list [data-agent=fixture]')?.click(), 1)"
                 $null = Has "(document.querySelector('.sheet .cap-agent')?.dataset.agent ?? '') + ' ' + __speech.cap.agent" 'fixture undefined' 3
             } else {
+                Fail 'the Composer lists a second fixture agent' (Js (Text '.sheet .agent-list') 2)
                 Press '.sheet .agent-list' 'Escape'
             }
         } else { Fail 'the Composer agent control opens its list' $last }
+        Press '.sheet .cap-agent' 'Tab'
+        $emptyField = Js 'document.activeElement.id' 2
+        Press '.sheet #capture-input' 'Tab'
+        $emptyTalk = Js "document.activeElement.getAttribute('aria-label')" 2
         $null = Js "($field.focus(), document.execCommand('selectAll'), document.execCommand('insertText', false, 'Hello from the smoke'), 1)"
+        Press '.sheet .cap-agent' 'Tab'
+        $draftField = Js 'document.activeElement.id' 2
+        Press '.sheet #capture-input' 'Tab'
+        $draftTalk = Js "document.activeElement.getAttribute('aria-label')" 2
+        Press '.sheet .mic' 'Tab'
+        $draftAction = Js "document.activeElement.querySelector('.capture-action')?.textContent" 2
+        if ("$emptyField $emptyTalk / $draftField $draftTalk $draftAction" -eq 'capture-input Talk / capture-input Talk Start') {
+            Pass 'Tab from the agent reaches the field, Talk and, with a draft, Start'
+        } else { Fail 'Tab through the task sheet' "$emptyField $emptyTalk / $draftField $draftTalk $draftAction" }
+        $null = Js "($field.focus(), 1)"
         Send 'key workspace Enter'
         if (Has (Thought 'Hello from the smoke' 'phase') 'working' 20) { Pass 'a thought typed in the project Composer starts in its project' } else { Fail 'a thought typed in the project Composer starts in its project' "its phase: $last; the field: $(Js "$($field)?.value ?? ''" 2)" }
         $session = Js "[...__ws.records.thoughts.values()].find(t => t.text === 'Hello from the smoke')?.session_id ?? ''" 2
@@ -758,7 +773,9 @@ try {
                 Shot 'session-details'
             } else { Fail 'session details sheet' $last }
             Press '.sheet' 'Escape'
-            $null = Has 'String(__ws.ui.sheet)' 'null' 4
+            if (Has "String(__ws.ui.sheet === null && !document.querySelector('.popup-layer:not([inert]) .sheet'))" 'true' 4) {
+                Pass 'Escape closes session details'
+            } else { Fail 'the session sheet closes' (Js '__ws.ui.sheet?.kind' 2) }
         }
     }
 

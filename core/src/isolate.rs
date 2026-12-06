@@ -1243,19 +1243,19 @@ impl Git {
         if db.is_file()
             && let Ok(Some(folder)) = crate::store::Store::worker_project(&db, dir)
         {
-            return Some(folder);
+            return Some(crate::terminal::folder(folder));
         }
         // Git also identifies a copy made from a primary checkout when a
         // local run record is unavailable (for example after moving it).
         let common = std::fs::read_to_string(admin.join("commondir")).ok()?;
-        Some(
+        Some(crate::terminal::folder(
             admin
                 .join(common.trim())
                 .canonicalize()
                 .ok()?
                 .parent()?
                 .to_owned(),
-        )
+        ))
     }
 
     /// The one line a command printed, when it succeeded.

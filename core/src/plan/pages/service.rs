@@ -171,10 +171,12 @@ pub(crate) fn ended(core: &mut Core, s: &Session) {
     let result = effects::read(core, |tx| tx.project(s.project_id)).and_then(|p| {
         let Some(p) = p else { return Ok(()) };
         let root = Path::new(&p.folder);
-        let cwd = Path::new(&s.cwd);
+        let cwd = crate::terminal::folder(PathBuf::from(&s.cwd));
         if !cwd.starts_with(root)
-            && cwd.starts_with(core.terminals.data().join(crate::isolate::FOLDER))
-            && let Some(worker) = turns::checkout(root, cwd)
+            && cwd.starts_with(crate::terminal::folder(
+                core.terminals.data().join(crate::isolate::FOLDER),
+            ))
+            && let Some(worker) = turns::checkout(root, &cwd)
             && !effects::read(core, |tx| tx.has_live_session_in(worker))?
         {
             crate::board_permissions::finish_worker(core.terminals.data(), worker)?;

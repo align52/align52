@@ -14,6 +14,18 @@ async function check(engine, url) {
     const page = await open(browser, {label:'workspace', records, url});
     await showComposer(page, project.id);
     const input = page.locator('.sheet textarea:visible');
+    const picker = page.locator('.sheet .cap-agent'), talk = page.locator('.sheet').getByRole('button', {name:'Talk', exact:true});
+    const start = page.locator('.sheet button[type=submit]');
+    for (const draft of ['', 'Tab through the foot']) {
+      await input.fill(draft);
+      await picker.focus();
+      for (const target of [input, talk, ...(draft ? [start] : [])]) {
+        await page.keyboard.press('Tab');
+        assert.equal(await target.evaluate(el => el === document.activeElement), true);
+      }
+      assert.equal(await start.isEnabled(), !!draft);
+    }
+    await input.fill('');
     await input.focus();
     const mac = await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.userAgent));
     assert.equal(await input.getAttribute('writingsuggestions'), mac ? 'false' : null);
@@ -39,13 +51,30 @@ async function check(engine, url) {
     await agentsMenu.waitFor();
     assert.equal(await agentsMenu.locator('.cap-weight').count(), 0);
     await page.keyboard.press('Escape');
+    await agentsMenu.waitFor({state:'detached'});
+    await picker.click();
+    await agentsMenu.waitFor();
+    const usual = await picker.getAttribute('data-agent');
+    const other = agentsMenu.locator(`[role=option][data-agent]:not([data-agent="${usual}"]):not([data-s=off]):not([data-model])`).first();
+    const selected = await other.getAttribute('data-agent');
+    await other.click();
     await agentsMenu.waitFor({ state: 'detached' });
+    await send('Use the selected agent');
+    await page.waitForFunction(agent => __fake.sent?.agent === agent, selected);
+    await page.waitForFunction(() => __ws.ui.sheet === null);
+    await showComposer(page, project.id);
+    assert.equal(await picker.getAttribute('data-agent'), usual);
     await input.press('Meta+l');
     assert.equal(await page.locator('.weight-list').count(), 0);
     await page.evaluate(id => __ws.open({kind:'capture',session:id}), session.id);
     await input.fill('Update the tide clock');
     await page.locator('.capture button[type=submit]').click();
     await page.waitForFunction(id => window.__fake.sent?.session_id === id, session.id);
+    await page.waitForFunction(() => __ws.ui.sheet === null);
+    await page.evaluate(id => __ws.open({kind:'session',id}), session.id);
+    await page.locator('.sheet .sx').waitFor();
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => __ws.ui.sheet === null);
     assert.deepEqual(page.errors, []);
     console.log(engine.name() + ' passed place list, project switching and direct capture.');
     const refused = await open(browser, {label:'workspace', records:{...records,refuse:'The project closed.'}, url});
