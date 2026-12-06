@@ -50,7 +50,7 @@ Older cores still use combined package activity, so their frame limit remains. S
 
 - The focused browser runner passed nine cases in each engine. All nine reproduced on the original window in both engines. The UI type check, 83 unit tests, production build and 10 guide checks passed.
 - Chromium and WebKit passed the project-surface, project-picture, Vision/Build, Record, board, board-hands, connection, challenge, package and registry checks. The flat suite passed 468 checks. `scripts/ui-check.sh --existing-pictures` passed and verified the existing 705-picture inventory.
-- Captured the 1,020 missing small- and large-text project frames across 17 screens, five states, three widths and two engines. The capture checked the computed text scale. Three comparison sheets are retained. [Project, Vision and Build](../../output/rebuild/j-surface-sheet-1.jpg), [final connection field](../../output/rebuild/j-surface-sheet-2.jpg), [parts, challenges, Map code and Record](../../output/rebuild/j-surface-sheet-3.jpg).
+- Captured the 1,020 missing small- and large-text project frames across 17 screens, five states, three widths and two engines. The capture checked the computed text scale. Three comparison sheets are retained. Project, Vision and Build, final connection field, parts, challenges, Map code and Record.
 - The Rust workspace had **605 passed, one failed and 25 ignored**. At `core/tests/loop.rs:298`, the restart test tries to rename the shared Record directory before a first plan entry creates it. The failure reproduced serially. The test needs a seeded plan or the private Record location.
 
 ## Not checked

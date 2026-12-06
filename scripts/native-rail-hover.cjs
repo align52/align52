@@ -1,4 +1,4 @@
-// “Tools” (the owner, 2026-11-28: "these move my canvas even if hovered"). A real pointer rests on each of the eleven
+// A real pointer rests on each of the eleven
 // tools in the native window, and every card's place on screen, the board's own frame and its camera must stay the
 // same to the pixel; the hint beside the key must show, so the hover truly arrived.
 const assert = require('node:assert/strict');

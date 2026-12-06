@@ -1,1 +1,0 @@
-{"t":"call","id":1,"name":"session.plan_hook","args":{"cwd":null,"kind":"tool","writes":["src/main.rs"]}}

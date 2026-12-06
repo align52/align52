@@ -86,10 +86,6 @@ own second), only while a clock is on screen and the window is shown; with none 
 
 ## How a place is marked live
 
-The public form is unchanged: the service's live mark (`project.signal`, sent by every `align52 project` command for
-the place it acts at) reaches the window through `LivePlaces` (`live-work.tsx`), and a view renders `data-live` on the
-place it draws for that key. What shows is new:
-
 | Place | What shows while an agent acts there |
 |---|---|
 | A board on a part's canvas | the card's `Light` crosses its surface under the band of its name; the board's mark is the agent's work sign, and “Claude Code writes” shimmering and the clock stand at the right end of its name row (`BoardName`, part-canvas.tsx) |

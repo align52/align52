@@ -1,10 +1,5 @@
 import { usePicker } from './picker.ts';
-import { dropReference, referenceOver } from './workspace/board-drag.ts';
 import { Failed as Failure, Loading, Refused } from './signs/index.tsx';
-import { selectBoard, selection, selectionBrief } from './workspace/board-selection.ts';
-import { entryOf } from './workspace/beside.ts';
-import { planFor } from './workspace/plan-reader.ts';
-import { useSessionHint } from './session-hint.ts';
 import type { Dictation, DictationTarget, Route } from '../../core/proto/protocol.ts';
 import { useEffect, useLayoutEffect, useState, useRef } from 'preact/hooks';
 import { uuid7 } from './client.ts';
@@ -37,19 +32,6 @@ function switchProject(id:string){
   void call('host.show',{surface:'workspace',at:'project:'+id}).catch(fail);
 }
 
-export type DrawIntent = Pick<typeof cap, 'draft' | 'current' | 'agent' | 'local'> & { challengePoint?:string; boardPin?:string; question?: string; face?: { part: string; brief?: string } };
-
-// “The picture panel”: Draw on the workspace opens the pad in the window. Carry
-// the sentence and the agent chosen in this Composer, including on first open.
-function draw(project: string | undefined, hooks: Hooks) {
-  if (hooks.draw) return hooks.draw(project);
-  const { draft, current, agent, local } = cap;
-  const key = 'align52.draw.' + uuid7();
-  localStorage.setItem(key, JSON.stringify({project, intent: { draft, current, agent, local }}));
-  void call('host.show', { surface:'workspace', at:'draw:'+key }).catch(error => { localStorage.removeItem(key); fail(error); });
-}
-export const takeDrawing = (key: string) => takeWindowRequest<{project?: string; intent: DrawIntent}>(key);
-
 export async function takeWindowRequest<T>(key: string): Promise<T> {
   // The host can raise the other web view before WebKit delivers its storage change.
   const stored = localStorage.getItem(key) ?? await new Promise<string>((resolve, reject) => {
@@ -70,7 +52,6 @@ export async function takeWindowRequest<T>(key: string): Promise<T> {
 }
 
 type Hooks = {
-  draw?: (project?: string) => void;
   /** After the folder panel: the workspace takes the keyboard back. */
   picked?: () => void;
   /** The sent thought started; the page may put the capture away. */
@@ -96,7 +77,7 @@ async function addProject(hooks: Hooks): Promise<string | undefined> {
   return folder(cap.dest);
 }
 
-async function send(e:Event,hooks:Hooks,board?:{project:string;details:string;place?:string},session?:string,about?:{project:string;keys:string[]},project?:string){
+async function send(e:Event,hooks:Hooks,session?:string,project?:string){
   e.preventDefault();
   const text=cap.draft.trim();
   if(!text) return;
@@ -112,15 +93,10 @@ async function send(e:Event,hooks:Hooks,board?:{project:string;details:string;pl
     if(!session && !to) throw new Error('Open a project folder first.');
     if(dest || !(named && match?.confidence==='clear' && !match.brief)){
       const target = session ? records.sessions.get(session)?.project_id : to;
-      const context = board?.project === target ? board : undefined;
       await call('thought.capture', {
         id, text, strokes:[], source:'typed', agent, ...local,
-        board_context:context?.details, work_at:context?.place ? {at:context.place,word:'reading'} : undefined,
-        ...(about?.keys.length ? {about:about.keys} : {}),
         ...(session ? {session_id:session} : {project_id:to}),
       });
-      if(context)selectBoard(context.project,[]);
-      if(about && selection(about.project).length)selectBoard(about.project,[]);
       cap.sent={id,to:target ?? ''};
     }
     if (to && !session) switchProject(to);
@@ -235,10 +211,8 @@ const icon = (m: Icon) => <I n={m} />;
 setAim((field):DictationTarget=>{
   if(field?.id!=='capture-input'||field.value.trim()) return {kind:'text'};
   const id=uuid7(),{agent,local,dest,usual}=cap;
-  const { boardContext, workAt } = field.dataset;
   cap.spoken=id;
   return {kind:'thought',id,text:'',strokes:[],source:'voice',agent,...local,
-    board_context:boardContext,work_at:workAt ? {at:workAt,word:'reading'} : undefined,
     ...(folder(dest)?{project_id:dest}:{view:folder(usual)})};
 });
 export function followSpeech(){
@@ -319,28 +293,10 @@ export function Capture({ raised = false, line, part, project, session, beside, 
     }
   });
   const w=session ? records.sessions.get(session)?.project_id ?? where(project) : where(project);
-  const [removed, remove] = useState(false);
-  const paired = !!beside && !!session && records.sessions.has(session);
-  // A chip taken out of the field: a selected entry leaves the selection; the part the field stands in, this field.
-  const aboutKeys = beside?.about.join('\n') ?? '', [dropped, drop] = useState({ of: '', keys: [] as string[] });
-  const about = paired && w ? beside!.about.filter((k) => dropped.of !== aboutKeys || !dropped.keys.includes(k)) : [];
-  const unpick = (key: string) => {
-    if (!w) return;
-    const picked = selection(w);
-    if (picked.includes(key)) selectBoard(w, picked.filter((k) => k !== key));
-    else drop({ of: aboutKeys, keys: [...(dropped.of === aboutKeys ? dropped.keys : []), key] });
-  };
-  const who = paired ? agentName(records.sessions.get(session!)?.agent) : '';
-  // While the session waits for an answer to its own question, the field keeps the words and sends nothing.
-  const waits = paired && openQuestions().some((q) => q.session_id === session && q.source === 'agent');
-  const board = !paired && project && project === w ? selectionBrief(planFor(w).page, part ? (removed ? [] : [part]) : undefined) : undefined;
-  const context=board && w ? {project:w,details:board.details,place:board.place}:undefined;
   const chip={name:projectName(w),mark:'folder' as Icon};
   const has=!!cap.draft.trim(),busy=!has&&cap.sending>0;
   const d=mine(),service=voiced(),hearing=here()&&(talk.asking||d?.phase==='recording'||d?.phase==='transcribing'),said=hearing&&!raised&&!cap.draft;
-  const related = useSessionHint(w ?? '', session ? '' : cap.draft);
-  const does = cap.refused ? 'Send again' : paired ? 'Send to its terminal' : session ? 'Send' : 'Start';
-  const topic = paired && w ? { project: w, keys: about } : undefined;
+  const does = cap.refused ? 'Send again' : session ? 'Send' : 'Start';
   // Let layout wrap the draft and size its field in one pass. Older webviews need a measured height.
   const area = useRef<HTMLTextAreaElement>(null), fitted = useRef({ text: '', width: -1, size: '' });
   const fit = (width = fitted.current.width) => {
@@ -368,25 +324,9 @@ export function Capture({ raised = false, line, part, project, session, beside, 
     return () => (watch.disconnect(), sized.disconnect(), cancelAnimationFrame(frame));
   }, []);
   return (
-    <form class={`capture${raised ? ' raised' : ''}${cap.draft ? ' has' : ''}`} aria-busy={cap.sending > 0} data-keys data-beside={paired || undefined} data-waits={waits || undefined}
-      onDragOver={referenceOver}
-      onDrop={e => dropReference(e, (text, source) => {
-        // A dragged reference already names the selected thing in the brief.
-        // Clearing the last canvas selection would otherwise add its part back as implicit context.
-        remove(true);
-        selectBoard(source, []);
-        if (!project && records.projects.has(source)) cap.dest = source;
-        const field = area.current!;
-        field.focus();
-        const before = field.value.slice(0, field.selectionStart);
-        const after = field.value.slice(field.selectionEnd);
-        const insertion = (before && !/\s$/.test(before) ? ' ' : '') + text + (after && !/^\s/.test(after) ? ' ' : '');
-        if (!document.execCommand('insertText', false, insertion)) {
-          field.setRangeText(insertion, field.selectionStart, field.selectionEnd, 'end');
-          field.dispatchEvent(new Event('input', {bubbles:true}));
-        }
-      })}
-      onSubmit={(e) => waits ? e.preventDefault() : void send(e,hooks,context,session,topic,project)}
+    <form class={`capture${raised ? ' raised' : ''}${cap.draft ? ' has' : ''}`} aria-busy={cap.sending > 0} data-keys
+
+      onSubmit={(e) => void send(e,hooks,session,project)}
       onKeyDown={(e) => {
         if (hit(AGENT_KEY, e) && !chosen(session).fixed && !hearing) {
           // Who runs it, from anywhere in the Composer (the agent control's key).
@@ -403,9 +343,9 @@ export function Capture({ raised = false, line, part, project, session, beside, 
         e.preventDefault();
         (e.currentTarget.querySelector<HTMLTextAreaElement>('textarea') ?? undefined)?.focus();
       }}>
-        {(!hearing || raised) && <AgentControl session={session} title={paired ? beside!.title : undefined} />}
+        {(!hearing || raised) && <AgentControl session={session} title={undefined} />}
         {!raised && hearing && d?.phase === 'recording' && <Level size={28} l={d.level / 100} />}
-        <textarea id="capture-input" data-refused={!!cap.refused} aria-invalid={!!cap.refused} aria-describedby={cap.refused ? "capture-refused" : undefined} ref={area} rows={1} autocomplete="off" spellcheck={false} aria-label="New task" data-board-context={context?.details} data-work-at={context?.place} placeholder={said ? hears(d) : hearing && raised ? '' : line ?? 'Task'}
+        <textarea id="capture-input" data-refused={!!cap.refused} aria-invalid={!!cap.refused} aria-describedby={cap.refused ? "capture-refused" : undefined} ref={area} rows={1} autocomplete="off" spellcheck={false} aria-label="New task" placeholder={said ? hears(d) : hearing && raised ? '' : line ?? 'Task'}
           value={cap.draft}
           onInput={(e) => {
             const first = !cap.draft.trim();
@@ -421,7 +361,7 @@ export function Capture({ raised = false, line, part, project, session, beside, 
             // Return sends, once however long it is held, and Shift-Return starts a new line; or, as the person set it
             // (`return_sends`), Return starts a new line and Command-Return sends (Control-Return off the Mac).
             const sends = e.key === 'Enter' && !e.isComposing && (pref('return_sends') ? !e.shiftKey : e.metaKey || e.ctrlKey);
-            if (sends) e.repeat || waits ? e.preventDefault() : void send(e, hooks, context, session, topic, project);
+            if (sends) e.repeat || void send(e, hooks, session, project);
             else if (!session && hit('⌘K', e)) {
               // The list, from the field: where it goes, chosen without the pointer.
               e.preventDefault();
@@ -433,20 +373,12 @@ export function Capture({ raised = false, line, part, project, session, beside, 
         {hearing ? <Hearing d={d} raised={raised} said={said} /> : (
           // Foundry changes 13–14 keep the selected place beside the task and leave its full name on the chip.
           <div key="foot" class="cap-row task-actions">
-            {board && w && <button type="button" class="btn board-task-chip" title={'Takes ' + board.label + ' out of my message'} aria-label={'Take ' + board.label + ' out of my message'}
-              onClick={() => part ? remove(true) : selectBoard(w, [])}><span class="selection-name">{board.label}</span> <span aria-hidden="true">×</span></button>}
-            {about.length > 0 && w && <span class="about-chips">{about.map((key) => {
-              const name = entryOf(planFor(w).page, key).name;
-              return <button type="button" class="btn about-chip" key={key} data-about={key} title={'Takes ' + name + ' out of my message'} aria-label={'Take ' + name + ' out of my message'}
-                onClick={() => unpick(key)}><span class="about-name">{name}</span><span aria-hidden="true">×</span></button>;
-            })}</span>}
             {!session && w && w !== visibleProject && <button type="button" class="cap-to" id="dest-chip" aria-haspopup="listbox" aria-expanded={cap.choosing} data-starting={!core.in || undefined}
               aria-label={`Choose destination, ${chip.name}`} title="Choose destination" onClick={e => choose(!cap.choosing,e.currentTarget)}
               onKeyDown={(e) => (e.key === 'ArrowDown' || e.key === 'ArrowUp') && (e.preventDefault(), e.stopPropagation(), choose(true,e.currentTarget))}>
               {icon(chip.mark)}<b>{chip.name}</b>
               <I n="chev" />
             </button>}
-            {!line && (!core.in || serves('picture.pad')) && <button type="button" class="cap-draw" data-starting={!core.in || undefined} disabled={!core.in} title="Draw" onClick={() => draw(folder(w), hooks)}>Draw</button>}
             {shortcut && !has && <kbd class="cap-shortcut" title={'Type a task (' + shortcut + ')'}>{shortcut}</kbd>}
             <button type="button" class="mic" disabled={!core.in} data-off={(core.in && !service) || undefined} aria-label="Talk"
               title={!core.in ? undefined : service ? 'Hold to record, or click to start and stop recording' : 'Voice needs setting up first'}
@@ -454,7 +386,7 @@ export function Capture({ raised = false, line, part, project, session, beside, 
               <span><I n="mic" /></span><Key k={keyName(talkKey())} />
             </button>
             {/* The dashboard and project line reveal their key when a thought is ready. */}
-            {waits ? <p class="cap-waits" role="status">{who} waits for an answer in its terminal.</p> :
+            {
             <button type="submit" class={`key${raised ? ' lg' : ''}`} disabled={!has} data-empty={!has && !busy || undefined} aria-busy={busy || undefined}>
               <span class="capture-key-face">{busy ? <Loading local label="Sending task" /> : <i class="key-ret">{!pref('return_sends') && spell('⌘↩').replace('↩', '')}<I n="ret" /></i>}
               <span class="capture-action">{does}</span></span>
@@ -462,7 +394,6 @@ export function Capture({ raised = false, line, part, project, session, beside, 
           </div>
         )}
       </div>
-      {related && <button class="btn" type="button" onClick={e=>void send(e,hooks,context,related.id,undefined,project)}>Send to {related.name ?? sessionName(related.id)}</button>}
       {talk.said && (talk.said !== 'service' || !hooks.speech) &&
         <Failure>{talk.said === 'service' ? needs() : talk.said}{voiceRecovery() && <button type="button" class="btn" onClick={() => recoverVoice(area.current)}>{voiceRecovery()}</button>}</Failure>}
       {cap.refused && <Refused id="capture-refused">{cap.refused}</Refused>}

@@ -6,12 +6,12 @@ const engine = require('./check-browser.cjs');
 const { styles, files, source, finish } = require('./craft-source.cjs');
 const { specimen, tools, signs } = require('./craft-motion.cjs');
 const movable = new Set(['transform', 'opacity']);
-// The one named exception (the owner, 2026-12-02: “Yes, exception only for folding open”): a fold's own height. A
+// The one named exception for folding: a fold's own height. A
 // transition of grid-template-rows on a rule whose every selector ends on the element that marks a fold (the class
 // `fold-row`, ui/src/workspace/fold.tsx). Any other use of that property, and any keyframe of it, still fails.
 const FOLD = { property: 'grid-template-rows', marks: /\.fold-row(?![\w-])(?:\[[^\]]*\]|:[\w-]+(?:\([^)]*\))?)*$/ };
 const foldHeight = (d) => d.parent.selectors?.every((s) => FOLD.marks.test(s.trim()));
-// Nothing loops without a cause, and the one cause is work going on (the owner, 2026-12-02: work shows “variant B”, the
+// Nothing loops without a cause, and the one cause is work going on (the
 // mark's rays lit in turn or the nine dots, the shimmering word, the clock, and one soft light crossing the surface).
 // An endless animation stands only on a rule whose every selector ends on one of the three motions of work, each on
 // the element that carries the work state (ui/src/craft/craft.css): a part of a work sign (`[data-work=sign]`, a wedge

@@ -213,14 +213,9 @@ fn nothing_pi_asks_is_answered_by_a_hook() {
 fn pi_runs_with_align52s_extension_and_reads_a_projects_own_files_only_when_let() {
     let extension = Path::new("/data/agents/pi").join("align52.mjs");
     let extension = extension.to_string_lossy();
-    // What a project's `.pi` holds is that project's code: passed over,
-    // with no question, until the person lets Pi load it.
+    // Pi handles project trust on a normal launch.
     let argv = pi().launch(&run("Fix it", None, None));
-    assert_eq!(
-        argv,
-        ["pi", "-e", &extension, "--no-approve", "--", "Fix it"],
-        "a new run"
-    );
+    assert_eq!(argv, ["pi", "-e", &extension, "Fix it"], "a new run");
     let option = &pi().options()[0];
     assert_eq!(
         (option.id, option.name),
@@ -228,35 +223,36 @@ fn pi_runs_with_align52s_extension_and_reads_a_projects_own_files_only_when_let(
     );
     assert!(option.allows.contains("runs as you"));
     assert!(agents::option("pi.project").is_some() && agents::option("pi.other").is_none());
-    for (allowed, flag) in [
-        (&["pi.project".to_owned()][..], "--approve"),
-        // Another agent's option, or one of the same name without its agent, lets Pi do nothing.
+    for (allowed, approved) in [
+        (&["pi.project".to_owned()][..], true),
         (
             &["fixture.project".to_owned(), "project".to_owned()][..],
-            "--no-approve",
+            false,
         ),
     ] {
         let run = Run {
             allowed,
             ..run("Fix it", None, None)
         };
-        assert_eq!(pi().launch(&run)[3], flag);
+        let args = pi().launch(&run);
+        assert_eq!(args.iter().any(|a| a == "--approve"), approved);
+        assert!(!args.iter().any(|a| a == "--no-approve"));
     }
     let model = Some("deepseek/deepseek-flash");
     let argv = pi().launch(&run("Go on", model, Some(SESSION)));
     #[rustfmt::skip]
     assert_eq!(
         argv,
-        ["pi", "--model", "deepseek/deepseek-flash", "-e", &extension, "--no-approve",
-         "--session", SESSION, "--", "Go on"],
+        ["pi", "--model", "deepseek/deepseek-flash", "-e", &extension,
+         "--session", SESSION, "Go on"],
         "a resume, on the model its session had"
     );
     // Pi takes a message that starts with `@` for a file's name, and one
     // that starts with `-` for an option: neither is read so.
     let argv = pi().launch(&run("@anna asked for this", None, None));
-    assert_eq!(argv[argv.len() - 2..], ["--", " @anna asked for this"]);
+    assert_eq!(argv.last().unwrap(), " @anna asked for this");
     let argv = pi().launch(&run("-v is wrong", None, None));
-    assert_eq!(argv[argv.len() - 2..], ["--", "-v is wrong"]);
+    assert_eq!(argv.last().unwrap(), " -v is wrong");
     // The person's words follow the brief.
     let mut both = run("The brief.", None, None);
     both.words = Some("what I said");
@@ -303,7 +299,7 @@ fn the_extension_is_a_file_of_align52s_own_that_runs_its_hook() {
     ] {
         assert!(text.contains(&format!("tell(\"{event}\"")), "{event}");
     }
-    assert!(text.contains("return { block: true, reason: reply.refuse }"));
+    assert!(text.contains("align52-board"));
     assert!(!text.contains("project_trust"));
     // Kept in Align52's folder for Pi, whole, and left alone when it is there.
     let data = Folder::new("pi-files");

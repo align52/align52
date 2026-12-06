@@ -4,8 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { planService } = require('./project-surface-check.cjs');
-const { connectPage } = require('./rebuild-loop.cjs');
+const {pageService: planService} = require('./page-service.cjs');
+const {connectPage} = require('./page-service.cjs');
 const { serve } = require('./motion-pages.cjs');
 const root = path.resolve(__dirname, '..');
 const film = process.argv.includes('--record');
@@ -65,27 +65,11 @@ async function check() {
     await page.waitForFunction(() => window.__ws?.ui.ready);
     await page.evaluate(project => { window.testFolder = project; __ws.menu.dry = true; }, project);
     await page.getByRole('button', {name:'Open a folder…',exact:true}).click();
-    await page.locator('.purpose-entry').waitFor();
+    await page.locator('.pb-port').waitFor();
     const projectId = await page.evaluate(() => __ws.ui.view);
     const second = await context.newPage();
     await connectPage(second,core,site.url,'?project='+projectId+'&tab=project');
     await second.waitForFunction(()=>window.__ws?.ui.ready);
-    // Both windows read the same settings before either one writes.
-    for (const window of [page,second]) {
-      await window.evaluate(()=>__ws.open({kind:'settings',at:'behaviour'}));
-      await window.getByRole('textbox',{name:'Start sentence 1',exact:true}).waitFor();
-    }
-    const sentence=second.getByRole('textbox',{name:'Start sentence 1',exact:true});
-    await sentence.fill('Count each cue.');
-    await sentence.press('Tab');
-    await until('the sentence written in the other window', async () =>
-      (await page.evaluate(() => __ws.call('settings.sentences',{})))[0].text === 'Count each cue.');
-    assert.equal(await page.getByRole('radio').count(), 0);
-    for (const window of [second,page]) {
-      await window.bringToFront();
-      await window.keyboard.press('Escape');
-      await window.locator('.sheet').waitFor({state:'detached'});
-    }
     await page.bringToFront();
     const launch = (title, axis) => page.evaluate(({title,axis}) => __ws.newTerminal(__ws.ui.view, {title,axis}), {title,axis});
     // “Ending running work”. An attached PTY can still be running shell startup.
@@ -193,7 +177,7 @@ async function check() {
     assert.equal(await page.evaluate(()=>__ws.current().id),b);
     const confirm = await launch('Cue log');
     await run(confirm,'tail -f cues.log');
-    await page.evaluate(() => __ws.open({kind:'settings',at:'behaviour'}));
+    await page.evaluate(() => __ws.open({kind:'settings',at:'terminal'}));
     await page.getByText('Told to every agent at its start').waitFor();
     assert.equal(await page.getByRole('radiogroup').count(),0);
     await page.keyboard.press('Escape');

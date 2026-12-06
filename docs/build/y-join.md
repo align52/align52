@@ -2,17 +2,17 @@
 
 ## Built
 
-A refused drag returns the card to its saved position and puts “Align52 could not save the board change. Try again.” directly below it. **Details** opens the system diagnosis in place. Other failed board actions use the same disclosure above the board’s lower edge. The tool hints, temporary zoom control, drawing bar and Composer from `build/y-board` are included. [Card and board-edge photographs](../../output/rebuild/y-join-sheet-1.jpg)
+A refused drag returns the card to its saved position and puts “Align52 could not save the board change. Try again.” directly below it. **Details** opens the system diagnosis in place. Other failed board actions use the same disclosure above the board’s lower edge. The tool hints, temporary zoom control, drawing bar and Composer from `build/y-board` are included. Card and board-edge photographs
 
 The sidebar gives the time its measured width. “Draft from folder” fits at both 1:59 AM and 12:59 PM. Resizing a split also keeps a live terminal countdown visible when its row moves between the pane and the window.
 
 Mac and Unix shell checks, Node checks and Rust tests own their scratch directories through shared helpers. Interruptions clean up read-only fixture boards. Mac test bundles are built and copied under `.noindex`. Ordinary native checks launch the executable directly. The updater unregisters its own relaunched copy before removing it.
 
-Native films show [the saved drag](../../output/rebuild/motion/y-join-drop-native.webm), [the refused drag](../../output/rebuild/motion/y-join-refusal-native.webm), [the tool hints](../../output/rebuild/motion/y-join-rail-native.webm), [the zoom control](../../output/rebuild/motion/y-join-zoom-native.webm), [drawing the diamond](../../output/rebuild/motion/y-join-shapes-native.webm), [CLI readback](../../output/rebuild/motion/y-join-read-native.webm) and [slash-to-Start](../../output/rebuild/motion/y-join-composer-native.webm).
+Native films show the saved drag, the refused drag, the tool hints, the zoom control, drawing the diamond, CLI readback and slash-to-Start.
 
 ## Learned
 
-The round icon appeared with Claude Code selected, the Core chip present, the task field focused and the pointer over the agent key on macOS 27.0.1. Accessibility identified it as **Siri Waveform Orb** in an AppKit dialog attached to the fixture. A WKWebView snapshot showed an intact chevron at the same instant the native window capture showed the orb covering it. Removing the agent tooltip did not remove the orb. The focused multiline task field was its anchor. [Native before and after](../../output/rebuild/y-join-sheet-4.jpg)
+The round icon appeared with Claude Code selected, the Core chip present, the task field focused and the pointer over the agent key on macOS 27.0.1. Accessibility identified it as **Siri Waveform Orb** in an AppKit dialog attached to the fixture. A WKWebView snapshot showed an intact chevron at the same instant the native window capture showed the orb covering it. Removing the agent tooltip did not remove the orb. The focused multiline task field was its anchor. Native before and after
 
 ## Turned
 
@@ -37,7 +37,7 @@ No requested Mac or browser check remains open. Cargo’s 26 ignored tests staye
 | B2. Test runs leave no folders or app registrations | Holds. The full UI, smoke and two Rust runs are included in the before/after count below. Node and shell probes also passed 15 consecutive runs covering ordinary exit, failure, HUP, INT and TERM. The Rust child test covered success, panic and interruption. |
 | B3. Reproduce and repair the Composer icon | Holds. The pre-fix native capture shared only 4 of the 12 expected chevron pixels. The repaired window preserved all 12 pixels at 360, 389, 390, 391, 480, 679, 680, 681 and 720 px. The fixture exercised hover, 11 frames of menu dismissal, a pending account choice, an installed agent, the Core chip, dictation readiness and the weight key. |
 | C. Build and run the complete check matrix | Holds. The two tables below record the counts and results for both Rust workspaces, the UI, the supported browser engines, the native Mac fixture and the site. |
-| C. Inspect the surfaces and film the native interactions | Holds. Reviewed 47 screens in both engines, including Board, Pad, Part, List and the embedded Composers. The CLI read a diamond “Signed in?” with an arrow to the box “Home”. The successful drag moved Core 65 px left and 26 px up. After the refused drag, Core returned to those exact saved coordinates. Each film was decoded and inspected. [Board motion](../../output/rebuild/y-join-sheet-2.jpg), [drawing and Start](../../output/rebuild/y-join-sheet-3.jpg), [project views](../../output/rebuild/y-join-sheet-5.jpg) and [Composers](../../output/rebuild/y-join-sheet-6.jpg) |
+| C. Inspect the surfaces and film the native interactions | Holds. Reviewed 47 screens in both engines, including Board, Pad, Part, List and the embedded Composers. The CLI read a diamond “Signed in?” with an arrow to the box “Home”. The successful drag moved Core 65 px left and 26 px up. After the refused drag, Core returned to those exact saved coordinates. Each film was decoded and inspected. Board motion, drawing and Start, project views and Composers |
 | Local handoff | Holds. All deliverables are committed locally on `build/y-join`. The working tree is clean and both Cargo target directories are removed. |
 
 | Count from `node scripts/fixture-counts.cjs` | Before | After | Change |

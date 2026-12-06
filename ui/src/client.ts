@@ -102,8 +102,7 @@ export class CallError extends Error {
   }
 
   static system(name: Name, code: Code, diagnosis: string) {
-    const action = name === 'plan.board_write' || name === 'plan.board_history' ? 'save the board change'
-      : name === 'plan.read' ? 'read the project plan' : name === 'registry.read' ? 'read Map code'
+    const action = name === 'pages.edit' ? 'save the page' : name === 'pages.list' ? 'read the page index'
       : name === 'terminal.open' ? 'open the terminal' : `complete the ${name.replace(/[._]/g, ' ')}`;
     return new CallError(code, `Align52 could not ${action}. Try again.`, diagnosis);
   }

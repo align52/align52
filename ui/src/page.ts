@@ -159,7 +159,7 @@ export const OWN = 'own';
  *  which is no agent and has no row, by its own name. */
 export const agentName = (id: string | null | undefined) =>
   (id?.trim().toLowerCase() === 'external' || id?.trim().toLowerCase() === 'unknown' ? 'Unknown agent' : id ? (id === CHATGPT ? 'ChatGPT' : id === OWN ? 'Local model' : (records.agents.get(id)?.name ?? ownName(id) ?? id)) : 'Agent');
-/** Whether a thought was run by an agent Align52 hears nothing of but its end (the plain tier: Aider, and the ones
+/** Whether a thought was run by an agent Align52 hears nothing of but its end (the plain tier: the ones
  *  the person added). Such a thought is not done, it has ended: nothing says whether the work was done, so no page
  *  calls it a result, and where its outcome would stand is the one sentence that says so (`endedSays`). */
 export const unheard = (t: Pick<Thought, 'agent' | 'status'>) => {

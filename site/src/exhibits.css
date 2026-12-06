@@ -1,0 +1,5 @@
+html,body { margin:0; width:100%; height:100%; background:var(--bg); }
+/* Marketing uses maker names only. Remove the mark's slot as well as its art. */
+.amark,.kit-maker-tile { display:none !important; }
+body > .pb-workspace > .tabs { height:var(--tab-h); flex:none; }
+.poolside { display:block; width:100%; height:auto; }

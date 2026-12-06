@@ -522,7 +522,6 @@ fn a_token_whose_terminal_runs_no_session_reaches_nothing() {
     let mut agent = core.agent(&token);
     assert_eq!(code(agent.try_say(Said::Ready)), Code::Gone);
     assert_eq!(code(agent.ask_now(confirm("k", "Go?"))), Code::Gone);
-    assert_eq!(code(agent.withdraw("k")), Code::Gone);
     assert_eq!(code(agent.received("k")), Code::Gone);
 }
 
@@ -801,37 +800,6 @@ fn of_two_devices_answering_at_once_exactly_one_wins() {
 }
 
 #[test]
-fn the_asker_withdraws_its_own_question_and_the_wait_ends() {
-    let mut s = Scene::new("qv");
-    let (t, session, mut agent) = s.launch("go");
-    agent.ask("k", "Go?");
-    let q = s.shown();
-    let mut other = s.agent(session);
-    other.withdraw("k").unwrap();
-    assert_eq!(
-        code(agent.reply("k")),
-        Code::Gone,
-        "the waiter stops waiting"
-    );
-    s.w.sync();
-    assert_eq!(s.w.model.question(q).state, QuestionState::Withdrawn);
-    assert_eq!(s.w.model.status(t), Status::Working);
-    // Withdrawing again is a repeat; an unknown key is gone.
-    other.withdraw("k").unwrap();
-    assert_eq!(code(other.withdraw("nope")), Code::Gone);
-    // A receipt needs an answer.
-    assert_eq!(code(other.received("k")), Code::Gone);
-    agent.ask("j", "J?");
-    agent.sync();
-    assert_eq!(code(other.received("j")), Code::Conflict);
-    let j = s.shown();
-    answer(&mut s, j, Response::Affirm).unwrap();
-    // An answered question can no longer be withdrawn.
-    assert_eq!(code(other.withdraw("j")), Code::Conflict);
-    assert_eq!(agent.reply("j").unwrap().response, Response::Affirm);
-}
-
-#[test]
 fn a_question_asked_in_the_terminal_closes_on_continue_turn_end_or_session_end() {
     let mut s = Scene::new("qh");
     let (t, session, mut agent) = s.launch("clean up");
@@ -999,9 +967,8 @@ fn an_ask_outside_a_turn_is_refused_and_an_old_key_does_not_come_back() {
     agent.begin();
     agent.ask("k", "Go?");
     let q = s.shown();
-    s.agent(session).withdraw("k").unwrap();
-    assert_eq!(code(agent.reply("k")), Code::Gone);
     agent.finish("Done.");
+    assert_eq!(code(agent.reply("k")), Code::Gone);
     agent.say(Said::TurnStarted {
         prompt: Some("one more".into()),
     });
@@ -1034,18 +1001,23 @@ fn each_caller_reaches_only_its_own_calls_and_its_own_session() {
     for (name, args) in calls {
         assert_eq!(code_of(b.raw(name, args)), Code::Denied, "{name}");
     }
+    for retired in ["question.ask", "question.withdraw", "question.received"] {
+        assert_eq!(code_of(b.raw(retired, json!({}))), Code::Unknown);
+    }
+    assert_eq!(
+        code_of(b.raw("session.hook_prompt", json!(r#"{"prompt":"Which?"}"#))),
+        Code::Invalid
+    );
     // A device cannot ask, report or acknowledge as a session.
     for name in [
-        "question.ask",
+        "session.hook_prompt",
         "session.event",
-        "question.withdraw",
-        "question.received",
+        "session.hook_receipt",
     ] {
         assert_eq!(code_of(s.w.raw(name, json!({}))), Code::Denied, "{name}");
     }
 
     // One token never reaches another session's question: the key is its own.
-    assert_eq!(code(b.withdraw("k")), Code::Gone);
     assert_eq!(code(b.received("k")), Code::Gone);
     b.ask("k", "From B?");
     b.sync();

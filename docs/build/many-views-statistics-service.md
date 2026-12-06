@@ -4,14 +4,6 @@ The two statistics windows of the proposal (across projects, and inside one proj
 
 ## Built
 
-1. **The parts each turn wrote to.** Every turn (`UsageTurn`) carries `writes`: each line of the writer's agent in the project's record made while the turn was under way, with its time, the part of the entry written and how it was tied (`joined`). A line that names its session (written from a Align52 terminal) joins that session's turn under way at its time: the record's session gives Align52's session, whose `resume` is the agent's own session id, whose turns the service has read. A line that names neither session nor terminal (an outside agent, `--as`) joins only when exactly one session of that agent in the project was in a turn then; otherwise it joins nothing. Within a session the turn of its own thread comes first; a sub-agent's turn takes a write made while its own thread was in none (a sub-agent left working in the background). A turn's span is its first and last counted record, plus 30 seconds. Claude Code's sub-agents write the parent's prompt id in their own files, so a sub-agent's turn that wrote nothing itself goes with the turn whose prompt it answers; where an agent does not (Codex threads), it goes with the turn of the same session under way when it began, as an estimate. Tokens by part count each 15-minute row of a turn that lies in the period, as the period's shares do, so the parts add up to the project's tokens. The project's `parts` give per part the tokens of the period's turns, a turn's sub-agents included, split by the turn's writes, with the estimated share, the writes and the turns; turns that wrote to no part make the last row. `writes` says how many of the record's agent lines in the period were tied to a turn by session and by time.
-2. **When each wait on the person began and ended.** Every commit passes `usage::stats::observe` (from `effects::published`): a question of a session that opens (an agent's question or a permission, `QuestionSource`) begins a wait at that moment, one that is answered, withdrawn or deleted ends it. A question reopened after its end begins a new wait. The waits are kept 31 days (`usage_waits`), and each day session in `usage.read` carries its `waits` on that day, on the agent's own session id.
-3. **Lines added and removed per part.** In the background pass, for each open project that is a git checkout, the service asks git for the head (`git rev-parse`, once per pass of five minutes) and, only when it moved, for the numbers of the commits it has not read (`git log --numstat -z HEAD ^<kept head>` within 31 days; all again when the kept head is no longer in the history). Commits are kept by hash (`usage_commits`), so a restart reads none again. Git runs with `GIT_OPTIONAL_LOCKS=0`, without the variables of a git the service was started under, and never per turn. At a read, each file of the period's commits goes to its part through the project's code registry (`.align52/project/code.json`: the file's own mapping, the deepest mapped folder, or the one element all its mapped declarations share) and the plan (the element's part). A commit is attributed to a session only when its co-author lines name exactly one agent and exactly one session of that agent in the project was in a turn at its time. Package worktrees not yet kept (building or returned) add their worktree's lines as last measured, with the package's part and its worker's session. A binary file counts no lines.
-4. **Claude Code's own reading of the week.** The `get_usage` answer the service already asks for is read further, by field name, unknown fields ignored: `rate_limits.seven_day_breakdown` (share of the weekly window per surface, with the provider's names, and when the window began), `rate_limits.weekly_scoped_shares` (each model's share of the weekly allowance, taken and allowed, named by the limit it points at), and `behaviors.day` and `.week` (requests, sessions, habits with their share and count, advice with the provider's own short titles, and the shares of sub-agent kinds, skills, plugins and tool servers). It is `AgentLimits.provider`, all of it the provider's figures and words. The fix the answer offers as a prompt for an agent is not read.
-5. **Now, across projects.** `now` lists every live session of Align52's: agent, the agent's own session id once known, project, terminal, state (`starting`, `working`, `waiting` while a question or permission is open, `prompt` at its prompt), what its live marks say it does (verb, place, the place's part and name in the plan), since when (its wait's start; when the service saw it start working or reach its prompt; for a session at its prompt the service did not see change, its last turn's end), its tokens with sub-agents as of its last turn read and when that turn ended, and whether it is a worker in a pane. A live mark that appears or goes is a notice (`glance.usage`), deferred so that it never publishes inside another publication.
-6. **Shares per project.** `projects` gives each project's tokens, sub-agents' part and sessions over the period, the largest first, and one row without a project for the sessions whose folder is in none.
-7. **One call.** `usage.read` takes `project`, `from` and `to`. Without a project it is the overview; with one, `sessions` are that project's only and `project` holds its view: parts, write coverage, lines, package runs and where each session's tokens went (its own thread and each sub-agent, the largest first). The notice is `glance.usage`, which now also follows waits, live sessions' states, live marks and the background reading of plans, records and git when it changed what a view draws. The protocol is blessed: `protocol.ts`, `call-usage.read.json` and `reply-usage.read.json`.
-
 A page check gives the service its figures with `fixture.usage` (only a core built with its test fixtures answers): sessions with their turns (stored as a reading would; a session's `worker` stands as given, where a real session's is set from the service's own worker terminals), limits, waits, record lines, commits (a file may name its part in place of the registry) and live sessions given as they are. Everything else runs as with real files.
 
 ## The call, for the view package
@@ -55,56 +47,7 @@ What each window draws, and from where:
 
 The blessed example, `core/proto/samples/reply-usage.read.json`, abridged to what is new:
 
-```json
-{
-  "period": { "from": "2026-11-25", "to": "2026-12-01" },
-  "now": [{ "session": "…06", "agent": "claude", "agent_session": "0c9e", "project": "…02", "terminal": "…05",
-            "state": "working", "since": 1794873600270, "tokens": 954, "tokens_at": 1794873600300, "worker": false,
-            "doing": [{ "word": "writing", "at": "part/core", "part": "part/core", "name": "Core", "since": 1794873600280 }] }],
-  "projects": [{ "project": "…02", "tokens": { "total": 954, "…": "…" }, "sub_agents": { "total": 0 }, "sessions": 1 }],
-  "sessions": [{ "agent": "claude", "session": "0c9e", "worker": false,
-                 "waits": [{ "start": 1794873600200, "end": 1794873600250, "source": "permission" }],
-                 "turns": [{ "time": 1794873600100, "end": 1794873600300, "sub_agent": false,
-                             "writes": [{ "time": 1794873600150, "part": "part/core", "joined": "session" }] }] }],
-  "project": {
-    "project": "…02",
-    "parts": [{ "part": "part/core", "name": "Core", "tokens": 954, "estimated": 0, "writes": 1, "turns": 1 },
-              { "part": null, "name": null, "tokens": 0, "estimated": 0, "writes": 0, "turns": 0 }],
-    "writes": { "writes": 1, "by_session": 1, "by_time": 0 },
-    "lines": [{ "part": "part/core", "from": "commits", "package": null, "agent": "claude", "session": "0c9e",
-                "joined": "time", "added": 120, "removed": 14, "files": 3, "commits": 2 }],
-    "lines_known": "measured", "lines_note": null, "lines_read": 1794873600320,
-    "runs": [{ "package": "package/timer", "part": "part/core", "thought": "…03", "state": "building", "agent": "codex",
-               "session": "019a", "terminal": "…04", "started": 1794873600110, "last": 1794873600290,
-               "tokens": 4000, "added": 40, "removed": 2, "files": 1 }],
-    "sessions": [{ "agent": "claude", "session": "0c9e", "terminal": null, "worker": false,
-                   "first": 1794873600100, "last": 1794873600300,
-                   "tokens": { "total": 954 }, "main": { "total": 954 }, "sub_agents": [], "more_sub_agents": 0 }],
-    "more_sessions": 0,
-    "registry": true                  // the project has a code registry that maps something; false: no file of it is mapped to a part
-  },
-  "limits": [{ "agent": "claude", "provider": {
-    "read": 1794873600350, "window_started": 1794873600010,
-    "surfaces": [{ "key": "claude_code", "name": "Claude Code", "percent": 100.0, "percent_of_limit": 21.0 }],
-    "models": [{ "name": "Fable", "used_percent_of_weekly": 8.0, "allowance_percent_of_weekly": 50.0 }],
-    "day": null,
-    "week": { "requests": 9528, "sessions": 63,
-              "habits": [{ "key": "subagent_heavy", "percent": 100.0, "count": 3 }],
-              "advice": [{ "key": "long_context", "percent": 87.0, "title": "Start fresh when you switch tasks", "detail": "run /clear" }],
-              "agents": [{ "name": "general-purpose", "percent": 74.0 }], "skills": [], "plugins": [], "mcp_servers": [] } } }]
-}
-```
-
 `fixture.usage` (device, fixture builds only), as a page check sends it:
-
-```json
-{ "sessions": [UsageSession with turns], "limits": [AgentLimits],
-  "waits": [{ "agent": "claude", "session": "0c9e", "start": 10, "end": null, "source": "question" }],
-  "writes": [{ "project": "…02", "agent": "claude", "session": "0c9e", "time": 12, "place": "part/core" }],
-  "commits": [{ "project": "…02", "time": 14, "agent": "claude",
-                "files": [{ "path": "core/src/a.rs", "part": "part/core", "added": 3, "removed": 1 }] }],
-  "now": [UsageNow] }
-```
 
 A fixture's turns are stored one row per turn; a fixture sub-agent turn goes with its session's turn by time, so its tokens count as estimated. Waits, writes and commits accumulate; `now` rows come after the live sessions.
 
@@ -117,14 +60,6 @@ A fixture's turns are stored one row per turn; a fixture sub-agent turn goes wit
 - No money figure is added. `agent_cost_usd` stays Claude Code's own estimate where it was.
 
 ## Turned
-
-- One call, not a sibling: the overview and the project view share the turns read for `days`, so narrowing to a project costs one more filter and join, and a view listens to one notice.
-- A part's tokens follow its writes, split evenly per write, because the record says where a turn wrote and nothing says how much of its thinking went where; the split is labelled estimated.
-- Record lines of a run's end (`tool: Run`) and of writers without an agent (`you`, `helper`, `outside`, `external`) are no agent's plan writes and are not counted.
-- A part no longer in the plan keeps its row after the plan's parts, named where the plan still knows the key.
-- `since` for a session at its prompt falls back to its last turn's end, which the agent's own file records; for a working session it is only what the service saw, else absent.
-- The package runs are the plan's runs of the period (created before its end, changed after its start); their lines show while not yet kept, since a kept run's lines are in its commits.
-- The background reading only notifies when what a view draws changed (parts, entries, record lines, git's lines, or why lines are unknown), so a view is not woken every five minutes for nothing.
 
 ## Waits
 

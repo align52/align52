@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en" data-effects="off">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Align52 person tools</title>
+<body>
+<script>
+// ScratchCanvas shares modules with the host workspace. This fixture has no host connection.
+if (!window.__TAURI_INTERNALS__) window.__TAURI_INTERNALS__ = {
+  transformCallback: () => 1,
+  invoke: async command => { if (command !== 'bridge_open') throw Error('Unexpected gallery host call: ' + command); }
+};
+</script>
+<script type="module" src="./gallery.tsx"></script>
+</body></html>

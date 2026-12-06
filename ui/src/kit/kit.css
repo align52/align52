@@ -1,0 +1,277 @@
+/* The kit: the pieces of the board of pages (docs/ui-rules.md, docs/ui-handbook.md). One hand for all of them: flat
+   rows between hairlines, depth by rank for what is pressed, state carried by form and by the maker's own mark, and
+   one dissolve (dither.ts): a tile leaving for the idea bin
+   dissolves into raster. Every value comes from tokens.css, craft/craft.css and draw/draw.css; the values none of
+   them had are the five below, marked “new”. Nothing here names a colour. */
+:root {
+  --kit-cell: 4px;                                   /* new: one raster cell, the site's four CSS pixels (dither.ts CELL) */
+  --kit-tile-w: 264px;                               /* new: a tile's width, eleven steps of the board's 24 px grid */
+  --kit-thumb-h: calc((var(--kit-tile-w) - 2 * var(--craft-well-inset)) * .625);     /* the one proportion of a thumbnail, 16 : 10 */
+  --kit-page-w: 960px;                               /* new: the width a page area is drawn at for its thumbnail */
+  --kit-page-h: calc(var(--kit-page-w) * .625);
+  --kit-thumb-scale: .2625;                           /* new: --kit-tile-w over --kit-page-w, as a number for a transform */
+  --kit-sign: 12px;                                  /* new: the state sign, four cells of three pixels */
+  --kit-lane: calc(var(--sp7) + var(--sp2));         /* a statistics lane: 56 px */
+  --kit-key-h: calc(var(--key-h) + 2 * var(--craft-key-pad));   /* a key and a one-line field: 28 px */
+}
+
+/* The board's own ground, for a place that shows kit pieces outside the board (board.css .project-board). */
+.kit-ground {
+  background-color: var(--bg);
+  background-image: radial-gradient(circle, color-mix(in srgb, var(--fg3) 38%, transparent) .8px, transparent 1px);
+  background-size: var(--sp5) var(--sp5);
+}
+
+/* ── The dither fill ─────────────────────────────────────────────────────────────────────────────────────────────
+   A surface is cut to its standing cells (fill.tsx sets the mask at the surface's own size) and keeps its own fill.
+   The cells of the raster itself, in the surface's last child, are a step lighter than the solid fill. Solid takes
+   nothing away. */
+[data-fill], .kit-cells { -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat; }
+.kit-cells { display: none; position: absolute; inset: 0; border-radius: inherit; background: var(--line2); pointer-events: none; }
+[data-fill=leaving] > .kit-cells { display: block; }
+.kit-dither { position: relative; background: var(--craft-fill); border-radius: var(--craft-radius); }
+.kit-dither[data-fill=solid] { box-shadow: var(--depth-plane); }
+
+/* ── The state sign ──────────────────────────────────────────────────────────────────────────────────────────── */
+.kit-state { display: inline-flex; align-items: center; gap: var(--craft-label-gap); flex: none; font: var(--f-small); white-space: nowrap; color: var(--fg2); }
+.kit-state svg { width: var(--kit-sign); height: var(--kit-sign); flex: none; fill: currentColor; }
+.kit-state[data-state=bin] { color: var(--fg3); }
+.kit-changed { display: inline-flex; flex: none; }
+.kit-changed svg { width: var(--kit-sign); height: var(--kit-sign); fill: none; stroke: var(--asks); stroke-width: var(--i-w); stroke-linecap: var(--i-cap); }
+
+/* ── The name ────────────────────────────────────────────────────────────────────────────────────────────────── */
+.kit-name { display: inline-flex; align-items: center; min-width: 0; font: var(--f-code); white-space: nowrap; }
+.kit-name-page { color: var(--fg2); }
+.kit-name-slash { color: var(--fg3); }
+.kit-name-piece { color: var(--fg); }
+.kit-name[data-plain] { overflow: hidden; }
+.kit-name[data-plain] > :last-child { overflow: hidden; text-overflow: ellipsis; }
+.kit-address-prefix { color:var(--fg3); }
+button.kit-name { flex: none; height: var(--ctl-h); padding: 0 var(--sp2); border-radius: var(--r1); background: var(--entry-key); -webkit-user-select: none; user-select: none; }
+button.kit-name svg { width: 14px; height: 14px; flex: none; margin-left: var(--sp2); fill: none; stroke: var(--fg3); stroke-width: var(--i-w); stroke-linecap: var(--i-cap); stroke-linejoin: var(--i-join); }
+button.kit-name:is(:hover, [data-show=hover]) { background: var(--fill-hover); }
+button.kit-name:is(:hover, [data-show=hover]) svg { stroke: var(--fg); }
+button.kit-name:is(:active, [data-show=pressed]) { background: var(--sel); }
+button.kit-name:is(:focus-visible, [data-show=focus]) { outline: 2px solid var(--accent); outline-offset: var(--optical-inset); }
+button.kit-name[data-copied] svg { stroke: var(--craft-passed); }
+
+/* ── The key ─────────────────────────────────────────────────────────────────────────────────────────────────── */
+.kit-key { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp2); flex: none; height: var(--kit-key-h); padding: 0 var(--craft-pad); border-radius: var(--craft-radius-key); font: var(--f-key); white-space: nowrap; color: var(--fg); -webkit-user-select: none; user-select: none; }
+.kit-key kbd { color: var(--fg3); }
+.kit-key:is(:focus-visible, [data-show=focus]) { outline: 2px solid var(--accent); outline-offset: var(--optical-inset); }
+.kit-key[data-rank=primary] { color: var(--ink); font: var(--f-title); background: var(--sheen-main); box-shadow: var(--depth-main); }
+.kit-key[data-rank=primary] kbd { color: color-mix(in srgb, var(--ink) 62%, transparent); }
+.kit-key[data-rank=primary]:is(:hover, [data-show=hover]) { background: var(--sheen-main-hover); }
+.kit-key[data-rank=primary]:is(:active, [data-show=pressed]) { background: var(--sheen-main-down); box-shadow: var(--depth-main-down); transform: scale(var(--press-scale)); }
+.kit-key[data-rank=ordinary] { background: var(--craft-key); box-shadow: var(--depth-key); }
+.kit-key[data-rank=ordinary]:is(:hover, [data-show=hover]) { background: var(--craft-key-hover); box-shadow: var(--depth-key-hover); }
+.kit-key[data-rank=ordinary]:is(:active, [data-show=pressed]) { background: var(--craft-key); box-shadow: var(--depth-key-down); transform: scale(var(--press-scale)); }
+.kit-key[data-rank=quiet] { color: var(--fg2); }
+.kit-key[data-rank=quiet]:is(:hover, [data-show=hover]) { color: var(--fg); background: var(--hover); }
+.kit-key[data-rank=quiet]:is(:active, [data-show=pressed]) { color: var(--fg); background: var(--sel); }
+.kit-key:disabled { color: var(--hint); background: none; box-shadow: none; transform: none; }
+.kit-key:disabled kbd { color: inherit; }
+.kit-key:is([data-rank=primary], [data-rank=ordinary]):disabled { background: var(--fill); }
+@media (prefers-reduced-motion: no-preference) { .kit-key { transition: transform var(--t-switch) var(--ease); } }
+
+/* ── Rows between hairlines ──────────────────────────────────────────────────────────────────────────────────── */
+.kit-rows { container-type: inline-size; list-style: none; margin: 0; padding: 0; }
+@container (max-width: 340px) { .kit-row-note { display: none; } }
+.kit-row-surface + .kit-row-surface { border-top: var(--hairline) solid var(--line2); }
+:where(.set-pane, .list, .set-pane section, .set-pane .ag-d, .set-pane .project-settings, .set-pane .model-options, .surface-menu, .session-menu, .sx, .kit-rows[data-variant=tone], .kit-tone-rows) > :where(.kit-row-surface:nth-child(even of .kit-row-surface)) { background:var(--field-fill); }
+.kit-rows[data-variant=raster] .kit-row > * { grid-template-columns:var(--craft-glyph) minmax(0,1fr) minmax(0,1fr) auto; }
+.kit-rows + .kit-rows { margin-top:var(--sp4); }
+.kit-raster { display:block; height:calc(4 * var(--kit-cell)); flex:none; background:var(--line2); mask:url("./raster-band.svg") left center / 100% 100% no-repeat; pointer-events:none; }
+.kit-row > * { display: grid; grid-template-columns: var(--craft-glyph) minmax(0, max-content) minmax(0, 1fr) max-content; align-items: center; column-gap: var(--sp2); width: 100%; min-height: var(--settings-row); padding: 0 var(--sp2); }
+.kit-row-mark { display: grid; place-items: center; width: var(--craft-glyph); height: var(--craft-glyph); }
+.kit-row-icon { width: var(--craft-glyph); height: var(--craft-glyph); fill: none; stroke: var(--fg2); stroke-width: var(--i-w); stroke-linecap: var(--i-cap); stroke-linejoin: var(--i-join); }
+.kit-row-label { font: var(--f-label); color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kit-row-note { grid-column: 3; font: var(--f-small); color: var(--fg2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kit-row:has(.kit-state[data-state=bin]) .kit-row-label { color:var(--fg3); }
+.kit-row-value { grid-column: 4; font: var(--f-num); font-variant-numeric: tabular-nums; color: var(--fg2); white-space: nowrap; }
+.kit-row > button:is(:hover, [data-show=hover]) { background: var(--hover); }
+.kit-row > button:is(:active, [data-show=pressed]) { background: var(--sel); }
+.kit-row > button:is(:focus-visible, [data-show=focus]) { outline: 2px solid var(--accent); outline-offset: calc(var(--optical-inset) * -1); }
+
+/* ── The field ───────────────────────────────────────────────────────────────────────────────────────────────── */
+.kit-field { display: block; width: 100%; min-width: 0; height: var(--kit-key-h); padding: var(--craft-key-pad) var(--craft-pad); font: var(--f-text); color: var(--fg); background: var(--field-fill); border-radius: var(--craft-radius-key); box-shadow: inset 0 0 0 var(--hairline) var(--field-edge); caret-color: var(--accent); cursor: text; resize: none; }
+.kit-field::placeholder { color: var(--fg3); opacity: 1; }
+.kit-field[data-lines] { height: auto; min-height: calc(3 * var(--key-h) + 2 * var(--craft-key-pad)); field-sizing: content; overflow: hidden; }
+.kit-field:is(:focus, [data-show=focus]) { background: var(--field-edge); box-shadow: inset 0 0 0 var(--hairline) var(--field-focus); }
+.kit-field:disabled { color: var(--fg3); background: none; cursor: default; }
+.kit-dither-field { position: relative; min-width: 0; }
+.kit-dither-field > .kit-field { position: relative; }
+.kit-field-ground { position: absolute; inset: 0 var(--craft-pad); display: flex; align-items: center; overflow: hidden; pointer-events: none; }
+.kit-field-ground > span { flex: none; visibility: hidden; white-space: pre; font: var(--f-text); }
+.kit-field-ground > span:not(:empty) { margin-right: var(--kit-cell); }
+.kit-field-ground > .kit-raster { flex: 1 1 0; opacity: .5; }
+
+/* ── The tile ────────────────────────────────────────────────────────────────────────────────────────────────── */
+.kit-tile { position:relative; display:grid; width:var(--kit-tile-w); border-radius:var(--craft-radius); background:var(--craft-fill); box-shadow:var(--depth-surface); user-select:none; }
+.kit-tile-face { position:relative; overflow:hidden; margin:var(--craft-well-inset) var(--craft-well-inset) 0; border-radius:var(--craft-radius-in); background:var(--craft-well); }
+.kit-tile-face::after { content:""; position:absolute; inset:0; border-radius:inherit; pointer-events:none; box-shadow:var(--craft-well-ring); }
+.kit-tile[data-state=draft] { background:var(--raised); box-shadow:var(--ring-plane); }
+.kit-tile[data-state=draft]:not([data-selected]) .kit-tile-title { color:var(--fg2); }
+.kit-state:not([data-state=bin]) svg { color:var(--patina); }
+.kit-changed { align-items:center; gap:var(--sp1); font:var(--f-num); }
+.kit-tile:is(:focus-visible, [data-show=focus]) { box-shadow: var(--craft-focus); outline: none; }
+/* Selected: the still glow the board already has (craft.css), and the title in the one accent. */
+.kit-tile[data-selected] { box-shadow: var(--craft-selection); }
+
+.kit-tile[data-selected] .kit-tile-title { color: var(--craft-active); }
+.kit-thumb { position: relative; height: var(--kit-thumb-h); overflow: hidden; box-shadow: 0 var(--hairline) 0 var(--line); }
+.kit-thumb-page { width: var(--kit-page-w); height: var(--kit-page-h); transform: scale(var(--kit-thumb-scale)); transform-origin: 0 0; pointer-events: none; }
+.kit-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.kit-tile-words { position: relative;  display: grid; grid-template-columns: var(--craft-glyph) minmax(0, 1fr) max-content; align-items: center; column-gap: var(--sp2); row-gap: var(--optical-inset); padding: var(--craft-pad) var(--sp3) var(--sp3); }
+.kit-tile-title { font: var(--f-label); color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kit-tile-words > :is(.kit-state, .kit-changed, .kit-tile-date) { justify-self: end; }
+.kit-tile-words > .kit-name { grid-column: 2; font: var(--f-num); }
+.kit-tile-by { grid-column: 2; font: var(--f-cap); color: var(--fg3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kit-tile-date { font: var(--f-cap); font-variant-numeric: tabular-nums; color: var(--fg3); white-space: nowrap; }
+/* Leaving: its words are struck and fade with it. */
+.kit-tile[data-state=bin] :is(.kit-tile-title, .kit-name > *) { color: var(--fg3); }
+.kit-tile[data-state=bin] .kit-tile-title { text-decoration: line-through; }
+
+/* ── The page header and the frame ───────────────────────────────────────────────────────────────────────────── */
+.kit-pane-head { display:flex; flex-wrap:wrap; align-items:center; gap:var(--sp2) var(--sp3); padding:var(--sp3); background:var(--raised); }
+.kit-maker-tile { width:var(--craft-tile); height:var(--craft-tile); flex:none; display:grid; place-items:center; border-radius:var(--craft-radius-in); background:var(--craft-well); box-shadow:var(--craft-well-ring); }
+.kit-pane-head strong,.kit-head-title { font:var(--f-title); }
+.kit-pane-head small { display:block; font:var(--f-cap); color:var(--fg2); }
+.kit-pane-head > .kit-key,.kit-pane-actions { margin-left:auto; }
+.kit-head-line { min-width:0; flex:1 1 200px; }
+.kit-head-names,.kit-head-facts,.kit-pane-actions { display:flex; align-items:center; flex-wrap:wrap; gap:var(--sp1) var(--sp2); }
+.kit-head-facts { font:var(--f-small); color:var(--fg2); column-gap:var(--sp3); }
+.kit-head-names .kit-name { background:transparent; min-width:0; max-width:100%; overflow:hidden; }
+.kit-frame { display:flex; flex-direction:column; width:100%; height:100%; min-height:0; background:var(--raised); }
+.kit-frame-page { flex:1; min-height:0; overflow:auto; position:relative; margin:0 var(--craft-well-inset) var(--craft-well-inset); background:var(--craft-well); border-radius:var(--craft-radius-in); box-shadow:var(--craft-well-ring); }
+.kit-frame-page > * { vertical-align:top; }
+
+/* ── Threads ─────────────────────────────────────────────────────────────────────────────────────────────────── */
+.kit-threads { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; color: var(--draw-tie); }
+.kit-thread path { fill: none; stroke: currentColor; stroke-width: var(--hairline); stroke-opacity: var(--light); stroke-linecap: round; }
+.kit-thread rect { fill: currentColor; }
+.kit-thread[data-kind=draft] path { stroke-dasharray: var(--sp2) var(--sp1); stroke-opacity: .7; }
+
+/* ── The tool rail and the idea bin's count ──────────────────────────────────────────────────────────────────── */
+.kit-rail { display: grid; gap: var(--optical-inset); width: max-content; padding: var(--sp1); border-radius: var(--craft-radius); background: var(--craft-fill); box-shadow: var(--tray-depth); }
+.kit-rail button { position: relative; display: grid; place-items: center; width: calc(var(--sp6) + var(--optical-inset)); height: calc(var(--sp6) + var(--optical-inset)); border-radius: var(--craft-radius-in); color: var(--fg2); }
+.kit-rail button > svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: var(--i-w); stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+.kit-rail button[aria-pressed=true] { background: var(--sel); color: var(--fg); box-shadow:var(--tray-key-light); }
+.kit-rail button:is(:hover, :focus-visible, [data-show=hover]) { color: var(--fg); background: var(--craft-key-hover); box-shadow: var(--tray-key-light), var(--ring-key); outline: none; }
+.kit-rail button[aria-label=Draw] { --rail-accent:var(--sketch-violet); }
+.kit-rail button[aria-pressed=true]::after {
+  content:""; position:absolute; inset:0; border:var(--hairline) solid transparent; border-radius:inherit; pointer-events:none;
+  background:linear-gradient(160deg,var(--lit-white),var(--rail-accent,var(--lit-ice))) border-box;
+  mask:linear-gradient(black 0 0) padding-box exclude,linear-gradient(black 0 0); opacity:.7;
+}
+.kit-rail-hint { position: absolute; left: calc(100% + var(--sp1) + var(--craft-well-inset)); top: 50%; transform: translateY(-50%); display: flex; align-items: baseline; gap: var(--sp2); white-space: nowrap; padding: var(--craft-key-pad) var(--entry-row-pad); border-radius: var(--craft-radius-in); background: var(--tray-hint-fill); box-shadow: var(--tray-hint-depth); font: var(--f-small); color: var(--fg); pointer-events: none; visibility: hidden; }
+.kit-rail-hint strong { font: var(--f-small); font-weight: 500; }
+.kit-rail-hint kbd { font: inherit; color: var(--fg3); padding: 0; background: none; }
+.kit-rail button:is(:hover, :focus-visible, [data-show=hover]) > .kit-rail-hint { visibility: visible; }
+/* The idea bin's count. In a header line it is a quiet count: words, with a wash under the pointer. */
+.kit-bin { display: inline-flex; align-items: center; gap: var(--sp2); flex: none; height: var(--kit-key-h); padding: 0 var(--sp2); border-radius: var(--craft-radius-key); font: var(--f-small); color: var(--fg2); white-space: nowrap; -webkit-user-select: none; user-select: none; }
+.kit-bin b { font: var(--f-num); font-variant-numeric: tabular-nums; color: var(--fg); }
+.kit-bin:is(:hover, [data-show=hover]) { color: var(--fg); background: var(--hover); }
+.kit-bin:is(:active, [data-show=pressed]) { color: var(--fg); background: var(--sel); }
+.kit-bin:is(:focus-visible, [data-show=focus]) { outline: 2px solid var(--accent); outline-offset: var(--optical-inset); }
+/* Its second form floats over a board on a ground of its own, in the rail's manner. */
+.kit-bin[data-form=floating] { height: var(--kit-key-h); padding: 0 var(--craft-pad); border-radius: var(--craft-radius-in); background: var(--craft-fill); box-shadow: var(--tray-depth); }
+.kit-bin[data-form=floating]:is(:hover, [data-show=hover]) { background: var(--craft-key-hover); }
+.kit-bin[data-form=floating]:is(:active, [data-show=pressed]) { background: var(--craft-key); }
+/* Where the rail stands on a board: at the upper left. */
+.kit-corner { position: absolute; z-index: var(--layer-menu); }
+.kit-corner[data-at=rail] { left: var(--sp3); top: var(--sp3); }
+
+.kit-piece-outline { position: absolute; pointer-events: none; background: transparent; padding: 0; border: 0; }
+.kit-piece-outline[aria-pressed=true], .kit-piece-outline:focus-visible { box-shadow: var(--craft-selection); }
+.kit-drawing .scratch-paper { width: 100%; min-width: 0; aspect-ratio: 640 / 400; min-height: calc(var(--kit-thumb-h) + var(--kit-lane)); }
+
+.kit-tile[data-state=draft]:not([data-personal]) .kit-thumb:not(:has(.kit-note-paper)) { opacity:.5; filter:saturate(.45); }
+.kit-tile[data-state=bin] .kit-thumb { opacity:.56; }
+.kit-tile-words:not(:has(> .kit-mark)) { grid-template-columns:minmax(0,1fr) max-content; }
+.kit-tile-words:not(:has(> .kit-mark)) > :is(.kit-name,.kit-edit-name,.kit-tile-by) { grid-column:1; }
+.kit-edit-name { grid-column:2; justify-self:start; max-width:100%; min-width:0; border:0; padding:0; background:transparent; color:var(--fg2); text-align:left; font:var(--f-num); }
+.kit-edit-name .kit-name { display:block; overflow:hidden; text-overflow:ellipsis; }
+.kit-note-paper { display:block; box-sizing:border-box; width:100%; height:100%; padding:var(--sp4); margin:0; border:0; outline:0; resize:none; background:transparent; color:var(--fg); font:var(--f-reading); white-space:pre-wrap; overflow-wrap:anywhere; }
+div.kit-note-paper { overflow:hidden; }
+.kit-note-paper[data-overflow] { mask-image:linear-gradient(to bottom, black calc(100% - var(--sp7)), transparent); }
+textarea.kit-note-paper { user-select:text; box-shadow:none; border-radius:0; }
+
+
+.kit-preview-split { display:grid; grid-template-columns:minmax(0,1fr); min-width:0; min-height:0; overflow:hidden; }
+.kit-preview-split[data-open] { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
+.kit-preview-pane { min-width:0; min-height:0; display:flex; flex-direction:column; border-inline-start:var(--hairline) solid var(--line); background:var(--bg); }
+.kit-preview-pane>header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:var(--sp1) var(--sp2); padding:var(--sp1) var(--sp2); border-bottom:var(--hairline) solid var(--line); }
+.kit-preview-pane>header>div { display:flex; flex-wrap:wrap; gap:var(--sp1); }
+.kit-preview-pane>p { margin:var(--sp3); color:var(--fg2); font:var(--f-small); overflow-wrap:anywhere; }
+.kit-preview-pane>.page-live-surface { flex:1; min-height:0; }
+.kit-tile[role=group] .kit-edit-name { width:100%; user-select:text; background:transparent; box-shadow:none; border:0; border-radius:0; }
+.kit-tile[role=group] .kit-edit-name:focus { outline:var(--hairline) solid var(--accent); }
+
+.kit-view-switch,.kit-server,.kit-selection,.kit-token,.kit-compose footer { display:flex; align-items:center; gap:var(--craft-label-gap); }
+.kit-view-switch { gap:var(--optical-inset); }
+.kit-selection { width:max-content; flex-wrap:wrap; padding:var(--sp1); gap:var(--optical-inset); background:var(--craft-fill); box-shadow:var(--tray-depth); border-radius:var(--craft-radius); }
+.kit-compose { box-sizing:border-box; width:min(600px,calc(100vw - 2 * var(--sp4))); border:0; padding:0; color:var(--fg); background:var(--craft-fill); border-radius:var(--dialog-radius); box-shadow:var(--dialog-depth); margin:auto; }
+.kit-compose::backdrop { background:var(--dialog-scrim); }
+.kit-compose header,.kit-destination,.kit-compose footer { padding:var(--sp3); }
+.kit-token { width:fit-content; max-width:100%; flex-wrap:wrap; padding:var(--sp1) var(--sp3) var(--sp1) var(--sp1); background:var(--craft-well); box-shadow:var(--craft-well-ring),var(--craft-tile-ring); border-radius:var(--craft-radius-in); }
+.kit-token strong { font:var(--f-label); padding-inline-start:var(--sp1); }
+.kit-compose .kit-raster { margin-inline:var(--sp3); }
+.kit-compose .kit-field[data-lines] { height:136px; max-height:40vh; overflow:auto; padding:var(--sp4); background:transparent; box-shadow:none; font:var(--f-reading); }
+.kit-compose .kit-field::placeholder { color:var(--hint); }
+.kit-compose footer { border-top:var(--hairline) solid var(--line2); flex-wrap:wrap; }
+.kit-compose footer > :first-child { margin-right:auto; }
+.kit-compose p { margin:var(--sp2) var(--sp3); }
+.kit-miniature { position:relative; overflow:hidden; width:48px; height:30px; border-radius:var(--r1); background:var(--craft-well); flex:none; }
+.kit-miniature .kit-thumb-page { transform:scale(.05); }
+.kit-menu-group { padding:var(--sp2); font:var(--f-section); color:var(--fg2); }
+.kit-destination-entry { width:100%; display:flex; align-items:center; gap:var(--sp2); }
+.kit-destination-entry small { margin-left:auto; color:var(--fg2); }
+.kit-server .kit-name,.kit-preview-pane .kit-name { background:var(--craft-well); box-shadow:var(--craft-well-ring),var(--craft-tile-ring); }
+
+.kit-row > .kit-bin-line,.kit-row > .kit-terminal-row { display:flex; align-items:center; flex-wrap:wrap; min-height:46px; gap:var(--sp2); padding:var(--sp1) var(--sp3); }
+.kit-row > .kit-bin-line { min-height:58px; }
+.kit-bin-line time,.kit-terminal-row > span { font:var(--f-small); color:var(--fg2); }
+.kit-bin-pick { flex:1 1 max-content; min-width:0; display:flex; align-items:center; gap:var(--sp2); text-align:left; }
+.kit-bin-pick strong { display:block; font:var(--f-label); }
+.kit-bin-pick .kit-miniature { width:56px; height:35px; }
+.kit-bin-pick .kit-miniature::after { content:""; position:absolute; inset:0; background:repeating-conic-gradient(var(--raised) 0 25%,transparent 0 50%) 0 0/var(--sp2) var(--sp2); mask-image:linear-gradient(to right,transparent,var(--fg)); }
+.kit-bin-pick .kit-name { max-width:100%; }
+.kit-bin-pick > span:last-child { min-width:0; }
+.kit-bin-actions { margin-inline-start:auto; display:flex; flex-wrap:wrap; gap:var(--sp1); }
+.kit-rows .kit-row[data-selected] { background:var(--sel); }
+.kit-terminal-row > .kit-key { margin-left:auto; }
+.kit-preview-pane { background:var(--raised); }
+.kit-preview-pane>header { padding:var(--sp2); min-height:var(--sp7); }
+.kit-preview-pane>.page-live-surface { margin:0 var(--craft-well-inset) var(--craft-well-inset); overflow:hidden; border-radius:var(--craft-radius-in); }
+
+.kit-key > svg { width:14px; height:14px; flex:none; }
+.kit-tile[data-personal]:has(.kit-note-paper) { display:flex; flex-direction:column-reverse; background:var(--craft-fill); }
+.kit-tile[data-personal]:has(.kit-note-paper) .kit-tile-face { margin:0; background:none; }
+.kit-tile[data-personal]:has(.kit-note-paper) .kit-tile-face::after { display:none; }
+.kit-tile[data-personal]:has(.kit-note-paper) .kit-tile-words { padding-bottom:0; }
+.kit-tile[data-personal]:has(.kit-note-paper) .kit-thumb { height:auto; min-height:54px; max-height:var(--kit-thumb-h); box-shadow:none; }
+.kit-tile[data-personal]:has(.kit-note-paper) .kit-note-paper { padding:var(--sp2) var(--sp4) var(--sp4); max-height:var(--kit-thumb-h); }
+.kit-tile[data-personal]:has(textarea.kit-note-paper) .kit-thumb { height:var(--kit-thumb-h); }
+.kit-tile[data-personal]:has(div.kit-note-paper) .kit-tile-words { display:flex; align-items:center; gap:var(--sp2); }
+.kit-tile[data-personal]:has(div.kit-note-paper) .kit-tile-title,.kit-tile[data-personal]:has(div.kit-note-paper) .kit-tile-words > .kit-name { display:none; }
+.kit-tile[data-personal]:has(div.kit-note-paper) .kit-edit-name { overflow:hidden; }
+.kit-tile[data-personal]:has(div.kit-note-paper) .kit-tile-date { margin-left:auto; }
+
+.kit-sketch-paper { position:relative; flex:1; min-height:0; overflow:hidden; margin:0 var(--craft-well-inset) var(--craft-well-inset); border-radius:var(--craft-radius-in); background-color:var(--craft-well); box-shadow:var(--craft-well-ring); }
+.kit-sketch-paper > svg { width:100%; height:100%; touch-action:none; cursor:crosshair; }
+.kit-sketch-paper .drawing-bar { position:absolute; top:var(--sp3); left:var(--sp3); flex-direction:column; gap:var(--sp2); max-height:calc(100% - var(--sp7)); overflow:auto; background:var(--craft-fill); box-shadow:var(--tray-depth); border:0; border-radius:var(--craft-radius); }
+.kit-sketch-paper .bar-keys { flex-direction:column; gap:var(--optical-inset); }
+.kit-sketch-paper .bar-key { width:var(--sp6); height:var(--sp6); }
+.kit-sketch-paper .bar-key[aria-pressed=true] { box-shadow:var(--tray-key-light),var(--ring-key-hover); color:var(--craft-active); }
+.kit-sketch-edits,.kit-sketch-label { position:absolute; bottom:var(--sp3); left:var(--sp3); display:flex; align-items:center; gap:var(--sp1); padding:var(--sp1); background:var(--craft-fill); border-radius:var(--craft-radius-in); box-shadow:var(--tray-depth); }
+.kit-sketch-label { bottom:var(--sp7); }
+
+.kit-destination .surface-chip { max-width:100%; min-height:var(--ctl-l); border-radius:var(--craft-radius-key); background:var(--craft-key); box-shadow:var(--depth-key); }
+.kit-destination-entry small { font:var(--f-cap); color:var(--fg2); }
+.kit-destination-entry > span { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+
+.kit-note-label,.kit-note-edit { display:none; }
+.kit-tile[data-personal]:has(div.kit-note-paper) .kit-note-edit,
+.kit-tile[data-personal]:has(div.kit-note-paper):not(:has(.kit-edit-name)) .kit-note-label { display:inline; font:var(--f-small); color:var(--fg2); }
+.kit-tile[data-personal]:has(div.kit-note-paper) :is(.kit-edit-name .kit-name,.kit-tile-by) { display:none; }

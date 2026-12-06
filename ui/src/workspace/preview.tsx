@@ -26,8 +26,7 @@ import * as L from './layout.ts';
 import { type Block, type Inline, parse } from './markdown.ts';
 import { popup, type Item } from './menu.ts';
 import { agentName, call, client, closeTab, current, fail, focus, focusTerminal, layout, projectOf, records, redraw, sentence, sessionOf, setLayout, ui } from './model.ts';
-import { PlacedPanel, SealedFrame } from './picture.tsx';
-import { placedFile, sealedHTML } from './picture-data.ts';
+import { sealedHTML } from './picture-data.ts';
 import { hooks } from './terminal.ts';
 
 /** What a ⌘-click previews, by its name: a person can tell before they click. Everything else on disk is the
@@ -74,7 +73,6 @@ export async function load(id: string, again = false) {
   for (const [old, v] of views) if (!records.previews.has(old)) (v.picture && URL.revokeObjectURL(v.picture), views.delete(old));
   const p = records.previews.get(id), v = view(id);
   if (!p || v.busy || (p.kind === 'web' && v.listens && !again)) return;
-  if (placedFile(projectOf(p.terminal_id), p)) return;
   v.busy = true;
   try {
     if (p.kind === 'web') {
@@ -254,7 +252,6 @@ function Blocks({ blocks, to }: { blocks: Block[]; to: (target: string, e: Mouse
 
 /** A preview in its pane: under the tabs, what it shows and what can be done with it; then the thing itself. */
 export function Preview({ p, project, select }: { p: Row; project: string; select: () => void }) {
-  if (placedFile(project, p)) return <PlacedPanel project={project} p={p} />;
   return <FilePreview p={p} project={project} select={select} />;
 }
 function FilePreview({ p, project, select }: { p: Row; project: string; select: () => void }) {
@@ -334,7 +331,7 @@ function FilePreview({ p, project, select }: { p: Row; project: string; select: 
           <div class="qa">{act('Reload preview', () => reload(p.id))}</div>
         </div>
       ) : p.by === 'agent' && kind === 'html' ? (
-        <SealedFrame html={v.text ?? ''} title={p.title} />
+        <iframe class="picture-frame" sandbox="" referrerpolicy="no-referrer" srcDoc={v.text ?? ''} title={p.title}/>
       ) : framed && v.base ? (
         <iframe key={v.turn} ref={frame} class="pv-f" title={p.title} referrerpolicy="no-referrer" sandbox={kind === 'pdf' ? undefined : SANDBOX} onLoad={(e) => drawn(e.currentTarget)}
           src={web ? p.target : v.base + encodeURI(asAddress(p.target)).replace(/[?#]/g, encodeURIComponent) + (kind === 'pdf' ? '?pdf' : '')} />

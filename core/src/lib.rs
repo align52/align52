@@ -6,7 +6,7 @@
 #![deny(unsafe_code)]
 
 pub mod agents;
-pub mod behaviour;
+
 mod calls;
 mod chatgpt;
 pub mod client;
@@ -18,19 +18,19 @@ mod handshake;
 mod http;
 mod isolate;
 mod launch;
-mod live;
 mod usage;
 
+mod board_permissions;
+mod config_text;
 pub mod helper;
 pub mod local_model;
 mod move_gate;
 pub mod own;
-mod packages;
 mod plan;
 pub mod plan_runs;
+mod project_guide;
 mod questions;
 mod records;
-pub(crate) mod registry;
 pub mod relocate;
 pub mod roles;
 pub mod route;

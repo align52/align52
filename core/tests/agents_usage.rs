@@ -111,7 +111,6 @@ fn reports_survive_retries_and_restart_and_expire_at_the_supplied_reset() {
         ("claude", include_str!("fixtures/agents/claude/stop.json")),
         ("codex", include_str!("fixtures/agents/codex/stop.json")),
         ("agy", include_str!("fixtures/agents/agy/state-idle.json")),
-        ("qwen", include_str!("fixtures/agents/qwen/Stop.json")),
         ("pi", include_str!("fixtures/agents/pi/agent-settled.json")),
         (
             "opencode",
@@ -177,7 +176,7 @@ fn reports_survive_retries_and_restart_and_expire_at_the_supplied_reset() {
         hook(&s, agent, &token, &event);
         hook(&s, agent, &token, &event);
     }
-    let got = usage_when(&mut s, |rows| rows.len() >= 10);
+    let got = usage_when(&mut s, |rows| rows.len() >= 9);
     for (agent, plan, value, limit) in [
         ("agy", "gemini-5h", 25., Some(100.)),
         // The conversation's context as it stands, not what it used.
@@ -190,7 +189,6 @@ fn reports_survive_retries_and_restart_and_expire_at_the_supplied_reset() {
         ("claude", "Last session", 20., None),
         ("opencode", "Last step", 26., None),
         ("pi", "Last request", 123., None),
-        ("qwen", "Last input", 15740., None),
     ] {
         let row = got
             .iter()
@@ -198,7 +196,7 @@ fn reports_survive_retries_and_restart_and_expire_at_the_supplied_reset() {
             .unwrap_or_else(|| panic!("missing {agent}/{plan} in {got:?}"));
         assert_eq!((row.used, row.limit), (value, limit));
     }
-    assert_eq!(got.len(), 10);
+    assert_eq!(got.len(), 9);
     s.tick(61_000);
     assert!(!usage(&mut s).iter().any(|r| r.plan == "5 hours"));
     let dir = s.data;
@@ -333,17 +331,6 @@ fn sessions_run_outside_align52_are_found_by_the_background_pass() {
         ".codex/sessions/2026/12/01/rollout-b-t2.jsonl",
         &[meta("t2", "t1"), meta("t1", "t1"), count(5, 7)],
     );
-    let shutdown = |id: &str, input: u64| json!({"type":"session.shutdown","id":id,"data":{"modelMetrics":{"m-a":{"usage":{"inputTokens":input,"outputTokens":1,"cacheReadTokens":0,"cacheWriteTokens":0,"reasoningTokens":0}}}}});
-    agent_file(
-        &s,
-        ".copilot/session-state/c7/events.jsonl",
-        &[
-            json!({"type":"session.start","data":{"sessionId":"c7","context":{"cwd":"/w/q"}}}),
-            shutdown("e1", 9),
-            json!({"type":"session.resume"}),
-            shutdown("e2", 19),
-        ],
-    );
     agent_file(
         &s,
         ".gemini/antigravity-cli/brain/g1/.system_generated/logs/transcript.jsonl",
@@ -360,7 +347,7 @@ fn sessions_run_outside_align52_are_found_by_the_background_pass() {
         to: None,
     };
     let view = view_when(&mut s, &args, |v| {
-        v.read.is_some() && !v.reading && v.sessions.len() == 3
+        v.read.is_some() && !v.reading && v.sessions.len() == 2
     });
     let find = |agent: &str| view.sessions.iter().find(|s| s.agent == agent).unwrap();
     let codex = find("codex");
@@ -374,9 +361,6 @@ fn sessions_run_outside_align52_are_found_by_the_background_pass() {
     );
     assert_eq!(codex.terminal, None);
     assert_eq!(codex.models, ["gpt-x"]);
-    let copilot = find("copilot");
-    assert_eq!(copilot.tokens.total, 10 + 20);
-    assert_eq!(copilot.folder.as_deref(), Some("/w/q"));
     let agy = find("agy");
     assert_eq!((agy.tokens.total, agy.tokens.cache_write), (10, None));
     assert!(
@@ -392,11 +376,7 @@ fn sessions_run_outside_align52_are_found_by_the_background_pass() {
         .find(|w| w.kind == LimitKind::FiveHour)
         .unwrap();
     assert_eq!(five.state, LimitState::Absent);
-    assert!(
-        view.sources
-            .iter()
-            .any(|s| s.agent == "copilot" && !s.turns)
-    );
+    assert!(view.sources.iter().any(|s| s.agent == "pi" && !s.turns));
 }
 
 #[test]
@@ -422,27 +402,4 @@ fn only_its_own_session_can_report_an_allowance_and_an_older_window_cannot_repla
     let usage = usage(&mut s);
     assert_eq!(usage.len(), 1);
     assert_eq!(usage[0].used, 12.5);
-}
-
-#[test]
-fn another_projects_plan_questions_are_content_and_never_become_terminal_prompts() {
-    let mut scene = Scene::new("p8plans");
-    let dir = scene.data.0.join("second/.align52/project");
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("purpose.md"), "# Purpose\n\nShow the project.\n").unwrap();
-    fs::write(
-        dir.join("open.md"),
-        "# Open questions\n\n## Which label?\nKey: open/label\nAt: purpose\n\nChoose the label.\n",
-    )
-    .unwrap();
-    let second = scene.project("second");
-    let page = scene.w.ok::<call::PlanRead>(&align52_proto::ReadPlan {
-        project_id: Some(second),
-        since: None,
-        since_record: None,
-        cursor: None,
-    });
-    assert!(page.items.iter().any(|i| i.element.key == "open/label"));
-
-    assert_eq!(waiting(&mut scene), 0);
 }

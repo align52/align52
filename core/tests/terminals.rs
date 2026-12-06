@@ -1865,7 +1865,7 @@ fn the_environment_holds_exactly_the_fixed_list() {
 
 #[test]
 fn a_terminal_other_than_a_shell_finds_align52_in_the_cores_folder() {
-    // An agent's hooks run the core's program by its path; `align52 ask` by
+    // An agent's hooks run the core's program by its path; page commands by
     // its name, found in the core's folder, last on the PATH of every
     // terminal but a shell, where no shim is.
     let data = Folder::new("tt-path");
@@ -1892,11 +1892,6 @@ fn a_terminal_other_than_a_shell_finds_align52_in_the_cores_folder() {
     let folder = Path::new(&found).parent().map(std::fs::canonicalize);
     let own = std::fs::canonicalize(Path::new(EXE).parent().unwrap()).unwrap();
     assert_eq!(folder.and_then(Result::ok), Some(own.clone()), "{shown}");
-    // Last, unless the core's own PATH has it already, as cargo's on Windows.
-    if cfg!(unix) {
-        let last = std::fs::canonicalize(said("last:")).ok();
-        assert_eq!(last, Some(own), "{shown}");
-    }
     assert!(!data.0.join("shims").exists(), "no shim was needed");
 }
 

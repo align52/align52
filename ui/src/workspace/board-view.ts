@@ -1,15 +1,8 @@
 // Only the board plane moves during wheel and native WebKit gesture events.
 // Layout and card rendering stay outside the pointer's hot path.
-import { options } from 'preact';
 import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { arriving } from './arrivals.ts';
 import { nextFrame } from '../frame.ts';
-import { redraw } from '../page.ts';
 import { duration, motionAllowed } from '../motion/timing.ts';
-import { planFor, boardOf } from './plan-reader.ts';
-import { docks } from './board-pin.tsx';
-import { choosePartMode, partMode, pointHolder, scopeOfKey } from './part-canvas.ts';
-import { selection } from './board-selection.ts';
 
 export type XY = { x: number; y: number };
 export type Box = { x: number; y: number; w: number; h: number };
@@ -25,7 +18,7 @@ export function freeRoom(port: HTMLElement) {
   const p = port.getBoundingClientRect(), gap = 8;
   let left = 0, top = 0, right = port.clientWidth, bottom = port.clientHeight;
   const over = (r?: DOMRect) => !!r && r.width > 0 && r.height > 0 && r.right > p.left && r.left < p.right && r.bottom > p.top && r.top < p.bottom;
-  const tray = port.parentElement?.querySelector('.tool-tray')?.getBoundingClientRect();
+  const tray = port.parentElement?.querySelector('.tool-tray, .pb-tools')?.getBoundingClientRect();
   if (over(tray) && tray!.left < p.left + p.width / 2) left = Math.max(left, tray!.right - p.left + gap);
   const path = port.parentElement?.querySelector('.canvas-controls .path-heading')?.getBoundingClientRect();
   if (over(path)) top = path!.bottom - p.top + gap;
@@ -49,22 +42,6 @@ export function zoomFocusedBoard(step: 1 | -1 | 0) {
 /** “Same page”: each canvas keeps its camera while the person is elsewhere, per project and scope; the project board
  *  too. */
 const cameras = new Map<string, { x: number; y: number; z: number }>();
-/** The entry `showOnBoard` frames at reading size, per project, until the board has framed it. */
-const reading = new Map<string, string>();
-/** A place shown without a glide wears its ring from the moment its board selects it: the board calls this as it
- *  selects the place, and whichever comes first, the board or the wait for it, puts the ring on. */
-const ringOnSelect = new Map<string, { key: string; mark: (port: HTMLElement) => void }>();
-export function ringSelected(project: string, key: string, port: HTMLElement | null) {
-  const ring = ringOnSelect.get(project);
-  if (!port || ring?.key !== key) return;
-  ringOnSelect.delete(project);
-  ring.mark(port);
-}
-export const readsAt = (project: string, key: string) => {
-  if (reading.get(project) !== key) return false;
-  reading.delete(project);
-  return true;
-};
 export function useBoardView(project: string, scope = '') {
   const kept = project + '\n' + scope;
   const port = useRef<HTMLDivElement>(null),
@@ -272,6 +249,7 @@ export function useBoardView(project: string, scope = '') {
     el.addEventListener('wheel', wheel, { passive: false });
     const names = ['gesturestart', 'gesturechange', 'gestureend'];
     names.forEach((n) => el.addEventListener(n, gesture, { passive: false }));
+    const surface = plane.current!;
     const was = cameras.get(kept);
     if (was) {
       camera.current = { ...was };
@@ -279,7 +257,8 @@ export function useBoardView(project: string, scope = '') {
       draw(true);
     } else fit(undefined, true);
     return () => {
-      cameras.set(kept, { ...camera.current });
+      // Leaving an empty board before its first page arrives has no framing to restore.
+      if (surface.dataset.zoom) cameras.set(kept, { ...camera.current });
       boards.delete(shortcut);
       showFramed.cancel();
       resize.disconnect();
@@ -294,86 +273,8 @@ export function useBoardView(project: string, scope = '') {
     // the boards only while they first take their sizes.
     // Following an agent’s pointer is an explicit camera move. Finish measuring the requested place
     // even while its earlier write is arriving. A later write still leaves the camera alone.
-    if (arriving(key ? focusedAt.current : undefined)) return;
     if (framing.current === 'opening') fit(undefined, true);
     else if (key && (Array.isArray(key) || cards.some(card => card.dataset.boardKey === key))) fit(key, false, focusedReading.current);
   };
   return { port, plane, camera, draw, local, world, fit, resized, stopFollowing, zoomTo, gestured, framed, projectDetail };
 }
-
-/** “Outline”, Show on board: the List has handed its pane to the board. Once that board stands at its opening framing,
- *  the board's own point (`boardPoint`, framed by `fit`) brings the camera to `key` and selects it; the plane glides
- *  there, and the selected surface glows. A docked row frames its part and keeps the selection itself.
- *  With reduced motion the camera jumps. A wheel, press or pinch ends the glide.
- *  “Same page”: the camera travels to the canvas `key` lives on (a part's inside, or the project board); an entry
- *  counted on a board brings that board. With `reading`, the place is framed at reading size: 100 % or the largest
- *  zoom at which it fits. */
-export function showOnBoard(project: string, key: string, opts: { reading?: boolean } = {}) {
-  const reader = planFor(project);
-  const glide = motionAllowed();
-  const scope = scopeOfKey(reader.page, key);
-  const item = boardOf(reader.page, scope || undefined).find((i) => i.key === key);
-  const docked = !!item && docks(item) && !!item.part;
-  const holder = docked ? item.part! : scope && reader.page ? pointHolder(reader.page, scope, key) : key;
-  const card = (port: HTMLElement) => port.querySelector<HTMLElement>('.board-plane > [data-board-key="' + CSS.escape(holder) + '"]');
-  const target = (port: HTMLElement) =>
-    docked ? port.querySelector<HTMLElement>('.board-plane [data-dock-key="' + CSS.escape(key) + '"]') : card(port);
-  const shown = (b: { port: HTMLElement; scope: string }) => b.scope === scope && b.port.isConnected && b.port.getClientRects().length > 0;
-  const find = () => [...boards].filter(shown).map((b) => b.port).find((p) => card(p));
-  const point = () => {
-    reader.review = scope || undefined;
-    reader.boardPoint = key;
-    if (opts.reading) reading.set(project, key);
-    else reading.delete(project);
-    if (scope) choosePartMode(project, scope, 'canvas');
-    redraw();
-  };
-  // A row folded into its dock's count shows once the board has selected it.
-  // The arrival marker lasts through the camera movement. Selection itself persists.
-  const mark = (port: HTMLElement, glide: boolean, tries = 0) => {
-    const el = target(port);
-    if (!el) return void (tries < 30 && requestAnimationFrame(() => mark(port, glide, tries + 1)));
-    el.dataset.ring = glide ? 'glide' : '';
-    setTimeout(() => delete el.dataset.ring, duration('--t-arrived') + (glide ? duration('--t-card') : 0));
-  };
-  // Another canvas than the one shown (or about to be shown: the List hands its pane to its board) opens at once; the
-  // camera then frames the place there.
-  const here = scope ? reader.review === scope && partMode(project, reader.page, scope) === 'canvas' : !reader.review;
-  if (!glide || !here) {
-    ringOnSelect.set(project, { key, mark: (port) => mark(port, false) });
-    point();
-  }
-  let frames = 0;
-  const wait = () => {
-    const port = find();
-    if (!port) {
-      if (++frames < 60) requestAnimationFrame(wait);
-      return;
-    }
-    if (!glide || !here) return ringSelected(project, key, port);
-    // Start the transition from the same world pose on the shared travelling plane.
-    if (port.querySelector('.board-plane[data-project-items]')) {
-      port.dataset.prepareTravel = '';
-      void port.offsetWidth;
-    }
-    // The first frame shows where the board opens; the glide starts from there.
-    requestAnimationFrame(() => {
-      const stop = () => {
-        if (port.hasAttribute('data-travel')) {
-          delete port.dataset.travel;
-          port.dispatchEvent(new Event('boardview'));
-        }
-        for (const name of ['wheel', 'pointerdown', 'gesturestart']) port.removeEventListener(name, stop);
-      };
-      for (const name of ['wheel', 'pointerdown', 'gesturestart']) port.addEventListener(name, stop);
-      port.dataset.travel = '';
-      delete port.dataset.prepareTravel;
-      point();
-      mark(port, true);
-      setTimeout(stop, duration('--t-card'));
-    });
-  };
-  requestAnimationFrame(wait);
-}
-// Page checks travel as the List's rows and the terminal's strip do.
-Object.assign(globalThis, { __board: { showOnBoard, selection, renderOptions: options } });

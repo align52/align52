@@ -10,14 +10,14 @@ const { microphone } = require('./page-microphone.cjs');
 const { durations, observeSheet, waitPlaneSettled } = require('./certain.cjs');
 const root = path.resolve(__dirname,'..');
 async function check(browser, url, record) {
-  const { records, id, ids, fixtureCall, plan, result } = fixture('one','find');
+  const { records, id, ids, result } = fixture('one','find');
   if (!records.thoughts.some(thought => thought.id === result.id)) records.thoughts.push(result);
   records.prefs = records.prefs.filter(p => p.id !== 'motion_ambient');
   records.prefs.push({id:'motion_ambient',value:'full',rev:2});
   records.screens[ids.id] = 'cue one\r\ncue two\r\ncue three';
   const context = await browser.newContext({ viewport:{width:960,height:700},
     ...(record ? {recordVideo:{dir:require('./test-folder.cjs').temporaryFolder(),size:{width:960,height:700}}} : {}) });
-  const page = await open(browser,{label:'workspace',records,url,projectFixture:fixtureCall,inContext:context,dpr:1});
+  const page = await open(browser,{label:'workspace',records,url,inContext:context,dpr:1});
   page.setDefaultTimeout(0);
   try {
     await page.locator('.new-project').click();
@@ -92,39 +92,6 @@ async function check(browser, url, record) {
     assert.equal(await page.locator('.scrim').count(),0);
     await field.press('Escape');
     await page.waitForFunction(()=>document.activeElement.closest('.xterm'));
-    await page.evaluate(()=>__ws.command('project-tab'));
-    const facts = page.getByRole('group',{name:'The project'});
-    await facts.getByRole('link', { name: '1 part', exact: true }).waitFor();
-    assert.match(await facts.textContent(), /1 part, 0 drawn/);
-    // “Same page”, 3.5: no stage word stands anywhere in the window, the sidebar included.
-    assert.equal(await page.locator('.side-stage').count(),0);
-    for (const word of ['Vision','Plan','Build']) assert.ok(!(await page.locator('.tree').innerText()).split(/\s+/).includes(word),'the sidebar names a stage: '+word);
-    assert.equal(await page.locator('.spark').count(),0);
-    await facts.getByRole('link',{name:/packages?$/}).click();
-    await page.getByRole('region',{name:'Packages',exact:true}).getByRole('button',{name:'Open package',exact:true}).first().click();
-    const part = plan.items[1].element;
-    await page.getByRole('tab',{name:'Project',exact:true}).waitFor();
-    assert.equal(await page.getByRole('tab',{name:part.name,exact:true}).count(),0, 'The plan tab keeps its own name inside a part');
-    assert.equal(await page.locator('.path-heading h1 button').count(),3);
-    await page.keyboard.press('Escape');
-    assert.equal(await page.locator('.path-heading h1 button').count(),3);
-    assert.equal(await page.locator('.project-path .path-picker > button.path-step').getAttribute('aria-label'), 'View: List');
-    await page.keyboard.press('Escape');
-    await page.locator('.project-board').waitFor();
-    await page.locator('[data-part]').first().dblclick();
-    await page.locator('.path-heading h1 button').first().click();
-    const board = page.locator('.project-board');
-    await board.waitFor();
-    await page.setViewportSize({width:360,height:760});
-    await waitPlaneSettled(page);
-    const pane = await board.boundingBox();
-    const purpose = await page.locator('[data-board-key="purpose"]').boundingBox();
-    assert(purpose.x>=pane.x && purpose.x+purpose.width<=pane.x+pane.width+1,'opening keeps the purpose readable in its pane: '+JSON.stringify({pane,purpose}));
-    await page.locator('.board-fit').dispatchEvent('click');
-    for (const card of await page.locator('[data-board-key]').all()) {
-      const box = await card.boundingBox();
-      assert(box.x>=pane.x-1 && box.x+box.width<=pane.x+pane.width+1);
-    }
     await page.evaluate(id => __ws.open({kind:'review',thought:id,report:true}), ids.thought);
     const reportPane = page.locator('.pane').filter({has:page.locator('.result-pane')});
     await reportPane.locator('.result-pane').waitFor();

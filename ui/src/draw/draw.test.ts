@@ -263,7 +263,7 @@ test('how a choice was made: the question, its options in order down one trunk, 
 // Random drawings up to the limits, seeded.
 function randomLanes(seed: number, lanes: number, steps: number): Model {
   const r = rng(seed);
-  const who = ['You', 'Claude Code', 'Codex', 'Align52', 'Antigravity', 'The release server', 'GitHub Actions', 'Copilot'].slice(0, lanes);
+  const who = ['You', 'Claude Code', 'Codex', 'Align52', 'Antigravity', 'The release server', 'GitHub Actions', 'OpenCode'].slice(0, lanes);
   const list: [string, string, string?, boolean?][] = [];
   let prev: string[] = [];
   for (let i = 0; i < steps; i++) {

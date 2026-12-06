@@ -188,8 +188,8 @@ impl Agent for OpenCode {
         vec![
             ("plugin/tui.js", PLUGIN.replace("\"@ALIGN52@\"", &exe)),
             (
-                "plan/server.js",
-                include_str!("opencode-plan.js").replace("\"@ALIGN52@\"", &exe),
+                "board/server.js",
+                include_str!("opencode-board.js").replace("\"@ALIGN52@\"", &exe),
             ),
         ]
     }
@@ -207,7 +207,7 @@ impl Agent for OpenCode {
                 .entry("plugins")
                 .or_insert_with(|| json!([]))
                 .as_array_mut()?
-                .push(json!(home.join("plan")));
+                .push(json!(home.join("board")));
             Some(config.to_string())
         })()
         .unwrap_or(original);

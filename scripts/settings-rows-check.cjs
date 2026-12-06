@@ -32,7 +32,7 @@
 //       says why in the core's words; signing in to one that is signed out, and a terminal of it, type the agent's
 //       program as before, its command set or not: what is typed in a shell is the shell's.
 //   And a sweep in WebKit by the pointer alone of every control in Settings that acts on a click and then takes keys:
-//   each recorder, the project's choice, Add your own agent, a project's other name, the font field, the field that
+//   each recorder, the project's choice, a project's other name, the font field, the field that
 //   finds a project, a section's tab with the arrows, a switch with Space, and Check now.
 // Pictures of each row into <outdir>, named by system (and -webkit) and text size.
 // usage: node scripts/settings-rows-check.cjs <outdir>   (TEXT=small or large for that text size; ui/dist must be built)
@@ -208,8 +208,8 @@ async function answerKeys(browser, url, system) {
   await tries(mac ? 'Meta+KeyJ' : 'Control+Shift+KeyJ', `Align52 uses ${mac ? '⌘J' : 'Ctrl+Shift+J'} for Choose agent.`, `${mac ? '⌘J' : 'Ctrl+Shift+J'}`);
   await tries(mac ? 'Meta+KeyN' : 'Control+KeyN', `Align52 uses ${mac ? '⌘N' : 'Ctrl+N'} for New session.`, `${mac ? '⌘N' : 'Ctrl+N'}`);
   await tries(mac ? 'Meta+Comma' : 'Control+Comma', `Align52 uses ${mac ? '⌘,' : 'Ctrl+,'} for Settings.`, `${mac ? '⌘,' : 'Ctrl+,'}`);
-  await tries(mac ? 'Meta+Digit3' : 'Control+Digit3', `Align52 uses ${mac ? '⌘3' : 'Ctrl+3'} for Behaviour in Settings.`, `${mac ? '⌘3' : 'Ctrl+3'}`);
-  await tries(mac ? 'Meta+Digit4' : 'Control+Digit4', `Align52 uses ${mac ? '⌘4' : 'Ctrl+4'} for Models in Settings.`, `${mac ? '⌘4' : 'Ctrl+4'}`);
+  await tries(mac ? 'Meta+Digit3' : 'Control+Digit3', `Align52 uses ${mac ? '⌘3' : 'Ctrl+3'} for Models in Settings.`, `${mac ? '⌘3' : 'Ctrl+3'}`);
+  await tries(mac ? 'Meta+Digit4' : 'Control+Digit4', `Align52 uses ${mac ? '⌘4' : 'Ctrl+4'} for Projects in Settings.`, `${mac ? '⌘4' : 'Ctrl+4'}`);
   await tries(mac ? 'Meta+KeyB' : 'Control+KeyB', mac ? 'Other apps use ⌘ with a single key: hold Control or Option as well.' : 'Other apps use Ctrl with a single key: hold Alt or Shift as well.', `${mac ? '⌘B' : 'Ctrl+B'}, which every app has`);
   await rec(3).focus();
   await key(page, 'Enter');
@@ -363,15 +363,6 @@ async function starts(browser, url, system) {
   const at = `${system}, the command that starts an agent`;
   const page = await open(browser, { label: 'workspace', records: scene('busy'), url, dpr: 2, system });
   await section(page, 'agents');
-  // “Challenge and roles”. Each assignment persists through the ordinary
-  // menu. Choosing the current drawer as challenger exchanges their jobs.
-  for (const [name,choice] of [['Challenges the plan','Claude Code'],['Builds packages','Claude Code'],['Checks the result','Codex']]) {
-    await page.getByRole('button',{name,exact:true}).click();
-    await page.getByRole('menuitemradio',{name:choice,exact:true}).click();
-  }
-  const roles=await page.evaluate(()=>__fake.records.prefs.find(p=>p.id==='agent_roles')?.value);
-  expect(roles?.draw==='codex' && roles.challenge==='claude' && roles.build==='claude' && roles.check==='codex',
-    system+' saves four roles and keeps the drawing and challenging agents distinct');
   const IDS = { 'Claude Code': 'claude', Codex: 'codex' };
   const agentRow = (name) => page.locator(`.set-pane .line.ag[data-agent=${IDS[name]}]`);
   const cmdField = (name) => agentRow(name).locator('input.ag-cmd');
@@ -449,7 +440,7 @@ async function starts(browser, url, system) {
   const fails = 'Align52 finds no program named op for the command of Codex';
   records.agents = [
     ...records.agents.map((a) => (a.id === 'codex' ? { ...a, installed: false, version: null, signed_in: null, identity: null, command_fails: fails } : a)),
-    { ...records.agents[0], id: 'goose', name: 'Goose', program: 'goose', installed: false, version: null, signed_in: null, identity: null, rev: 6 },
+    { ...records.agents[0], id: 'agy', name: 'Antigravity', program: 'agy', installed: false, version: null, signed_in: null, identity: null, rev: 6 },
   ];
   records.prefs = [...(records.prefs || []), { id: 'agent_commands', rev: 9, value: [{ agent: 'codex', command: 'op run -- codex' }] }];
   const lost = await open(browser, { label: 'workspace', records, url, dpr: 2, system });
@@ -459,7 +450,7 @@ async function starts(browser, url, system) {
   expect(await line.isVisible() && said.startsWith('Align52 finds no program named op for the command of Codex.'), `${at}: Codex, whose command starts with op, which is not found, stays in sight and says so: "${said}"`);
   expect(await line.locator('input.ag-cmd').inputValue() === 'op run -- codex', `${at}: its inline start command field holds its command`);
   await click(lost, lost.locator('.set-pane button.fold-l:has-text("Not on")'));
-  expect(await lost.locator('.set-pane .line.ag[data-agent=goose] input.ag-cmd').count() === 0, `${at}: an uninstalled agent has no start command field`);
+  expect(await lost.locator('.set-pane .line.ag[data-agent=agy] input.ag-cmd').count() === 0, `${at}: an uninstalled agent has no start command field`);
   await picture(lost, 'agents-lost', system);
   for (const e of lost.errors) failures.push(`${at}: page: ${e}`);
   await lost.context().close();
@@ -522,15 +513,6 @@ async function sweep(browser, url) {
   await page.keyboard.type('Menlo');
   await key(page, 'Tab');
   expect(JSON.parse(await stored('terminal_font')) === 'Menlo', `${at}: a click in the font field, a name and Tab set the terminals' font`);
-  // Add your own agent: a click, then its name, Tab, its command and Return.
-  await section(page, 'agents');
-  await click(page, page.locator('.set-pane button.fold-l:has-text("Add your own agent")'));
-  await page.keyboard.type('My tool');
-  await key(page, 'Tab');
-  await page.keyboard.type('mytool {prompt}');
-  await key(page, 'Enter');
-  const added = JSON.parse(await stored('own_agents')) ?? [];
-  expect(added.some((a) => a.name === 'My tool' && a.command === 'mytool {prompt}'), `${at}: a click on Add your own agent, then its name, Tab, its command and Return add it (${JSON.stringify(added)})`);
   await section(page, 'projects');
   const names = page.getByRole('textbox', {name:/ other names$/}).first();
   await names.fill('stage cues');
@@ -543,35 +525,6 @@ async function sweep(browser, url) {
   await click(page, row('Check for new versions').locator('button.btn:has-text("Check now")'));
   expect(await page.evaluate(() => JSON.stringify(window.__fake.updates)) === JSON.stringify([{ look: true, now: true }]), `${at}: a click on Check now asks once`);
   for (const e of page.errors) failures.push(`${at}: page: ${e}`);
-  await page.context().close();
-}
-
-async function behaviour(browser, url, system) {
-  const page = await open(browser, { label: 'workspace', records: scene('busy'), url, dpr: 2, system });
-  await section(page, 'behaviour');
-  const first = page.getByRole('textbox', { name: 'Start sentence 1', exact: true });
-  const enabled = page.getByRole('switch').first();
-  const words = () => page.locator('.start-sentences header span').textContent();
-  const before = parseInt(await words());
-  const original = await first.inputValue();
-  await enabled.click();
-  expect(parseInt(await words()) === before - original.split(/\s+/).length, 'Behaviour counts only the enabled sentences');
-  expect(await page.getByRole('radio').count() === 0, 'Behaviour has no waiting modes');
-  await page.getByRole('button', { name: 'Add a sentence' }).click();
-  const entry = page.getByRole('textbox', { name: 'New start sentence' });
-  await entry.fill('Record the frame time.');
-  await entry.press('Enter');
-  const last = page.getByRole('textbox', { name: 'Start sentence 6' });
-  await last.fill('Record frame time.');
-  await last.press('Tab');
-  await section(page, 'agents');
-  await section(page, 'behaviour');
-  expect(await last.inputValue() === 'Record frame time.' && await enabled.getAttribute('aria-checked') === 'false',
-    'Behaviour reopens with the edited sentences and their switches');
-  await page.getByRole('button', { name: 'Remove start sentence 6' }).click();
-  expect(await page.getByRole('switch').count() === 5, 'Behaviour removes a start sentence');
-  await picture(page, 'behaviour', system);
-  for (const e of page.errors) failures.push('Behaviour: ' + e);
   await page.context().close();
 }
 
@@ -615,7 +568,6 @@ async function main() {
       try {
         for (const system of systems) {
           await appearance(browser, server.url, system);
-          await behaviour(browser, server.url, system);
           await login(browser, server.url, system);
           await where(browser, server.url, system);
           await answerKeys(browser, server.url, system);

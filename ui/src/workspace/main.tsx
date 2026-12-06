@@ -4,7 +4,6 @@ import { historySurface } from './board-keys.tsx';
 import { timing } from '../motion/timing.ts';
 import { zoomFocusedBoard } from './board-view.ts';
 import { Failed, Loading } from '../signs/index.tsx';
-import { followPointer } from './pointer.tsx';
 import '../tokens.css';
 import '../parts.css';
 import '@xterm/xterm/css/xterm.css';
@@ -18,7 +17,7 @@ import { listen } from '@tauri-apps/api/event';
 import { waitingTerminals } from '../terminal-notices.ts';
 import { render } from 'preact';
 import { useLayoutEffect, useState } from 'preact/hooks';
-import { cap, followSpeech, takeDrawing } from '../capture.tsx';
+import { cap, followSpeech } from '../capture.tsx';
 import { type HostUpdate, uuid7 } from '../client.ts';
 import { LevelVoice } from '../speech/level.ts';
 import { audio, begin, cancel, end, live, loudness, recording, talk } from '../speech/record.ts';
@@ -27,11 +26,6 @@ import { COMMANDS, commands, hit, keyName, recorder, tip, watchLayout } from '..
 import { mac, shownPath, titled } from '../system.ts';
 import { Caps, MenuButton, heard as captionSaid, openMenu } from './chrome.tsx';
 import { apply, fontsReady, look } from './appearance.ts';
-import { drawRoute } from './draw-route.ts';
-import { padFor } from './pad-store.ts';
-import { Draw } from './draw.tsx';
-import { planFor } from './plan-reader.ts';
-import { selectBoard } from './board-selection.ts';
 import { ProjectPage } from './project.tsx';
 import { CoreUpdate } from './core-update.tsx';
 import { EndingRows, endingAt } from './countdown.tsx';
@@ -48,10 +42,9 @@ import { burst, echo } from './measure.ts';
 import { choose, shown as menu } from './menu.ts';
 import {
   LOOSE, cue, agentName, answerKey, applyOut, askGlobalKeys, call, client, cancelEnding, closeTerminal, countdowns, finishEnding, closeTab, copy, core, current, details, dismiss, fail, focus, focusSession, heardWhere, layout, loadTerms, newTerminal, onRedraw,
-  besideOf, open, openBeside, openPad, serves, drawWindow, page, paste, planWindow, popOut, showBeside, switchProject, pref, windowLabel, records, recordsFailed, recordsIn, redraw, reconcile, sessionOf, setLayout, settleFocus, show, showTerminals, watchHeld, textSize, textSizeBy, ui, where,
+  besideOf, open, openBeside, serves, page, paste, projectWindow, popOut, switchProject, pref, windowLabel, records, recordsFailed, recordsIn, redraw, reconcile, sessionOf, setLayout, settleFocus, show, showTerminals, watchHeld, textSize, textSizeBy, ui, where,
 } from './model.ts';
 import type { Where } from '../client.ts';
-import type { BesideAt } from './model.ts';
 import { SECTIONS, shown } from './settings.tsx';
 import { askUpdate, heard as updateSaid, waiting } from './update.tsx';
 import { NewSession, receiveSession } from './new-session.tsx';
@@ -69,14 +62,9 @@ export function command(id: string) {
   const pane = c?.pane;
   // Folder selection and Settings belong to the main window.
   if (ui.only && (id === 'open-workspace' || id === 'settings')) return void call('host.window', { do: 'menu', id }).catch(fail);
-  if (id === 'board-or-split' && document.activeElement?.closest('.project-board') &&
-      !document.activeElement.closest('input,textarea,[contenteditable=true]') &&
-      document.activeElement.dispatchEvent(new Event('boardduplicate', {bubbles:true, cancelable:true})) === false) return;
-  if (id === 'board-or-split') id = 'split-right';
-  if ((planWindow || drawWindow) && ['new-terminal', 'split-right', 'split-down', 'focus', 'pop-out'].includes(id)) return;
-  if ((planWindow || drawWindow) && id === 'close-tab' && !ui.sheet) {
-    const saved = drawWindow && ui.only ? padFor(ui.only,drawRoute(ui.only).intent.boardPin).flush() : Promise.resolve();
-    return void saved.then(()=>call('host.window',{do:'close'})).catch(fail);
+  if ((projectWindow) && ['new-terminal', 'split-right', 'split-down', 'focus', 'pop-out'].includes(id)) return;
+  if ((projectWindow) && id === 'close-tab' && !ui.sheet) {
+    return void call('host.window',{do:'close'}).catch(fail);
   }
   switch (id) {
     case 'undo':
@@ -107,7 +95,7 @@ export function command(id: string) {
     case 'open-workspace':
       return open({ kind: 'open-workspace' });
     case 'pop-out':
-      return c && popOut(c.project,c.surface === L.DRAW ? 'draw' : undefined);
+      return c && popOut(c.project,undefined);
     // Settings opens where it was last, and stays as it is when it is open already.
     case 'appearance':
     case 'settings':
@@ -272,7 +260,7 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault();
   e.stopPropagation();
   if (name === 'close-tab' && e.repeat) return;
-  command(name === 'split-right' ? 'board-or-split' : name);
+  command(name);
 }, true);
 
 // Windows: Alt pressed and let go alone, or F10, opens the menu, as a menu bar's keys do. Alt held with any other key
@@ -303,7 +291,7 @@ function loadLook() {
 function Bar({ project }: { project: string | null }) {
   const p = project ? records.projects.get(project) : undefined;
   const side = ui.sidebar && !ui.narrow && !ui.slide;
-  const panes = project && !planWindow && !drawWindow ? L.panes(layout(project)).length : 0;
+  const panes = project && !projectWindow ? L.panes(layout(project)).length : 0;
   const focused = !!project && panes > 1 && layout(project).focus;
   const focusLabel = focused ? 'Show all panes' : 'Focus pane';
 
@@ -320,8 +308,7 @@ function Bar({ project }: { project: string | null }) {
       {where.place === 'line' && ui.active && <AsksLine />}
 
       <span class="bar-r">
-          {project && serves('picture.pad') && !drawWindow && <button type="button" class="ib" title="Draw" aria-label="Draw" onClick={() => openPad(project ?? undefined)}><I n="pad" /></button>}
-          {project && !planWindow && !drawWindow && <><button type="button" class="ib" title={tip('Split right', '⌘D')} aria-label="Split right" onClick={() => command('split-right')}><I n="splitr" /></button>
+          {project && !projectWindow && <><button type="button" class="ib" title={tip('Split right', '⌘D')} aria-label="Split right" onClick={() => command('split-right')}><I n="splitr" /></button>
           <button type="button" class="ib" title={tip('Split down', '⇧⌘D')} aria-label="Split down" onClick={() => command('split-down')}><I n="splitd" /></button></>}
           {panes > 1 && <button type="button" class={focused ? 'btn pane-focus on' : 'ib pane-focus'} aria-pressed={focused}
             aria-label={focusLabel} title={focusLabel} onClick={()=>command('focus')}>
@@ -391,6 +378,7 @@ function EmptyWindow() {
 
 let leaving = false;
 function App() {
+  useLayoutEffect(() => { void flushPendingGives().catch(fail); });
   useLayoutEffect(() => {
     if (!ui.slide) return;
     const win = document.querySelector<HTMLElement>('.win');
@@ -462,8 +450,8 @@ function App() {
       <main class="main">
         <Bar project={project} />
         {records.glance?.retiring && <CoreUpdate />}
-        {(!project || drawWindow || planWindow) && <EndingRows />}
-        {project && drawWindow ? <Draw project={project} /> : project && planWindow ? <ProjectPage key={project} project={project} /> : project ? <Deck key={project} project={project} /> : ui.view === 'statistics' ? <Statistics /> : welcome.on ? <Welcome /> : <EmptyWindow />}
+        {(!project || projectWindow) && <EndingRows />}
+        {project && projectWindow ? <PreviewWorkspace key={project} project={project}><ProjectPage project={project}/></PreviewWorkspace> : project ? <Deck key={project} project={project} /> : ui.view === 'statistics' ? <Statistics /> : welcome.on ? <Welcome /> : <EmptyWindow />}
       </main>
       <Rail />
       <Sheets />
@@ -519,33 +507,16 @@ function toQuestion(id: string) {
 /** Where the host sends the window: a session's terminal, a part of Settings, a waiting
  *  question, or the capture key's field for a window made for it. */
 let pendingDestination: string | undefined;
+import { PreviewWorkspace, receiveDevStart } from './dev-preview.tsx';
+import { receivePersonGive, flushPendingGives } from '../pages/person/workspace-bridge.ts';
+
 function arrive(at: string) {
   if (!ui.ready) { pendingDestination = at; return; }
   const section = SECTIONS.find(([id]) => at === `settings:${id}`)?.[0];
   if (section) open({ kind: 'settings', at: section });
+  else if (at.startsWith('start-dev-server:')) void receiveDevStart(at.slice('start-dev-server:'.length)).catch(fail);
+  else if (at.startsWith('person-give:')) void receivePersonGive(at.slice('person-give:'.length)).catch(fail);
   else if (at.startsWith('new-session:')) void receiveSession(at.slice('new-session:'.length)).catch(fail);
-  else if (at.startsWith('pointer:')) {
-    const session = records.sessions.get(at.slice(8));
-    if (session) followPointer(session);
-  }
-  else if (at.startsWith('review:')) {
-    const slash = at.indexOf('/', 7);
-    const project = at.slice(7, slash);
-    if (slash < 0 || !records.projects.get(project)?.open) return;
-    if (!planWindow && (ui.plansOut.has(project) || ui.out.has(project))) {
-      void call('host.window', { do:'front', project, ...(ui.plansOut.has(project) ? {tab:'project'} : {}), at }).catch(fail);
-      return;
-    }
-    planFor(project).review = at.slice(slash + 1);
-    if (planWindow) return redraw();
-    setLayout(project, L.open(layout(project), L.PROJECT));
-    show(project);
-  }
-  // “Same page”: Open beside, with the plan in this window of its own: the part, at what the agent put there.
-  else if (at.startsWith('beside:') && planWindow) {
-    const beside = JSON.parse(at.slice(7)) as { project: string } & BesideAt;
-    if (beside.project === ui.only) showBeside(beside.project, beside);
-  }
   else if (at.startsWith('result:') || at.startsWith('report:')) open({kind:'review',thought:at.slice(7),report:at.startsWith('report:')});
   else if (at.startsWith('terminal:')) {
     // “Terminals first”. The status menu can arrive while the window is covered.
@@ -556,7 +527,6 @@ function arrive(at: string) {
   }
   else if (at.startsWith('question:')) toQuestion(at.slice('question:'.length));
   else if (at.startsWith('capture:')) captureKey();
-  else if (at.startsWith('draw:align52.draw.')) void takeDrawing(at.slice(5)).then(drawing => openPad(drawing.project, drawing.intent), fail);
   else if (at.startsWith('project:') && records.projects.get(at.slice(8))?.open) {dismiss(); showTerminals(at.slice(8));}
   else if (records.projects.has(at)) showTerminals(at);
   else focusSession(at);
@@ -566,7 +536,7 @@ function arrive(at: string) {
  *  to the host when it changes; the reply is where Align52 is. */
 let told = '';
 function tellShows(project: string | null) {
-  const shows = ui.sheet ? (ui.sheet.kind === 'capture' ? 'new-task' : 'elsewhere') : project && !planWindow && !drawWindow ? 'terminals' : 'elsewhere';
+  const shows = ui.sheet ? (ui.sheet.kind === 'capture' ? 'new-task' : 'elsewhere') : project && !projectWindow ? 'terminals' : 'elsewhere';
   const terminals = shows === 'terminals' && project
     ? L.panes(layout(project)).flatMap((p) => (p.active && p.active !== L.PROJECT ? [sessionOf(p.active)?.id ?? p.active] : []))
     : [];
@@ -623,7 +593,7 @@ void listen<{ do: string; talk?: boolean; at?: string; id?: string; low?: boolea
   else if (payload.do === 'caption') captionSaid(payload);
   // A preview's frame tried to leave this machine: the host stopped it, and the person is offered the address.
   else if (payload.do === 'stopped' && payload.url) stop(payload.url);
-  else if (payload.do === 'menu' && payload.id) command(payload.id === 'split-right' ? 'board-or-split' : payload.id);
+  else if (payload.do === 'menu' && payload.id) command(payload.id);
   // The capture key, with this window in front or brought there: the caret goes where a thought is typed. (Its own
   // The host sends the command to the selected workspace only.
   else if (payload.do === 'capture-key') captureKey();
@@ -666,7 +636,7 @@ const settled = async () => {
   for (let waited = 0; id && !engines.get(id)?.attached && waited < 1000; waited += 25) await new Promise((done) => setTimeout(done, 25));
 };
 // Which workspaces are out, for the marks on their rows (the main window) and for a workspace to be let go of.
-if (!planWindow && !drawWindow) void call('host.window', { do: 'out' }).then((out) => applyOut(out ?? []), () => {});
+if (!projectWindow) void call('host.window', { do: 'out' }).then((out) => applyOut(out ?? []), () => {});
 void client
   .sub(['glance', 'thoughts', 'projects', 'cards', 'looks', 'sessions', 'terminals', 'questions', 'results', 'layouts', 'prefs', 'agents', 'dictations', 'previews'], records)
   .then(async () => {
@@ -721,7 +691,7 @@ const slide = () => new Promise((done) => {
 /** Types a line into the terminal shown, as the keyboard would. */
 const type = (line: string) => (engines.get(current()?.id ?? '')?.term.input(line + '\r', true), !!current()?.id);
 Object.assign(window, {
-  __ws: { besideOf, planFor, selectBoard, setLayout, uuid7, ui, records, layout, command, greet, slide, engines, focusSession, show, newTerminal, startAgent, call, echo, burst, text, type, current, dismiss, open, menu, choose, LOOSE, L, follow, refresh },
+  __ws: { besideOf, setLayout, uuid7, ui, records, layout, command, greet, slide, engines, focusSession, show, newTerminal, startAgent, call, echo, burst, text, type, current, dismiss, open, menu, choose, LOOSE, L, follow, refresh },
   __motion: { debug, stats, redraw },
   __speech: { talk, live, cap, audio },
   __where: where,

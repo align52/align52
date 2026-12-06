@@ -1,4 +1,4 @@
-// The three surfaces the owner judged "structureless" (2026-11-22), as pictures and as checks, from ui/dist in headless
+// Headless pictures and checks from ui/dist in
 // Chromium on the fixture records the other picture scripts use, dark, at 2x, no host: Settings › Agents at rest, with
 // rows opened, and with the start command's field focused (its hint in the foot); Behaviour and Models; every other section of
 // Settings; the history in Earlier with one failed, one stopped and one answered task; "Find a task"; the session's head.
@@ -59,7 +59,7 @@ async function main() {
     agents.agents.push(
       { ...base, id: 'codex', name: 'Codex', program: 'codex', version: '0.9.2', identity: null, rev: 6 },
       { ...base, id: 'opencode', name: 'OpenCode', program: 'opencode', version: '1.4.0', identity: null, signed_in: false, rev: 6 },
-      { ...base, id: 'goose', name: 'Goose', program: 'goose', installed: false, signed_in: null, version: null, identity: null, rev: 6 },
+      { ...base, id: 'agy', name: 'Antigravity', program: 'agy', installed: false, signed_in: null, version: null, identity: null, rev: 6 },
     );
     agents.agents = [...new Map(agents.agents.map((a) => [a.id, a])).values()];
     agents.prefs = [...(agents.prefs || []), { id: 'agent_commands', rev: 9, value: [{ agent: 'codex', command: 'caffeinate -i codex' }] }];
@@ -87,7 +87,7 @@ async function main() {
     await page.context().close();
 
     // Behaviour, Models and the remaining settings sections.
-    for (const [name, at_, records] of [['behaviour', 'behaviour', scene('busy')], ['models', 'models', scene('busy')], ['thoughts', 'thoughts', scene('busy')], ['voice', 'voice', scene('busy')], ['appearance', 'appearance', scene('busy')], ['terminal', 'terminal', scene('busy')], ['about', 'about', scene('busy')]]) {
+    for (const [name, at_, records] of [['models', 'models', scene('busy')], ['thoughts', 'thoughts', scene('busy')], ['voice', 'voice', scene('busy')], ['appearance', 'appearance', scene('busy')], ['terminal', 'terminal', scene('busy')], ['about', 'about', scene('busy')]]) {
       page = await open(browser, { label: 'workspace', records, url: server.url, dpr: 2 });
       await section(page, at_);
       await page.waitForTimeout(150);

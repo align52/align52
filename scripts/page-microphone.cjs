@@ -83,12 +83,7 @@ const microphone = (target, sound) => target.addInitScript(standIn, sound);
 async function talkKeyCentre(page) {
   const talk = page.getByRole('button', { name: 'Talk', exact: true }).filter({visible:true});
   if (!(await talk.isVisible())) {
-    const plan = require('./craft-scenes.cjs').fixture('many','board').plan;
-    const project = await page.evaluate(plan => {
-      const id = [...__ws.records.projects.values()].find(p => p.kind === 'folder' && p.open).id;
-      __fake.records.projectPlan = {...plan, project_id:id};
-      return id;
-    },plan);
+    const project = await page.evaluate(() => [...__ws.records.projects.values()].find(p => p.kind === 'folder' && p.open).id);
     await require('./motion-pages.cjs').projectComposer(page,project);
   }
   await talk.scrollIntoViewIfNeeded();

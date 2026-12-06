@@ -29,13 +29,13 @@ All 22 assigned finding references were repaired. The table uses file names rela
 
 Before-and-after photographs are grouped by control.
 
-1. [Countdown, refusal and sending](../../output/rebuild/x-terminal-sheet-1.jpg)
-2. [Draw, Result and tab dragging](../../output/rebuild/x-terminal-sheet-2.jpg)
-3. [Keyboard focus, Find and Preview](../../output/rebuild/x-terminal-sheet-3.jpg)
-4. [Preview recovery, questions and file links](../../output/rebuild/x-terminal-sheet-4.jpg)
-5. [Result, Changes and failed tasks](../../output/rebuild/x-terminal-sheet-5.jpg)
-6. [Project Composer and agent picker](../../output/rebuild/x-terminal-sheet-6.jpg)
-7. [Project title, focused pane and sidebar motion](../../output/rebuild/x-terminal-sheet-7.jpg)
+1. Countdown, refusal and sending
+2. Draw, Result and tab dragging
+3. Keyboard focus, Find and Preview
+4. Preview recovery, questions and file links
+5. Result, Changes and failed tasks
+6. Project Composer and agent picker
+7. Project title, focused pane and sidebar motion
 
 ## Learned
 

@@ -21,10 +21,10 @@ export const MAX_TEXT = 65536;
 export const MAX_LINE = 8192;
 export const MAX_POINTS = 2048;
 /** The value of each preference while none is stored: deleting one restores it. */
-export const PREF_DEFAULTS: { [K in PrefKey]: Extract<Pref, { id: K }>["value"] } = {"agent":null,"agent_commands":[],"agent_options":[],"agent_roles":{"build":"codex","challenge":"codex","check":"claude","draw":"claude"},"capture_key":null,"chatgpt":null,"hold":5,"keep_days":0,"keys":[],"model_choices":null,"motion_ambient":"breathing","no_key":null,"own_agents":[],"own_model":null,"question_key":null,"return_sends":true,"session_rows":"two_lines","setup_hidden":false,"speech_by":null,"speech_languages":[],"talk_key":null,"terminal_bold_bright":true,"terminal_contrast":true,"terminal_font":"","terminal_line_height":100,"terminal_size":14,"text_size":"default","update_checks":true,"yes_key":null};
+export const PREF_DEFAULTS: { [K in PrefKey]: Extract<Pref, { id: K }>["value"] } = {"agent":null,"agent_board_permissions":true,"agent_commands":[],"agent_full_permissions":false,"agent_options":[],"capture_key":null,"chatgpt":null,"hold":5,"keep_days":0,"keys":[],"model_choices":null,"motion_ambient":"breathing","no_key":null,"own_agents":[],"own_model":null,"question_key":null,"return_sends":true,"session_rows":"two_lines","setup_hidden":false,"speech_by":null,"speech_languages":[],"talk_key":null,"terminal_bold_bright":true,"terminal_contrast":true,"terminal_font":"","terminal_line_height":100,"terminal_size":14,"text_size":"default","update_checks":true,"yes_key":null};
 export type HostUpdateCalls = { 'host.update': { args: HostUpdateArgs; result: HostUpdate }; 'host.restart': { args: Record<string, never>; result: null } };
 /** The keys of Align52's own window (core/proto/src/keys.rs): each command's key as the Mac has it, what it does after "for", whether the menu has it, and its key and words on each system. */
-export const APP_KEYS: ({ id: string; key: string; name: string; menu: boolean } & { mac: Shortcut; windows: Shortcut; says: { mac: string; windows: string } })[] = [{"id":"new-task","key":"⌘N","mac":{"alt":false,"code":"KeyN","control":false,"meta":true,"shift":false},"menu":true,"name":"New session","says":{"mac":"⌘N","windows":"Ctrl+N"},"windows":{"alt":false,"code":"KeyN","control":true,"meta":false,"shift":false}},{"id":"new-terminal","key":"⌘T","mac":{"alt":false,"code":"KeyT","control":false,"meta":true,"shift":false},"menu":true,"name":"New terminal","says":{"mac":"⌘T","windows":"Ctrl+Shift+T"},"windows":{"alt":false,"code":"KeyT","control":true,"meta":false,"shift":true}},{"id":"open-workspace","key":"⌘O","mac":{"alt":false,"code":"KeyO","control":false,"meta":true,"shift":false},"menu":true,"name":"New project","says":{"mac":"⌘O","windows":"Ctrl+Shift+O"},"windows":{"alt":false,"code":"KeyO","control":true,"meta":false,"shift":true}},{"id":"pop-out","key":"⇧⌘N","mac":{"alt":false,"code":"KeyN","control":false,"meta":true,"shift":true},"menu":true,"name":"Open project in new window","says":{"mac":"⇧⌘N","windows":"Ctrl+Shift+M"},"windows":{"alt":false,"code":"KeyM","control":true,"meta":false,"shift":true}},{"id":"close-tab","key":"⌘W","mac":{"alt":false,"code":"KeyW","control":false,"meta":true,"shift":false},"menu":true,"name":"Close tab","says":{"mac":"⌘W","windows":"Ctrl+Shift+W"},"windows":{"alt":false,"code":"KeyW","control":true,"meta":false,"shift":true}},{"id":"find","key":"⌘F","mac":{"alt":false,"code":"KeyF","control":false,"meta":true,"shift":false},"menu":true,"name":"Find in terminal","says":{"mac":"⌘F","windows":"Ctrl+Shift+F"},"windows":{"alt":false,"code":"KeyF","control":true,"meta":false,"shift":true}},{"id":"sidebar","key":"⌃⌘S","mac":{"alt":false,"code":"KeyS","control":true,"meta":true,"shift":false},"menu":true,"name":"Show or hide sidebar","says":{"mac":"⌃⌘S","windows":"Ctrl+Shift+S"},"windows":{"alt":false,"code":"KeyS","control":true,"meta":false,"shift":true}},{"id":"split-right","key":"⌘D","mac":{"alt":false,"code":"KeyD","control":false,"meta":true,"shift":false},"menu":true,"name":"Split right","says":{"mac":"⌘D","windows":"Ctrl+Shift+D"},"windows":{"alt":false,"code":"KeyD","control":true,"meta":false,"shift":true}},{"id":"split-down","key":"⇧⌘D","mac":{"alt":false,"code":"KeyD","control":false,"meta":true,"shift":true},"menu":true,"name":"Split down","says":{"mac":"⇧⌘D","windows":"Ctrl+Shift+E"},"windows":{"alt":false,"code":"KeyE","control":true,"meta":false,"shift":true}},{"id":"project-tab","key":"⌘U","mac":{"alt":false,"code":"KeyU","control":false,"meta":true,"shift":false},"menu":true,"name":"Switch between Project and terminal","says":{"mac":"⌘U","windows":"Ctrl+Shift+U"},"windows":{"alt":false,"code":"KeyU","control":true,"meta":false,"shift":true}},{"id":"open-beside","key":"⇧⌘U","mac":{"alt":false,"code":"KeyU","control":false,"meta":true,"shift":true},"menu":true,"name":"Open the plan beside the terminal","says":{"mac":"⇧⌘U","windows":"Ctrl+Shift+Y"},"windows":{"alt":false,"code":"KeyY","control":true,"meta":false,"shift":true}},{"id":"preview","key":"⌘P","mac":{"alt":false,"code":"KeyP","control":false,"meta":true,"shift":false},"menu":true,"name":"Switch between terminal and preview","says":{"mac":"⌘P","windows":"Ctrl+Shift+P"},"windows":{"alt":false,"code":"KeyP","control":true,"meta":false,"shift":true}},{"id":"reload-preview","key":"⌘R","mac":{"alt":false,"code":"KeyR","control":false,"meta":true,"shift":false},"menu":true,"name":"Reload preview","says":{"mac":"⌘R","windows":"Ctrl+Shift+R"},"windows":{"alt":false,"code":"KeyR","control":true,"meta":false,"shift":true}},{"id":"bigger","key":"⌘=","mac":{"alt":false,"code":"Equal","control":false,"meta":true,"shift":false},"menu":true,"name":"Increase terminal text size","says":{"mac":"⌘=","windows":"Ctrl+="},"windows":{"alt":false,"code":"Equal","control":true,"meta":false,"shift":false}},{"id":"smaller","key":"⌘-","mac":{"alt":false,"code":"Minus","control":false,"meta":true,"shift":false},"menu":true,"name":"Decrease terminal text size","says":{"mac":"⌘-","windows":"Ctrl+-"},"windows":{"alt":false,"code":"Minus","control":true,"meta":false,"shift":false}},{"id":"reset","key":"⌘0","mac":{"alt":false,"code":"Digit0","control":false,"meta":true,"shift":false},"menu":true,"name":"Reset terminal text size","says":{"mac":"⌘0","windows":"Ctrl+0"},"windows":{"alt":false,"code":"Digit0","control":true,"meta":false,"shift":false}},{"id":"settings","key":"⌘,","mac":{"alt":false,"code":"Comma","control":false,"meta":true,"shift":false},"menu":true,"name":"Settings","says":{"mac":"⌘,","windows":"Ctrl+,"},"windows":{"alt":false,"code":"Comma","control":true,"meta":false,"shift":false}},{"id":"session","key":"⌘I","mac":{"alt":false,"code":"KeyI","control":false,"meta":true,"shift":false},"menu":true,"name":"Session details","says":{"mac":"⌘I","windows":"Ctrl+Shift+I"},"windows":{"alt":false,"code":"KeyI","control":true,"meta":false,"shift":true}},{"id":"section-thoughts","key":"⌘1","mac":{"alt":false,"code":"Digit1","control":false,"meta":true,"shift":false},"menu":false,"name":"Tasks in Settings","says":{"mac":"⌘1","windows":"Ctrl+1"},"windows":{"alt":false,"code":"Digit1","control":true,"meta":false,"shift":false}},{"id":"section-agents","key":"⌘2","mac":{"alt":false,"code":"Digit2","control":false,"meta":true,"shift":false},"menu":false,"name":"Agents in Settings","says":{"mac":"⌘2","windows":"Ctrl+2"},"windows":{"alt":false,"code":"Digit2","control":true,"meta":false,"shift":false}},{"id":"section-behaviour","key":"⌘3","mac":{"alt":false,"code":"Digit3","control":false,"meta":true,"shift":false},"menu":false,"name":"Behaviour in Settings","says":{"mac":"⌘3","windows":"Ctrl+3"},"windows":{"alt":false,"code":"Digit3","control":true,"meta":false,"shift":false}},{"id":"section-models","key":"⌘4","mac":{"alt":false,"code":"Digit4","control":false,"meta":true,"shift":false},"menu":false,"name":"Models in Settings","says":{"mac":"⌘4","windows":"Ctrl+4"},"windows":{"alt":false,"code":"Digit4","control":true,"meta":false,"shift":false}},{"id":"section-projects","key":"⌘5","mac":{"alt":false,"code":"Digit5","control":false,"meta":true,"shift":false},"menu":false,"name":"Projects in Settings","says":{"mac":"⌘5","windows":"Ctrl+5"},"windows":{"alt":false,"code":"Digit5","control":true,"meta":false,"shift":false}},{"id":"section-voice","key":"⌘6","mac":{"alt":false,"code":"Digit6","control":false,"meta":true,"shift":false},"menu":false,"name":"Voice in Settings","says":{"mac":"⌘6","windows":"Ctrl+6"},"windows":{"alt":false,"code":"Digit6","control":true,"meta":false,"shift":false}},{"id":"section-appearance","key":"⌘7","mac":{"alt":false,"code":"Digit7","control":false,"meta":true,"shift":false},"menu":false,"name":"Appearance in Settings","says":{"mac":"⌘7","windows":"Ctrl+7"},"windows":{"alt":false,"code":"Digit7","control":true,"meta":false,"shift":false}},{"id":"section-terminal","key":"⌘8","mac":{"alt":false,"code":"Digit8","control":false,"meta":true,"shift":false},"menu":false,"name":"Terminal in Settings","says":{"mac":"⌘8","windows":"Ctrl+8"},"windows":{"alt":false,"code":"Digit8","control":true,"meta":false,"shift":false}},{"id":"section-about","key":"⌘9","mac":{"alt":false,"code":"Digit9","control":false,"meta":true,"shift":false},"menu":false,"name":"About in Settings","says":{"mac":"⌘9","windows":"Ctrl+9"},"windows":{"alt":false,"code":"Digit9","control":true,"meta":false,"shift":false}},{"id":"agents","key":"⌘J","mac":{"alt":false,"code":"KeyJ","control":false,"meta":true,"shift":false},"menu":false,"name":"Choose agent","says":{"mac":"⌘J","windows":"Ctrl+Shift+J"},"windows":{"alt":false,"code":"KeyJ","control":true,"meta":false,"shift":true}},{"id":"places","key":"⌘K","mac":{"alt":false,"code":"KeyK","control":false,"meta":true,"shift":false},"menu":false,"name":"Choose destination","says":{"mac":"⌘K","windows":"Ctrl+Shift+K"},"windows":{"alt":false,"code":"KeyK","control":true,"meta":false,"shift":true}},{"id":"undo","key":"⌘Z","mac":{"alt":false,"code":"KeyZ","control":false,"meta":true,"shift":false},"menu":false,"name":"Undo","says":{"mac":"⌘Z","windows":"Ctrl+Z"},"windows":{"alt":false,"code":"KeyZ","control":true,"meta":false,"shift":false}},{"id":"copy","key":"⌘C","mac":{"alt":false,"code":"KeyC","control":false,"meta":true,"shift":false},"menu":false,"name":"Copy","says":{"mac":"⌘C","windows":"Ctrl+Shift+C"},"windows":{"alt":false,"code":"KeyC","control":true,"meta":false,"shift":true}},{"id":"paste","key":"⌘V","mac":{"alt":false,"code":"KeyV","control":false,"meta":true,"shift":false},"menu":false,"name":"Paste","says":{"mac":"⌘V","windows":"Ctrl+Shift+V"},"windows":{"alt":false,"code":"KeyV","control":true,"meta":false,"shift":true}},{"id":"stop","key":"⌘⌫","mac":{"alt":false,"code":"Backspace","control":false,"meta":true,"shift":false},"menu":false,"name":"Stop session","says":{"mac":"⌘⌫","windows":"Ctrl+Backspace"},"windows":{"alt":false,"code":"Backspace","control":true,"meta":false,"shift":false}},{"id":"end","key":"⌘↓","mac":{"alt":false,"code":"ArrowDown","control":false,"meta":true,"shift":false},"menu":false,"name":"Go to end of terminal","says":{"mac":"⌘↓","windows":"Ctrl+End"},"windows":{"alt":false,"code":"End","control":true,"meta":false,"shift":false}}];
+export const APP_KEYS: ({ id: string; key: string; name: string; menu: boolean } & { mac: Shortcut; windows: Shortcut; says: { mac: string; windows: string } })[] = [{"id":"new-task","key":"⌘N","mac":{"alt":false,"code":"KeyN","control":false,"meta":true,"shift":false},"menu":true,"name":"New session","says":{"mac":"⌘N","windows":"Ctrl+N"},"windows":{"alt":false,"code":"KeyN","control":true,"meta":false,"shift":false}},{"id":"new-terminal","key":"⌘T","mac":{"alt":false,"code":"KeyT","control":false,"meta":true,"shift":false},"menu":true,"name":"New terminal","says":{"mac":"⌘T","windows":"Ctrl+Shift+T"},"windows":{"alt":false,"code":"KeyT","control":true,"meta":false,"shift":true}},{"id":"open-workspace","key":"⌘O","mac":{"alt":false,"code":"KeyO","control":false,"meta":true,"shift":false},"menu":true,"name":"New project","says":{"mac":"⌘O","windows":"Ctrl+Shift+O"},"windows":{"alt":false,"code":"KeyO","control":true,"meta":false,"shift":true}},{"id":"pop-out","key":"⇧⌘N","mac":{"alt":false,"code":"KeyN","control":false,"meta":true,"shift":true},"menu":true,"name":"Open project in new window","says":{"mac":"⇧⌘N","windows":"Ctrl+Shift+M"},"windows":{"alt":false,"code":"KeyM","control":true,"meta":false,"shift":true}},{"id":"close-tab","key":"⌘W","mac":{"alt":false,"code":"KeyW","control":false,"meta":true,"shift":false},"menu":true,"name":"Close tab","says":{"mac":"⌘W","windows":"Ctrl+Shift+W"},"windows":{"alt":false,"code":"KeyW","control":true,"meta":false,"shift":true}},{"id":"find","key":"⌘F","mac":{"alt":false,"code":"KeyF","control":false,"meta":true,"shift":false},"menu":true,"name":"Find in terminal","says":{"mac":"⌘F","windows":"Ctrl+Shift+F"},"windows":{"alt":false,"code":"KeyF","control":true,"meta":false,"shift":true}},{"id":"sidebar","key":"⌃⌘S","mac":{"alt":false,"code":"KeyS","control":true,"meta":true,"shift":false},"menu":true,"name":"Show or hide sidebar","says":{"mac":"⌃⌘S","windows":"Ctrl+Shift+S"},"windows":{"alt":false,"code":"KeyS","control":true,"meta":false,"shift":true}},{"id":"split-right","key":"⌘D","mac":{"alt":false,"code":"KeyD","control":false,"meta":true,"shift":false},"menu":true,"name":"Split right","says":{"mac":"⌘D","windows":"Ctrl+Shift+D"},"windows":{"alt":false,"code":"KeyD","control":true,"meta":false,"shift":true}},{"id":"split-down","key":"⇧⌘D","mac":{"alt":false,"code":"KeyD","control":false,"meta":true,"shift":true},"menu":true,"name":"Split down","says":{"mac":"⇧⌘D","windows":"Ctrl+Shift+E"},"windows":{"alt":false,"code":"KeyE","control":true,"meta":false,"shift":true}},{"id":"project-tab","key":"⌘U","mac":{"alt":false,"code":"KeyU","control":false,"meta":true,"shift":false},"menu":true,"name":"Switch between Project and terminal","says":{"mac":"⌘U","windows":"Ctrl+Shift+U"},"windows":{"alt":false,"code":"KeyU","control":true,"meta":false,"shift":true}},{"id":"open-beside","key":"⇧⌘U","mac":{"alt":false,"code":"KeyU","control":false,"meta":true,"shift":true},"menu":true,"name":"Open the plan beside the terminal","says":{"mac":"⇧⌘U","windows":"Ctrl+Shift+Y"},"windows":{"alt":false,"code":"KeyY","control":true,"meta":false,"shift":true}},{"id":"preview","key":"⌘P","mac":{"alt":false,"code":"KeyP","control":false,"meta":true,"shift":false},"menu":true,"name":"Switch between terminal and preview","says":{"mac":"⌘P","windows":"Ctrl+Shift+P"},"windows":{"alt":false,"code":"KeyP","control":true,"meta":false,"shift":true}},{"id":"reload-preview","key":"⌘R","mac":{"alt":false,"code":"KeyR","control":false,"meta":true,"shift":false},"menu":true,"name":"Reload preview","says":{"mac":"⌘R","windows":"Ctrl+Shift+R"},"windows":{"alt":false,"code":"KeyR","control":true,"meta":false,"shift":true}},{"id":"bigger","key":"⌘=","mac":{"alt":false,"code":"Equal","control":false,"meta":true,"shift":false},"menu":true,"name":"Increase terminal text size","says":{"mac":"⌘=","windows":"Ctrl+="},"windows":{"alt":false,"code":"Equal","control":true,"meta":false,"shift":false}},{"id":"smaller","key":"⌘-","mac":{"alt":false,"code":"Minus","control":false,"meta":true,"shift":false},"menu":true,"name":"Decrease terminal text size","says":{"mac":"⌘-","windows":"Ctrl+-"},"windows":{"alt":false,"code":"Minus","control":true,"meta":false,"shift":false}},{"id":"reset","key":"⌘0","mac":{"alt":false,"code":"Digit0","control":false,"meta":true,"shift":false},"menu":true,"name":"Reset terminal text size","says":{"mac":"⌘0","windows":"Ctrl+0"},"windows":{"alt":false,"code":"Digit0","control":true,"meta":false,"shift":false}},{"id":"settings","key":"⌘,","mac":{"alt":false,"code":"Comma","control":false,"meta":true,"shift":false},"menu":true,"name":"Settings","says":{"mac":"⌘,","windows":"Ctrl+,"},"windows":{"alt":false,"code":"Comma","control":true,"meta":false,"shift":false}},{"id":"session","key":"⌘I","mac":{"alt":false,"code":"KeyI","control":false,"meta":true,"shift":false},"menu":true,"name":"Session details","says":{"mac":"⌘I","windows":"Ctrl+Shift+I"},"windows":{"alt":false,"code":"KeyI","control":true,"meta":false,"shift":true}},{"id":"section-thoughts","key":"⌘1","mac":{"alt":false,"code":"Digit1","control":false,"meta":true,"shift":false},"menu":false,"name":"Tasks in Settings","says":{"mac":"⌘1","windows":"Ctrl+1"},"windows":{"alt":false,"code":"Digit1","control":true,"meta":false,"shift":false}},{"id":"section-agents","key":"⌘2","mac":{"alt":false,"code":"Digit2","control":false,"meta":true,"shift":false},"menu":false,"name":"Agents in Settings","says":{"mac":"⌘2","windows":"Ctrl+2"},"windows":{"alt":false,"code":"Digit2","control":true,"meta":false,"shift":false}},{"id":"section-models","key":"⌘3","mac":{"alt":false,"code":"Digit3","control":false,"meta":true,"shift":false},"menu":false,"name":"Models in Settings","says":{"mac":"⌘3","windows":"Ctrl+3"},"windows":{"alt":false,"code":"Digit3","control":true,"meta":false,"shift":false}},{"id":"section-projects","key":"⌘4","mac":{"alt":false,"code":"Digit4","control":false,"meta":true,"shift":false},"menu":false,"name":"Projects in Settings","says":{"mac":"⌘4","windows":"Ctrl+4"},"windows":{"alt":false,"code":"Digit4","control":true,"meta":false,"shift":false}},{"id":"section-voice","key":"⌘5","mac":{"alt":false,"code":"Digit5","control":false,"meta":true,"shift":false},"menu":false,"name":"Voice in Settings","says":{"mac":"⌘5","windows":"Ctrl+5"},"windows":{"alt":false,"code":"Digit5","control":true,"meta":false,"shift":false}},{"id":"section-appearance","key":"⌘6","mac":{"alt":false,"code":"Digit6","control":false,"meta":true,"shift":false},"menu":false,"name":"Appearance in Settings","says":{"mac":"⌘6","windows":"Ctrl+6"},"windows":{"alt":false,"code":"Digit6","control":true,"meta":false,"shift":false}},{"id":"section-terminal","key":"⌘7","mac":{"alt":false,"code":"Digit7","control":false,"meta":true,"shift":false},"menu":false,"name":"Terminal in Settings","says":{"mac":"⌘7","windows":"Ctrl+7"},"windows":{"alt":false,"code":"Digit7","control":true,"meta":false,"shift":false}},{"id":"section-about","key":"⌘8","mac":{"alt":false,"code":"Digit8","control":false,"meta":true,"shift":false},"menu":false,"name":"About in Settings","says":{"mac":"⌘8","windows":"Ctrl+8"},"windows":{"alt":false,"code":"Digit8","control":true,"meta":false,"shift":false}},{"id":"agents","key":"⌘J","mac":{"alt":false,"code":"KeyJ","control":false,"meta":true,"shift":false},"menu":false,"name":"Choose agent","says":{"mac":"⌘J","windows":"Ctrl+Shift+J"},"windows":{"alt":false,"code":"KeyJ","control":true,"meta":false,"shift":true}},{"id":"places","key":"⌘K","mac":{"alt":false,"code":"KeyK","control":false,"meta":true,"shift":false},"menu":false,"name":"Choose destination","says":{"mac":"⌘K","windows":"Ctrl+Shift+K"},"windows":{"alt":false,"code":"KeyK","control":true,"meta":false,"shift":true}},{"id":"undo","key":"⌘Z","mac":{"alt":false,"code":"KeyZ","control":false,"meta":true,"shift":false},"menu":false,"name":"Undo","says":{"mac":"⌘Z","windows":"Ctrl+Z"},"windows":{"alt":false,"code":"KeyZ","control":true,"meta":false,"shift":false}},{"id":"copy","key":"⌘C","mac":{"alt":false,"code":"KeyC","control":false,"meta":true,"shift":false},"menu":false,"name":"Copy","says":{"mac":"⌘C","windows":"Ctrl+Shift+C"},"windows":{"alt":false,"code":"KeyC","control":true,"meta":false,"shift":true}},{"id":"paste","key":"⌘V","mac":{"alt":false,"code":"KeyV","control":false,"meta":true,"shift":false},"menu":false,"name":"Paste","says":{"mac":"⌘V","windows":"Ctrl+Shift+V"},"windows":{"alt":false,"code":"KeyV","control":true,"meta":false,"shift":true}},{"id":"stop","key":"⌘⌫","mac":{"alt":false,"code":"Backspace","control":false,"meta":true,"shift":false},"menu":false,"name":"Stop session","says":{"mac":"⌘⌫","windows":"Ctrl+Backspace"},"windows":{"alt":false,"code":"Backspace","control":true,"meta":false,"shift":false}},{"id":"end","key":"⌘↓","mac":{"alt":false,"code":"ArrowDown","control":false,"meta":true,"shift":false},"menu":false,"name":"Go to end of terminal","says":{"mac":"⌘↓","windows":"Ctrl+End"},"windows":{"alt":false,"code":"End","control":true,"meta":false,"shift":false}}];
 /** The keys a text field keeps, which the key held to talk may not be. */
 export const FIELD_KEYS: ({ name: string } & { mac: Shortcut; windows: Shortcut; says: { mac: string; windows: string } })[] = [{"mac":{"alt":false,"code":"KeyA","control":false,"meta":true,"shift":false},"name":"Select all","says":{"mac":"⌘A","windows":"Ctrl+A"},"windows":{"alt":false,"code":"KeyA","control":true,"meta":false,"shift":false}},{"mac":{"alt":false,"code":"KeyX","control":false,"meta":true,"shift":false},"name":"Cut","says":{"mac":"⌘X","windows":"Ctrl+X"},"windows":{"alt":false,"code":"KeyX","control":true,"meta":false,"shift":false}},{"mac":{"alt":false,"code":"KeyC","control":false,"meta":true,"shift":false},"name":"Copy","says":{"mac":"⌘C","windows":"Ctrl+C"},"windows":{"alt":false,"code":"KeyC","control":true,"meta":false,"shift":false}},{"mac":{"alt":false,"code":"KeyV","control":false,"meta":true,"shift":false},"name":"Paste","says":{"mac":"⌘V","windows":"Ctrl+V"},"windows":{"alt":false,"code":"KeyV","control":true,"meta":false,"shift":false}},{"mac":{"alt":false,"code":"KeyZ","control":false,"meta":true,"shift":false},"name":"Undo","says":{"mac":"⌘Z","windows":"Ctrl+Z"},"windows":{"alt":false,"code":"KeyZ","control":true,"meta":false,"shift":false}},{"mac":{"alt":false,"code":"KeyZ","control":false,"meta":true,"shift":true},"name":"Redo","says":{"mac":"⇧⌘Z","windows":"Ctrl+Y"},"windows":{"alt":false,"code":"KeyY","control":true,"meta":false,"shift":false}},{"mac":{"alt":false,"code":"ArrowLeft","control":false,"meta":true,"shift":false},"name":"the start of a line","says":{"mac":"⌘←","windows":"Ctrl+←"},"windows":{"alt":false,"code":"ArrowLeft","control":true,"meta":false,"shift":false}},{"mac":{"alt":false,"code":"ArrowRight","control":false,"meta":true,"shift":false},"name":"the end of a line","says":{"mac":"⌘→","windows":"Ctrl+→"},"windows":{"alt":false,"code":"ArrowRight","control":true,"meta":false,"shift":false}},{"mac":{"alt":true,"code":"ArrowLeft","control":false,"meta":false,"shift":false},"name":"the word before","says":{"mac":"⌥←","windows":"Ctrl+Shift+←"},"windows":{"alt":false,"code":"ArrowLeft","control":true,"meta":false,"shift":true}},{"mac":{"alt":true,"code":"ArrowRight","control":false,"meta":false,"shift":false},"name":"the word after","says":{"mac":"⌥→","windows":"Ctrl+Shift+→"},"windows":{"alt":false,"code":"ArrowRight","control":true,"meta":false,"shift":true}},{"mac":{"alt":true,"code":"Backspace","control":false,"meta":false,"shift":false},"name":"deleting a word","says":{"mac":"⌥⌫","windows":"Ctrl+Backspace"},"windows":{"alt":false,"code":"Backspace","control":true,"meta":false,"shift":false}},{"mac":{"alt":false,"code":"ArrowUp","control":false,"meta":true,"shift":false},"name":"the start of the text","says":{"mac":"⌘↑","windows":"Ctrl+Home"},"windows":{"alt":false,"code":"Home","control":true,"meta":false,"shift":false}},{"mac":{"alt":false,"code":"ArrowDown","control":false,"meta":true,"shift":false},"name":"the end of the text","says":{"mac":"⌘↓","windows":"Ctrl+End"},"windows":{"alt":false,"code":"End","control":true,"meta":false,"shift":false}}];
 /** The few keys Windows has its own way, both in a Mac's signs. */
@@ -36,11 +36,6 @@ export const WINDOWS_KEYS: Record<string, string> = {"⇧⌘D":"⌃⇧E","⇧⌘
 export type Access = "anyone" | "device" | "session" | "either" | "ability";
 
 export type Action = "answer.affirm" | "answer.deny";
-
-/**
- * “Two drawings”: who takes a step: the person, an agent by its product, the app itself, or an outside service.
- */
-export type ActorKind = "person" | "agent" | "app" | "service";
 
 /**
  * `look.add`: a folder the person keeps projects in, or an agent's
@@ -76,7 +71,11 @@ agent: string,
 /**
  * The folder the person started it in.
  */
-cwd: string, };
+cwd: string,
+/**
+ * The shim checked its shell's actual PATH, including user shell initialization.
+ */
+project_command_on_path?: boolean, };
 
 /**
  * How the person starts one of the core's agents (design §7): what they
@@ -244,25 +243,20 @@ name: string,
  */
 allows: string, };
 
-export type AgentRoles = { draw: string, challenge: string, build: string, check: string, };
-
 /**
  * The reply of `agents.detect`: the rows of the agents asked about, as
  * they are now, in the order the core lists its agents.
  */
 export type Agents = { agents: Array<AgentHealth>, };
 
-/**
- * “Plan and page”: changed means an earlier seal no longer matches.
- */
-export type Agreement = "unagreed" | "agreed" | "changed";
+export type AnchorWatch = { changed?: boolean | null, file?: string | null, located: boolean, acknowledgments: number, notified?: string | null, };
 
 /**
  * The receipt of an answer, stored before it is sent.
  */
 export type Answer = { device_id: DeviceId | null, created: Time,
 /**
- * When the waiter confirmed it with `question.received`.
+ * When the waiter confirmed it with `session.hook_receipt`.
  */
 delivered: Time | null, } & ({ "kind": "affirm" } | { "kind": "deny" } | { "kind": "choice", choice: number, } | { "kind": "text", text: string, } | { "kind": "terminal" });
 
@@ -272,7 +266,7 @@ delivered: Time | null, } & ({ "kind": "affirm" } | { "kind": "deny" } | { "kind
 export type AnswerQuestion = { id: QuestionId, } & ({ "kind": "affirm" } | { "kind": "deny" } | { "kind": "choice", choice: number, } | { "kind": "text", text: string, } | { "kind": "terminal" });
 
 /**
- * `question.ask`: the reply is the answer, once there is one.
+ * `session.hook_prompt`: the reply is the answer, once there is one.
  */
 export type Ask = {
 /**
@@ -288,13 +282,13 @@ request: string, prompt: string, detail?: string | null,
 source?: QuestionSource | null, } & ({ "kind": "confirm" } | { "kind": "choice", choices: Array<string>, } | { "kind": "text" });
 
 /**
- * `question.withdraw` and `question.received`: the asker names its question
+ * `session.hook_receipt`: the asker names its question
  * by its own key, the only name it holds while it waits. The key reaches
  * only its own session's questions.
  */
 export type AskKey = { request: string,
 /**
- * `question.received` only: the answer came, but could not be given
+ * `session.hook_receipt` only: the answer came, but could not be given
  * to the agent (its form takes nothing of that kind), so nothing was.
  */
 undelivered?: boolean, };
@@ -311,77 +305,9 @@ export type Auth = { device: DeviceId, key: Secret,
  */
 register?: Register | null, } | { token: Secret, };
 
-export type BoardAction = "paste" | "drop" | "cut" | "duplicate";
+export type BoardLevel = "off" | "mention" | "remind";
 
-export type BoardDirection = "undo" | "redo";
-
-export type BoardFileBytes = { bytes: Array<number>, size: number, stamp: string, };
-
-export type BoardHistory = { project_id: ProjectId, action_id: BoardId, direction: BoardDirection, };
-
-/**
- * A UUID v7 in text, minted by whoever creates the record.
- * Identifies a board action or its portable assets.
- */
-export type BoardId = string;
-
-export type BoardItem = { key: string, x: number, y: number, part: string | null,
-/**
- * “Board order”, D2: the person dragged this entry to its place. A pin or note
- * with a part and without this mark is drawn docked under its part's card; only
- * a place the person made is drawn free. Writes by agents and helpers clear it.
- */
-by_person?: boolean,
-/**
- * “Same page”: the key of the part whose canvas holds this item. Absent on the project board. A scoped
- * item keeps no place the service gives it: the window lays the part's canvas out, and only a place the
- * person made (`by_person`) is stored. `part` of a scoped item names the board it docks under.
- */
-scope?: string,
-/**
- * “Same page”: the free name of the group the item stands in on its part's canvas.
- */
-group?: string,
-/**
- * “Same page”: a decision, an assumption, a point or a note that stands freely as a large sentence.
- */
-title?: boolean, pin: BoardPin | null, };
-
-export type BoardPin = {
-/**
- * The last writer. A quoted agent remains the speaker in agent.
- */
-author?: PlanAuthor,
-/**
- * “Hands on the board”. The credited agent supplied the content and the
- * person placed this copy. Only fresh agent actions light the tool tray.
- */
-placed_by_person?: boolean, says: string, agent: string | null, body: PinBody,
-/**
- * “Document”: the entry this pin reads after among its part's pins: another pin of the part, or the part
- * itself for the top. Kept where the person put a note in the part view; without it the pin reads where its
- * first write puts it.
- */
-follows?: string, };
-
-export type BoardRevision = { rev: Rev, action_id: BoardId | null, };
-
-export type BoardUpload = {
-/**
- * Preserve the filename of an asset copied with a plan element.
- */
-asset_name?: string, project_id: ProjectId, id: BoardId, extension: string, offset: number, bytes: Array<number>, last: boolean, };
-
-export type BriefSentence = { text: string, enabled: boolean, };
-
-/**
- * A worker supplies its findings. The authenticated session supplies their identity.
- */
-export type BuildReport = {
-/**
- * “Packages, send-off and results”. Unresolved observations in the report.
- */
-open: Array<string>, built: Array<string>, learned: Array<string>, turned: Array<ResultTurn>, plan_changes: Array<PlanEdit>, matches_picture: boolean | null, };
+export type BoardPage = { kept_on_board?: boolean | null, place?: PagePlace | null, generation?: string | null, followed_file?: string | null, anchor_watch?: Array<AnchorWatch> | null, area?: string | null, name: string, title: string, form: string, files: Array<PageFile>, maker: PageMaker, time: Time, version: string, state: PageState, selected?: string | null, pieces: Array<PagePiece>, threads: Array<string>, anchors: Array<PageAnchor>, described_files_changed: boolean, };
 
 /**
  * A call id, unique among the caller's pending calls.
@@ -398,60 +324,10 @@ export type Candidate = { label: string, to: Place,
 why: string, };
 
 /**
- * “Same page”: one board on a part's canvas.
- */
-export type CanvasBoard = {
-/**
- * `flow/<part>`, `flow/<part>/<flow>`, `states/<part>`, `architecture/<part>`, a proof's key,
- * `picture/<file>`, a pin's key, or a choice's key.
- */
-key: string, kind: CanvasKind,
-/**
- * "Flow", a named flow's name, "States", "Architecture", a proof's name, a picture's or a pin's sentence, a
- * choice's question.
- */
-name: string,
-/**
- * The group it stands in: the one its board item names, else its kind's: "Flow", "States",
- * "Architecture", "Proofs", "Mocks", "Texts", "Who does what" or "Choices".
- */
-group: string,
-/**
- * What the app draws on a flow, states, architecture, lanes or choice board.
- */
-drawing?: Drawing,
-/**
- * “Two drawings”: why the drawing cannot be drawn truthfully yet, in one sentence that says what is missing. The
- * board shows this sentence in place of its drawing.
- */
-refused?: string, };
-
-/**
- * “Same page”: what a board on a part's canvas holds. “Two drawings”: `lanes`, a flow whose steps name who takes
- * them, drawn as who does what in order; `choice`, how a choice was made.
- */
-export type CanvasKind = "flow" | "states" | "architecture" | "proof" | "mock" | "text" | "lanes" | "choice";
-
-/**
  * `thought.capture`. A project or session given here is the person's own
  * pick, which routes the thought without asking the router.
  */
-export type Capture = {
-/**
- * “Terminals first”. Place announced for a worker, while its turn runs.
- */
-work_at?: WorkAt,
-/**
- * Words and paths explicitly selected in the project Composer.
- */
-board_context?: string,
-/**
- * “Same page”: what a follow-up to a session is about: the keys of the entries, boards or part selected
- * beside its terminal. The agent receives the person's words and then one line per key,
- * `About "<name>" in <Part> (align52 project read --at "<key>").`, and nothing else. A follow-up ignores
- * `board_context`; a new task keeps it as its brief.
- */
-about?: Array<string>, id: ThoughtId, text: string, strokes: Array<Array<[number, number]>>, source: Source, mode?: Mode | null, project_id?: ProjectId | null,
+export type Capture = { id: ThoughtId, text: string, strokes: Array<Array<[number, number]>>, source: Source, mode?: Mode | null, project_id?: ProjectId | null,
 /**
  * A project Align52 knows that is not open, picked by the person: it
  * opens when the thought starts there, not before.
@@ -630,25 +506,11 @@ main?: boolean | null,
  */
 isolate?: Isolate | null, };
 
-export type ChallengeKind = "gap" | "contradiction" | "assumption" | "unclear";
+export type CellAction = { "kind": "read" } | { "kind": "run_notebook", view: string, } | { "kind": "close_notebook", view: string, } | { "kind": "run", database: string | null, } | { "kind": "stop", run: string, } | { "kind": "watch", run: string, after: number, } | { "kind": "save_preview", markup: string, };
 
-export type ChallengePart = { project_id: ProjectId, part: string, };
+export type CellOutput = { run: string, sequence: number, state: CellState, text: string, message?: string | null, database?: string | null, };
 
-export type ChallengePoint = {
-/**
- * “Challenge and roles”. Who supplied the current resolution.
- */
-resolved_by?: PlanAuthor, id: PointId, run: ThoughtId, part: string, at: string, kind: ChallengeKind, words: string, agent: string,
-/**
- * The evidence of the point. The sentence says it, the detail proves it.
- */
-detail?: string, resolution: ChallengeState, };
-
-export type ChallengeReport = { "do": "raise", at: string, kind: ChallengeKind, words: string, detail?: string, } | { "do": "finish" } | { "do": "finding", holds: boolean, words: string, };
-
-export type ChallengeState = { "state": "open" } | { "state": "answered", words: string, } | { "state": "aside", reason: string, } | { "state": "tried", holds: boolean, finding: string, };
-
-export type ChallengeView = { reviewer: string | null, reviewed: ThoughtId | null, changed: boolean, running: ThoughtId | null, trial: PointId | null, };
+export type CellState = "running" | "finished" | "failed" | "stopped" | "timed_out" | "output_limit";
 
 /**
  * One committed transaction, or one chunk of a snapshot.
@@ -662,14 +524,6 @@ export type ChallengeView = { reviewer: string | null, reviewed: ThoughtId | nul
  * applies a transaction whole once its last frame has arrived.
  */
 export type Change = { rev: Rev, snap?: boolean, more?: boolean, sets: Array<Set>, };
-
-export type ChangeChallenge = { project_id?: ProjectId | null, action: PointAction, };
-
-export type ChangedElement = { at: string, name: string, change: string,
-/**
- * The last visible sentence when the element was removed.
- */
-sentence: string, };
 
 /**
  * One file of a worktree's changes. A binary file counts no lines.
@@ -693,14 +547,6 @@ model: string | null, name: string | null,
  */
 error: string | null, };
 
-export type CheckPicture = { project_id: ProjectId, at: string, picture: PlanPicture, };
-
-/**
- * “Two drawings”: one option a choice weighed: its words, what it would mean (`option --says`), and for the option
- * taken the key of the rule or assumption it became.
- */
-export type ChoiceOption = { name: string, says?: string, became?: string, };
-
 export type Close = { s: StreamId, why?: CloseWhy | null, };
 
 /**
@@ -714,19 +560,7 @@ export type CloseWhy = "done" | "overflow" | "gone" | "denied";
 
 export type Code = "unknown" | "invalid" | "denied" | "conflict" | "gone" | "kept_copy_remains" | "not_built" | "kept_checkout_changed" | "kept_other_branch" | "copy_in_use" | "failed";
 
-export type CodeExcerpt = { first_line: number, text: string, };
-
-export type CodeOwnership = { "kind": "with_part", at: string, agreed_hash: string | null, last_session: SessionId | null, } | { "kind": "changed_outside", at: string, agreed_hash: string | null, } | { "kind": "no_part_yet" };
-
-/**
- * “The code registry”: paths start at the project root. A symbol uses
- * the name the language gives it, including its enclosing name if needed.
- */
-export type CodePiece = { "kind": "folder", path: string, } | { "kind": "file", path: string, } | { "kind": "symbol", path: string, name: string, };
-
 export type Collection = "thoughts" | "projects" | "sessions" | "terminals" | "questions" | "results" | "layouts" | "prefs" | "devices" | "previews" | "looks" | "cards" | "glance" | "agents" | "dictations";
-
-export type ConnectionKind = "joins" | "leads-to" | "refers-to" | "kind-of";
 
 /**
  * A kind 0 frame. Unknown fields are ignored, so a newer peer may add fields
@@ -772,8 +606,6 @@ export type Decided = { to: Place, brief: string | null, agent: string | null, }
  */
 export type Delete = { "c": "prefs", id: PrefKey, } | { "c": "layouts", id: ProjectId, } | { "c": "thoughts", id: ThoughtId, } | { "c": "terminals", id: TerminalId, } | { "c": "previews", id: PreviewId, } | { "c": "cards", id: CardId, } | { "c": "looks", id: LookId, };
 
-export type DeliveryAgent = { session: SessionId, agent: string, };
-
 /**
  * `agents.detect`: whether each agent this core can run is installed on the
  * PATH its terminals get and signed in, as the agent itself says. Without
@@ -785,6 +617,10 @@ export type DeliveryAgent = { session: SessionId, agent: string, };
  * yet are checked, so the call may be made each time the person looks.
  */
 export type DetectAgents = { agents?: Array<string> | null, unchecked: boolean, };
+
+export type DevPreview = { servers: Array<DevServer>, command?: Array<string> | null, };
+
+export type DevServer = { address: string, terminal?: TerminalId | null, };
 
 export type Device = { id: DeviceId, rev: Rev, name: string, last_seen: Time | null, revoked: boolean, };
 
@@ -852,188 +688,7 @@ size: number,
  */
 cut: boolean, };
 
-/**
- * “Document”: one paragraph of the document: an existing entry by its key, and where it stands.
- */
-export type DocumentEntry = {
-/**
- * An element's key, a pin's key, `picture/<file>` for a picture shown on a part's canvas, or
- * `challenge/<point>` for an open point.
- */
-key: string, section: DocumentSection,
-/**
- * What it looks like: the group the entry stands in on its part's canvas.
- */
-group?: string,
-/**
- * What it looks like: the canvas board the entry is drawn on (`PartCanvas.boards`); a proof, a picture and a
- * pin standing as a board are their own board.
- */
-board?: string, };
-
-/**
- * “Document”: the whole project, then each part in the order the plan lists them, with its entries in reading
- * order.
- */
-export type DocumentPart = {
-/**
- * The part's key. Absent for what belongs to the whole project, which comes first.
- */
-part?: string, entries: Array<DocumentEntry>, };
-
-/**
- * “Document”: the sections of a part, in reading order. `about`: the part's own sentence, or the purpose and
- * the vision lines; `built`: its packages; `looks`: its canvas and screen drawings; `pinned`: its pins;
- * `rules`: its decisions; `assumed`: its assumptions; `open`: its open points, then its questions;
- * `other`: blocks of a newer plan format.
- */
-export type DocumentSection = "about" | "built" | "looks" | "pinned" | "rules" | "assumed" | "open" | "other";
-
-export type DraftPart = { name: string, text: string, };
-
-export type DraftProject = { purpose: string, vision?: DraftVision, parts: Array<DraftPart>, };
-
-export type DraftVision = { for_whom: string, done_when: string, left_out: string, };
-
-export type DrawPicture = { project_id: ProjectId, if_rev: Rev, drawing: BoardId, at: string, sentence: string,
-/**
- * The scratch pad exports one standalone SVG. It is always displayed as an image.
- */
-svg: string, };
-
-/**
- * “Same page”: the nodes and the labelled, directed edges of a board the app draws, in the plan's order.
- */
-export type Drawing = { nodes: Array<DrawnNode>, edges: Array<DrawnEdge>,
-/**
- * “Two drawings”: the lanes of who does what, one per actor, in the order each first takes a step.
- */
-lanes?: Array<DrawnLane>, };
-
-export type DrawingView = "flow" | "states" | "looks";
-
-export type DrawnEdge = { from: string, to: string, kind: EdgeKind,
-/**
- * The tie's words; empty on a `next` edge.
- */
-says: string, };
-
-/**
- * “Two drawings”: one lane of who does what: its name as the plan says it (“You” for the person, an agent's product
- * name, “Align52”, a service's own name) and, for an agent, the agent whose mark it carries.
- */
-export type DrawnLane = { name: string, actor: ActorKind, agent?: string, };
-
-export type DrawnNode = { key: string, name: string, says: string, role: NodeRole,
-/**
- * The box the node stands in (`--in` on a state or a component).
- */
-group?: string,
-/**
- * “Two drawings”: on a lanes board, the index of the lane in `Drawing.lanes` the step stands in.
- */
-lane?: number,
-/**
- * “Two drawings”: on a lanes board, the step's position from the left; steps that happen together share one.
- */
-column?: number,
-/**
- * “Two drawings”: on a choice board, what the option taken became. Its node's key is that entry's key.
- */
-taken?: Taken, };
-
-/**
- * “Same page”: an edge of a drawing: the step that follows in a flow's order, or a tie of its kind, written as a
- * tie's kind is (`leads-to`).
- */
-export type EdgeKind = "next" | "leads-to" | "joins" | "refers-to" | "kind-of";
-
-export type EditBoard = { action?: BoardAction,
-/**
- * “Hands on the board”: apply the part's plan and its board places together.
- */
-plan?: Array<PlanEdit>,
-/**
- * Original order of the plan entries when undo restores a cut.
- */
-restore_order?: Array<string>,
-/**
- * A session may omit its own project, as `align52 project` does. A device names the open project.
- */
-project_id: ProjectId | null, if_rev: Rev, put: Array<BoardItem>, remove: Array<string>, };
-
-export type EditPad = { project_id: ProjectId, set?: ScratchPad | null, };
-
-/**
- * “What an agent writes holds at once”. Agents and the person use the same revision-checked edit.
- */
-export type EditPlan = { project_id?: ProjectId | null, edit: PlanEdit,
-/**
- * A stale revision is a conflict. The caller can read the changed plan.
- */
-if_rev?: Rev | null, };
-
-export type ElementBody = { "kind": "other" } | { "kind": "purpose" } | { "kind": "vision" } | { "kind": "part" } | { "kind": "step", part: string,
-/**
- * “Same page”: the named flow the step belongs to (`step --in <flow>`). Without one the step is in
- * its part's one unnamed flow.
- */
-flow?: string,
-/**
- * “Same page”: branches from this step to other steps of its part.
- */
-ties?: Array<ElementTie>,
-/**
- * “Two drawings”: who takes the step (`step --by`): “You” for the person, an agent's product name, “Align52”
- * or an outside service. A flow whose steps name who takes them is drawn as who does what, in lanes.
- */
-by?: string,
-/**
- * “Two drawings”: the key of the step this one happens together with (`step --with`): both share a column.
- */
-with?: string, } | { "kind": "state", part: string,
-/**
- * “Same page”: the group the state is boxed in on its part's states board (`state --in <group>`).
- */
-group?: string,
-/**
- * “Same page”: transitions from this state to other states of its part.
- */
-ties?: Array<ElementTie>, } | { "kind": "component", part: string,
-/**
- * The group the component is boxed in on its part's architecture board (`component --in <group>`).
- */
-group?: string,
-/**
- * What this component talks to: other components of its part.
- */
-ties?: Array<ElementTie>, } | { "kind": "proof", part: string, run: string,
-/**
- * “Proofs”: who wrote the command (`Run by:` in its file). The service sets it on every write: the writer
- * when the command changed, the earlier one when it did not.
- */
-run_by?: PlanAuthor, } | { "kind": "assumption", at: string, } | { "kind": "group", part: string, } | { "kind": "choice", part: string, options?: Array<ChoiceOption>, } | { "kind": "look", at: string | null, tokens: string | null, } | { "kind": "decision", at: string | null,
-/**
- * “Same page”: what the rule stands on. An agent's rule needs one; the person's own needs none. A rule
- * an agent wrote without one binds no one until someone grounds it or takes it back.
- */
-ground?: RuleGround, } | { "kind": "question", at: string, } | { "kind": "package", part: string,
-/**
- * Boxed: a package's fields are the largest body, and every edit carries one element.
- */
-package: PackageFields,
-/**
- * “Document”: the entry this package reads after among its part's packages: another package of the part,
- * or the part itself for the top (`Follows:` in its file). Kept where the person put it in the part view;
- * without it the package reads where its first write puts it.
- */
-follows?: string, };
-
-/**
- * “Same page”: a tie from one entry of a part to another, kept with the entry it starts at: a transition
- * between states (`leads-to`), a branch between steps (`leads-to`), or what a component talks to.
- */
-export type ElementTie = { to: string, relation: ConnectionKind, says: string, };
+export type EditPage = { project_id?: ProjectId | null, edit: PageEdit, };
 
 /**
  * Arguments of a call that takes none: `{}`.
@@ -1059,6 +714,8 @@ details?: string, };
  * Why a folder is taken for a project, strongest first.
  */
 export type Evidence = "opened" | "agent" | "git" | "package" | "signs";
+
+export type FetchPage = { project_id?: ProjectId | null, name: string, file?: string | null, offset: Offset, version?: string | null, };
 
 /**
  * `type`: a file became a link, or the reverse.
@@ -1291,10 +948,6 @@ session: string | null, time: Time,
  */
 place: string, };
 
-export type FolderStart = { readme: string | null, sources: number, folders: Array<string>, };
-
-export type FollowPointer = { session: SessionId, pointer: ProjectPointer, };
-
 /**
  * One project `projects.find` found.
  */
@@ -1312,11 +965,7 @@ folder: string,
  */
 why: string, };
 
-export type FreshEyes = { project_id: ProjectId, at: string,
-/**
- * Present for the check after a build.
- */
-result?: ResultId | null, };
+export type GivePage = { project_id: ProjectId, session_id: SessionId, text: string, bracketed: boolean, };
 
 /**
  * What a host shows with no page running. Memory only.
@@ -1360,10 +1009,6 @@ client: string, auth?: Auth | null,
  * The `host.*` calls a host answers.
  */
 abilities?: Array<string>, };
-
-export type HelperJobs = { first_draft: boolean, loose_code: boolean, sentence_picture: boolean, fresh_eyes: boolean, result_line: boolean, };
-
-export type HelperModel = { "kind": "off" } | { "kind": "chatgpt" } | { "kind": "local", model: string, };
 
 /**
  * `route.hint`: where a capture would go, asked while it is typed (the
@@ -1438,8 +1083,6 @@ export type Input = { action: Action, question: QuestionId, };
  */
 export type Isolate = "busy" | "always" | "never";
 
-export type JoinBoard = { from: string, to: string, relation: ConnectionKind, says: string, if_rev: Rev, };
-
 /**
  * How a write to the plan was tied to the turn that made it.
  */
@@ -1449,8 +1092,6 @@ export type Joined = "session" | "time";
  * How a figure is known.
  */
 export type Known = "measured" | "estimated" | "unknown";
-
-export type LaunchPackage = { project_id?: ProjectId | null, package: string, attempt: AttemptId, };
 
 /**
  * A project's workspace layout; the tree is the UI's and opaque to the core.
@@ -1462,8 +1103,6 @@ export type Layout = {
 id: ProjectId, rev: Rev, tree: unknown, };
 
 export type LayoutPatch = { tree: unknown, };
-
-export type LikelyPart = { code: CodePiece, part: string, };
 
 /**
  * A page size from 1 to 100, which bounds every history reply.
@@ -1488,13 +1127,15 @@ export type LimitState = { "state": "used", percent: number, resets: Time | null
 /**
  * Where counted lines come from.
  */
-export type LinesFrom = "commits" | "package";
+export type LinesFrom = "commits";
 
 /**
  * `own_model.list`: the models the server at `address` lists. No key is
  * sent with it, ever: the address may be half typed.
  */
 export type ListModels = { address: string, };
+
+export type ListPages = { project_id?: ProjectId | null, since?: string | null, cursor?: PageCursor | null, };
 
 /**
  * The reply to `dictation.start`.
@@ -1510,26 +1151,6 @@ stream: Opened | null,
  * The longest a recording lasts.
  */
 seconds: number, };
-
-/**
- * “Same page”: a live session of the project, the agent it runs and its terminal.
- */
-export type LiveAgent = { session: SessionId, terminal: TerminalId | null, agent: string, };
-
-export type LiveFolder = {
-/**
- * Outside commands name the open checkout. A terminal uses its token.
- */
-folder: string | null, };
-
-export type LiveMark = { agent: string, terminal: TerminalId | null, at: string, word: LiveWord, since: Time, refusal: string | null, };
-
-export type LivePage = { version: string, marks: Array<LiveMark>, };
-
-/**
- * “Terminals first”. These messages belong to an open window or command.
- */
-export type LiveWord = "reading" | "writing" | "building" | "testing" | "drawing";
 
 /**
  * One place Align52 looks for projects (docs/projects-design.md): an
@@ -1603,10 +1224,6 @@ projects: number,
  */
 ms: number, };
 
-export type LooseCode = { project_id: ProjectId, pieces: Array<CodePiece>, };
-
-export type MapCode = { project_id: ProjectId | null, code: CodePiece, at: string, };
-
 /**
  * Something that happened at byte offset `at` of stream `s`.
  */
@@ -1631,17 +1248,9 @@ from?: Offset | null,
  */
 exit?: number | null, };
 
-export type MarkAgreement = { project_id?: ProjectId | null, at: string, agreed: boolean, if_rev: Rev, };
-
-export type MessageKind = "handoff" | "heads_up" | "claim";
-
 export type Mode = "ask" | "nudge" | "note";
 
-export type ModelChoices = {
-/**
- * Absent until chosen. Resolve to signed-in ChatGPT, then local, then off.
- */
-helper: HelperModel | null, jobs: HelperJobs, agents_model: string | null,
+export type ModelChoices = { agents_model: string | null,
 /**
  * Eligible agents are enabled initially. These ids were switched off.
  */
@@ -1669,32 +1278,9 @@ export type MotionAmbient = "off" | "still" | "breathing";
 export type NewProject = { name: string, place: string, folder: string, exists: boolean, };
 
 /**
- * “Same page”: a node of a drawing: an entry of the part, the part itself as the subject of its
- * architecture, or another part it is joined to on the project board. “Two drawings”: an option a choice weighed.
- */
-export type NodeRole = "entry" | "subject" | "neighbour" | "option";
-
-/**
  * The editable fields of a note; a missing one is left as it is.
  */
 export type NotePatch = { text?: string | null, strokes?: Array<Array<[number, number]>> | null, };
-
-/**
- * What a live mark says a session does: a verb and a place in the plan.
- */
-export type NowDoing = { word: LiveWord,
-/**
- * The mark's place: an entry's key, a part's, or a package's.
- */
-at: string,
-/**
- * The part that place belongs to, where the plan says.
- */
-part: string | null,
-/**
- * The place's name in the plan.
- */
-name: string | null, since: Time, };
 
 /**
  * Where a live session stands.
@@ -1842,96 +1428,36 @@ address: string,
  */
 model: string, };
 
-/**
- * Machine-local work on the package. The portable package stays in the plan.
- */
-export type PackageActivity = { choose_reviewer: boolean, runs: Array<PackageRun>, checks: Array<PackageCheck>, messages: Array<PackageMessage>, };
+export type PageAnchor = { path: string, symbol?: string | null, fingerprint?: string | null, seen?: Time | null, };
 
-export type PackageCheck = { at: string, result: ResultId | null, readers: number, marks: Array<PlanMark>, line: string | null, error: string | null, };
+export type PageAnchorNotes = { project_id?: ProjectId | null, name: string, version: string, };
 
-/**
- * “Packages, send-off and results”: the outcome is the element's text.
- * Dependencies are package keys in this project.
- */
-export type PackageFields = {
-/**
- * The comparison the person kept, carried with the package to another machine.
- */
-kept_with_picture?: boolean, not_handling: Array<string>, cleared_first: Array<string>, pieces_to_reuse: Array<string>, depends_on: Array<string>, state: PackageState, };
+export type PageCell = { project_id: ProjectId, name: string, version: string, cell?: number | null, action: CellAction, };
 
-export type PackageMessage = { session: SessionId, agent: string, message: PostMessage, };
+export type PageContent = { name: string, title: string, state: PageState, form: string, file: string, version: string, pieces: Array<string>, bytes: Array<number>, next?: Offset | null, };
 
-export type PackageMessagePage = { messages: Array<PackageMessage>, next: number | null, };
+export type PageCursor = { version: string, after: string, };
 
-export type PackageResult = {
-/**
- * The newest picture supplied at dispatch.
- */
-picture?: PlanPicture,
-/**
- * Unresolved observations supplied by the worker.
- */
-open: Array<string>, id: ResultId, thought_id: ThoughtId, project_id: ProjectId, package: string, built: Array<string>, learned: Array<string>, turned: Array<ResultTurn>, matches_picture: boolean | null, plan_changes: Array<PlanEdit>, };
+export type PageEdit = { "kind": "show" } & ShowPage | { "kind": "paper", show: ShowPage, place: PagePlace, original: string | null, version: string | null, } | { "kind": "place", name: string, place: PagePlace, } | { "kind": "remove_from_board", name: string, version: string, } | { "kind": "restore_page", name: string, version: string, } | { "kind": "delete_forever", name: string, version: string, } | { "kind": "rename_area", area: string, name: string, versions: { [key in string]?: string }, } | { "kind": "bin_area", area: string, versions: { [key in string]?: string }, } | { "kind": "restore_piece", name: string, version: string, } | { "kind": "place_area", area: string, places: { [key in string]?: PagePlace }, } | { "kind": "built", name: string, } | { "kind": "still_true", name: string, };
 
-export type PackageRun = { used?: number, agent?: string, followed_picture?: boolean, picture_path: string | null, package: string, thought: ThoughtId, result: ResultId | null, state: PackageState, };
-
-export type PackageState = "draft" | "ready" | "changed" | "building" | "returned" | "kept" | "discarded";
-
-export type PackageSummaryPage = { choose_reviewer: boolean, runs: Array<PackageRun>, checks: Array<PackageCheck>, message_counts: Record<string, number>, next: string | null, };
+export type PageFile = { name: string, digest: string, };
 
 /**
- * “Same page”: a part's canvas: its groups and the boards standing in them.
+ * What an answering hook observed. The caller's token identifies the run and project.
  */
-export type PartCanvas = { part: string,
-/**
- * The groups in order: those made with `align52 project group` in file order, then the names the boards
- * stand in, in the order of the boards.
- */
-groups: Array<string>,
-/**
- * Every board of the part: flows, states, architecture, proofs, mocks and texts, in that order.
- */
-boards: Array<CanvasBoard>, };
+export type PageHook = { "kind": "page_begin" } | { "kind": "page_shell_begin", call: string, } | { "kind": "page_shell_end", call: string, } | { "kind": "page_writes", paths: Array<string>, cwd: string | null, } | { "kind": "page_end", quiet: boolean, } | { "kind": "start" };
 
-/**
- * “Same page”: one session's unseen entries in one part, counted by what they are.
- */
-export type PartPuts = {
-/**
- * The part's key. Absent for entries of the whole project: the purpose, a vision line, a rule without
- * `At`, a pin of no part.
- */
-part: string | null,
-/**
- * Entries that are neither rules nor assumptions: steps, states, components, proofs, pictures, pins,
- * points, questions, packages and groups.
- */
-things: number,
-/**
- * Decisions.
- */
-rules: number,
-/**
- * Assumptions.
- */
-assumptions: number,
-/**
- * Up to three of the entries' keys, newest first, for thumbnails.
- */
-keys: Array<string>, };
+export type PageHookAnswer = { context: string | null, };
 
-/**
- * “Three stages”: facts describe the plan at read time and never gate an action.
- */
-export type PartStage = {
-/**
- * “Three stages”. A flow, state or picture exists in plan.facts.
- */
-drawn?: boolean, sketched: boolean, agreed: boolean, tested: boolean, open_challenges: number, building: boolean, built: boolean,
-/**
- * Last local observation of a change to this part or its plan entries.
- */
-changed?: Time, };
+export type PageIndex = { preview?: DevPreview | null, version: string, areas: Array<string>, pages: Array<BoardPage>, next?: PageCursor | null, };
+
+export type PageMaker = { agent: string, session?: SessionId | null, };
+
+export type PagePiece = { name: string, state: PageState, source?: PieceSource | null, };
+
+export type PagePlace = { x: number, y: number, };
+
+export type PageState = "draft" | "truth" | "idea_bin";
 
 /**
  * What placing a thought with an agent costs the person (design §8):
@@ -1946,46 +1472,12 @@ export type Pays = "plan" | "billed";
  */
 export type Phase = "captured" | "routed" | "working" | "done" | "failed";
 
-/**
- * “The picture panel”. Show the latest picture placed by the session.
- */
-export type PicturePanel = { shown: PlacedPicture, };
-
-/**
- * The hook presents only a picture already written at this project key.
- */
-export type PictureReference = { at: string, file: string, };
-
-export type PinAt = { at: string, says: string, words: string, file: string | null, if_rev: Rev,
-/**
- * “Same page”: with `at` a part, the pin stands on that part's canvas in this group.
- */
-group?: string, };
-
-export type PinBody = { "kind": "note", words: string,
-/**
- * The name of the text file the words were pinned from, as `align52 project pin --file notes.md` gave it.
- */
-file?: string, } | { "kind": "picture", file: string, } | { "kind": "drawing", pad: ScratchPad, width: number, } | { "kind": "line", from: string, to: string, relation: ConnectionKind, } | { "kind": "shape", shape: ShapeKind, w: number, h: number, color: string, weight: number, } | { "kind": "other" };
+export type PieceSource = { file: PageFile, form: string, selector?: string | null, };
 
 /**
  * Where a thought goes: a new run in a project, or a follow-up to a session.
  */
 export type Place = { "project": ProjectId } | { "session": SessionId } | { "card": CardId };
-
-export type PlacePicture = { project_id?: ProjectId | null,
-/**
- * A device may name a terminal. A session always shows beside its own.
- */
-terminal?: TerminalId | null, at: string, file: string,
-/**
- * The CLI's working folder, for a relative source in a worker's copy.
- */
-cwd?: string | null, sentence: string,
-/**
- * “Same page”: the picture stands on its part's canvas in this group.
- */
-group?: string, };
 
 /**
  * An agent that can place thoughts, as `route.terms` lists it.
@@ -2017,113 +1509,23 @@ ms: number | null, };
  */
 export type Placed = "picked" | "name" | "model" | "follow_up" | "answer" | "kept" | "kept_answer" | "kept_name" | "kept_model";
 
-export type PlacedPicture = { at: string, picture: PlanPicture, terminal: TerminalId | null, };
-
-export type PlanActivity = { unread: { [key in string]?: Array<DeliveryAgent> }, unplaced: { [key in string]?: Array<DeliveryAgent> }, different: Array<string>, };
-
-export type PlanAuthor = { "kind": "person" } | { "kind": "agent", agent: string, } | { "kind": "helper" };
-
-/**
- * “How agents use the surface”: each hook receives the changes for its
- * authenticated terminal. The core also uses this batch for terminal input
- * and the person's next message. An empty batch has no instruction.
- */
-export type PlanChanges = { project_id: ProjectId, rev: Rev, changes: Array<ChangedElement>, };
-
-export type PlanEdit = { "kind": "write", element: PlanElement, after: string | null, } | { "kind": "remove", at: string, } | { "kind": "picture", at: string, picture: PlanPicture, };
-
-export type PlanElement = {
-/**
- * “The project’s folder”. The By line credits the last writer. Older blocks have no mark.
- */
-author?: PlanAuthor,
-/**
- * The Key line in the file, or `purpose` for the purpose sentence.
- */
-key: string, name: string,
-/**
- * For a package this is its outcome. A question's heading is its prompt.
- */
-text: string, body: ElementBody, pictures: Array<PlanPicture>, };
-
-/**
- * What an answering hook observed. The caller's token identifies the run and project.
- */
-export type PlanHook = { "kind": "start" } | { "kind": "prompt" } | { "kind": "context" } | { "kind": "check_write", cwd: string | null, writes: Array<string>, } | { "kind": "tool", cwd: string | null, writes: Array<string>, } | { "kind": "wrote", cwd: string | null, writes: Array<string>, failed: boolean, } | { "kind": "stop" };
-
-export type PlanHookAnswer = { context: string | null, refuse: string | null, };
-
-export type PlanItem = { element: PlanElement, agreement: Agreement,
-/**
- * “Proofs”: a proof's newest run, as its record line holds it: who asked, when, and the run's facts.
- */
-last_run?: ProjectRecord, };
-
-/**
- * “The helper”: five separate calls keep each job's input and answer small.
- * A null answer means the helper or job is off. A mark points into the plan.
- */
-export type PlanMark = { at: string, text: string, };
-
-export type PlanPage = { activity?: PlanActivity,
-/**
- * Device-local marks for items on this page. Selecting a card acknowledges its displayed writes.
- */
-unseen?: Array<SeenWrite>, record_version?: string, project_id: ProjectId, rev: Rev, items: Array<PlanItem>, board?: Array<BoardItem>, challenges?: Array<ChallengePoint>,
-/**
- * “Same page”: per live session of the project, the entries it wrote that this device has not seen, by
- * part. Only the page that ends a read (`next` null) carries it.
- */
-puts?: Array<SessionPuts>,
-/**
- * “Same page”: per part's key, the sessions working there now: working, and their latest plan or code
- * write belongs to that part. Only the page that ends a read carries it.
- */
-working?: { [key in string]?: Array<LiveAgent> },
-/**
- * “Same page”: per part that has any, what stands on its canvas, ready to lay out. Only the page that
- * ends a read carries it.
- */
-canvases?: Array<PartCanvas>,
-/**
- * “Document”: the plan in one reading order, from what belongs to the whole project to the last part. Only
- * the page that ends a read carries it.
- */
-document?: Array<DocumentPart>, next: string | null, };
-
-/**
- * A file path relative to the project root and the sentence in the plan.
- * A live local preview uses a file containing its local address.
- */
-export type PlanPicture = { view?: DrawingView, file: string, sentence: string, };
-
 /**
  * “Home”: a missing agent reports no usage. A missing limit is unknown.
  * The unit and the reporting period belong to the agent's own plan.
  */
 export type PlanUsage = { run?: RunUsage, agent: string, plan: string, unit: string, used: number, limit: number | null, resets: Time | null, };
 
-export type PointAction = { "do": "start", part: string, } | { "do": "raise", at: string, kind: ChallengeKind, words: string, detail?: string, } | { "do": "detail", point: PointId, detail: string | null, } | { "do": "answer", point: PointId, words: string, } | { "do": "aside", point: PointId, reason: string, } | { "do": "try", point: PointId, } | { "do": "revise", point: PointId, expected: ChallengeState, resolution: ChallengeState, };
-
-/**
- * A UUID v7 in text, minted by whoever creates the record.
- * A challenge point, stable across readings and machines.
- */
-export type PointId = string;
-
-export type PostMessage = { package: string, kind: MessageKind, text: string, };
-
 /**
  * A preference row: `{id, value, rev}`, where the key fixes the value's type.
  */
-export type Pref = { rev: Rev, } & ({ "id": "hold", "value": number } | { "id": "agent", "value": string | null } | { "id": "motion_ambient", "value": MotionAmbient } | { "id": "terminal_font", "value": string } | { "id": "terminal_size", "value": number } | { "id": "terminal_line_height", "value": number } | { "id": "speech_by", "value": SpeechBy | null } | { "id": "speech_languages", "value": Array<string> } | { "id": "keys", "value": Array<string> } | { "id": "return_sends", "value": boolean } | { "id": "capture_key", "value": Shortcut | null } | { "id": "talk_key", "value": Shortcut | null } | { "id": "question_key", "value": Shortcut | null } | { "id": "yes_key", "value": Shortcut | null } | { "id": "no_key", "value": Shortcut | null } | { "id": "keep_days", "value": number } | { "id": "terminal_bold_bright", "value": boolean } | { "id": "terminal_contrast", "value": boolean } | { "id": "text_size", "value": TextSize } | { "id": "session_rows", "value": SessionRows } | { "id": "agent_options", "value": Array<string> } | { "id": "own_agents", "value": Array<OwnAgent> } | { "id": "agent_commands", "value": Array<AgentCommand> } | { "id": "agent_roles", "value": AgentRoles } | { "id": "setup_hidden", "value": boolean } | { "id": "update_checks", "value": boolean } | { "id": "chatgpt", "value": ChatGpt | null } | { "id": "own_model", "value": OwnModel | null } | { "id": "model_choices", "value": ModelChoices | null });
+export type Pref = { rev: Rev, } & ({ "id": "hold", "value": number } | { "id": "agent", "value": string | null } | { "id": "motion_ambient", "value": MotionAmbient } | { "id": "terminal_font", "value": string } | { "id": "terminal_size", "value": number } | { "id": "terminal_line_height", "value": number } | { "id": "speech_by", "value": SpeechBy | null } | { "id": "speech_languages", "value": Array<string> } | { "id": "keys", "value": Array<string> } | { "id": "return_sends", "value": boolean } | { "id": "capture_key", "value": Shortcut | null } | { "id": "talk_key", "value": Shortcut | null } | { "id": "question_key", "value": Shortcut | null } | { "id": "yes_key", "value": Shortcut | null } | { "id": "no_key", "value": Shortcut | null } | { "id": "keep_days", "value": number } | { "id": "terminal_bold_bright", "value": boolean } | { "id": "terminal_contrast", "value": boolean } | { "id": "text_size", "value": TextSize } | { "id": "session_rows", "value": SessionRows } | { "id": "agent_full_permissions", "value": boolean } | { "id": "agent_board_permissions", "value": boolean } | { "id": "agent_options", "value": Array<string> } | { "id": "own_agents", "value": Array<OwnAgent> } | { "id": "agent_commands", "value": Array<AgentCommand> } | { "id": "setup_hidden", "value": boolean } | { "id": "update_checks", "value": boolean } | { "id": "chatgpt", "value": ChatGpt | null } | { "id": "own_model", "value": OwnModel | null } | { "id": "model_choices", "value": ModelChoices | null });
 
-export type PrefKey = "hold" | "agent" | "motion_ambient" | "terminal_font" | "terminal_size" | "terminal_line_height" | "speech_by" | "speech_languages" | "keys" | "return_sends" | "capture_key" | "talk_key" | "keep_days" | "terminal_bold_bright" | "terminal_contrast" | "text_size" | "session_rows" | "agent_options" | "own_agents" | "setup_hidden" | "update_checks" | "question_key" | "yes_key" | "no_key" | "agent_commands" | "chatgpt" | "own_model" | "model_choices" | "agent_roles";
+export type PrefKey = "hold" | "agent" | "motion_ambient" | "terminal_font" | "terminal_size" | "terminal_line_height" | "speech_by" | "speech_languages" | "keys" | "return_sends" | "capture_key" | "talk_key" | "keep_days" | "terminal_bold_bright" | "terminal_contrast" | "text_size" | "session_rows" | "agent_full_permissions" | "agent_board_permissions" | "agent_options" | "own_agents" | "setup_hidden" | "update_checks" | "question_key" | "yes_key" | "no_key" | "agent_commands" | "chatgpt" | "own_model" | "model_choices";
 
 /**
  * A preference write: `{id, patch}`, where the key fixes the value's type.
  */
-export type PrefPatch = { "id": "hold", "patch": number } | { "id": "agent", "patch": string | null } | { "id": "motion_ambient", "patch": MotionAmbient } | { "id": "terminal_font", "patch": string } | { "id": "terminal_size", "patch": number } | { "id": "terminal_line_height", "patch": number } | { "id": "speech_by", "patch": SpeechBy | null } | { "id": "speech_languages", "patch": Array<string> } | { "id": "return_sends", "patch": boolean } | { "id": "capture_key", "patch": Shortcut | null } | { "id": "talk_key", "patch": Shortcut | null } | { "id": "question_key", "patch": Shortcut | null } | { "id": "yes_key", "patch": Shortcut | null } | { "id": "no_key", "patch": Shortcut | null } | { "id": "keep_days", "patch": number } | { "id": "terminal_bold_bright", "patch": boolean } | { "id": "terminal_contrast", "patch": boolean } | { "id": "text_size", "patch": TextSize } | { "id": "session_rows", "patch": SessionRows } | { "id": "agent_options", "patch": Array<string> } | { "id": "own_agents", "patch": Array<OwnAgent> } | { "id": "setup_hidden", "patch": boolean } | { "id": "update_checks", "patch": boolean } | { "id": "agent_roles", "patch": AgentRoles } | { "id": "agent_commands", "patch": Array<AgentCommand> };
+export type PrefPatch = { "id": "hold", "patch": number } | { "id": "agent", "patch": string | null } | { "id": "motion_ambient", "patch": MotionAmbient } | { "id": "terminal_font", "patch": string } | { "id": "terminal_size", "patch": number } | { "id": "terminal_line_height", "patch": number } | { "id": "speech_by", "patch": SpeechBy | null } | { "id": "speech_languages", "patch": Array<string> } | { "id": "return_sends", "patch": boolean } | { "id": "capture_key", "patch": Shortcut | null } | { "id": "talk_key", "patch": Shortcut | null } | { "id": "question_key", "patch": Shortcut | null } | { "id": "yes_key", "patch": Shortcut | null } | { "id": "no_key", "patch": Shortcut | null } | { "id": "keep_days", "patch": number } | { "id": "terminal_bold_bright", "patch": boolean } | { "id": "terminal_contrast", "patch": boolean } | { "id": "text_size", "patch": TextSize } | { "id": "session_rows", "patch": SessionRows } | { "id": "agent_full_permissions", "patch": boolean } | { "id": "agent_board_permissions", "patch": boolean } | { "id": "agent_options", "patch": Array<string> } | { "id": "own_agents", "patch": Array<OwnAgent> } | { "id": "setup_hidden", "patch": boolean } | { "id": "update_checks", "patch": boolean } | { "id": "agent_commands", "patch": Array<AgentCommand> };
 
 /**
  * Something shown beside a terminal (design §9, "Previews"): a file, or a
@@ -2206,8 +1608,6 @@ export type ProjectOptions = { project_id: ProjectId, set?: ProjectSettings | nu
  */
 export type ProjectPatch = { name?: string | null, color?: string | null, aliases?: Array<string> | null, isolate?: Isolate | null, };
 
-export type ProjectPointer = { place: string, says: string, };
-
 /**
  * “Package 28. Record”. A stable place and its name at the time of the action.
  */
@@ -2220,15 +1620,9 @@ blocks?: Array<RecordedBlock>, id: string, when: Time, who: string, tool: string
  * “Same page”: the session that wrote from a Align52 terminal, and that terminal. Absent for the person,
  * the helper, an outside agent and lines written before this field.
  */
-session?: SessionId, terminal?: TerminalId,
-/**
- * “Proofs”: on a proof's run line, the run.
- */
-proof?: ProofRun, };
+session?: SessionId, terminal?: TerminalId, };
 
-export type ProjectSettings = { plan_in_git: boolean, agents_md: boolean, };
-
-export type ProjectStage = "vision" | "plan" | "build";
+export type ProjectSettings = { dev_command?: string, preview_address?: string, agents_md: boolean, board_level?: BoardLevel, };
 
 /**
  * One project's figures over the period.
@@ -2252,7 +1646,7 @@ lines_known: Known, lines_note: string | null,
 /**
  * When git's numbers were last read.
  */
-lines_read: Time | null, runs: Array<UsageRun>,
+lines_read: Time | null,
 /**
  * The sessions with turns in the period, the largest first.
  */
@@ -2267,60 +1661,6 @@ more_sessions: number,
  * whatever its commits changed.
  */
 registry: boolean, };
-
-export type ProjectView = { stage: string, part: string | null, entries: Array<string>, };
-
-/**
- * How a proof's run stands: it runs; it ended with exit status 0, with another status (or could not start), by
- * a signal; or it was interrupted, because its terminal was closed or the service ended while it ran.
- */
-export type ProofOutcome = "running" | "passed" | "failed" | "signalled" | "interrupted";
-
-/**
- * One run of a proof, on the record line it writes: tool `Proof`, place the proof's key, action `started` while it
- * runs and `ran` once it ended.
- */
-export type ProofRun = { outcome: ProofOutcome,
-/**
- * The command that ran: the proof's `Run:` as its entry held it at the press. A proof whose command differs
- * now has not run since its command changed.
- */
-command: string,
-/**
- * The terminal it ran in.
- */
-terminal: TerminalId, started: Time,
-/**
- * Absent while it runs.
- */
-ended?: Time,
-/**
- * A failed run's exit status; absent when the command could not start.
- */
-exit?: number, };
-
-/**
- * `plan.prove`: runs a proof's command, as its entry holds it now, in a terminal of its own. The command is read
- * from the entry, never from the caller.
- */
-export type ProveProof = {
-/**
- * A session may omit its own project. A device names the open project.
- */
-project_id?: ProjectId | null,
-/**
- * The proof's key.
- */
-proof: string,
-/**
- * The terminal the run gets, minted by the caller: the same id again is the same press.
- */
-terminal: TerminalId,
-/**
- * The command the caller showed the person before the press. When the entry holds another one now, nothing
- * runs and the call is `conflict`.
- */
-seen?: string | null, };
 
 export type ProviderAdvice = { key: string, percent: number | null,
 /**
@@ -2473,8 +1813,6 @@ export type QuestionSource = "agent" | "permission";
 
 export type QuestionState = "open" | "answered" | "withdrawn";
 
-export type ReadBoardFile = { project_id: ProjectId, file: string, offset: number, stamp: string | null, };
-
 /**
  * `thought.changes`: the changes of a thought's worktree against the
  * commit it started from, committed on its branch or not. The reply lists
@@ -2511,32 +1849,7 @@ credit: number,
  */
 unless?: string | null, };
 
-export type ReadPackageMessages = { project_id?: ProjectId, package: string, after: number | null, };
-
-export type ReadPackageSummary = { project_id: ProjectId, cursor: string | null, };
-
-/**
- * Read the first page immediately. With `since`, wait for a different plan
- * revision. Pass `next` back as `cursor` for the rest of the same revision.
- */
-export type ReadPlan = {
-/**
- * Wake this reader for record changes without invalidating an editor's revision.
- */
-since_record?: string,
-/**
- * A session may omit its own project. A device names the open project.
- */
-project_id?: ProjectId | null, since?: Rev | null, cursor?: string | null, };
-
 export type ReadRecord = { project_id?: ProjectId | null, before?: string | null, decisions: boolean, };
-
-export type ReadRegistry = { project_id: ProjectId, cursor?: string | null, };
-
-/**
- * An absent cursor starts at the first part in key order.
- */
-export type ReadStages = { project_id?: ProjectId | null, after?: string | null, };
 
 /**
  * `usage.read`: everything a usage view draws.
@@ -2560,7 +1873,7 @@ refresh: boolean,
 project: ProjectId | null,
 /**
  * The first and last day `projects` and `project` count, `YYYY-MM-DD` in
- * `zone`, inclusive, within the last 30 days; the seven days ending
+ * `zone`, inclusive, up to 31 days or a complete retained calendar month; the seven days ending
  * today when absent.
  */
 from: string | null, to: string | null, };
@@ -2569,8 +1882,6 @@ from: string | null, to: string | null, };
  * Why a thought failed.
  */
 export type Reason = "launch" | "turn_failed" | "interrupted" | "exited" | "stopped";
-
-export type ReconcileCode = { project_id: ProjectId, at: string, if_rev: Rev, };
 
 export type RecordPage = { lines: Array<ProjectRecord>, next: string | null, };
 
@@ -2590,10 +1901,6 @@ export type Refuse = { why: RefuseWhy, };
 export type RefuseWhy = "auth" | "revoked";
 
 export type Register = { name: string, };
-
-export type RegistryEntry = { code: CodePiece, ownership: CodeOwnership, };
-
-export type RegistryPage = { entries: Array<RegistryEntry>, no_part_yet: number, next: string | null, };
 
 export type Reply = { id: CallId, } & ({ "ok": unknown } | { "err": Error });
 
@@ -2627,20 +1934,12 @@ export type ResizeTerminal = { id: TerminalId, cols: number, rows: number, };
 
 export type RestartOperation = "restart";
 
-export type RestoreLine = { project_id: ProjectId, at: string, change_rev: Rev, if_rev: Rev, };
-
 /**
  * A UUID v7 in text, minted by whoever creates the record.
  */
 export type ResultId = string;
 
 export type ResultKind = "answer" | "failure" | "changes";
-
-export type ResultTurn = {
-/**
- * Original zero-based report position. A reversal never renumbers remaining turns.
- */
-index?: number, text: string, undo: PlanEdit | null, };
 
 /**
  * The arguments of `core.retire`.
@@ -2651,14 +1950,6 @@ export type Retire = { when: When, expected_terminal_set?: string, };
  * Orders committed changes within one run of the core.
  */
 export type Rev = number;
-
-export type RevertTurn = { result: ResultId,
-/**
- * Zero-based index in the stored result. The core supplies the inverse.
- */
-index: number, };
-
-export type ReviewPackage = { check: FreshEyes, worker: string, reviewer: string, };
 
 /**
  * The revision a snapshot was taken at, or a write committed at.
@@ -2768,11 +2059,6 @@ lost?: boolean, };
 export type Rows<R, I> = { put?: Array<R>, del?: Array<I>, };
 
 /**
- * “Same page”: what a rule stands on.
- */
-export type RuleGround = { "kind": "said", words: string, thought?: ThoughtId, when?: Time, } | { "kind": "because", evidence: string, };
-
-/**
  * `idle`: a shell with nothing running in it, waiting for a command;
  * `running`: a program, a job or an agent's session (`what`); `ended`:
  * its program exited; `unknown`: the system does not say.
@@ -2802,47 +2088,9 @@ what: Array<string>,
 session: SessionId | null, };
 
 /**
- * `plan.said`: an outside command asks the running Align52 whether the person typed these words in the
- * project of this folder.
- */
-export type SaidQuote = { folder: string | null, quote: string, };
-
-export type ScratchLabel = { color: number, x: number, y: number, text: string, };
-
-/**
- * “The picture panel”: unfinished ink can be saved before it has a caption or a part.
- */
-export type ScratchPad = { drawing: BoardId, part: string, caption: string, names: Array<string>, colors: Array<string>, strokes: Array<ScratchStroke>, labels: Array<ScratchLabel>, shapes: Array<ScratchShape>, version: number, };
-
-/**
- * A shape on the pad, in the pad's 640 x 400 space. The w and h rule is the pin's.
- */
-export type ScratchShape = { kind: ShapeKind, color: number, weight: number, x: number, y: number, w: number, h: number, text: string, };
-
-export type ScratchStroke = { color: number,
-/**
- * 1 to 3 (thin, medium, bold); missing means the medium weight.
- */
-weight?: number, points: Array<[number, number]>, };
-
-/**
  * 32 random bytes as 64 hex digits: a device key or a session token.
  */
 export type Secret = string;
-
-export type SeeWrites = { project_id: ProjectId, writes: Array<SeenWrite>, };
-
-export type SeenWrite = { at: string, record: string,
-/**
- * “Same page”: the session whose write this is, when it wrote from a Align52 terminal. The window sends
- * back what it was given; the service compares only `at` and `record`.
- */
-session?: SessionId,
-/**
- * “Keys that say their outcome”: the write added the entry, so taking it back removes the entry; otherwise
- * taking it back restores what the entry held before. The service ignores it on the way back.
- */
-added?: boolean, };
 
 /**
  * `key.remove`: the server whose key goes.
@@ -2861,7 +2109,7 @@ thought_id: ThoughtId | null, turn: number,
 /**
  * The agent's own handle for resuming.
  */
-resume: string | null, name: string | null, named_at: Time | null, local_server?: string | null, model: string | null, cwd: string, exit: number | null, error: string | null, pointer?: ProjectPointer,
+resume: string | null, name: string | null, named_at: Time | null, local_server?: string | null, model: string | null, cwd: string, exit: number | null, error: string | null,
 /**
  * The last 40 activity lines, oldest first; kept in memory only.
  */
@@ -2896,15 +2144,6 @@ resume?: string | null, } & ({ "kind": "ready" } | { "kind": "turn_started", pro
  */
 export type SessionId = string;
 
-/**
- * “Same page”: what one live session put into the plan that this device has not seen yet.
- */
-export type SessionPuts = { session: SessionId, terminal: TerminalId | null, agent: string,
-/**
- * The parts it wrote in, the part of its newest unseen entry first.
- */
-parts: Array<PartPuts>, };
-
 export type SessionRows = "two_lines" | "one_line";
 
 /**
@@ -2933,12 +2172,6 @@ export type SetKey = { server: string, key: string, };
 export type SetOwnModel = { address: string, model: string, key?: string | null, };
 
 /**
- * “Settings › Behaviour”. The window replaces the ordered start sentences.
- * The optional expected list protects an edit made in another window.
- */
-export type SetSentences = { sentences: Array<BriefSentence>, expected_sentences?: Array<BriefSentence> | null, };
-
-/**
  * No `set` reads the values. A write returns the values the core kept.
  */
 export type SettingsValues<T> = { set?: T | null, };
@@ -2948,11 +2181,6 @@ export type SettingsValues<T> = { set?: T | null, };
  * once its session has ended. The attempt makes a repeat answer from its record.
  */
 export type Settle = { id: ThoughtId, attempt: AttemptId, };
-
-/**
- * The kinds of shape the drawing bar draws. A free line stays a stroke of a drawing.
- */
-export type ShapeKind = "line" | "arrow" | "box" | "ellipse" | "diamond" | "text";
 
 /**
  * `shim.hold`, which the core calls on the shim of an adopted session before
@@ -2980,9 +2208,7 @@ alt: boolean, shift: boolean,
  */
 meta: boolean, code: string, };
 
-export type ShowCode = { project_id: ProjectId, code: CodePiece, };
-
-export type ShowProjectView = { project_id: ProjectId, window: string, view: ProjectView | null, };
+export type ShowPage = { fresh_name?: boolean | null, source_path?: string | null, files: Array<string>, area?: string | null, name?: string | null, title?: string | null, threads: Array<string>, anchors: Array<string>, pieces: Array<string>, };
 
 /**
  * `waiting`: for the person, in their browser. `no_plan`: signed in,
@@ -2992,8 +2218,6 @@ export type ShowProjectView = { project_id: ProjectId, window: string, view: Pro
  * OpenAI refused to renew the sign-in.
  */
 export type SignIn = "waiting" | "signed_in" | "failed" | "no_plan" | "no_model" | "signed_out";
-
-export type SignalWork = { folder: string | null, agent: string | null, places: Array<string>, word: LiveWord, refusal: string | null, };
 
 /**
  * A terminal size: `[cols, rows]`.
@@ -3029,12 +2253,6 @@ path: string,
  * The longest recording, which is the most that is sent at once.
  */
 seconds: number, };
-
-export type StageFacts = {
-/**
- * “Three stages”. Counts nonempty vision sentences in plan.facts.
- */
-vision_lines_written?: number, current: ProjectStage, total_parts: number, tested_parts: number, built_parts: number, building_packages: number, returned_packages: number, parts: { [key in string]?: PartStage }, next: string | null, };
 
 /**
  * `thought.start`. The attempt is committed before anything is spawned, so
@@ -3116,22 +2334,7 @@ export type Subscribe = { collections: Array<Collection>, };
 
 export type TakeBackWrite = { project_id?: ProjectId | null, record: string, };
 
-/**
- * “Two drawings”: the rule or assumption an option taken became, and what it stands on: a rule's ground, and whether
- * it binds (a ground, or the person wrote it); an assumption binds no one.
- */
-export type Taken = { kind: TakenKind, ground?: RuleGround, binds: boolean, };
-
-/**
- * “Two drawings”: what the option taken in a choice became.
- */
-export type TakenKind = "rule" | "assumption";
-
 export type Terminal = {
-/**
- * “The workspace”. Present in the first terminal row of a core-started worker.
- */
-worker?: WorkerKind,
 /**
  * The agent started in this terminal, while it runs; cleared when the
  * terminal becomes a plain shell again.
@@ -3239,6 +2442,10 @@ part: string | null, joined: Joined, };
 
 export type UpdateFailureOperation = "check" | "download" | "install";
 
+export type UploadPage = { name: string, offset: Offset, bytes: Array<number>, };
+
+export type UsageArea = { name: string | null, by_agent: Record<string, number>, added: number, removed: number, commits: number, };
+
 /**
  * The tokens of one agent, model and project on one day.
  */
@@ -3251,6 +2458,12 @@ day: string, agent: string, model: string | null, project: ProjectId | null, tok
  * The part of `tokens` sub-agents used.
  */
 sub_agents: Tokens, known: Known, };
+
+/**
+ * Range totals used by the Statistics dashboard. Hours are indexed from local midnight
+ * on the first day and supplied only for ranges of up to seven days.
+ */
+export type UsageInstrument = { hours: Record<string, number[]>, previous: number, earliest_month: string, areas: Array<UsageArea>, page_writes: number, lines_incomplete: boolean, };
 
 /**
  * One window of an agent's limits, as last read.
@@ -3276,10 +2489,6 @@ export type UsageLines = {
  */
 part: string | null, from: LinesFrom,
 /**
- * The package of a worktree's lines.
- */
-package: string | null,
-/**
  * The agent and its own id of the session the lines are attributed to:
  * for commits, only when a commit names one agent as its co-author and
  * one session of that agent in the project was in a turn at the commit's
@@ -3303,10 +2512,6 @@ export type UsageNow = { session: SessionId, agent: string,
  * The agent's own id of the session, once its hooks named it.
  */
 agent_session: string | null, project: ProjectId, terminal: TerminalId | null, state: NowState,
-/**
- * What its live marks say it does; empty where no mark says.
- */
-doing: Array<NowDoing>,
 /**
  * Since when it is in `state`: when its wait began, when the service saw
  * it start working, or when its last turn ended; absent where the
@@ -3352,32 +2557,6 @@ estimated: number, writes: number, turns: number, };
  * Days, `YYYY-MM-DD` in the zone asked for, inclusive.
  */
 export type UsagePeriod = { from: string, to: string, };
-
-/**
- * One package run of the project in the period.
- */
-export type UsageRun = {
-/**
- * `package/<name>`.
- */
-package: string, part: string | null, thought: ThoughtId, state: PackageState, agent: string | null,
-/**
- * The agent's own id of its worker's session.
- */
-session: string | null, terminal: TerminalId | null, started: Time,
-/**
- * When its run last changed: its return, its keeping.
- */
-last: Time,
-/**
- * Its worker's session's tokens with sub-agents, as read.
- */
-tokens: number | null,
-/**
- * Its worktree's changes as last measured; absent before a measure.
- * A kept run's lines are in its commits as well.
- */
-added: number | null, removed: number | null, files: number | null, };
 
 /**
  * One session of an agent on this machine, with its sub-agents.
@@ -3523,7 +2702,7 @@ sub_agent: boolean, tokens: Tokens,
  */
 writes: Array<TurnWrite>, };
 
-export type UsageView = {
+export type UsageView = { instrument?: UsageInstrument,
 /**
  * When the service last finished reading the agents' folders.
  */
@@ -3533,7 +2712,7 @@ read: Time | null,
  */
 reading: boolean, sources: Array<UsageSource>, limits: Array<AgentLimits>,
 /**
- * The last 30 days, oldest first.
+ * Daily totals, oldest first. The default read includes the last 30 days.
  */
 days: Array<UsageDay>,
 /**
@@ -3578,8 +2757,6 @@ export type Versions = [number, number];
  */
 export type WaitSource = "question" | "permission";
 
-export type WatchCode = { project_id: ProjectId, since: string | null, };
-
 export type Welcome = {
 /**
  * The highest shared version, or 0 when none is shared.
@@ -3591,11 +2768,6 @@ v: number, core: CoreId, build: string, as: Identity,
 calls: Array<string>, };
 
 export type When = "now" | "idle";
-
-/**
- * What a scoped worker was sent to do at this place.
- */
-export type WorkAt = { at: string, word: LiveWord, };
 
 /**
  * The worktree a thought runs in when its project isolates (design §7,
@@ -3638,11 +2810,6 @@ left_out: boolean, changes: Changes,
 files: number, insertions: number, deletions: number, };
 
 /**
- * “The workspace”. Publish the terminal before the worker starts its first turn.
- */
-export type WorkerKind = "package" | "challenge" | "trial" | "draft" | "read_back" | "reviewer";
-
-/**
  * How many of the period's writes of agents to the plan were tied to a turn.
  */
 export type WriteCoverage = {
@@ -3651,16 +2818,7 @@ export type WriteCoverage = {
  */
 writes: number, by_session: number, by_time: number, };
 
-export type WriteDraft = { project_id: ProjectId, if_rev: Rev, draft: DraftProject, };
-
-export type WriteReceipt = {
-/**
- * “Hands on the board”. A grouped person edit can be undone or redone
- * from its board history as well as taken back from its Record line.
- */
-action_id?: BoardId, rev: Rev, at: string, record: string, };
-
-export type WrittenPicture = { write: WriteReceipt, picture: PlanPicture, terminal: TerminalId | null, };
+export type WriteReceipt = { rev: Rev, at: string, record: string, };
 
 /** Every call: its arguments, its result, and who may make it. */
 export type Calls = {
@@ -3675,12 +2833,13 @@ export type Calls = {
   "thought.settle": { args: Settle; result: null; access: "device" };
   "thought.read": { args: Ref<ThoughtId>; result: null; access: "device" };
   "thought.changes": { args: ReadChanges; result: Diff; access: "device" };
-  "question.ask": { args: Ask; result: Answer; access: "session" };
+  "session.hook_prompt": { args: string; result: Answer; access: "session" };
   "question.answer": { args: AnswerQuestion; result: null; access: "device" };
-  "question.withdraw": { args: AskKey; result: null; access: "session" };
-  "question.received": { args: AskKey; result: null; access: "session" };
+  "session.hook_receipt": { args: AskKey; result: null; access: "session" };
   "question.focus": { args: Ref<QuestionId>; result: null; access: "device" };
   "session.event": { args: SessionEvent; result: null; access: "session" };
+  "session.full_permissions": { args: Empty; result: boolean; access: "session" };
+  "session.write_hint": { args: Empty; result: boolean; access: "session" };
   "session.adopt": { args: Adopt; result: SessionId; access: "session" };
   "route.hint": { args: Hint; result: Route; access: "device" };
   "route.guess": { args: Hint; result: Guess; access: "device" };
@@ -3701,70 +2860,24 @@ export type Calls = {
   "project.add": { args: AddProject; result: ProjectId; access: "device" };
   "project.scan": { args: Empty; result: null; access: "device" };
   "project.close": { args: CloseProject; result: null; access: "device" };
-  "plan.start": { args: Ref<ProjectId>; result: FolderStart; access: "device" };
-  "project.live": { args: WatchCode; result: LivePage; access: "device" };
-  "project.signal": { args: SignalWork; result: null; access: "anyone" };
-  "project.view": { args: ShowProjectView; result: null; access: "device" };
-  "project.where": { args: LiveFolder; result: ProjectView | null; access: "anyone" };
-  "plan.said": { args: SaidQuote; result: RuleGround; access: "anyone" };
-  "plan.folder": { args: Empty; result: string; access: "session" };
-  "session.plan_hook": { args: PlanHook; result: PlanHookAnswer; access: "session" };
-  "challenge.read": { args: ChallengePart; result: ChallengeView; access: "device" };
-  "challenge.report": { args: ChallengeReport; result: Empty; access: "session" };
-  "plan.record": { args: ReadRecord; result: RecordPage; access: "either" };
-  "plan.read": { args: ReadPlan; result: PlanPage; access: "either" };
-  "plan.board_history": { args: BoardHistory; result: BoardRevision; access: "device" };
-  "plan.join": { args: JoinBoard; result: string; access: "session" };
-  "plan.pin": { args: PinAt; result: string; access: "session" };
-  "plan.board_file": { args: ReadBoardFile; result: BoardFileBytes; access: "device" };
-  "plan.board_upload": { args: BoardUpload; result: string; access: "device" };
-  "plan.restore": { args: RestoreLine; result: Revision; access: "device" };
-  "project.point": { args: ProjectPointer; result: Empty; access: "session" };
-  "project.follow": { args: FollowPointer; result: Empty; access: "device" };
-  "picture.review": { args: Ref<PreviewId>; result: PicturePanel | null; access: "device" };
-  "picture.pad": { args: EditPad; result: ScratchPad | null; access: "device" };
-  "picture.draw": { args: DrawPicture; result: PlanPicture; access: "device" };
-  "session.plan_changes": { args: Empty; result: PlanChanges; access: "session" };
-  "package.activity": { args: ProjectId | null; result: PackageActivity; access: "either" };
-  "package.summary": { args: ReadPackageSummary; result: PackageSummaryPage; access: "device" };
-  "package.messages": { args: ReadPackageMessages; result: PackageMessagePage; access: "either" };
-  "package.report": { args: BuildReport; result: null; access: "session" };
-  "package.post": { args: PostMessage; result: null; access: "session" };
-  "package.review": { args: ReviewPackage; result: PackageCheck; access: "device" };
-  "registry.read": { args: ReadRegistry; result: RegistryPage; access: "device" };
-  "registry.map": { args: MapCode; result: null; access: "either" };
-  "registry.show": { args: ShowCode; result: CodeExcerpt; access: "device" };
-  "registry.watch": { args: WatchCode; result: string; access: "device" };
-  "registry.suggest": { args: Empty; result: Array<LikelyPart> | null; access: "session" };
-  "helper.draft": { args: Ref<ProjectId>; result: DraftProject | null; access: "device" };
-  "helper.part": { args: LooseCode; result: Array<LikelyPart> | null; access: "device" };
-  "helper.picture": { args: CheckPicture; result: PlanMark | null; access: "device" };
-  "helper.review": { args: FreshEyes; result: Array<PlanMark> | null; access: "device" };
-  "helper.result": { args: Ref<ResultId>; result: string | null; access: "device" };
+  "pages.list": { args: ListPages; result: PageIndex; access: "either" };
+  "pages.upload": { args: UploadPage; result: null; access: "either" };
+  "pages.edit": { args: EditPage; result: string; access: "either" };
+  "pages.anchor_notes": { args: PageAnchorNotes; result: Array<string>; access: "either" };
+  "pages.content": { args: FetchPage; result: PageContent; access: "either" };
+  "pages.give": { args: GivePage; result: null; access: "device" };
+  "pages.cell": { args: PageCell; result: CellOutput | null; access: "device" };
+  "session.page_hook": { args: PageHook; result: PageHookAnswer; access: "session" };
+  "pages.record": { args: ReadRecord; result: RecordPage; access: "device" };
   "session.usage": { args: PlanUsage; result: null; access: "session" };
   "session.turn_usage": { args: TurnUsage; result: null; access: "session" };
   "settings.models": { args: SettingsValues<ModelChoices>; result: ModelSettings; access: "device" };
   "models.agents": { args: Empty; result: Array<string>; access: "device" };
   "settings.project": { args: ProjectOptions; result: ProjectSettings; access: "device" };
-  "plan.write": { args: EditPlan; result: WriteReceipt; access: "either" };
-  "plan.seen": { args: SeeWrites; result: Empty; access: "device" };
-  "plan.take_back": { args: TakeBackWrite; result: WriteReceipt; access: "either" };
-  "plan.mark": { args: MarkAgreement; result: Revision; access: "either" };
-  "plan.write_draft": { args: WriteDraft; result: Revision; access: "device" };
-  "plan.facts": { args: ReadStages; result: StageFacts; access: "either" };
-  "picture.write": { args: PlacePicture; result: WrittenPicture; access: "either" };
-  "picture.present": { args: PictureReference; result: null; access: "session" };
-  "registry.write_review": { args: ReconcileCode; result: Revision | null; access: "device" };
-  "challenge.change": { args: ChangeChallenge; result: Empty; access: "either" };
-  "package.launch": { args: LaunchPackage; result: ThoughtId; access: "either" };
-  "plan.prove": { args: ProveProof; result: TerminalId; access: "either" };
-  "package.revert_turn": { args: RevertTurn; result: null; access: "either" };
+  "pages.take_back": { args: TakeBackWrite; result: WriteReceipt; access: "device" };
   "agents.usage": { args: Empty; result: Array<PlanUsage>; access: "device" };
   "usage.read": { args: ReadUsage; result: UsageView; access: "device" };
-  "plan.board_write": { args: EditBoard; result: WriteReceipt; access: "either" };
-  "package.read_result": { args: Ref<ResultId>; result: PackageResult; access: "either" };
   "project.startup": { args: StartupProject; result: ProjectId | null; access: "device" };
-  "settings.sentences": { args: SettingsValues<SetSentences>; result: Array<BriefSentence>; access: "device" };
   "look.add": { args: AddLook; result: LookId; access: "device" };
   "projects.offer": { args: Empty; result: Offer; access: "device" };
   "projects.look": { args: Empty; result: Looked; access: "device" };

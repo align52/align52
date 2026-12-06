@@ -40,7 +40,8 @@ function serve(distDir) {
 }
 
 // Runs in the page before its scripts: the Tauri runtime and the core, both fake.
-function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys }) {
+function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys, pageShell }) {
+  if (pageShell && window !== top) return;
   const callbacks = new Map();
   let nextCb = 1;
   const listeners = new Map(); // event -> [{handler, id}]
@@ -70,6 +71,7 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys }
   // A stream's bytes: kind 1, the stream id, the data.
   let nextStream = 1;
   const heard = {};
+  const terminalStreams = new Map(), terminalInput = [];
   const toStream = (s, text) => {
     const p = typeof text === 'string' ? enc.encode(text) : text, out = new Uint8Array(9 + p.length);
     new DataView(out.buffer).setUint32(0, p.length + 5, true);
@@ -116,25 +118,11 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys }
     const old = welcome.earlier;
     if (old?.calls.includes(name)) return toCore({ t: 'reply', id, err: { code: 'unknown', message: `no call ${name}` } });
     if (old && name === 'put' && args.c === 'prefs' && old.prefs.includes(args.id)) return toCore({ t: 'reply', id, err: { code: 'invalid', message: `unknown variant \`${args.id}\`` } });
-    // “Terminals first” (docs/build/z0.md): usage per agent for Settings › Agents (`usage`), the project the window opens
-    // into (`startup`, else the remembered project while it is open, else the newest open folder), and Behaviour's
-    // sentences on their own.
     if (name === 'agents.usage') return reply(id, records.usage ?? []);
     if (name === 'project.startup') {
       if (records.startup !== undefined) return reply(id, records.startup);
       const folders = (records.projects || []).filter((p) => p.open !== false && p.kind === 'folder');
       return reply(id, folders.some((p) => p.id === args.last) ? args.last : (folders.map((p) => p.id).sort().at(-1) ?? null));
-    }
-    if (name === 'settings.sentences') {
-      const current = records.behaviour ?? terms.behaviour;
-      if (args.set) {
-        const { sentences, expected_sentences } = args.set;
-        if (expected_sentences && JSON.stringify(expected_sentences) !== JSON.stringify(current.sentences))
-          return toCore({t:'reply',id,err:{code:'conflict',message:'The start sentences changed in another window.'}});
-        if (sentences.some((s) => !s.text.trim())) return toCore({t:'reply',id,err:{code:'invalid',message:'A start sentence is empty.'}});
-        records.behaviour = { ...current, sentences };
-      }
-      return reply(id, (records.behaviour ?? terms.behaviour).sentences);
     }
     if (name === 'thought.read') {
       const row = records.thoughts?.find(t => t.id === args.id);
@@ -144,40 +132,19 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys }
       }
       return reply(id, null);
     }
-    if (name === 'project.live') {
-      // A page beside a real service (records.liveFromService) reads the service's own marks as they come and go.
-      if (window.__projectFixture && records.liveFromService) return void window.__projectFixture(name,args).then(v => reply(id,v), e => toCore({t:'reply',id,err:{code:'failed',message:String(e)}}));
-      if (args.since == null) reply(id,{version:'1',marks:records.liveMarks ?? []});
-      return;
+    const refuse = (code, message) => toCore({ t: 'reply', id, err: { code, message } });
+    if (name === 'pages.give') {
+      const session=records.sessions.find(s=>s.id===args.session_id && s.project_id===args.project_id && s.state!=='ended');
+      if(!session) return refuse('gone','The session has closed.');
+      terminalInput.push({term:session.terminal_id,text:args.text+'\r'});
+      return reply(id,null);
     }
-    if (name === 'project.view') return reply(id,null);
-    if (name === 'plan.facts') {
-      const fallback = {current:'vision',vision_lines_written:0,total_parts:0,tested_parts:0,built_parts:0,
-        building_packages:0,returned_packages:0,parts:{},next:null};
-      return window.__projectFixture
-        ? void window.__projectFixture(name,args).then(v => reply(id,v ?? records.stages?.[args.project_id] ?? fallback), e => toCore({t:'reply',id,err:{code:'failed',message:String(e)}}))
-        : reply(id,records.stages?.[args.project_id] ?? fallback);
+    if (window.__projectFixture && (/^pages\./.test(name) || name === 'usage.read')) return void window.__projectFixture(name,args).then(v => reply(id,v), e => toCore({t:'reply',id,err:{code:'failed',message:String(e)}}));
+    if(name === 'settings.project'){
+      if(window.__projectFixture) return void window.__projectFixture(name,args).then(v=>reply(id,v),e=>refuse('failed',String(e)));
+      return reply(id,{agents_md:true});
     }
-    if (window.__projectFixture && (/^registry\./.test(name) || name === 'helper.part' || name === 'usage.read')) return void window.__projectFixture(name,args).then(v => reply(id,v), e => toCore({t:'reply',id,err:{code:'failed',message:String(e)}}));
-    if (/^challenge\.|^package\.|^plan\.|^picture\.(pad|draw|review)$|^settings\.project$|^helper\.(draft|picture)$/.test(name)) {
-      if (window.__projectFixture) return void window.__projectFixture(name, args).then(v => reply(id, v), e => {
-        // The socket fixture rejects with the service's serialized error, including its conflict code.
-        const message = e instanceof Error ? e.message : String(e);
-        let err;
-        try { err = JSON.parse(message.slice(message.indexOf('{'))); } catch {}
-        toCore({t:'reply', id, err: err?.code && err?.message ? err : {code:'failed', message}});
-      });
-      if (name === 'plan.start') return reply(id, {readme:null,sources:0,folders:[]});
-      if (name === 'plan.read' && args.since != null) return;
-      if (name === 'plan.read' && records.projectPlan?.project_id === args.project_id) return reply(id,records.projectPlan);
-      if (name === 'challenge.read') return reply(id,{running:null,trial:null,reviewer:null,reviewed:null,changed:false});
-      if (name === 'plan.record') return reply(id,{lines:[],next:null});
-      if (name === 'plan.read') return reply(id, { project_id: args.project_id, rev: 1, items: [], next: null, unseen: [] });
-      if (name === 'plan.seen' || name === 'challenge.change') return reply(id, {});
-      if (name === 'settings.project') return reply(id, args.set || { plan_in_git: true, agents_md: true });
-      if (name === 'package.activity') return reply(id, { runs: [], checks: [], messages: [], choose_reviewer: false });
-      if (name === 'helper.draft' || name === 'helper.picture') return reply(id, null);
-    }
+
     if (name === 'terminal.open' || name === 'terminal.resize') {
       const {cols, rows} = args;
       sizes.push({ call: name, id: args.id, cols, rows });
@@ -189,9 +156,13 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys }
     // A terminal's screen from `screens`, a diff from `diffs`; the page's own history call gets an empty page.
     if (name === 'terminal.open') {
       const s = nextStream++;
+      terminalStreams.set(s,args.id);
       reply(id, { s, credit: 1 << 20, from: 0 });
       const text = (records.screens || {})[args.id];
-      if (text) setTimeout(() => toStream(s, text.replace(/\n/g, '\r\n')), 0);
+      setTimeout(() => {
+        if (text) toStream(s, text.replace(/\n/g, '\r\n'));
+        toCore({t:'mark',s,at:0,live:true});
+      }, 0);
       return;
     }
     if (name === 'thought.changes') {
@@ -203,7 +174,6 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys }
     // Previews (design §9): `preview.open` under the rule in small (a web address of this machine; a path `files` says
     // exists; eight beside a terminal), and `file.read` from `reads`, by the file's whole path: what it is (`kind`),
     // its `text` or its bytes in base64 (`b64`), whether it is `cut`, its `stamp`, or the refusal (`err`).
-    const refuse = (code, message) => toCore({ t: 'reply', id, err: { code, message } });
     if (name === 'preview.open') {
       const web = /^https?:\/\//i.test(args.target), local = /^https?:\/\/(localhost|127\.\d+\.\d+\.\d+|\[::1\])(:\d+)?([/?#]|$)/i.test(args.target);
       if (web && !local) return refuse('invalid', 'A preview shows web addresses of this machine only: this one opens in the browser');
@@ -332,13 +302,11 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys }
     // `hints`: where the router would send a text typed, by the text; else nothing is said.
     if (name === 'models.agents') return reply(id, records.localAgents || []);
     if (name === 'settings.models') {
-      const defaults = {helper:null, jobs:{first_draft:true,loose_code:true,sentence_picture:true,fresh_eyes:true,result_line:true},agents_model:null,disabled_agents:[]};
+      const defaults = {agents_model:null,disabled_agents:[]};
       if (args.set) pref('model_choices',args.set);
       const value = key => (records.prefs || []).find(p=>p.id===key)?.value;
       return reply(id,{choices:args.set || value('model_choices') || defaults, local:value('own_model') || null, chatgpt:value('chatgpt') || null});
     }
-    if (name === 'registry.watch') { if (args.since == null) reply(id,'1'); return; }
-    if (name === 'registry.read') return reply(id, {entries: records.registry || [], next: null, no_part_yet: 0});
     if (name === 'route.hint') return reply(id, (records.hints || {})[args.text] ?? null);
     // `hold`: a capture is never answered, so the field stays as it is while a thought is on its way.
     if (name === 'thought.capture') window.__fake.sent = args;
@@ -471,6 +439,8 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys }
       } else {
         // A stream's bytes from the page: a recording. Its level follows every tenth of a second of samples.
         const h = heard[new DataView(bytes.buffer, bytes.byteOffset + at + 5, 4).getUint32(0, true)], data = bytes.slice(at + 9, at + 4 + len);
+        const term=terminalStreams.get(new DataView(bytes.buffer,bytes.byteOffset+at+5,4).getUint32(0,true));
+        if(term) terminalInput.push({term,text:new TextDecoder().decode(data)});
         if (h) {
           h.bytes.push(...data);
           const view = new DataView(data.buffer);
@@ -553,7 +523,7 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys }
     // The page's word that it has drawn, which shows the window: when, and what its status line said then.
     if (name === 'host.show') {
       window.__fake.shown = a;
-      if (label === 'workspace' && a.at) window.__fake.emit({do:'focus', at:a.at});
+      if (label === 'workspace' && a.at && !location.search.includes('tab=project')) window.__fake.emit({do:'focus', at:a.at});
       return null;
     }
     if (name === 'host.ready') return ((window.__fake.ready ??= { at: performance.now(), rail: document.querySelector('.rail-l')?.textContent ?? null }), null);
@@ -602,7 +572,7 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys }
     if (d) push({ t: 'change', rev: ++rev, sets: [{ c: 'dictations', del: [d.id] }] });
     toCore({ t: 'close', s: Number(s), why: 'gone' });
   };
-  window.__fake = { emit, push, records, heard, calls, puts, sizes, close, opened, picked: [], updates: [], logins: [] };
+  window.__fake = { terminalInput, emit, push, records, heard, calls, puts, sizes, close, opened, picked: [], updates: [], logins: [] };
   // The keyboard's layout, as the web view says it (keys.ts watchLayout): the records' (`layout`, what each key
   // prints by its place), else a US keyboard's, so that a picture is the same on every machine the checks run on.
   const US = Object.fromEntries([...'abcdefghijklmnopqrstuvwxyz'].map((c) => [`Key${c.toUpperCase()}`, c]).concat([...'0123456789'].map((d) => [`Digit${d}`, d]),
@@ -616,6 +586,36 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys }
     unregisterCallback(id) { callbacks.delete(id); },
     convertFileSrc: (p) => p,
     async invoke(cmd, args) {
+      if (cmd === 'page_surface' && pageShell) {
+        const { run, action } = args;
+        const slot = document.querySelector('.page-live-surface');
+        if (action.kind === 'open') {
+          const child = document.createElement('iframe');
+          child.title = 'Closed page view';
+          child.dataset.run = run;
+          child.sandbox = 'allow-scripts';
+          const value = action.document.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
+          child.srcdoc = pageShell.replace('<iframe title=', () => '<iframe srcdoc="' + value + '" title=');
+          if(action.preview){
+            // Only the simulated native child can deliver this view's passive report.
+            child.srcdoc += `<script>addEventListener('message',e=>{if(e.source===document.querySelector('iframe').contentWindow)parent.postMessage({preview:e.data},'*')})<\/script>`;
+            const receive = e=>{
+              if(e.source!==child.contentWindow || !e.data?.preview) return;
+              const {kind,value}=e.data.preview;
+              if(!['error','snapshot'].includes(kind)||typeof value!=='string'||new TextEncoder().encode(value).length>65536)return;
+              emit({kind,value},'page-preview-'+run);
+            };
+            addEventListener('message',receive);
+            child.releasePreview=()=>removeEventListener('message',receive);
+          }
+          child.style.cssText = 'width:100%;height:100%;display:block;border:0';
+          slot.replaceChildren(child);
+        } else if (action.kind === 'close') {
+          const child = slot?.querySelector('iframe');
+          if (child?.dataset.run === run) { child.releasePreview?.(); child.remove(); }
+        }
+        return;
+      }
       if (cmd === 'bridge_open') {
         channel = args.frames.id;
         // `holdWelcome`: the core has not answered yet (a first start held up, a slow machine) until the check calls
@@ -674,14 +674,13 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys }
   };
 }
 
-const CALLS = ['project.live','project.view','challenge.read','package.activity', 'package.read_result', 'package.review', 'picture.review', 'picture.draw', 'picture.pad', 'plan.record','plan.read','plan.start', 'settings.project', 'registry.read','registry.map','registry.watch','registry.show','settings.models','models.agents','helper.draft','helper.part','helper.review','helper.picture','helper.result','sub', 'put', 'capture', 'thought.stop', 'question.answer', 'terminal.open', 'thought.changes', 'thought.settle', 'history', 'route.guess', 'route.preview', 'placings.count', 'placings.clear', 'chatgpt.sign_in', 'chatgpt.sign_out', 'own_model.set', 'own_model.remove', 'own_model.list',
-  // The written-plan contract (docs/build/z0.md): the seventeen calls of the realignment.
-  'plan.write', 'plan.board_write', 'plan.seen', 'plan.take_back', 'plan.mark', 'plan.write_draft', 'plan.facts', 'picture.write', 'picture.present',
-  'registry.write_review', 'challenge.change', 'package.launch', 'package.read_result', 'package.revert_turn', 'agents.usage', 'project.startup', 'settings.sentences'];
+const CALLS = ['sub','put','thought.capture','thought.stop','question.answer','terminal.open','thought.changes','thought.settle','history',
+  'settings.project','settings.models','models.agents','agents.usage','project.startup','route.guess','route.preview','placings.count','placings.clear',
+  'chatgpt.sign_in','chatgpt.sign_out','own_model.set','own_model.remove','own_model.list'];
 /** What a core of 2.0.0 does not answer, and the preferences it refuses: the core an update keeps using while its
  *  terminals run on (host core.rs). `open(…, { earlier: true })` is a page connected to one. */
 const EARLIER = {
-  calls: ['project.live','project.view','agents.usage','project.startup','settings.sentences','package.activity', 'package.read_result', 'package.review', 'picture.review', 'picture.draw', 'picture.pad', 'plan.record','plan.read','plan.start', 'settings.project', 'registry.read','registry.map','registry.watch','registry.show','settings.models','models.agents','helper.draft','helper.part','helper.review','helper.picture','helper.result','route.guess', 'route.preview', 'placings.count', 'placings.clear', 'chatgpt.sign_in', 'chatgpt.sign_out', 'own_model.set', 'own_model.remove', 'own_model.list'],
+  calls: CALLS.slice(CALLS.indexOf('settings.project')),
   prefs: ['agent_commands', 'chatgpt', 'own_model'],
 };
 /** Records as a core of 2.0.0 sends them: an agent names no program and no failing command. */
@@ -695,7 +694,6 @@ const OWN_KEYS = (() => {
   return { app: table('APP_KEYS'), field: table('FIELD_KEYS') };
 })();
 const TERMS = {
-  behaviour: {sentences:require('../core/proto/samples/reply-settings.sentences.json').ok},
   route: {
     instructions: '',
     // As core/src/route.rs says them (`SENDS`, `TERMS`).
@@ -762,7 +760,10 @@ async function open(browser, { label, records = {}, viewport, dpr = 2, url, vide
   const welcome = earlier ? { v: VERSION, calls: CALLS.filter((c) => !EARLIER.calls.includes(c)), earlier: EARLIER } : { v: VERSION, calls: projectFixture?.calls || CALLS };
   // 2.0.0's terms say nothing of what is cut, and list no ChatGPT.
   const terms = earlier ? { ...TERMS, route: (({ cuts, ...route }) => ({ ...route, tools: route.tools.filter((t) => t.agent !== 'chatgpt') }))(TERMS.route) } : TERMS;
-  await page.addInitScript(fakeRuntime, { label, records, welcome, terms, keys: OWN_KEYS });
+  const pageShell = records.pageSurfaceFixture
+    ? fs.readFileSync(path.join(root, 'ui/src/pages/surface.html'), 'utf8') +
+      '<style>' + fs.readFileSync(path.join(root, 'ui/src/tokens.css'), 'utf8') + '</style>' : undefined;
+  await page.addInitScript(fakeRuntime, { label, records, welcome, terms, keys: OWN_KEYS, pageShell });
   // Fixture routes wait for their own controls. A live preview's load event can
   // outlast the workspace that embeds it, including in a disconnected project.
   await page.goto(`${url}/${label}.html${query}`, {waitUntil:'commit', timeout:60000});
@@ -891,9 +892,9 @@ function embeddedWindow(records) {
 async function projectComposer(page, project) {
   await page.evaluate(id => {
     __ws.show(id);
-    __ws.setLayout(id, __ws.L.open(__ws.layout(id), __ws.L.PROJECT));
+    __ws.open({kind:'capture',session:''});
   }, project);
-  await page.locator('.project-composer textarea:visible').waitFor();
+  await page.locator('#capture-input:visible').waitFor();
 }
 
 module.exports = { projectComposer, embeddedWindow, serve, open, workspaceReady, settingsRowsReady, fixtures, GPU, TEXT, scaled, scene: (...a) => require('./instrument-fixtures.cjs').scene(...a) };

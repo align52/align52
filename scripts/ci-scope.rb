@@ -18,8 +18,8 @@ module Scope
     when %r{^site/} then %w[site]
     when %r{^ui/} then UI + %w[site]
     # The browser checks run the real fixture core. The site's frozen demo additionally
-    # hashes the protocol and the sample project (scripts/render-site.cjs).
-    when %r{^core/(?:proto/|tests/fixtures/project-plan/)} then CORE + UI + %w[site]
+    # hashes the page protocol (scripts/render-site.cjs).
+    when %r{^core/proto/} then CORE + UI + %w[site]
     # Settings reads the agent option's label and help directly from the Rust source.
     when %r{^core/src/agents/} then CORE + UI
     when %r{^core/} then CORE + APP

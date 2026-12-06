@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { turnOf, wedgePath } from './wedge.ts';
 
 test('wedgePath covers the full 360 degree circle cleanly for every agent turn table', () => {
-  for (const product of ['claude', 'codex', 'cursor', 'droid', 'qwen', 'own', 'other']) {
+  for (const product of ['claude', 'codex', 'agy', 'opencode', 'pi', 'own', 'other']) {
     const bounds = turnOf(product);
     assert.ok(bounds.length >= 6, product);
     let total = 0;

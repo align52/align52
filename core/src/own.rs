@@ -10,7 +10,7 @@ use align52_proto::call::{self, Call, Code, Error};
 use align52_proto::{
     Control, Empty, ListModels, Models, OwnModel, PrefKey, PrefValue, SetOwnModel,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::calls::Cx;
 use crate::http::{self, Body, Request};
@@ -21,11 +21,6 @@ use crate::{chatgpt, effects, speech};
 /// The own model's id where an agreement and a thought's `route` name who
 /// placed.
 pub const ID: &str = "own";
-/// Longest the first answer after a start may take: a model on this machine
-/// may be loading.
-pub const FIRST: Duration = Duration::from_secs(60);
-/// Longest a later answer may take.
-pub const LATER: Duration = Duration::from_secs(20);
 /// Longest a look at a server's list of models takes.
 const LIST: Duration = Duration::from_secs(5);
 /// Most models of a server's list that are kept.
@@ -101,39 +96,6 @@ impl Own {
             .get(&to.address)?
             .map(Some)
             .ok_or_else(|| "The local server key is missing.".into())
-    }
-    pub fn ask(&self, to: &Connection, prompt: &crate::helper::Prompt) -> Result<String, String> {
-        let key = self.key(to)?;
-        let mut body = json!({"model":to.model,"messages":[{"role":"system","content":prompt.instruction},{"role":"user","content":prompt.chat()}],"stream":false});
-        // Qwen3 on Ollama exposes a reasoning budget in its chat API.
-        // A helper job needs a small JSON answer in the same request.
-        if to.model.starts_with("qwen3:") {
-            body["reasoning_effort"] = json!("none");
-            body["temperature"] = json!(0);
-            body["response_format"] = json!({"type":"json_schema","json_schema":{"name":"helper","strict":true,"schema":prompt.schema}});
-        }
-        let url = format!("{}/chat/completions", to.address.trim_end_matches('/'));
-        let data = http::plain_json(&body.to_string());
-        let request = Request {
-            url: &url,
-            key: key.as_deref(),
-            body: Body::Json(&data),
-            limit: FIRST,
-        };
-        let answer = http::send(&request, mpsc::channel())
-            .map_err(|e| chatgpt::unanswered(e, WHO, FIRST))?;
-        let parsed: Value = serde_json::from_slice(&answer.body).unwrap_or_default();
-        if answer.status != 200 {
-            return Err(chatgpt::said(&parsed, answer.status, key.as_deref()));
-        }
-        let choice = &parsed["choices"][0];
-        if choice["finish_reason"] == "length" {
-            return Err("The local model answer was cut short.".into());
-        }
-        choice["message"]["content"]
-            .as_str()
-            .map(str::to_owned)
-            .ok_or_else(|| "The local model returned no answer.".into())
     }
 }
 

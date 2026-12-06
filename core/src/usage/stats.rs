@@ -4,23 +4,23 @@
 //! and ended; lines added and removed per part from git and from the package
 //! worktrees; and every live session of Align52's, now.
 //!
-//! The plan, its record and git are read in the background pass, on a thread
+//! The page index, its record and git are read in the background pass, on a thread
 //! of its own, never per turn: git once per new head, only the commits it
 //! has not read, which are kept. A join is made when a view reads.
 
 use super::*;
-use crate::registry::Owners;
+
 use align52_proto::{
-    Change, Collection, ElementBody, Joined, LinesFrom, NowDoing, NowState, PackageState,
-    ProjectUsage, QuestionSource, QuestionState, SessionState, Set, SubAgentSpent, TurnWrite,
-    UsageLines, UsageNow, UsagePart, UsageRun, UsageShare, UsageSpent, WaitSource, WriteCoverage,
+    Change, Collection, Joined, LinesFrom, NowState, ProjectUsage, QuestionSource, QuestionState,
+    SessionId, SessionState, Set, SubAgentSpent, TurnWrite, UsageLines, UsageNow, UsagePart,
+    UsageShare, UsageSpent, WaitSource, WriteCoverage,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 
 /// How long after a turn's last record a write still counts in it.
 const GRACE: u64 = 30_000;
-/// How far back the plan's record and git are read.
+/// How far back the project’s record and git are read.
 const KEEP: u64 = (DAYS + 1) * DAY;
 /// How old a project's facts may be when a view narrowed to it reads.
 const STALE: u64 = 30_000;
@@ -73,6 +73,7 @@ pub(crate) struct Changed {
 #[derive(Clone, Debug)]
 struct Write {
     when: u64,
+    page: bool,
     who: String,
     session: Option<SessionId>,
     terminal: Option<TerminalId>,
@@ -84,15 +85,15 @@ struct Write {
 /// What the background pass found of one project.
 #[derive(Default)]
 pub(crate) struct Facts {
-    /// The plan's parts in its order, with their names.
+    /// The page areas in index order, with their names.
     parts: Vec<(String, String)>,
     /// Each entry's part.
     part_of: HashMap<String, String>,
     /// Each entry's name.
     names: HashMap<String, String>,
-    /// The lines of agents in its record of the last 31 days, oldest first.
+    /// The lines of agents in its retained page record, oldest first.
     writes: Vec<Write>,
-    owners: Option<Owners>,
+    owners: HashMap<String, String>,
     /// Why git's numbers are not known.
     no_lines: Option<String>,
     read: u64,
@@ -112,10 +113,7 @@ impl Facts {
     }
 
     fn part(&self, key: &str) -> Option<String> {
-        self.part_of
-            .get(key)
-            .cloned()
-            .or_else(|| key.starts_with("part/").then(|| key.to_owned()))
+        self.part_of.get(key).cloned()
     }
 }
 
@@ -225,7 +223,7 @@ pub(crate) fn observe(core: &mut Core, change: &Change) {
     }
 }
 
-/// Reads each open project's plan, record and new commits on a thread of its
+/// Reads each open project’s page index, record and new commits on a thread of its
 /// own; one reading at a time, another after it when asked meanwhile.
 pub(crate) fn gather(core: &mut Core) {
     let s = &mut core.usage.stats;
@@ -270,8 +268,14 @@ pub(crate) fn gather(core: &mut Core) {
                 {
                     any |= replace || !commits.is_empty();
                     let _ = effects::write(core, |tx| {
-                        (tx.usage_put_commits(id, &head, now, replace, &commits))
-                            .map_err(effects::stored)
+                        (tx.usage_put_commits(
+                            id,
+                            &format!("months/{head}"),
+                            now,
+                            replace,
+                            &commits,
+                        ))
+                        .map_err(effects::stored)
                     });
                 }
                 let old = core.usage.stats.facts.insert(id, facts);
@@ -314,27 +318,28 @@ fn gathered(root: &Path, head: Option<String>, now: u64) -> (Facts, Git) {
         ..Facts::default()
     };
     let cutoff = now.saturating_sub(KEEP);
-    if let Ok(plan) = crate::plan::Plan::load(root) {
-        let items = plan.items();
-        facts.part_of = crate::plan::stages::part_keys(&items);
-        for d in plan.as_document(&plan.canvases()) {
-            if let Some(part) = d.part {
-                for e in d.entries {
-                    facts.part_of.entry(e.key).or_insert_with(|| part.clone());
-                }
-            }
+    if let Ok(index) = crate::plan::with_lock(root, crate::plan::pages::index) {
+        for area in index.areas {
+            facts.parts.push((area.clone(), area));
         }
-        for i in items {
-            let e = i.element;
-            if e.body == ElementBody::Part {
-                facts.parts.push((e.key.clone(), e.name.clone()));
+        for page in index.pages {
+            let at = crate::plan::pages::key(&page);
+            for anchor in &page.anchors {
+                facts.owners.insert(anchor.path.clone(), at.clone());
             }
-            facts.names.insert(e.key, e.name);
+            if let Some(area) = page.area {
+                facts.part_of.insert(at.clone(), area);
+            }
+            facts.names.insert(at, page.title);
         }
     }
     facts.writes = record(root, cutoff);
-    facts.owners = Owners::load(root).ok();
-    let git = git(root, head, cutoff);
+
+    let git = git(
+        root,
+        head.and_then(|head| head.strip_prefix("months/").map(str::to_owned)),
+        cutoff,
+    );
     if let Git::Unknown(why) = &git {
         facts.no_lines = Some(why.clone());
     }
@@ -393,6 +398,7 @@ fn record(root: &Path, cutoff: u64) -> Vec<Write> {
         }
         out.push(Write {
             when: line.when.unwrap_or(ms),
+            page: line.tool == "Page",
             who: line.who,
             session: line.session,
             terminal: line.terminal,
@@ -695,7 +701,6 @@ type Spent<'a> = BTreeMap<(&'a str, &'a str), (UsageSpent, HashMap<String, SubAg
 /// What `usage.read` adds to the overview and to the view of one project.
 pub(crate) struct Read<'a> {
     pub now: Time,
-    pub zone: i32,
     pub period: (u64, u64),
     pub day: (u64, u64),
     pub project: Option<ProjectId>,
@@ -712,19 +717,31 @@ pub(crate) struct Found {
     pub project: Option<ProjectUsage>,
 }
 
-pub(crate) fn read(core: &mut Core, r: Read) -> Result<Found, Error> {
+pub(crate) fn read(
+    core: &mut Core,
+    r: Read,
+    instrument: &mut UsageInstrument,
+) -> Result<Found, Error> {
     core.usage.stats.asked = true;
     if let Some(p) = r.project {
         fresh(core, p);
     }
-    let marks = crate::live::marks(core);
+
     let stats = &core.usage.stats;
     let empty = Facts::default();
     let facts = |p: &ProjectId| stats.facts.get(p).unwrap_or(&empty);
     let mut writes: Vec<(ProjectId, &Facts, Write)> = vec![];
     for (p, f) in &stats.facts {
         if r.project.is_none_or(|asked| asked == *p) {
-            writes.extend(f.writes.iter().map(|w| (*p, f, w.clone())));
+            writes.extend(
+                f.writes
+                    .iter()
+                    .filter(|w| {
+                        (r.period.0 <= w.when && w.when < r.period.1)
+                            || (r.day.0 <= w.when && w.when < r.day.1)
+                    })
+                    .map(|w| (*p, f, w.clone())),
+            );
         }
     }
     #[cfg(feature = "fixtures")]
@@ -735,6 +752,7 @@ pub(crate) fn read(core: &mut Core, r: Read) -> Result<Found, Error> {
                 facts(&w.project),
                 Write {
                     when: w.time.get(),
+                    page: true,
                     who: w.agent.clone(),
                     session: None,
                     terminal: None,
@@ -802,9 +820,14 @@ pub(crate) fn read(core: &mut Core, r: Read) -> Result<Found, Error> {
     {
         if seen.insert(t)
             && tx
-                .terminal(t)
+                .terminal_session(t)
                 .map_err(stored)?
-                .is_some_and(|t| t.worker.is_some())
+                .and_then(|s| s.thought_id)
+                .map(|id| tx.thought(id))
+                .transpose()
+                .map_err(stored)?
+                .flatten()
+                .is_some_and(|thought| thought.workdir.is_some())
         {
             workers.insert(t);
         }
@@ -840,7 +863,7 @@ pub(crate) fn read(core: &mut Core, r: Read) -> Result<Found, Error> {
             NowState::Prompt => seen.or(usage.as_ref().map(|u| u.last)),
             _ => seen,
         };
-        let f = facts(&s.project_id);
+
         now.push(UsageNow {
             session: s.id,
             agent: s.agent.clone(),
@@ -848,18 +871,7 @@ pub(crate) fn read(core: &mut Core, r: Read) -> Result<Found, Error> {
             project: s.project_id,
             terminal: s.terminal_id,
             state,
-            doing: (marks.iter())
-                .filter(|(p, m)| {
-                    *p == s.project_id && m.terminal.is_some() && m.terminal == s.terminal_id
-                })
-                .map(|(_, m)| NowDoing {
-                    word: m.word,
-                    at: m.at.clone(),
-                    part: f.part(&m.at),
-                    name: f.names.get(&m.at).cloned(),
-                    since: m.since,
-                })
-                .collect(),
+
             since,
             tokens: usage.as_ref().map(|u| u.tokens.total),
             tokens_at: usage.as_ref().map(|u| u.last),
@@ -903,23 +915,57 @@ pub(crate) fn read(core: &mut Core, r: Read) -> Result<Found, Error> {
         .collect();
     projects.sort_by_key(|s| std::cmp::Reverse(s.tokens.total));
 
-    let project = match r.project {
-        Some(p) => Some(project_view(
+    let ids = match r.project {
+        Some(id) => vec![id],
+        None => tx
+            .projects()
+            .map_err(stored)?
+            .into_iter()
+            .map(|p| p.id)
+            .chain(projects.iter().filter_map(|s| s.project))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect(),
+    };
+    let mut project = None;
+    let mut areas = BTreeMap::new();
+    instrument.page_writes = writes
+        .iter()
+        .filter(|(_, _, w)| w.page && in_period(w.when))
+        .count() as u32;
+    for id in ids {
+        let details = project_view(
             &tx,
-            p,
-            facts(&p),
+            id,
+            facts(&id),
             &r,
             &wholes,
             &of_row,
             &writes,
             &joined,
             &workers,
+            &mut areas,
             #[cfg(feature = "fixtures")]
             &stats.fixture.commits,
-        )?),
-        None => None,
-    };
-    let _ = r.zone;
+        )?;
+        instrument.lines_incomplete |= details.lines_known == Known::Unknown;
+        if r.project == Some(id) {
+            project = Some(details);
+        }
+    }
+    if r.project.is_none() {
+        for (agent, session, _, t) in r.turns {
+            if in_period(t.time.get())
+                && r.sessions
+                    .get(&(agent.clone(), session.clone()))
+                    .is_none_or(|s| s.project.is_none())
+            {
+                let area = areas.entry(None).or_default();
+                *area.by_agent.entry(agent.clone()).or_default() += t.tokens.total as f64;
+            }
+        }
+    }
+    instrument.areas = areas.into_values().collect();
     Ok(Found {
         joins,
         waits,
@@ -941,6 +987,7 @@ fn project_view(
     writes: &[(ProjectId, &Facts, Write)],
     joined: &[Tie],
     workers: &HashSet<TerminalId>,
+    areas: &mut BTreeMap<Option<String>, align52_proto::UsageArea>,
     #[cfg(feature = "fixtures")] fixture_commits: &[align52_proto::FixtureCommit],
 ) -> Result<ProjectUsage, Error> {
     let stored = effects::stored;
@@ -994,8 +1041,9 @@ fn project_view(
     }
     for ((_, _, _, row), &i) in r.turns.iter().zip(of_row) {
         let w = &wholes[i];
+        let owned = mine(&w.agent, &w.session);
         let wrote_here = turn_writes.contains_key(&i);
-        if !in_period(row.time.get()) || !(mine(&w.agent, &w.session) || wrote_here) {
+        if !in_period(row.time.get()) || !(owned || wrote_here) {
             continue;
         }
         // The turn of its own thread a sub-agent's turn belongs to: by its
@@ -1028,11 +1076,22 @@ fn project_view(
         let by_time = by_time && main != Some(i);
         let parts = main.and_then(|m| turn_writes.get(&m));
         let total = row.tokens.total as f64;
+        let mut allocate = |part: &Option<String>, amount: f64| {
+            // Match the session ownership used for headline and chart totals. A linked
+            // write in a second project must not count the same tokens twice on the device.
+            if !owned {
+                return;
+            }
+            let area = areas.entry(part.clone()).or_default();
+            area.name.clone_from(part);
+            *area.by_agent.entry(w.agent.clone()).or_default() += amount;
+        };
         match parts {
             Some(parts) if !parts.is_empty() => {
                 let many = parts.iter().collect::<HashSet<_>>().len() > 1;
                 for part in parts {
                     let share = total / parts.len() as f64;
+                    allocate(part, share);
                     let e = tokens.entry(part.clone()).or_default();
                     e.0 += share;
                     if many || by_time {
@@ -1043,7 +1102,10 @@ fn project_view(
                     }
                 }
             }
-            _ => tokens.entry(None).or_default().0 += total,
+            _ => {
+                allocate(&None, total);
+                tokens.entry(None).or_default().0 += total;
+            }
         }
     }
     let mut parts = vec![];
@@ -1100,22 +1162,25 @@ fn project_view(
                 .collect();
             (found.len() == 1).then(|| found.into_iter().next().unwrap_or_default().to_owned())
         });
+        let mut commit_areas = HashSet::new();
         for x in &c.files {
             let (Some(added), Some(removed)) = (x.added, x.removed) else {
                 continue;
             };
-            let part = (x.part.clone()).or_else(|| {
-                f.owners
-                    .as_ref()
-                    .and_then(|o| o.of(&x.path))
-                    .and_then(|at| f.part(at))
-            });
+            let part = (x.part.clone()).or_else(|| f.owners.get(&x.path).and_then(|at| f.part(at)));
+            let area = areas.entry(part.clone()).or_default();
+            area.name.clone_from(&part);
+            area.added += added;
+            area.removed += removed;
+            if commit_areas.insert(part.clone()) {
+                area.commits += 1;
+            }
             let agent = session.as_ref().and(c.agent.clone());
             let key = (part.clone(), agent.clone(), session.clone());
             let l = lines.entry(key.clone()).or_insert_with(|| UsageLines {
                 part,
                 from: LinesFrom::Commits,
-                package: None,
+
                 joined: session.as_ref().map(|_| Joined::Time),
                 agent,
                 session: session.clone(),
@@ -1130,68 +1195,14 @@ fn project_view(
             counted.entry(key).or_default().insert(n);
         }
     }
-    let mut lines: Vec<UsageLines> = (lines.into_iter())
+    let lines: Vec<UsageLines> = (lines.into_iter())
         .map(|(key, mut l)| {
             l.commits = counted.get(&key).map_or(0, |c| c.len() as u32);
             l
         })
         .collect();
 
-    // The package runs, and the lines of their worktrees not yet kept.
-    let mut runs = vec![];
-    for run in crate::packages::runs(tx, p).map_err(stored)? {
-        let Some(t) = tx.thought(run.thought).map_err(stored)? else {
-            continue;
-        };
-        if t.updated.get() < from || t.created.get() >= to {
-            continue;
-        }
-        let worker = tx
-            .sessions_at(run.thought)
-            .map_err(stored)?
-            .into_iter()
-            .next();
-        let part = f.part(&run.package);
-        let w = t.workdir.as_ref();
-        let measured = w.filter(|w| w.files > 0 || w.insertions > 0 || w.deletions > 0);
-        if matches!(run.state, PackageState::Building | PackageState::Returned)
-            && let Some(w) = measured
-        {
-            lines.push(UsageLines {
-                part: part.clone(),
-                from: LinesFrom::Package,
-                package: Some(run.package.clone()),
-                agent: run.agent.clone(),
-                session: worker.as_ref().and_then(|s| s.resume.clone()),
-                joined: worker
-                    .as_ref()
-                    .and_then(|s| s.resume.as_ref())
-                    .map(|_| Joined::Session),
-                added: u64::from(w.insertions),
-                removed: u64::from(w.deletions),
-                files: w.files,
-                commits: 0,
-            });
-        }
-        runs.push(UsageRun {
-            package: run.package,
-            part,
-            thought: run.thought,
-            state: run.state,
-            agent: run.agent,
-            session: worker.as_ref().and_then(|s| s.resume.clone()),
-            terminal: worker.as_ref().and_then(|s| s.terminal_id),
-            started: t.created,
-            last: t.updated,
-            tokens: run.used,
-            added: measured.map(|w| u64::from(w.insertions)),
-            removed: measured.map(|w| u64::from(w.deletions)),
-            files: measured.map(|w| w.files),
-        });
-    }
-    runs.sort_by_key(|r| r.started);
-
-    // Parts no longer in the plan that turns or lines name, then no part.
+    // Areas no longer in the index that turns or lines name, then no part.
     let gone: BTreeSet<String> = (tokens.keys().cloned())
         .chain(part_writes.keys().cloned())
         .chain(lines.iter().map(|l| l.part.clone()))
@@ -1207,6 +1218,9 @@ fn project_view(
     let mut spent: Spent = BTreeMap::new();
     for ((_, _, _, row), &i) in r.turns.iter().zip(of_row) {
         let w = &wholes[i];
+        if r.project.is_none() {
+            break;
+        }
         if !in_period(row.time.get()) || !mine(&w.agent, &w.session) {
             continue;
         }
@@ -1305,10 +1319,10 @@ fn project_view(
         lines_known,
         lines_note,
         lines_read,
-        runs,
+
         sessions,
         more_sessions,
-        registry: f.owners.as_ref().is_some_and(Owners::maps_any),
+        registry: !f.owners.is_empty(),
     })
 }
 
@@ -1456,6 +1470,7 @@ mod tests {
             .collect();
         let facts = Facts::default();
         let write = |when: u64, own: Option<&str>| Write {
+            page: true,
             when,
             who: "claude".into(),
             session: None,

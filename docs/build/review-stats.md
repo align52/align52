@@ -10,7 +10,7 @@ Hovering a block previews its facts. Clicking or pressing Enter pins it, and cli
 
 The approved stages were photographed in Chromium at device scale 2 before implementation. The finished window was photographed in Chromium and WebKit at 1440 × 900 and scale 2. The isolated plan-copy harness had no owner usage history. A 62-child session with synthetic local agent records exercised the real reader. The line figures came from the service fixture.
 
-The six comparisons cover rest, block hover, pinned selection with the list open, unmapped lines, mapped lines, and zero lines. Each has a full-window photograph and detail in both engines. In the open-list comparison the pinned block, name and row agree. The window uses the width of its Statistics column and retains its section heading and knowledge mark. The reference stage has its own surrounding margin. [Photographs and side-by-side comparisons](../../../shots/review-1203/built/stats/)
+The six comparisons cover rest, block hover, pinned selection with the list open, unmapped lines, mapped lines, and zero lines. Each has a full-window photograph and detail in both engines. In the open-list comparison the pinned block, name and row agree. The window uses the width of its Statistics column and retains its section heading and knowledge mark. The reference stage has its own surrounding margin. Photographs and side-by-side comparisons
 
 ## Changes outside the package files
 

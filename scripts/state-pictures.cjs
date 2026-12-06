@@ -11,34 +11,13 @@ const root = path.resolve(__dirname, '..');
 async function visit(browser, url, screen, state, prepare, video) {
   const scene = fixture(state, screen);
   prepare?.(scene);
-  const { records, ids, fixtureCall, id, project, result } = scene;
-  const view = {
-    record: 'record',
-    part: 'part/timer',
-    challenge: 'part/timer',
-    'project-details': 'details',
-    package: 'package/timer',
-    'package-edit': state === 'empty' ? 'part/timer' : 'package/timer',
-    'package-return': state === 'empty' ? 'part/timer' : 'package/timer',
-    picture: 'picture/timer.svg',
-    look: 'look',
-    registry: 'registry',
-    build: 'build',
-    vision: 'vision',
-  }[screen];
-  const query = projectViews.includes(screen)
-    ? '?project=' +
-      id +
-      '&tab=' +
-      (screen === 'pad' ? 'draw' : 'project') +
-      (view ? '&focus=review:' + id + '/' + view : '')
-    : '';
+  const { records, ids, id, project, result } = scene;
+  const query = screen === 'board' ? '?project='+id+'&tab=project' : '';
   const page = await open(browser, {
     label: 'workspace',
     records,
     url,
     query,
-    projectFixture: fixtureCall,
     video,
     dpr: 1,
     fixed: new Date(now),
@@ -138,66 +117,11 @@ async function visit(browser, url, screen, state, prepare, video) {
         await page.evaluate((s) => __ws.open(s), sheet);
         await page.locator('.sheet').waitFor();
       }
-    } else if (screen === 'list' && state !== 'empty') {
-      await require('./part-list.cjs').chooseView(page, 'List');
-      await page.locator('.part-list').waitFor();
-    } else if (screen === 'package-edit') {
-      if (state === 'empty') {
-        await page.getByRole('toolbar',{name:'Part tools'}).getByRole('button',{name:'Package',exact:true}).click();
-      } else {
-        await page.getByRole('button',{name:'Edit Outcome',exact:true}).click();
-      }
-      await page.locator('.package-editor').waitFor();
-      if (state === 'failing') {
-        await page.getByRole('button',{name:'Save',exact:true}).click();
-        await page.getByText(/The package changed before/).waitFor();
-      }
-    } else if (screen === 'vision' && state === 'failing') {
-      await page.getByRole('button',{name:'Edit Done when'}).click();
-      await page.getByRole('textbox',{name:'Done when'}).fill('The interval bell rings on the final cue.');
-      await page.getByRole('button',{name:'Save',exact:true}).click();
-      await page.getByRole('alert').filter({hasText:'The finish changed'}).waitFor();
-    } else if (screen === 'editor' && state !== 'failing') {
-      await page.locator('[data-element="purpose"] .board-card').click();
-      await page.getByRole('button', { name: 'Edit Purpose', exact: true }).click();
     }
-    if (screen.startsWith('settings-')) await page.getByRole('tabpanel').filter({ visible: true }).first().waitFor();
-    if (screen === 'board' && state === 'failing') {
-      const board = page.locator('.project-board');
-      await board.waitFor();
-      await board.evaluate(el => {
-        const rect = el.getBoundingClientRect(), data = new DataTransfer();
-        data.items.add(new File(['cue'], 'Cue sheet.zip'));
-        el.dispatchEvent(new DragEvent('drop', {bubbles:true,cancelable:true,dataTransfer:data,
-          clientX:rect.left + rect.width / 2, clientY:rect.top + rect.height * .66}));
-      });
-      await board.locator('[data-sign=refused]').waitFor();
-    }
-    if (screen === 'registry') await page.getByRole('heading', { name: 'Code registry' }).waitFor();
     if (screen === 'preview') {
       await page.locator('.tab[data-id="cue-preview"]').click();
       await page.locator('[data-preview="cue-preview"]:visible').first().waitFor();
     }
-    // Rule 8 photographs the loaded picture. Its read and decode can finish after the result's caption appears.
-    if (['result','package-return','package','picture'].includes(screen) && ['one','many','longest'].includes(state)) {
-      const scope=['result','package-return'].includes(screen) ? page.getByRole('region',{name:'Package result'}) : page;
-      const picture=scope.locator('figure[data-picture="timer.svg"] img').first();
-      await picture.waitFor();
-      await page.waitForFunction(img=>img.complete && img.naturalWidth>0,await picture.elementHandle());
-    }
-    if (['result','package-return'].includes(screen) && state==='failing')
-      await page.getByRole('button',{name:'Read result again'}).waitFor();
-    if (screen === 'challenge') {
-      await page.getByRole('toolbar', {name:'Part tools'}).getByRole('button',{name:'Challenge'}).click();
-      await page.getByRole('region',{name:'Challenges'}).waitFor();
-    }
-    if (screen === 'record') {
-      await page.getByRole('region',{name:'Project record'}).waitFor();
-      if (state === 'failing') await page.getByText(/The project record could not be read/).waitFor();
-      else if (state !== 'empty') await page.locator('.record-row').first().waitFor();
-    }
-    if (screen === 'project-details') await page.getByRole('heading',{name:'Project details'}).waitFor();
-    if (screen === 'pad') await page.locator('.scratch-pad').waitFor();
     await page.evaluate(() => document.fonts.ready);
     return page;
   } catch (error) {

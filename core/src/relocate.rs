@@ -286,9 +286,6 @@ fn rewrite(db: &Path, pairs: &[(PathBuf, PathBuf)]) -> Result<usize, String> {
         ("previews", "$.target"),
         ("questions", "$.create.place"),
         ("questions", "$.create.folder"),
-        ("package_runs", "$.snapshot"),
-        ("challenge_jobs", "$.cwd"),
-        ("code_changes", "location"),
         ("seeds", "folder"),
     ] {
         // A folder from a previous release need not have all these tables yet.

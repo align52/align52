@@ -17,11 +17,10 @@ pub mod antigravity;
 pub mod checks;
 pub mod claude;
 pub mod codex;
-pub mod copilot;
-pub mod cursor;
-pub mod dialect;
 pub(crate) mod instructions;
 pub mod opencode;
+pub(crate) mod page_hooks;
+pub(crate) mod page_turn;
 pub mod pi;
 pub mod plain;
 pub(crate) mod plan;
@@ -375,10 +374,7 @@ pub trait Agent: Sync {
 /// The agent named `id`: one this core has, or one the person removed,
 /// which still has its name and says what its runs were ([`removed`]).
 pub fn find(id: &str) -> Option<&'static dyn Agent> {
-    let own = OWN.read().unwrap_or_else(|e| e.into_inner());
-    let own = own.iter().map(|agent| *agent as &dyn Agent);
-    let mut all = AGENTS.iter().copied().chain(own);
-    all.find(|agent| agent.id() == id)
+    AGENTS.iter().copied().find(|agent| agent.id() == id)
 }
 
 /// The agent named `id`, when this core has it now: not one the person
@@ -462,40 +458,18 @@ pub fn home(data: &Path, agent: &dyn Agent) -> PathBuf {
 /// Every agent this core has, the default first: the build's own, then the
 /// ones the person added and has not removed.
 pub fn all() -> Vec<&'static dyn Agent> {
-    let own = OWN.read().unwrap_or_else(|e| e.into_inner());
-    let own = own.iter().filter(|agent| !agent.removed);
-    let own = own.map(|agent| *agent as &dyn Agent);
-    AGENTS.iter().copied().chain(own).collect()
+    AGENTS.to_vec()
 }
 
-/// Why the agent named `id` runs nothing, when it is one the person added
-/// and then removed: said where a thought or a follow-up names it, with
-/// the way back.
+/// Older histories keep the original agent ID on the session.
 pub fn removed(id: &str) -> Option<String> {
-    let own = OWN.read().unwrap_or_else(|e| e.into_inner());
-    let agent = own.iter().find(|agent| agent.id == id && agent.removed)?;
-    let name = agent.name;
-    Some(format!(
-        "{name} is no longer set up: add it back in Settings \u{203a} Agents"
-    ))
+    find(id)
+        .is_none()
+        .then(|| format!("{id} is no longer supported."))
 }
 
-/// The agents the person added (the `own_agents` preference), which only
-/// the core's own process knows: none of them has a hook or a shim.
-static OWN: std::sync::RwLock<Vec<&'static plain::Plain>> = std::sync::RwLock::new(Vec::new());
-
-/// Takes the agents the person added as they are now, or says why one of
-/// them cannot be an agent and leaves the ones before. One that did not
-/// change stays the adapter it was.
-pub fn set_own(list: &[align52_proto::OwnAgent]) -> Result<(), String> {
-    let checked = plain::own(list)?;
-    let mut own = OWN.write().unwrap_or_else(|e| e.into_inner());
-    let was = std::mem::take(&mut *own);
-    let adapter = |agent: plain::Own| match was.iter().find(|plain| agent.is(plain)) {
-        Some(plain) => *plain,
-        None => agent.adapter(),
-    };
-    *own = checked.into_iter().map(adapter).collect();
+/// Older installations may still have a saved custom-agent list.
+pub fn set_own(_: &[align52_proto::OwnAgent]) -> Result<(), String> {
     Ok(())
 }
 
@@ -771,9 +745,8 @@ pub fn started(agent: &dyn Agent) -> Result<Start, String> {
 /// one, except in a build with the test fixtures, where only the fixture
 /// agents, so that a test never runs a real agent's commands.
 pub fn at_start() -> Vec<&'static dyn Agent> {
-    // The person's own are listed in any build: they have no commands.
     #[cfg(feature = "fixtures")]
-    let detected = |a: &&dyn Agent| a.program() == crate::roles::fixture::PROGRAM || a.own();
+    let detected = |a: &&dyn Agent| a.program() == crate::roles::fixture::PROGRAM;
     #[cfg(not(feature = "fixtures"))]
     let detected = |_: &&dyn Agent| true;
     all().into_iter().filter(detected).collect()
@@ -791,16 +764,9 @@ pub fn variables() -> Vec<&'static str> {
 const AGENTS: &[&dyn Agent] = &[
     &claude::Claude,
     &codex::Codex,
-    &cursor::Cursor,
     &antigravity::Antigravity,
     &pi::Pi,
     &opencode::OpenCode,
-    &dialect::QWEN,
-    &dialect::GOOSE,
-    &dialect::CRUSH,
-    &dialect::DROID,
-    &copilot::Copilot,
-    &plain::AIDER,
     #[cfg(feature = "fixtures")]
     &Fixture {
         events: true,

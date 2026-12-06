@@ -270,7 +270,7 @@ impl Core {
         c
     }
 
-    /// A connection with a session token, as `align52 ask` or a hook makes.
+    /// A connection with a session token, as a native hook makes.
     pub fn agent(&self, token: &Secret) -> Agent {
         let auth = Auth::Session {
             token: token.clone(),
@@ -664,7 +664,7 @@ impl Watch {
 }
 
 /// A connection holding a session token, standing in for an agent: what
-/// `align52 hook`, `align52 event` and `align52 ask` will send (design §4).
+/// `align52 hook` and `align52 event` will send (design §4).
 pub struct Agent {
     pub c: Client,
     /// The id of the last event sent; unique in the test, as a hook's own ids are.
@@ -734,7 +734,7 @@ impl Agent {
         });
     }
 
-    /// `question.ask` for a confirm question, without waiting for the reply.
+    /// `session.hook_prompt` for a confirm question, without waiting for the reply.
     pub fn ask(&mut self, request: &str, prompt: &str) {
         self.ask_with(confirm(request, prompt));
     }
@@ -743,7 +743,10 @@ impl Agent {
         let id = CallId(self.next);
         self.next += 1;
         self.asked.push((ask.request.clone(), id));
-        self.c.send(&call::QuestionAsk::request(id, &ask)).unwrap();
+        let payload = json!({"id":ask.request, "kind":"question","question":ask,"wait":true});
+        self.c
+            .send(&call::SessionHookPrompt::request(id, &payload.to_string()))
+            .unwrap();
     }
 
     /// The reply to the ask sent with this key: the answer, or why there is none.
@@ -753,12 +756,12 @@ impl Agent {
             .expect("no such ask pending");
         let (_, id) = self.asked.remove(at);
         if let Some(i) = self.early.iter().position(|(c, _)| *c == id) {
-            return call::QuestionAsk::result(self.early.remove(i).1);
+            return call::SessionHookPrompt::result(self.early.remove(i).1);
         }
         loop {
             match self.c.recv().unwrap() {
                 Frame::Control(Control::Reply(reply)) if reply.id == id => {
-                    return call::QuestionAsk::result(reply.outcome);
+                    return call::SessionHookPrompt::result(reply.outcome);
                 }
                 Frame::Control(Control::Reply(reply)) => self.early.push((reply.id, reply.outcome)),
                 other => panic!("unexpected {other:?}"),
@@ -771,7 +774,7 @@ impl Agent {
         self.c.call::<call::CoreStatus>(&Empty {}).unwrap().unwrap();
     }
 
-    /// `question.ask` and its reply.
+    /// `session.hook_prompt` and its reply.
     pub fn ask_now(&mut self, ask: Ask) -> Result<Answer, Error> {
         let request = ask.request.clone();
         self.ask_with(ask);
@@ -783,15 +786,7 @@ impl Agent {
             request: request.into(),
             undelivered: false,
         };
-        self.c.call::<call::QuestionReceived>(&key).unwrap()
-    }
-
-    pub fn withdraw(&mut self, request: &str) -> Result<(), Error> {
-        let key = AskKey {
-            request: request.into(),
-            undelivered: false,
-        };
-        self.c.call::<call::QuestionWithdraw>(&key).unwrap()
+        self.c.call::<call::SessionHookReceipt>(&key).unwrap()
     }
 
     /// A call by name with any arguments.
@@ -857,9 +852,6 @@ pub fn code(outcome: Outcome) -> Code {
 
 pub fn typed(id: ThoughtId, text: &str) -> Capture {
     Capture {
-        about: vec![],
-        work_at: None,
-        board_context: None,
         local_server: None,
         id,
         text: text.into(),

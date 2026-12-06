@@ -227,7 +227,21 @@ fn start_blind(data: &Folder, work: &Work, extra: &[&str], blind: &str) -> Core 
 fn scene(prefix: &str, work: &Work, repo: &Path, agent: &str) -> Scene {
     let data = Folder::new(prefix);
     let core = start(&data, work, &[]);
-    Scene::in_folder(core, data, repo, agent)
+    let mut scene = Scene::in_folder(core, data, repo, agent);
+    // These repositories measure every changed path. Exercise the supported
+    // startup prompt channel without adding an instruction file to their baseline.
+    scene
+        .w
+        .ok::<call::SettingsProject>(&align52_proto::ProjectOptions {
+            project_id: scene.project,
+            set: Some(align52_proto::ProjectSettings {
+                agents_md: false,
+                board_level: None,
+                dev_command: None,
+                preview_address: None,
+            }),
+        });
+    scene
 }
 
 /// The same scene on a core started again after a crash.
@@ -426,7 +440,7 @@ fn a_busy_project_gives_a_new_run_a_worktree_and_a_quiet_one_runs_in_place() {
 }
 
 #[test]
-fn a_worker_gets_the_accepted_plan_from_the_main_folder() {
+fn an_isolated_worker_respects_board_off() {
     if !have_git() {
         return;
     }
@@ -461,8 +475,9 @@ fn a_worker_gets_the_accepted_plan_from_the_main_folder() {
     let session = s.w.model.thought(thought).session_id.unwrap();
     let terminal = s.w.model.session(session).terminal_id.unwrap();
     let argv = &s.w.model.terminals[&terminal].argv;
-    let prompt = &argv[argv.iter().position(|arg| arg == "--instructions").unwrap() + 1];
-    assert!(prompt.contains("The purpose changed in the main folder."));
+    let prompt = argv.last().unwrap();
+    assert!(!prompt.contains("align52 show"));
+    assert!(!Path::new(&copy.path).join("AGENTS.md").exists());
     assert!(!prompt.contains("Earlier purpose."));
 }
 

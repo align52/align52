@@ -4,8 +4,7 @@
 //! Every document here reads with the fields it does not know ignored, and
 //! a counter or a window an agent does not report is absent, never zero.
 
-use crate::ids::{ProjectId, SessionId, TerminalId, ThoughtId, Time};
-use crate::{LiveWord, PackageState};
+use crate::ids::{ProjectId, SessionId, TerminalId, Time};
 use serde::{Deserialize, Serialize};
 
 /// How a figure is known.
@@ -429,7 +428,7 @@ pub struct ReadUsage {
     #[serde(default)]
     pub project: Option<ProjectId>,
     /// The first and last day `projects` and `project` count, `YYYY-MM-DD` in
-    /// `zone`, inclusive, within the last 30 days; the seven days ending
+    /// `zone`, inclusive, up to 31 days or a complete retained calendar month; the seven days ending
     /// today when absent.
     #[serde(default)]
     pub from: Option<String>,
@@ -458,20 +457,6 @@ pub enum NowState {
     Prompt,
 }
 
-/// What a live mark says a session does: a verb and a place in the plan.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct NowDoing {
-    pub word: LiveWord,
-    /// The mark's place: an entry's key, a part's, or a package's.
-    pub at: String,
-    /// The part that place belongs to, where the plan says.
-    pub part: Option<String>,
-    /// The place's name in the plan.
-    pub name: Option<String>,
-    pub since: Time,
-}
-
 /// One live session of Align52's.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -483,8 +468,6 @@ pub struct UsageNow {
     pub project: ProjectId,
     pub terminal: Option<TerminalId>,
     pub state: NowState,
-    /// What its live marks say it does; empty where no mark says.
-    pub doing: Vec<NowDoing>,
     /// Since when it is in `state`: when its wait began, when the service saw
     /// it start working, or when its last turn ended; absent where the
     /// service did not see the change.
@@ -539,8 +522,6 @@ pub struct UsagePart {
 pub enum LinesFrom {
     /// Git's own numbers of the commits in the project's folder.
     Commits,
-    /// A package's worktree, not yet kept: its changes as last measured.
-    Package,
 }
 
 /// Lines added and removed, measured, by part and, where certain, by session.
@@ -552,8 +533,6 @@ pub struct UsageLines {
     /// part holds.
     pub part: Option<String>,
     pub from: LinesFrom,
-    /// The package of a worktree's lines.
-    pub package: Option<String>,
     /// The agent and its own id of the session the lines are attributed to:
     /// for commits, only when a commit names one agent as its co-author and
     /// one session of that agent in the project was in a turn at the commit's
@@ -569,34 +548,6 @@ pub struct UsageLines {
     pub files: u32,
     /// Commits counted; none for a worktree.
     pub commits: u32,
-}
-
-/// One package run of the project in the period.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct UsageRun {
-    /// `package/<name>`.
-    pub package: String,
-    pub part: Option<String>,
-    pub thought: ThoughtId,
-    pub state: PackageState,
-    pub agent: Option<String>,
-    /// The agent's own id of its worker's session.
-    pub session: Option<String>,
-    pub terminal: Option<TerminalId>,
-    pub started: Time,
-    /// When its run last changed: its return, its keeping.
-    pub last: Time,
-    /// Its worker's session's tokens with sub-agents, as read.
-    #[cfg_attr(test, ts(type = "number | null"))]
-    pub tokens: Option<u64>,
-    /// Its worktree's changes as last measured; absent before a measure.
-    /// A kept run's lines are in its commits as well.
-    #[cfg_attr(test, ts(type = "number | null"))]
-    pub added: Option<u64>,
-    #[cfg_attr(test, ts(type = "number | null"))]
-    pub removed: Option<u64>,
-    pub files: Option<u32>,
 }
 
 /// One sub-agent's tokens in a session.
@@ -664,7 +615,6 @@ pub struct ProjectUsage {
     pub lines_note: Option<String>,
     /// When git's numbers were last read.
     pub lines_read: Option<Time>,
-    pub runs: Vec<UsageRun>,
     /// The sessions with turns in the period, the largest first.
     pub sessions: Vec<UsageSpent>,
     /// Sessions left out of `sessions` to keep the answer small.
@@ -678,13 +628,16 @@ pub struct ProjectUsage {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct UsageView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub instrument: Option<UsageInstrument>,
     /// When the service last finished reading the agents' folders.
     pub read: Option<Time>,
     /// A reading of the agents' folders is under way.
     pub reading: bool,
     pub sources: Vec<UsageSource>,
     pub limits: Vec<AgentLimits>,
-    /// The last 30 days, oldest first.
+    /// Daily totals, oldest first. The default read includes the last 30 days.
     pub days: Vec<UsageDay>,
     /// The sessions with turns on the day asked for; of the project asked
     /// for only, where one is.
@@ -697,6 +650,34 @@ pub struct UsageView {
     pub projects: Vec<UsageShare>,
     /// The project asked for.
     pub project: Option<ProjectUsage>,
+}
+
+/// Range totals used by the Statistics dashboard. Hours are indexed from local midnight
+/// on the first day and supplied only for ranges of up to seven days.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct UsageInstrument {
+    #[cfg_attr(test, ts(type = "Record<string, number[]>"))]
+    pub hours: std::collections::BTreeMap<String, Vec<u64>>,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub previous: u64,
+    pub earliest_month: String,
+    pub areas: Vec<UsageArea>,
+    pub page_writes: u32,
+    pub lines_incomplete: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct UsageArea {
+    pub name: Option<String>,
+    #[cfg_attr(test, ts(type = "Record<string, number>"))]
+    pub by_agent: std::collections::BTreeMap<String, f64>,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub added: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub removed: u64,
+    pub commits: u32,
 }
 
 /// `fixture.usage`: figures a page check gives the service instead of an

@@ -3,11 +3,11 @@
 ## Built
 
 - Earlier keeps its project column aligned with both `12:14 AM` and `23:59` at all three text sizes. The agent picker shows the full reading at 360 px, including “3 working, one needs you”. Record times end at the last digit or AM/PM.
-- The workspace paints the same ground in Chromium and WebKit. At pixel (5, 250), both engines showed RGB (10, 10, 11) in Waiting, Incompatible, Draining and Restarting, and RGB (11, 10, 11) on loaded Home. The workspace places its popup one third of the way down the available room. [Startup and agent menu](../../output/rebuild/j-wire-sheet-1.jpg) / [Earlier](../../output/rebuild/j-wire-sheet-2.jpg) / [Record](../../output/rebuild/j-wire-sheet-3.jpg)
-- Undo restores the original pen stroke and selection after conversion to a connection. An open Vision editor stays visible as its board narrows. The preview inventory selects the actual preview tab. Close again and Stop again retain keyboard focus after a refusal. A finished spark burst releases its canvas even when WebKit suspends animation frames. [Editor and preview](../../output/rebuild/j-wire-sheet-4.jpg)
-- Long questions below a terminal collapse to three lines and open from the keyboard. Answer labels fit a narrow split and show in full on focus. Appearance paints the selected hue in both engines. Vision and package labels line up with wrapped values, and the Reply and Session dialogs wrap long questions consistently at large text. [Large-text dialogs](../../output/rebuild/j-wire-sheet-8.jpg) / [Terminal and hue](../../output/rebuild/j-wire-sheet-5.jpg) / [Draft, brief and session](../../output/rebuild/j-wire-sheet-6.jpg)
+- The workspace paints the same ground in Chromium and WebKit. At pixel (5, 250), both engines showed RGB (10, 10, 11) in Waiting, Incompatible, Draining and Restarting, and RGB (11, 10, 11) on loaded Home. The workspace places its popup one third of the way down the available room. Startup and agent menu / Earlier / Record
+- Undo restores the original pen stroke and selection after conversion to a connection. An open Vision editor stays visible as its board narrows. The preview inventory selects the actual preview tab. Close again and Stop again retain keyboard focus after a refusal. A finished spark burst releases its canvas even when WebKit suspends animation frames. Editor and preview
+- Long questions below a terminal collapse to three lines and open from the keyboard. Answer labels fit a narrow split and show in full on focus. Appearance paints the selected hue in both engines. Vision and package labels line up with wrapped values, and the Reply and Session dialogs wrap long questions consistently at large text. Large-text dialogs / Terminal and hue / Draft, brief and session
 - The surface check now uses the real core for challenge revisions, Vision restore and paged package messages. It checked 17 messages of about 63 kB each. The window uses the generated protocol and the structured restart state. The site embed was regenerated, including the live notch and its accessible name.
-- The [close-up map](close-up-map.md) covers the window, controls, motion triggers and disposable native launch. Its browser command can hold a screen open, save a still, or record a film.
+- The close-up map covers the window, controls, motion triggers and disposable native launch. Its browser command can hold a screen open, save a still, or record a film.
 
 ## Learned
 
@@ -21,7 +21,7 @@ The Changes tab can appear before the streamed diff finishes painting. The proje
 
 - Earlier uses a single 64 px clock track multiplied by the text scale. The agent picker wraps its reading under the name when the row runs out of room.
 - The committed inventory uses Chromium at default text. The other five engine and text-size combinations are temporary review copies. All six use the same frozen frontend build and the requested widths of 360, 720 and 1180 px.
-- The photo fixture waits for a saved drawing to load and a resized draft to reach its measured height. WebKit could show the caption before the drawing. Chromium could photograph a draft while the resize observer was still fitting its third line. [Resized draft](../../output/rebuild/j-wire-sheet-7.jpg)
+- The photo fixture waits for a saved drawing to load and a resized draft to reach its measured height. WebKit could show the caption before the drawing. Chromium could photograph a draft while the resize observer was still fitting its third line. Resized draft
 - Long WebKit sweeps recycle the browser between completed batches. Each case still opens a fresh context and exercises the same UI and assertions.
 
 ## Waits
@@ -34,26 +34,6 @@ The Mac reported both an asleep display and a locked screen. The display-depende
 ## Stand-ins
 
 All 27 `serves(...)` calls below provide **older-core compatibility**. Paths are under `ui/src/`. After an update, the native host can retain the previous core while its terminals are open. [Core update lifecycle](../core-design.md)
-
-| File | Advertised call and retained behavior |
-| --- | --- |
-| `home-data.ts` | `home.needs` gates Home’s needs read. `home.numbers` gates the figures read. |
-| `session-hint.ts` | `registry.read` enables the registry-based suggestion of a running session. |
-| `capture.tsx`, `workspace/main.tsx` | Each checks `picture.pad` for its Draw action. Capture can show the disabled action while connecting. |
-| `model-options.ts` | `models.agents` enables choices backed by the local model server. |
-| `workspace/consent.tsx` | `own_model.list` enables local model discovery. |
-| `workspace/picture-data.ts`, `workspace/picture-marks.ts` | `picture.review` reads preview placement. `helper.picture` enables a caption check. |
-| `workspace/plan-reader.ts` | `plan.start` enables folder inspection before offering a draft. |
-| `workspace/stage-data.ts`, `workspace/part-list.tsx` | `plan.stages` gates the stage read and its loading sign respectively. |
-| `workspace/projects.tsx` | `settings.project` enables per-project settings. |
-| `workspace/settings.tsx` | `settings.models` enables the Models pane. `settings.behaviour` enables Behaviour in the settings navigation. |
-| `workspace/package-activity.ts` | `package.summary` chooses paged summaries. A second branch observes projects advertising either `package.summary` or the older combined `package.activity`. Older cores retain their original frame limit. |
-| `workspace/home.tsx` | `home.numbers` enables the loading sign for usage figures. |
-| `workspace/vision.tsx` | `plan.restore` restores the exact prior line and agreement. An earlier core can restore an agreed line or remove an addition with its revision-checked write. It reports when it cannot restore the previous agreement. |
-| `workspace/registry.tsx` | `registry.map` enables registry mapping and its watch. |
-| `workspace/challenges.tsx` | `challenge.read` enables challenge readings. `challenge.revise` enables correction of a settled point. |
-| `workspace/model.ts` | Three `plan.read` branches govern the Project tab, folder-open notification and terminal opening on cores without a project page. |
-| `workspace/behaviour.tsx` | New cores merge edited fields. A structured invalid-field reply from a core predating `plan.board_history` activates the earlier, locked whole-document write. The earlier-core check exercised that path. |
 
 Browser scene records, injected provider failures, disposable agents, updater feeds and speech fixtures remain test data. The authenticated join checks use the service’s advertised calls. The former hand-written surface declarations and English restart-message parser are absent.
 
@@ -125,10 +105,10 @@ Each row names a file under `scripts/`. C means Chromium, W means WebKit, and Ma
 | windows-check.cjs | C | 30 assertions | Pass |
 | words-check.cjs | C, W | 566 C and 568 W rows, 39 states and 324 hints each | Pass |
 
-**Inventory and site hold.** The full `scripts/ui-check.sh` photographed 47 screens × 5 states × 3 widths × 3 text sizes × 2 engines. The [standard inventory](../../output/rebuild/states/) contains 705 tracked PNGs. The other 3,525 frames were generated outside it. Paired comparisons covered every state, width and text size. Screen contact sheets and targeted full-size crops guided the repairs. The product page and guide passed at six sizes in both engines. `node scripts/verify-pages.cjs --fresh --stamp` passed against the regenerated embed.
+**Inventory and site hold.** The full `scripts/ui-check.sh` photographed 47 screens × 5 states × 3 widths × 3 text sizes × 2 engines. The standard inventory contains 705 tracked PNGs. The other 3,525 frames were generated outside it. Paired comparisons covered every state, width and text size. Screen contact sheets and targeted full-size crops guided the repairs. The product page and guide passed at six sizes in both engines. `node scripts/verify-pages.cjs --fresh --stamp` passed against the regenerated embed.
 
 **Mac and additional checks.** The unfiltered `host/scripts/smoke.sh` completed with 213 PASS lines and zero failures. Takeover passed 13 checks. The Mac installer passed 42 cases. The bundle passed four signature checks when sealed and again on independent verification. The throwaway-key updater passed 11 checks, including installation and restart. The workflow tests passed 25 assertions across five tests. All 121 CommonJS scripts parsed. The release app built. The CI fixtures saved three motion pages, 27 instrument pictures and four Home pictures per engine.
 
-**The close-up map holds.** The [map](close-up-map.md) uses the same fixture routes as the inventory. All 47 inventory commands and the four additional startup states opened. The interactive browser launch, WebKit still and WebM export, and disposable native launch were exercised.
+**The close-up map holds.** The map uses the same fixture routes as the inventory. All 47 inventory commands and the four additional startup states opened. The interactive browser launch, WebKit still and WebM export, and disposable native launch were exercised.
 
 **The local checkout condition holds.** Work is committed locally on `build/j-wire`. The checkout is clean and both Rust target directories were removed.

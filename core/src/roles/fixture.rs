@@ -127,7 +127,6 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
     {
         steps.push(details.to_owned());
     }
-    let mut last_pin = String::new();
     let mut input = io::stdin().lock();
     let scripted = !steps.is_empty();
     let mut steps = std::collections::VecDeque::from(steps);
@@ -195,104 +194,15 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
                     Err(e) => println!("not written:{e}"),
                 }
             }
-            "project-cli" => {
-                let words: Vec<String> =
-                    serde_json::from_str(rest).expect("project command arguments");
-                let out = std::process::Command::new(
-                    hook.as_ref()
-                        .expect("project command needs the fixture hook"),
-                )
-                .arg("project")
-                .args(words)
-                .output()
-                .unwrap();
-                print!("{}", String::from_utf8_lossy(&out.stdout));
-                eprint!("{}", String::from_utf8_lossy(&out.stderr));
-                println!("project exit {}", out.status.code().unwrap_or(-1));
-            }
-            "join" | "read" | "point" => {
-                let mut cmd = std::process::Command::new(
-                    hook.as_ref()
-                        .expect("project command needs the fixture hook"),
-                );
-                cmd.args(["project", verb]);
-                if verb == "join" {
-                    let fields: Vec<_> = rest.splitn(4, ':').collect();
-                    let [from, to, kind, words] = fields[..] else {
-                        panic!("join:from:to:kind:words");
-                    };
-                    cmd.args([from, to, "--as", kind, "--says", words]);
-                } else if verb == "point" {
-                    let (place, says) = rest.split_once(':').expect("point:place:sentence");
-                    let place = if place == "last-pin" {
-                        &last_pin
-                    } else {
-                        place
-                    };
-                    cmd.args([place, "--says", says]);
-                } else {
-                    cmd.args(["--at", rest]);
-                }
-                let result = cmd.output().unwrap();
-                assert!(
-                    result.status.success(),
-                    "{}",
-                    String::from_utf8_lossy(&result.stderr)
-                );
-                print!("{}", String::from_utf8_lossy(&result.stdout));
-            }
-            "pin" => {
-                let (at, words) = rest.split_once(':').expect("pin:place:words");
-                let output = std::process::Command::new(
-                    hook.as_ref()
-                        .expect("pin needs the fixture hook executable"),
-                )
-                .args(["project", "pin", words, "--at", at, "--says", words])
-                .output()
-                .unwrap();
-                assert!(
-                    output.status.success(),
-                    "{}",
-                    String::from_utf8_lossy(&output.stderr)
-                );
-                last_pin = String::from_utf8(output.stdout).unwrap().trim().to_owned();
-                println!("{last_pin}");
-            }
-            "report" => {
-                let mut child =
-                    Command::new(hook.as_ref().expect("report needs the fixture executable"))
-                        .args(["package", "report"])
-                        .stdin(Stdio::piped())
-                        .spawn()
-                        .unwrap();
-                child
-                    .stdin
-                    .take()
-                    .unwrap()
-                    .write_all(rest.as_bytes())
-                    .unwrap();
-                assert!(child.wait().unwrap().success(), "package report failed");
-                println!("report accepted");
-            }
-            "plan-hook" | "usage" => {
-                use align52_proto::call;
+            "usage" => {
                 let mut client = super::session("fixture-agent", vec![])
                     .unwrap_or_else(|e| panic!("fixture session: {}", e.1));
-                if verb == "usage" {
-                    let usage = serde_json::from_str(rest).expect("fixture token reading");
-                    client.call::<call::SessionUsage>(&usage).unwrap().unwrap();
-                    println!("usage accepted:{}", usage.used);
-                } else {
-                    let hook = serde_json::from_str(rest).expect("fixture hook");
-                    let answer = client
-                        .call::<call::SessionPlanHook>(&hook)
-                        .unwrap()
-                        .unwrap();
-                    println!(
-                        "hook answer:{}",
-                        answer.refuse.as_deref().unwrap_or("allowed")
-                    );
-                }
+                let usage = serde_json::from_str(rest).expect("fixture token reading");
+                client
+                    .call::<align52_proto::call::SessionUsage>(&usage)
+                    .unwrap()
+                    .unwrap();
+                println!("usage accepted:{}", usage.used);
             }
             "event" => {
                 let (kind, text) = rest.split_once(':').unwrap_or((rest, ""));

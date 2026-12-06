@@ -9,28 +9,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 const COMMAND_HELP: &[(&str, &str)] = &[
-    ("project", "align52 project --help"),
-    ("package", "align52 package --help"),
-    ("message", "align52 message --help"),
-    (
-        "ask",
-        "align52 ask [--request <key>] [--detail <text>] [--choice <answer> ... | --text] [prompt ...]\nWithout a prompt, the first line of standard input supplies the question and the remaining lines supply details.",
-    ),
-    ("preview", "align52 preview <file or local web address>"),
-    (
-        "event",
-        "align52 event <kind> [text] [--id <id>] [--turn <number>] [--subagent]\nKinds: ready, turn_started, activity, question, continued, turn_finished, turn_failed, turn_interrupted, exited.\nA question also accepts --request <key>, --detail <text>, repeated --choice <answer> or --text.",
-    ),
-    (
-        "hook",
-        "align52 hook <agent> [argument ...]\nThe hook reads the agent’s payload from standard input.",
-    ),
-    ("serve", "align52 serve --data <folder>"),
-    (
-        "move-data",
-        "align52 move-data --from <folder> --data <folder>",
-    ),
-    ("--version", "align52 --version"),
+    ("show", roles::pages::SHOW),
+    ("built", roles::pages::BUILT),
+    ("read", roles::pages::READ),
+    ("still-true", roles::pages::STILL),
 ];
 
 fn main() -> ExitCode {
@@ -51,15 +33,13 @@ fn main() -> ExitCode {
         println!("{}", env!("ALIGN52_APP_VERSION"));
         return ExitCode::SUCCESS;
     }
-    if matches!(role, Some("--help" | "-h")) && args.len() == 0 {
+    if matches!(role, None | Some("--help" | "-h" | "help")) && args.len() == 0 {
         for (_, help) in COMMAND_HELP {
-            println!("{}", help.lines().next().unwrap_or(help));
+            println!("{help}");
         }
         return ExitCode::SUCCESS;
     }
-    // Project, package and message print their own subcommand help.
-    if !matches!(role, Some("project" | "package" | "message"))
-        && args.len() == 1
+    if args.len() == 1
         && args.peek().is_some_and(|arg| arg == "--help")
         && let Some((_, help)) = COMMAND_HELP.iter().find(|(name, _)| Some(*name) == role)
     {
@@ -70,14 +50,13 @@ fn main() -> ExitCode {
         #[cfg(unix)]
         Some("terminal-owner") => return align52_core::terminal_owner::run(args),
         Some("serve") => serve(args),
-        Some("review-driver") => return roles::review_driver(args),
         #[cfg(feature = "fixtures")]
         Some("fixture-terminal") => align52_core::fixture_terminal(args),
         Some("event") => return roles::event(args.collect()),
         Some("hook") => return roles::hook(args.collect()),
-        Some("ask") => return roles::ask(args.collect()),
-        Some(role @ ("message" | "package")) => return roles::message::run(role, args.collect()),
-        Some("project") => return roles::project::run(args.collect()),
+        Some(role @ ("show" | "built" | "read" | "still-true")) => {
+            return roles::pages::run(role, args.collect());
+        }
         Some("preview") => return roles::preview(args.collect()),
         Some("move-data") => return move_data(args),
         #[cfg(feature = "fixtures")]
@@ -85,7 +64,7 @@ fn main() -> ExitCode {
         _ => {
             let _ = writeln!(
                 io::stderr(),
-                "align52: run align52 --help for the command list."
+                "align52: Choose show, built, read or still-true."
             );
             return ExitCode::from(roles::USAGE);
         }

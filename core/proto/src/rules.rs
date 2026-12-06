@@ -125,3 +125,29 @@ impl Outside {
         }
     }
 }
+
+/// Canonical URL of a development listener. Limit authority spelling before
+/// handing the result to either the native browser or the TCP liveness probe.
+pub fn dev_address(raw: &str) -> Option<String> {
+    let (scheme, rest) = raw.split_once("://")?;
+    if !matches!(scheme, "http" | "https")
+        || raw.len() > 2048
+        || raw
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+    {
+        return None;
+    }
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let (host, digits) = authority.rsplit_once(':')?;
+    let host = match host {
+        "localhost" | "127.0.0.1" | "[::1]" => host,
+        "0.0.0.0" | "[::]" => "localhost",
+        _ => return None,
+    };
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let port = digits.parse::<u16>().ok().filter(|p| *p != 0)?;
+    Some(format!("{scheme}://{host}:{port}/{}", path))
+}

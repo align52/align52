@@ -8,26 +8,26 @@ Workspace filenames below are relative to `ui/src/workspace/`.
 
 | Finding | Result | Files | Picture |
 | --- | --- | --- | --- |
-| 1 | Repaired. Project stages align across rows, including a missing folder. Usage amounts share a right edge. | `home.tsx`, `home.css` | [Home rows](../../output/rebuild/x-home-sheet-1.jpg) |
-| 2 | Repaired. Projects and Usage each have one divider beneath the heading. | `home.css` | [Home rows](../../output/rebuild/x-home-sheet-1.jpg), [Usage](../../output/rebuild/x-home-sheet-2.jpg) |
-| 3, 4 | Repaired. Needs you leaves a gap before Answer, Look and Result. The heading mark and Earlier key line up with the row marks and keys below. | `home.tsx`, `home.css` | [Needs you](../../output/rebuild/x-home-sheet-1.jpg) |
-| 5, 6 | Repaired. The whole saved thought opens on Home and Earlier. Opening it keeps the row height and centres its actions. The time stays at the trailing edge wherever it fits. | `home.tsx`, `home.css` | [Saved thoughts](../../output/rebuild/x-home-sheet-2.jpg) |
-| 7, 8 | Repaired. A failed usage read and its retry appear under Usage. At 720 px the full reset time fits beside the period. | `home.tsx`, `home.css` | [Usage readings and failure](../../output/rebuild/x-home-sheet-2.jpg) |
-| 9 | Repaired. At 360 px, project and agent names keep the available space alongside their key or reading. Secondary details give way first. | `home.tsx`, `home.css` | [Narrow Home](../../output/rebuild/x-home-sheet-1.jpg) |
-| 10, 17 | Repaired. Settings, the sidebar rows and Show sidebar have complete keyboard focus outlines at the window edges. | `window.css` | [Window focus](../../output/rebuild/x-home-sheet-4.jpg) |
-| 11, 12 | Repaired. Sidebar stages and session times end on one edge. A long session takes the name column, and its full model remains available in the tooltip. | `sidebar.tsx`, `window.css` | [Sidebar](../../output/rebuild/x-home-sheet-4.jpg) |
-| 13 | Repaired. Switching between Home and Earlier preserves both column edges and the centre line. | `home.tsx`, `home.css` | [Shared column](../../output/rebuild/x-home-sheet-3.jpg) |
-| 18 | Repaired. Narrow Earlier rows keep the task title and time legible. The project label gives way before it can overlap the title. | `home.css` | [Narrow Earlier](../../output/rebuild/x-home-sheet-3.jpg) |
-| 19, 20 | Repaired. Entered search text uses the foreground colour. Escape clears a query and keeps the field focused. Escape in an empty field returns to Home. | `home.tsx`, `home.css` | [Earlier search](../../output/rebuild/x-home-sheet-3.jpg) |
-| 25 | Repaired. Core update separates its heading, status, build and session count from the two actions. Restart stays in place while Align52 waits or restarts. | `core-update.tsx`, `window.css` | [Core update](../../output/rebuild/x-home-sheet-5.jpg) |
-| 26, startup | Repaired. New task and Settings wait for the first snapshot. An empty Home then offers to open a folder. A failed startup offers Try again. | `main.tsx`, `window.css` | [Startup](../../output/rebuild/x-home-sheet-5.jpg) |
-| 27, 28 | Repaired. All three Welcome steps keep their heading, primary key and footer in place. An empty agent list draws no divider. | `welcome.tsx`, `welcome.css` | [Welcome steps](../../output/rebuild/x-home-sheet-6.jpg) |
-| 29 | Repaired. A failed speech model shows its marked reason once, beside the download action. | `welcome.tsx`, `welcome.css` | [Welcome voice](../../output/rebuild/x-home-sheet-6.jpg) |
-| 30, 31 | Repaired. The notch count has a closed focus outline. The count and recording indicator meet the housing flush and retain their rounded outer corner. | `ui/src/notch/main.tsx`, `ui/src/notch/notch.css` | [Notch geometry](../../output/rebuild/x-home-sheet-7.jpg) |
+| 1 | Repaired. Project stages align across rows, including a missing folder. Usage amounts share a right edge. | `home.tsx`, `home.css` | Home rows |
+| 2 | Repaired. Projects and Usage each have one divider beneath the heading. | `home.css` | Home rows, Usage |
+| 3, 4 | Repaired. Needs you leaves a gap before Answer, Look and Result. The heading mark and Earlier key line up with the row marks and keys below. | `home.tsx`, `home.css` | Needs you |
+| 5, 6 | Repaired. The whole saved thought opens on Home and Earlier. Opening it keeps the row height and centres its actions. The time stays at the trailing edge wherever it fits. | `home.tsx`, `home.css` | Saved thoughts |
+| 7, 8 | Repaired. A failed usage read and its retry appear under Usage. At 720 px the full reset time fits beside the period. | `home.tsx`, `home.css` | Usage readings and failure |
+| 9 | Repaired. At 360 px, project and agent names keep the available space alongside their key or reading. Secondary details give way first. | `home.tsx`, `home.css` | Narrow Home |
+| 10, 17 | Repaired. Settings, the sidebar rows and Show sidebar have complete keyboard focus outlines at the window edges. | `window.css` | Window focus |
+| 11, 12 | Repaired. Sidebar stages and session times end on one edge. A long session takes the name column, and its full model remains available in the tooltip. | `sidebar.tsx`, `window.css` | Sidebar |
+| 13 | Repaired. Switching between Home and Earlier preserves both column edges and the centre line. | `home.tsx`, `home.css` | Shared column |
+| 18 | Repaired. Narrow Earlier rows keep the task title and time legible. The project label gives way before it can overlap the title. | `home.css` | Narrow Earlier |
+| 19, 20 | Repaired. Entered search text uses the foreground colour. Escape clears a query and keeps the field focused. Escape in an empty field returns to Home. | `home.tsx`, `home.css` | Earlier search |
+| 25 | Repaired. Core update separates its heading, status, build and session count from the two actions. Restart stays in place while Align52 waits or restarts. | `core-update.tsx`, `window.css` | Core update |
+| 26, startup | Repaired. New task and Settings wait for the first snapshot. An empty Home then offers to open a folder. A failed startup offers Try again. | `main.tsx`, `window.css` | Startup |
+| 27, 28 | Repaired. All three Welcome steps keep their heading, primary key and footer in place. An empty agent list draws no divider. | `welcome.tsx`, `welcome.css` | Welcome steps |
+| 29 | Repaired. A failed speech model shows its marked reason once, beside the download action. | `welcome.tsx`, `welcome.css` | Welcome voice |
+| 30, 31 | Repaired. The notch count has a closed focus outline. The count and recording indicator meet the housing flush and retain their rounded outer corner. | `ui/src/notch/main.tsx`, `ui/src/notch/notch.css` | Notch geometry |
 
 ## Learned
 
-Project and session rows open native macOS context menus. The project menu opens terminals, agent sessions and a project window. The session menu opens the terminal or its details and can move, stop or close the session. I photographed both in the native fixture. [Sidebar menus](../../output/rebuild/x-home-sheet-8.jpg)
+Project and session rows open native macOS context menus. The project menu opens terminals, agent sessions and a project window. The session menu opens the terminal or its details and can move, stop or close the session. I photographed both in the native fixture. Sidebar menus
 
 The session checks also exposed a delayed tab activation that could take focus from **Stop again** or **Close again**. The terminal now respects the focused retry key. The regression check schedules both focus changes in the same frame. Files are `model.ts` and `scripts/window-join-check.cjs`.
 

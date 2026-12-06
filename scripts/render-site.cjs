@@ -1,5 +1,4 @@
 // Copy the app's design tokens and refresh the guide's product pictures, then stamp site/app/SOURCE.
-const { temporaryFolder } = require('./test-folder.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
@@ -11,10 +10,9 @@ const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
  *  When this hash differs from site/app/SOURCE, something here would make other tokens or guide pictures. */
 const INPUTS = [
   'ui/src', 'ui/public', 'ui/workspace.html', 'ui/vite.config.ts', 'ui/package-lock.json',
-  'core/proto/samples', 'core/proto/protocol.ts', 'core/tests/fixtures/project-plan', 'package-lock.json',
-  'scripts/render-site.cjs', 'scripts/craft-scenes.cjs',
-  'scripts/flat-check.cjs', 'scripts/project-surface-check.cjs', 'scripts/project-picture-check.cjs',
-  'scripts/surface-fixtures.cjs', 'scripts/motion-pages.cjs', 'scripts/instrument-fixtures.cjs', 'scripts/fixtures/media',
+  'core/proto/samples', 'core/proto/protocol.ts', 'package-lock.json',
+  'scripts/render-site.cjs',
+  'site/src',
 ];
 function inputs(base = root) {
   // The files git keeps, so a stray local file counts for nothing, read as they are in the working tree.
@@ -32,7 +30,7 @@ function outputs() {
       for (const child of fs.readdirSync(file).filter(n => n !== '.DS_Store').sort()) add(relative + '/' + child);
     } else hash.update(relative + '\0').update(fs.readFileSync(file)).update('\0');
   }
-  for (const rel of ['site/app/tokens.css', 'site/assets/product']) add(rel);
+  for (const rel of ['site/app/tokens.css', 'site/app/raster-band.svg', 'site/assets/product']) add(rel);
   return hash.digest('hex');
 }
 function fresh() {
@@ -54,10 +52,7 @@ async function main(args) {
   const all = !args.length;
   if (all || args.includes('tokens')) tokens();
   if (all || args.includes('guide')) {
-    const temp = temporaryFolder(path.join(require('node:os').tmpdir(), 'align52-guide-'));
-    try {
-      execFileSync(process.execPath, [path.join(__dirname, 'project-picture-check.cjs'), '--pictures', temp, '--guide'], { stdio: 'inherit' });
-    } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+    await require('../site/src/photograph.cjs')();
   }
   if (all) stamp();
 }

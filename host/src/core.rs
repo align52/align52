@@ -179,7 +179,7 @@ struct DeviceFile {
 }
 
 impl Core {
-    /// Makes the data folder (0700), copies the core to `<data>/bin/<build>/align52`, where it runs
+    /// Makes the data folder (0700), copies the core to its versioned executable directory, where it runs
     /// from so a later app can replace its own copy while this one runs, and loads or mints the
     /// device key.
     pub fn prepare(data: PathBuf, bundled: &Path, build: String) -> io::Result<Core> {
@@ -198,7 +198,10 @@ impl Core {
         // Two hosts opening the same folder share its core copy and device identity.
         let gate = File::options().create(true).truncate(false).write(true).open(data.join("start.lock"))?;
         gate.lock()?;
-        let exe = data.join("bin").join(&build).join(format!("align52{}", std::env::consts::EXE_SUFFIX));
+        let exe = align52_proto::install::executable_root(&data)
+            .join("bin")
+            .join(&build)
+            .join(format!("align52{}", std::env::consts::EXE_SUFFIX));
         if !exe.exists() {
             fs::create_dir_all(exe.parent().unwrap())?;
             let partial = exe.with_extension("partial");
@@ -921,8 +924,11 @@ mod tests {
         }
     }
 
-    /// The bundled core, where scripts/build-core.sh puts it.
+    /// Use the same isolated core as the page lanes when running the Review proof.
     fn bundled() -> Option<PathBuf> {
+        if let Some(executable) = std::env::var_os("ALIGN52_FIXTURE_CORE") {
+            return Some(PathBuf::from(executable));
+        }
         let name = format!("align52-{}{}", env!("TAURI_ENV_TARGET_TRIPLE"), std::env::consts::EXE_SUFFIX);
         let core = Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries").join(name);
         core.exists().then_some(core)

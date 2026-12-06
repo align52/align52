@@ -78,11 +78,6 @@ fn a_folder_moves_whole_with_its_records_rewritten_and_a_copy_of_its_database_ke
             [from.to_str().unwrap()],
         )
         .unwrap();
-        db.execute(
-            "INSERT INTO code_changes VALUES ('p','piece','digest',?1,'s')",
-            [from.to_str().unwrap()],
-        )
-        .unwrap();
     }
     let moved = relocate::run(&from, &to).unwrap();
     assert!(!from.exists(), "the old folder is gone");
@@ -94,8 +89,8 @@ fn a_folder_moves_whole_with_its_records_rewritten_and_a_copy_of_its_database_ke
         moved.backup.as_deref(),
         Some(to.join("core.before-move.db").as_path())
     );
-    // The task, scratch project, seed and change attribution all move.
-    assert_eq!(moved.records, 4);
+    // The task, scratch project, and seed all move.
+    assert_eq!(moved.records, 3);
     let db = Connection::open(to.join("core.db")).unwrap();
     let seed: (String, String) = db
         .query_row("SELECT folder,text FROM seeds", [], |r| {
@@ -106,10 +101,6 @@ fn a_folder_moves_whole_with_its_records_rewritten_and_a_copy_of_its_database_ke
         seed,
         (to.to_str().unwrap().into(), from.to_str().unwrap().into())
     );
-    let location: String = db
-        .query_row("SELECT location FROM code_changes", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(Path::new(&location), to);
     let scratch: String = db
         .query_row(
             "SELECT folder FROM projects WHERE data ->> 'kind' = 'scratch'",

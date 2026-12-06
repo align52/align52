@@ -7,7 +7,7 @@ import { options } from 'preact';
 // “Depth by rank”: a scrolling area inside a panel ends in a soft edge, never a hard cut: an entry's detail, the task
 // field under the plan, a menu, a refusal's details.
 const SCROLLERS = '.tree, .sh-b, .set-pane, .tabs, .pv-do, .cap textarea, .pv-b, .md-t, .found > .fr-s, .entry-detail, '
-  + '.project-composer, .surface-menu, .agent-list, .places-list, .board-refusal details > div';
+  + '.project-composer, .surface-menu, .agent-list, .places-list';
 function mark(el: Element) {
   const more = [
     el.scrollTop > 1 && 'up', el.scrollTop + el.clientHeight < el.scrollHeight - 1 && 'down',

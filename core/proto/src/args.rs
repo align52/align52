@@ -110,6 +110,8 @@ pub enum PrefPatch {
     TextSize(TextSize),
     SessionRows(SessionRows),
     /// Deprecated. A and C remove the Before ending a running session preference.
+    AgentFullPermissions(bool),
+    AgentBoardPermissions(bool),
     AgentOptions(#[serde(deserialize_with = "crate::within::<MAX_LINE, _, _>")] Vec<String>),
     /// Refused by the core unless each is as [`crate::records::OwnAgent`] says.
     OwnAgents(
@@ -118,7 +120,6 @@ pub enum PrefPatch {
     ),
     SetupHidden(bool),
     UpdateChecks(bool),
-    AgentRoles(#[serde(deserialize_with = "crate::within::<MAX_LINE, _, _>")] crate::AgentRoles),
     /// Refused by the core unless each is as [`crate::records::AgentCommand`] says.
     AgentCommands(
         #[serde(deserialize_with = "crate::within::<MAX_LINE, _, _>")]
@@ -181,12 +182,13 @@ impl From<PrefPatch> for PrefValue {
             PrefPatch::TerminalContrast(v) => PrefValue::TerminalContrast(v),
             PrefPatch::TextSize(v) => PrefValue::TextSize(v),
             PrefPatch::SessionRows(v) => PrefValue::SessionRows(v),
+            PrefPatch::AgentFullPermissions(v) => PrefValue::AgentFullPermissions(v),
+            PrefPatch::AgentBoardPermissions(v) => PrefValue::AgentBoardPermissions(v),
             PrefPatch::AgentOptions(v) => PrefValue::AgentOptions(v),
             PrefPatch::OwnAgents(v) => PrefValue::OwnAgents(v),
             PrefPatch::SetupHidden(v) => PrefValue::SetupHidden(v),
             PrefPatch::UpdateChecks(v) => PrefValue::UpdateChecks(v),
             PrefPatch::AgentCommands(v) => PrefValue::AgentCommands(v),
-            PrefPatch::AgentRoles(v) => PrefValue::AgentRoles(v),
         }
     }
 }
@@ -349,29 +351,6 @@ pub struct HistoryPage {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable))]
 pub struct Capture {
-    /// “Terminals first”. Place announced for a worker, while its turn runs.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::within::<MAX_LINE, _, _>"
-    )]
-    #[cfg_attr(test, ts(optional))]
-    pub work_at: Option<crate::WorkAt>,
-    /// Words and paths explicitly selected in the project Composer.
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "crate::within::<MAX_TEXT, _, _>"
-    )]
-    #[cfg_attr(test, ts(optional))]
-    pub board_context: Option<String>,
-    /// “Same page”: what a follow-up to a session is about: the keys of the entries, boards or part selected
-    /// beside its terminal. The agent receives the person's words and then one line per key,
-    /// `About "<name>" in <Part> (align52 project read --at "<key>").`, and nothing else. A follow-up ignores
-    /// `board_context`; a new task keeps it as its brief.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
-    pub about: Vec<String>,
     pub id: ThoughtId,
     #[serde(deserialize_with = "crate::within::<MAX_TEXT, _, _>")]
     pub text: String,
@@ -500,7 +479,7 @@ pub struct Settle {
     pub attempt: AttemptId,
 }
 
-/// `question.ask`: the reply is the answer, once there is one.
+/// `session.hook_prompt`: the reply is the answer, once there is one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable))]
 pub struct Ask {
@@ -533,6 +512,10 @@ pub struct Adopt {
     /// The folder the person started it in.
     #[serde(deserialize_with = "crate::within::<MAX_LINE, _, _>")]
     pub cwd: String,
+    /// The shim checked its shell's actual PATH, including user shell initialization.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub project_command_on_path: Option<bool>,
 }
 
 /// `agents.detect`: whether each agent this core can run is installed on the
@@ -682,14 +665,14 @@ pub struct HostNotify {
     pub waiting: Option<Vec<ThoughtId>>,
 }
 
-/// `question.withdraw` and `question.received`: the asker names its question
+/// `session.hook_receipt`: the asker names its question
 /// by its own key, the only name it holds while it waits. The key reaches
 /// only its own session's questions.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct AskKey {
     pub request: String,
-    /// `question.received` only: the answer came, but could not be given
+    /// `session.hook_receipt` only: the answer came, but could not be given
     /// to the agent (its form takes nothing of that kind), so nothing was.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(test, ts(as = "Option<bool>", optional))]
@@ -747,7 +730,7 @@ pub enum Event {
     },
     /// The agent went on after a question answered in its terminal. With
     /// `request`, the key of a question its hook asked through the core
-    /// (`question.ask`) and still waits on: the person answered it in the
+    /// (`session.hook_prompt`) and still waits on: the person answered it in the
     /// terminal instead, so it is settled as answered there, and the hook
     /// that waits gets that answer.
     Continued {

@@ -43,7 +43,7 @@ The measurements below are CSS pixels at 100%. Chromium and WebKit agreed in all
 
 ## Photographs and differences from the proposal
 
-[Open the side-by-side gallery](../../../shots/review-1203/built/links/index.html). The folder is `shots/review-1203/built/links/` in the shared worktree parent. It includes the approved right-hand stage captured before implementation, both browser engines at 2×, three head states at 3× and the measurements for each state.
+Open the side-by-side gallery. The folder is `shots/review-1203/built/links/` in the shared worktree parent. It includes the approved right-hand stage captured before implementation, both browser engines at 2×, three head states at 3× and the measurements for each state.
 
 The app keeps its 280 px card and picture foot. The sketch shows a 230 px card with three count kinds. Core has six on the photographed copy, so the dense row uses 8 px gaps and breaks “Open points” between its two words. All six numbers share a baseline. Core's sentence and thumbnails come from the plan, with two more previews in its foot. The mockups are separated on the canvas, so the camera frames both with some other, unselected boards between them. The real-plan copy lacked the proposal's four notes. They were added through the service on the disposable copy for the photographs. Read markers may differ between captures as the copy is visited.
 
@@ -75,4 +75,4 @@ The view changes are in the workspace board, card, part canvas, List, Rules, Rec
 
 No unrelated functional failure surfaced. Vite reported its large-chunk advisory and Cargo reported the existing future-compatibility warning for `conch-parser`.
 
-[Full implementation commit](../../../shots/review-1203/built/links/commit.txt). It also resolves with `git log -1 --format=%H --diff-filter=A -- docs/build/review-links.md`.
+Full implementation commit. It also resolves with `git log -1 --format=%H --diff-filter=A -- docs/build/review-links.md`.

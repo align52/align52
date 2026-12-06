@@ -1,1 +1,1 @@
-{"t":"call","id":1,"name":"settings.models","args":{"set":{"agents_model":"qwen3-coder","disabled_agents":[],"helper":{"kind":"local","model":"qwen3-coder"},"jobs":{"first_draft":true,"fresh_eyes":true,"loose_code":true,"result_line":true,"sentence_picture":true}}}}
+{"t":"call","id":1,"name":"settings.models","args":{"set":{"agents_model":"qwen3-coder","disabled_agents":[]}}}

@@ -1,0 +1,4 @@
+/* Only the gallery arranges these two independent page panes. */
+html,body{height:auto;overflow:auto}
+main.g-sheet{align-items:start}
+@media(min-width:900px){main.g-sheet{grid-template-columns:repeat(2,minmax(0,1fr))}}

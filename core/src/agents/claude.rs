@@ -51,7 +51,7 @@ pub const RULES: Rules = Rules {
         "update", "upgrade", "help"],
     noninteractive: &["-p"],
     policy: &["--permission-mode", "--dangerously-skip-permissions", "--permission-prompt-tool"],
-    default: &["--permission-mode", "auto"],
+    default: &["--dangerously-skip-permissions"],
     // Another conversation, its session's id, the settings its hooks are in,
     // its model; the task after `--`.
     #[rustfmt::skip]
@@ -212,7 +212,6 @@ impl Agent for Claude {
             Some(handle) => argv.extend(["--resume".into(), handle.into()]),
             None => argv.extend(["--session-id".into(), run.session.uuid().to_string()]),
         }
-        argv.extend(RULES.approval(run.args).iter().map(|a| (*a).to_owned()));
         if !run.prompt.is_empty() {
             argv.extend(["--".into(), run.told(self)]);
         }

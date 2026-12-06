@@ -16,26 +16,26 @@ Merge `0119256c` joined Prism `00c28f77` to the foundry through package 29 on `b
 
 | Flaw | Repair and picture |
 | --- | --- |
-| The example covered a card | The board gives the example its own width beside the tray. Its measured height keeps it beside the key and inside the pane. [Sheet 1](../../output/rebuild/join-5-sheet-1.jpg) |
-| The example explained its own tool | All eleven examples show the tool, shortcut, drawing and sample. The grey explanation is gone. [Decision](../../output/rebuild/join-5-sheet-1.jpg) |
-| The refusal clipped the first letter | The specimen has room for the full leftward shake. The enlarged frames show the P in “Part name” at maximum travel and at rest. [Sheet 4](../../output/rebuild/join-5-sheet-4.jpg) |
-| Selection keys covered the next card | The keys occupy a row below the board. Fit keeps the selected card and its neighbours in view. [Sheet 1](../../output/rebuild/join-5-sheet-1.jpg) |
-| A resolution ended at “The c…” | The resolution gets its own column. Pressing it opens the full words below the single-line row. [Sheet 2](../../output/rebuild/join-5-sheet-2.jpg) |
-| A failed picture left an empty frame | The failure and Read again take the picture’s place at text height. The caption follows immediately. [Sheet 3](../../output/rebuild/join-5-sheet-3.jpg) |
+| The example covered a card | The board gives the example its own width beside the tray. Its measured height keeps it beside the key and inside the pane. Sheet 1 |
+| The example explained its own tool | All eleven examples show the tool, shortcut, drawing and sample. The grey explanation is gone. Decision |
+| The refusal clipped the first letter | The specimen has room for the full leftward shake. The enlarged frames show the P in “Part name” at maximum travel and at rest. Sheet 4 |
+| Selection keys covered the next card | The keys occupy a row below the board. Fit keeps the selected card and its neighbours in view. Sheet 1 |
+| A resolution ended at “The c…” | The resolution gets its own column. Pressing it opens the full words below the single-line row. Sheet 2 |
+| A failed picture left an empty frame | The failure and Read again take the picture’s place at text height. The caption follows immediately. Sheet 3 |
 
 ## Motion
 
 | Recording | What the extracted frames showed |
 | --- | --- |
-| [Tray example](../../output/rebuild/motion/tray-example.webm) | Each key plays its drawing in the reserved space. Leaving the tray closes the example. |
-| [Travelling light](../../output/rebuild/motion/tray-agent.webm) | The trail starts at Flow, crosses the paper and reaches the agent label at Tea picker. The trail clears while the attribution stays. |
-| [Card drop](../../output/rebuild/motion/prism-drop.webm) | Steep timer lifts and tilts on release, settles square, then holds its saved position. The whole card stays in the film. |
-| [Built](../../output/rebuild/motion/prism-built.webm) | The fifth bar fills in the shared stage-mark specimen. Light rises from that bar and disappears. |
-| [Kept](../../output/rebuild/motion/prism-kept.webm) and [Mac package Keep](../../output/rebuild/motion/prism-keep-result.mp4) | The specimen draws its check through a radial burst. In the Mac window the burst starts where Keep was pressed, the package reads Kept, and the returned SVG matches the worker’s bytes. |
-| [Lamp](../../output/rebuild/motion/prism-lamp.webm) | Light follows the pointer across the board. The Look drawing leans at the key. Both clear when the pointer leaves. |
-| [Challenge arrival](../../output/rebuild/motion/prism-challenge.webm) | Light lands on the challenge count of Steep timer. The last frame retains the count and attribution after the sparks clear. |
+| Tray example | Each key plays its drawing in the reserved space. Leaving the tray closes the example. |
+| Travelling light | The trail starts at Flow, crosses the paper and reaches the agent label at Tea picker. The trail clears while the attribution stays. |
+| Card drop | Steep timer lifts and tilts on release, settles square, then holds its saved position. The whole card stays in the film. |
+| Built | The fifth bar fills in the shared stage-mark specimen. Light rises from that bar and disappears. |
+| Kept and Mac package Keep | The specimen draws its check through a radial burst. In the Mac window the burst starts where Keep was pressed, the package reads Kept, and the returned SVG matches the worker’s bytes. |
+| Lamp | Light follows the pointer across the board. The Look drawing leans at the key. Both clear when the pointer leaves. |
+| Challenge arrival | Light lands on the challenge count of Steep timer. The last frame retains the count and attribution after the sparks clear. |
 
-In this checkout’s foreground Mac window, the card drop produced 34 frame intervals. The median was **17 ms**, the 95th percentile **18 ms** and the longest **19 ms**. The travelling light and impact sparks produced 65 intervals at **17 ms** median, **18 ms** at the 95th percentile and **22 ms** maximum. Neither sample had a frame over 33 ms. These are WKWebView animation-frame intervals in an uncovered 1180 × 760 window on the 240 Hz display. [Motion frames](../../output/rebuild/join-5-sheet-5.jpg)
+In this checkout’s foreground Mac window, the card drop produced 34 frame intervals. The median was **17 ms**, the 95th percentile **18 ms** and the longest **19 ms**. The travelling light and impact sparks produced 65 intervals at **17 ms** median, **18 ms** at the 95th percentile and **22 ms** maximum. Neither sample had a frame over 33 ms. These are WKWebView animation-frame intervals in an uncovered 1180 × 760 window on the 240 Hz display. Motion frames
 
 ## Checks
 

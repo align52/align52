@@ -33,7 +33,7 @@ html{background:var(--bg)}
 .row .cnt,.row .meta,.row .bgi{flex:none}
 button.row:hover,.row.w:hover{background:var(--hover);color:var(--fg)}
 button.row:active{background:var(--sel)}
-.row.sel{background:var(--lit-v) left/2px 100% no-repeat,var(--sel);color:var(--fg)}
+.row.sel{background:var(--sel);color:var(--fg)}
 :is(.row,.hr,.hq,.fold-h,.tab,.line,.file,.rail button,.tree button,.tabs .tab-add,.tabs .x,.pv-h button,.terminal-find button,.set-nav button):focus-visible{outline-offset:-2px}
 .row.s{align-items:baseline;align-content:center}
 .row.s>:is(.i,.st,.bgi){align-self:center}
@@ -178,8 +178,8 @@ button.row:active{background:var(--sel)}
 .tabw.on[data-surface=terminal]{background:color-mix(in srgb,var(--deck-bg) calc(var(--window-opacity,1) * 100%),transparent)}
 .tab{display:flex;align-items:center;gap:var(--sp2);width:100%;min-width:0;padding:0 var(--sp4) 0 var(--sp3);font:var(--f-small);color:var(--fg2);white-space:nowrap}
 /* “Twelve rules of craft”. The fixed Result name survives a long terminal title. */
-.tabw.result-tab{flex-shrink:0}
-@media(max-width:520px){.tabs .tab{padding-inline:var(--sp2);gap:var(--sp1)}.tabs .plan-tab .tab .key{display:none}}
+.tabw.result-tab,.tabw.on{flex-shrink:0}
+@media(max-width:520px){.tabs .tab{padding-inline:var(--sp2);gap:var(--sp1)}.tabs .project-tab .tab .key{display:none}}
 .tab .lbl{min-width:0;overflow:hidden;text-overflow:ellipsis}
 /* “Craft”: an agent's tab names the agent, then the part in the quiet tone. */
 .tab .lbl .where{color:var(--fg3)}
@@ -353,7 +353,7 @@ body.dragging,body.dragging *{cursor:grabbing!important}
   -webkit-mask-image:radial-gradient(closest-side,#000 50%,transparent);mask-image:radial-gradient(closest-side,#000 50%,transparent)}
 .capture.raised:is(:focus-within,.has)::before{opacity:1}
 .capture.raised .cap{position:relative;row-gap:var(--sp1);padding:var(--sp3);border-radius:var(--r4);background:var(--surface);box-shadow:var(--surface-edge);transition:none}
-.capture.raised .cap::after{content:"";position:absolute;inset:auto var(--sp3) 0;height:var(--hairline);background:var(--edge,var(--lit));opacity:0;transition:opacity var(--t-sheet) var(--ease);pointer-events:none}
+.capture.raised .cap::after{content:"";position:absolute;inset:auto var(--sp3) 0;height:var(--hairline);background:var(--field-focus);opacity:0;transition:opacity var(--t-sheet) var(--ease);pointer-events:none}
 .capture.raised:is(:focus-within,.has) .cap{background:var(--surface-lit)}
 .capture.raised:is(:focus-within,.has) .cap::after{opacity:.9}
 .capture.raised textarea{grid-column:1/-1;max-height:calc(6*round(28px*var(--ts),1px) + 14px);padding:var(--sp2) var(--sp3) var(--sp2);font:var(--f-thought);letter-spacing:var(--ls-thought);color:var(--fg)}
@@ -415,7 +415,7 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 .sheet :is(.sh-b,.terms,.set-pane,.sx,.review)>p{font:var(--f-small);color:var(--fg2);text-wrap:pretty}
 .sheet h3{margin:var(--sp4) var(--pad) var(--sp2);font:var(--f-section);color:var(--fg2)}
 .sheet .field{display:flex;align-items:center;gap:var(--sp2);height:40px;margin:0 var(--pad) var(--sp4);border-bottom:1px solid var(--line2);color:var(--fg3)}
-.sheet .field:focus-within{border-image:var(--lit) 1}
+.sheet .field:focus-within{border-color:var(--field-focus)}
 .sheet .field input{flex:1;min-width:0;font:var(--f-question);letter-spacing:var(--ls-question);color:var(--fg)}
 #find-state{font:var(--f-cap);color:var(--fg3)}
 .sh-b>.ask-sheet{padding:0 var(--pad) var(--sp3)}
@@ -424,10 +424,9 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 .sheet .ask-sheet .ans{height:auto;min-height:var(--row-h);padding-block:var(--sp1);white-space:normal}
 .sheet .ask-sheet .ans>span{min-width:0;overflow-wrap:anywhere}
 .sheet .ask-sheet .reply{flex:none}
-.sh-b>.list:first-child,.sh-b>:first-child>.list:first-child{border-top:1px solid var(--line)}
 .list{display:grid}
 .line>.amark{justify-self:center}
-.line{display:grid;grid-template-columns:28px 190px minmax(0,1fr) auto;align-items:center;height:var(--settings-row);padding:0 var(--sp4);border-bottom:1px solid var(--line);font:var(--f-small);color:var(--fg2);text-align:left}
+.line{display:grid;grid-template-columns:28px 190px minmax(0,1fr) auto;align-items:center;height:var(--settings-row);padding:0 var(--sp4);font:var(--f-small);color:var(--fg2);text-align:left}
 .line .t{overflow:hidden;text-overflow:ellipsis;font:var(--f-label);color:var(--fg);white-space:nowrap}
 .line .x{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .line .x.mono{font:var(--f-num);color:var(--fg3)}
@@ -484,7 +483,7 @@ button.line.fold-l{grid-template-columns:28px 190px minmax(0,1fr)}
 .sx-s{display:inline-flex;align-items:center;gap:var(--sp1);color:var(--fg)}
 .sx-d{display:flex;justify-content:flex-end;gap:var(--sp3)}
 .sx>.told{margin:var(--sp3) var(--sp4) 0}
-.tn{display:grid;grid-template-columns:minmax(8ch,max-content) 22px minmax(0,1fr);align-items:start;row-gap:var(--sp2);padding:var(--sp3) var(--sp4) var(--sp4);border-bottom:1px solid var(--line)}
+.tn{display:grid;grid-template-columns:minmax(8ch,max-content) 22px minmax(0,1fr);align-items:start;row-gap:var(--sp2);padding:var(--sp3) var(--sp4) var(--sp4);}
 .tn>time{white-space:nowrap;padding-top:var(--optical-inset);font:var(--f-num);color:var(--fg3)}
 .tn>:is(.st,.i){margin-top:var(--optical-inset)}
 .tn>.i{width:14px;height:14px;color:var(--fg3)}
@@ -501,13 +500,13 @@ button.line.fold-l{grid-template-columns:28px 190px minmax(0,1fr)}
    inside it, dissolving at the edge there is more beyond (scripts/align-check.cjs). The owner froze how its Appearance
    controls look (2026-11-17): the switch, the choices, the swatches, the hue slider and the preview keep the look they
    had, and nothing in them follows a later change to the materials. */
-.sheet:has(>.sh-b>.settings){height:min(720px,calc(100dvh - 2 * var(--sp4)))}
+.sheet:has(>.sh-b>.settings){background:var(--craft-fill);border-radius:var(--craft-radius);box-shadow:var(--dialog-depth);height:min(720px,calc(100dvh - 2 * var(--sp4)))}
 .sh-b:has(>.settings){display:flex;overflow:hidden;border-top:1px solid var(--line)}
 .settings{display:grid;grid-template-columns:176px minmax(0,1fr);flex:1;min-width:0;min-height:0}
 .set-nav{display:flex;flex-direction:column;padding:var(--sp2) 0;border-right:1px solid var(--line)}
 .set-nav button{display:flex;align-items:center;justify-content:space-between;gap:var(--sp2);height:var(--row-h);padding:0 var(--sp3) 0 var(--pad);font:var(--f-label);color:var(--fg2)}
 .set-nav button:hover{background:var(--hover);color:var(--fg)}
-.set-nav button[aria-selected=true]{background:var(--lit-v) 0 0/2px 100% no-repeat,var(--sel);color:var(--fg)}
+.set-nav button[aria-selected=true]{background:var(--sel);color:var(--fg)}
 .set-nav button:not([aria-selected=true]) kbd{color:var(--fg3)}
 /* A section is one grid of two columns (handbook 3.3, 3.7): the labels' column as wide as the longest label of the
    section shown, the answers' column the rest and never narrower than its widest control; a label is cut only when the
@@ -515,21 +514,21 @@ button.line.fold-l{grid-template-columns:28px 190px minmax(0,1fr)}
    a section start on one edge and its answers on another. Where the sheet is narrow there is one column, and every row
    stands its label above its answer (form.tsx Row). */
 .set-pane{display:grid;grid-template-columns:minmax(0,max-content) minmax(min-content,1fr);align-content:start;column-gap:var(--sp3);min-width:0;min-height:0;overflow:auto}
+.set-pane:where(:has(.project-settings)){grid-template-columns:max-content minmax(0,1fr)}
 .set-pane>*,.set-pane :is(.list,.ag-d,.ag-own,section,.project-settings,.model-options)>*{grid-column:1/-1;min-width:0}
 .set-pane .set,.set-pane .list,.set-pane .ag-d,.set-pane .ag-own,.set-pane section,.set-pane .project-settings,.set-pane .model-options,.set-pane .line.ag,.set-pane .line.fold-l{display:grid;grid-template-columns:subgrid}
 .set-pane .line.ag,.set-pane .line.fold-l{column-gap:var(--sp3);row-gap:var(--sp1);height:auto;min-height:calc(var(--ctl-h) + 2 * var(--sp3) + 1px);padding-block:var(--sp3)}
 .set-pane .line>.ag-n{grid-column:1}
 .set-pane .line>:is(.ag-v,.x){grid-column:2}
 .set-pane .set.fail>.c{grid-column:1/-1}
-.set-pane>.set:last-child{border-bottom-color:transparent}
+.set-pane .kit-row-surface{border-bottom:0}
+.set-pane :is(.list,.ag-d,.ag-own){border:0}
+.set-pane .kit-row-surface + :is(section,.list,.ag-d,.project-settings){margin-top:var(--sp3)}
 .set-pane>.note{margin:var(--sp3) var(--pad) var(--sp4)}
-.about-brand{display:flex;align-items:center;gap:var(--sp5);padding:var(--sp4);border-bottom:1px solid var(--line)}
+.about-brand{display:flex;align-items:center;gap:var(--sp5);padding:var(--sp4);}
 .about-brand-name{font:var(--f-thought);letter-spacing:var(--ls-thought);color:var(--fg)}
 .set .btn .i{width:12px;height:12px;margin-right:calc(-1 * var(--sp1));color:var(--fg3)}
-:is(.settings,.terms) .btn{background:var(--fill);box-shadow:none}
-:is(.settings,.terms) .btn:hover{background:var(--fill-hover)}
-:is(.settings,.terms) .btn:active{background:var(--line2)}
-.set{display:grid;grid-template-columns:190px minmax(0,1fr);align-items:start;gap:0 var(--sp3);padding:var(--sp3) var(--sp4);border-bottom:1px solid var(--line)}
+.set{display:grid;grid-template-columns:190px minmax(0,1fr);align-items:start;gap:0 var(--sp3);padding:var(--sp3) var(--sp4);}
 .set .t{display:flex;align-items:center;min-height:var(--ctl-h);font:var(--f-label);color:var(--fg)}
 .set .c{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp2) var(--sp3);min-width:0}
 .set .v{font:var(--f-small);line-height:var(--ctl-h);color:var(--fg2)}
@@ -543,7 +542,7 @@ button.line.fold-l{grid-template-columns:28px 190px minmax(0,1fr)}
 .rec{display:inline-flex;align-items:center;gap:var(--sp2);height:var(--ctl-h);padding:0 var(--sp2) 0 var(--sp1);border-radius:var(--r1);background:var(--fill);font:var(--f-small);color:var(--fg2)}
 .rec:hover{background:var(--fill-hover);color:var(--fg)}
 .rec>span:first-child{padding-left:var(--sp2)}
-.rec[aria-pressed=true]{background:var(--lit) 0 100%/100% 1px no-repeat,var(--sel);color:var(--fg)}
+.rec[aria-pressed=true]{background:var(--sel);color:var(--fg)}
 /* The key on a recorder's cap is the setting's value, not a key to press here: it shows whether the keyboard is in the
    sheet or not (parts.css hides the caps of keys that act only while it is). */
 [data-keys]:not([data-held]) .rec>kbd.keycap{display:inline-grid}
@@ -706,7 +705,6 @@ button.line.pj{grid-template-columns:28px 190px minmax(0,1fr) auto}
   .settings{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
   .set-nav{flex-direction:row;overflow-x:auto;scrollbar-width:thin;padding:0 0 0 calc(var(--pad) - var(--sp3));border:0;border-bottom:1px solid var(--line)}
   .set-nav button{flex:none;padding-inline:var(--sp3);height:var(--ctl-l)}
-  .set-nav button[aria-selected=true]{background:var(--lit) 0 100%/100% 2px no-repeat,var(--sel)}
   .settings .line.ag .ag-v>.x{display:none}
   .settings .line.ag .ag-v{grid-template-columns:minmax(0,1fr) auto 28px}
   .settings .line.ag .acts{min-width:0}
@@ -717,7 +715,7 @@ button.line.pj{grid-template-columns:28px 190px minmax(0,1fr) auto}
 .set>.t{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:var(--ctl-h)}
 .terminal-find{position:absolute;grid-row:content;z-index:var(--layer-menu);top:var(--sp2);right:var(--sp2);display:flex;align-items:center;gap:var(--sp1);height:28px;max-width:calc(100% - 2 * var(--sp2));padding-inline:var(--sp2);border-radius:var(--r1);background:var(--raised);box-shadow:var(--floating-edge),var(--floating-shadow)}
 .terminal-find input{width:14ch;min-width:0;height:var(--ctl-h);color:var(--fg);border:0;border-bottom:1px solid var(--line2);background:transparent;font:inherit}
-.terminal-find input:focus{outline:0;background:var(--lit) bottom/100% 2px no-repeat;border-bottom-color:transparent}
+.terminal-find input:focus{outline:0;border-bottom-color:var(--field-focus)}
 .terminal-find span{color:var(--fg2);font:var(--f-small);white-space:nowrap;font-variant-numeric:tabular-nums}
 .terminal-find button{flex:none;width:24px;height:24px}
 
@@ -863,11 +861,14 @@ button.line.pj{grid-template-columns:28px 190px minmax(0,1fr) auto}
    its facts, the one key. The two forms of the head stand in one place, so the strip keeps its height. */
 .put-strip.craft-surface{position:relative;border-radius:0;box-shadow:0 -1px 0 var(--line2),inset 0 1px 0 color-mix(in srgb,var(--fg) 4%,transparent);overflow:hidden;container:put-strip/inline-size}
 /* In a narrow pane the key stands under the words, as the study has it, so that the words keep the pane's width. */
-@container put-strip (max-width:520px){.put-strip .craft-head>.put-key{grid-column:2;justify-self:start}}
+@container put-strip (max-width:520px){.put-strip[data-state=written] .craft-head>.put-key{grid-column:2;justify-self:start}}
 .put-strip[data-state=written] .craft-tile{color:var(--craft-active)}
 .put-said{display:grid;min-width:0}
 .put-said>.put-form{grid-area:1/1;min-width:0}
-.put-said>.put-form[data-sizer]{visibility:hidden}
+.put-strip[data-state=writing] .craft-head{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:var(--sp2);padding:var(--sp1) var(--sp2)}
+.put-strip[data-state=writing] .craft-tile{width:24px;height:24px}
+.put-strip[data-state=writing] .put-words{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@container put-strip (max-width:460px){.put-strip[data-state=writing] .put-key-face>span{display:none}}
 .put-words{overflow-wrap:normal;word-break:normal;hyphens:none}
 .put-words b{font-weight:600}
 .put-key-face{display:inline-flex;align-items:center;gap:var(--sp2)}
@@ -933,7 +934,6 @@ button.line.pj{grid-template-columns:28px 190px minmax(0,1fr) auto}
   height: auto; min-height: var(--row-h); padding: var(--sp1) var(--sp2);
   font: var(--f-small); white-space: normal; overflow-wrap: anywhere; color: var(--fg);
 }
-.session-menu button + button, .session-heading + button { border-top: 1px solid var(--line); }
 .session-menu button:is(:hover,:focus) { background: var(--sel); color: var(--fg); }
 .session-menu button:focus-visible { outline: none; background: var(--sel); color: var(--accent); }
 .session-menu small, .session-menu .session-message { font: var(--f-small); color: var(--fg3); }

@@ -1,1 +1,1 @@
-{"t":"reply","id":1,"ok":{"chatgpt":null,"choices":{"agents_model":"qwen3-coder","disabled_agents":[],"helper":{"kind":"local","model":"qwen3-coder"},"jobs":{"first_draft":true,"fresh_eyes":true,"loose_code":true,"result_line":true,"sentence_picture":true}},"local":{"address":"http://127.0.0.1:11434/v1","model":"qwen3-coder"}}}
+{"t":"reply","id":1,"ok":{"chatgpt":null,"choices":{"agents_model":"qwen3-coder","disabled_agents":[]},"local":{"address":"http://127.0.0.1:11434/v1","model":"qwen3-coder"}}}

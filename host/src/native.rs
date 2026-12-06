@@ -302,9 +302,12 @@ pub fn tab_to_controls(webview: *mut std::ffi::c_void) {
 /// else: the debug channel's `tabkey`, so a check sees where Tab takes the keyboard in the app's own engine without
 /// the system's keyboard or the app in front.
 pub fn press_tab(webview: *mut std::ffi::c_void, back: bool) {
+    press_view_key(webview, "\t", 48, back)
+}
+pub fn press_view_key(webview: *mut std::ffi::c_void, characters: &str, code: u16, back: bool) {
     use objc2::runtime::AnyObject;
     use objc2_app_kit::{NSEventModifierFlags, NSEventType};
-    let tab = objc2_foundation::NSString::from_str("\t");
+    let text = objc2_foundation::NSString::from_str(characters);
     let flags = if back { NSEventModifierFlags::Shift } else { NSEventModifierFlags::empty() };
     // SAFETY: `webview` is the window's WKWebView, an NSView in that window; a key event made for its window.
     unsafe {
@@ -318,7 +321,7 @@ pub fn press_tab(webview: *mut std::ffi::c_void, back: bool) {
         for down in [true, false] {
             let kind = if down { NSEventType::KeyDown } else { NSEventType::KeyUp };
             let Some(event) = NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
-                kind, NSPoint::new(0.0, 0.0), flags, 0.0, number, None, &tab, &tab, false, 48,
+                kind, NSPoint::new(0.0, 0.0), flags, 0.0, number, None, &text, &text, false, code,
             ) else {
                 continue;
             };
@@ -328,6 +331,48 @@ pub fn press_tab(webview: *mut std::ffi::c_void, back: bool) {
                 let _: () = msg_send![webview as *mut AnyObject, keyUp: &*event];
             }
         }
+    }
+}
+
+/// Clicks a point in the fixture's child view without posting a system pointer event.
+#[cfg(all(debug_assertions, feature = "review"))]
+pub fn click_fixture_view(webview: &objc2_app_kit::NSView, x: f64, y: f64) {
+    fixture_pointer(webview, PointerStep::Down, x, y);
+    fixture_pointer(webview, PointerStep::Up, x, y);
+}
+
+#[cfg(all(debug_assertions, feature = "review"))]
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PointerStep {
+    Down,
+    Drag,
+    Up,
+}
+
+/// Deliver one event directly to this fixture's view, without moving the system cursor.
+#[cfg(all(debug_assertions, feature = "review"))]
+pub fn fixture_pointer(webview: &objc2_app_kit::NSView, step: PointerStep, x: f64, y: f64) {
+    use objc2_app_kit::{NSEventModifierFlags, NSEventType};
+    let size = webview.bounds().size;
+    if !(0.0..size.width).contains(&x) || !(0.0..size.height).contains(&y) {
+        return;
+    }
+    let Some(window) = webview.window() else { return };
+    let kind = match step {
+        PointerStep::Down => NSEventType::LeftMouseDown,
+        PointerStep::Drag => NSEventType::LeftMouseDragged,
+        PointerStep::Up => NSEventType::LeftMouseUp,
+    };
+    let y = if webview.isFlipped() { y } else { size.height - y };
+    let location = webview.convertPoint_toView(NSPoint::new(x, y), None);
+    let Some(event) = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+        kind, location, NSEventModifierFlags::empty(), 0.0, window.windowNumber(), None, 0, 1, if matches!(step, PointerStep::Up) { 0.0 } else { 1.0 },
+    ) else { return };
+    match step {
+        PointerStep::Down => webview.mouseDown(&event),
+        PointerStep::Drag => webview.mouseDragged(&event),
+        PointerStep::Up => webview.mouseUp(&event),
     }
 }
 
@@ -460,4 +505,117 @@ pub fn layout() -> serde_json::Map<String, serde_json::Value> {
         CFRelease(source);
     }
     out
+}
+
+/// Configure before constructing the view. A supplied wry configuration
+/// owns its website data store, even when the builder also requests incognito.
+pub fn live_page_configuration(server: bool) -> Result<Retained<objc2_web_kit::WKWebViewConfiguration>, String> {
+    use objc2::{
+        class,
+        runtime::{AnyObject, NSObjectProtocol},
+        sel,
+    };
+    unsafe {
+        let config = objc2_web_kit::WKWebViewConfiguration::new(mtm());
+        if !server && !config.respondsToSelector(sel!(_setAllowedNetworkHosts:)) {
+            return Err("WebKit cannot disable network access for this page.".into());
+        }
+        let store: Retained<AnyObject> = msg_send![class!(WKWebsiteDataStore), nonPersistentDataStore];
+        let _: () = msg_send![&*config, setWebsiteDataStore: &*store];
+        if !server {
+            let empty: Retained<AnyObject> = msg_send![class!(NSSet), set];
+            let _: () = msg_send![&*config, _setAllowedNetworkHosts: &*empty];
+        }
+        let preferences: Retained<AnyObject> = msg_send![&*config, preferences];
+        let class: &objc2::runtime::AnyClass = msg_send![&*preferences, class];
+        let has_features: bool = msg_send![class, respondsToSelector: sel!(_features)];
+        let can_set: bool = msg_send![&*preferences, respondsToSelector: sel!(_setEnabled:forFeature:)];
+        if has_features && can_set {
+            let features: Retained<objc2_foundation::NSArray<AnyObject>> = msg_send![class, _features];
+            for feature in features.iter() {
+                let key: Retained<objc2_foundation::NSString> = msg_send![&*feature, key];
+                let key = key.to_string();
+                if ["WebRTC", "PeerConnection", "DNSPrefetch", "WebTransport"].iter().any(|name| key.contains(name)) {
+                    let _: () = msg_send![&*preferences, _setEnabled: false, forFeature: &*feature];
+                }
+            }
+        }
+        if config.respondsToSelector(sel!(_setCPULimit:)) {
+            let _: () = msg_send![&*config, _setCPULimit: 1.0_f64];
+        }
+        Ok(config)
+    }
+}
+
+/// The page's WKUIDelegate has no window creation or permission grants.
+/// File input activation always completes as a cancelled panel.
+pub fn close_live_file_panel(view: &wry::WebView) {
+    use objc2::runtime::{AnyObject, NSObject};
+    use wry::WebViewExtMacOS;
+    objc2::define_class!(
+        #[unsafe(super(NSObject))]
+        #[thread_kind = objc2::MainThreadOnly]
+        #[name = "Align52ClosedPageUI"]
+        struct ClosedPageUI;
+        impl ClosedPageUI {
+            #[unsafe(method(webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:))]
+            fn cancel_panel(&self, _view: &AnyObject, _params: &AnyObject, _frame: &AnyObject,
+                            handler: &block2::Block<dyn Fn(*const AnyObject)>) {
+                handler.call((std::ptr::null(),));
+            }
+        }
+    );
+    thread_local! {
+        static DELEGATE: Retained<ClosedPageUI> = unsafe { msg_send![mtm().alloc::<ClosedPageUI>(), init] };
+    }
+    DELEGATE.with(|ui| unsafe {
+        let _: () = msg_send![&*view.webview(), setUIDelegate: &**ui];
+    });
+}
+
+/// Check both the requested URL and the response URL after HTTP redirects.
+pub fn dev_navigation(view: &wry::WebView, origin: tauri::Url) {
+    use objc2::{
+        runtime::{AnyObject, NSObject},
+        DefinedClass, MainThreadOnly,
+    };
+    use objc2_web_kit::{WKNavigationAction, WKNavigationResponse, WKNavigationType};
+    use wry::WebViewExtMacOS;
+    objc2::define_class!(
+        #[unsafe(super(NSObject))]
+        #[thread_kind=MainThreadOnly]
+        #[name="Align52DevNavigation"]
+        #[ivars=tauri::Url]
+        struct Navigation;
+        impl Navigation {
+            #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
+            fn action(&self,_view:&AnyObject,action:&WKNavigationAction, decide:&block2::Block<dyn Fn(isize)>) {
+                let allowed = unsafe {
+                    let link = action.navigationType() == WKNavigationType::LinkActivated;
+                    action.request().URL().and_then(|u|u.absoluteString()).is_some_and(|url|
+                        !action.shouldPerformDownload() && crate::live_page::server_navigation(self.ivars(),&url.to_string(),link))
+                };
+                decide.call((isize::from(allowed),));
+            }
+            #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
+            fn response(&self,_view:&AnyObject,response:&WKNavigationResponse,decide:&block2::Block<dyn Fn(isize)>) {
+                let allowed = unsafe { response.canShowMIMEType() && response.response().URL().and_then(|u|u.absoluteString()).is_some_and(|url|crate::live_page::server_navigation(self.ivars(),&url.to_string(),false)) };
+                decide.call((isize::from(allowed),));
+            }
+        }
+    );
+    let view = view.webview();
+    let delegate = Navigation::alloc(mtm()).set_ivars(origin);
+    unsafe {
+        let delegate: Retained<Navigation> = msg_send![super(delegate), init];
+        // WKWebView keeps its delegate weakly. Tie its ownership to this view.
+        static KEY: u8 = 0;
+        objc2::ffi::objc_setAssociatedObject(
+            Retained::as_ptr(&view).cast_mut().cast(),
+            std::ptr::addr_of!(KEY).cast(),
+            Retained::as_ptr(&delegate).cast_mut().cast(),
+            objc2::ffi::OBJC_ASSOCIATION_RETAIN_NONATOMIC,
+        );
+        let _: () = msg_send![&*view,setNavigationDelegate:&*delegate];
+    }
 }

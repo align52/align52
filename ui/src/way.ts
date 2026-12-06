@@ -69,18 +69,6 @@ export function listed<A extends { id: string; installed: boolean; supported: bo
   return here.map((a, i) => ({ a, i, r: rank(a) })).filter((x) => x.r < 3).sort((x, y) => x.r - y.r || x.i - y.i).map((x) => x.a);
 }
 
-/** The command line of an agent the person adds, checked as the core checks it, so the form can say what is missing
- *  before it is sent: the core's own sentence, or nothing. */
-export function ownAgentLacks(name: string, command: string): string {
-  const n = name.trim();
-  if (!n || [...n].length > 40) return 'Give the agent a name of up to 40 characters';
-  const words = command.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
-  if (!words.length) return `${n} needs a command`;
-  if (words[0]!.includes('{prompt}')) return `The command of ${n} needs a program before {prompt}`;
-  if (!words.slice(1).some((w) => w.includes('{prompt}'))) return `The command of ${n} needs {prompt} where the task goes`;
-  return '';
-}
-
 const mss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 /** The time a recording shows: nothing for the first seconds, then how long it has run, and the limit once it is
  *  half a minute away. */

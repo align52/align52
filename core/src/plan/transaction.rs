@@ -1,5 +1,5 @@
 //! A record is the last file published for an action. Until it exists, each
-//! participating plan folder keeps the old text needed to undo a stopped writer.
+//! participating project folder keeps the old text needed to undo a stopped writer.
 use super::*;
 use serde::{Deserialize, Serialize};
 
@@ -36,7 +36,7 @@ pub(super) fn recover(project: &Path, root: &Path) -> Result<(), Error> {
     let pending: Journal = serde_json::from_str(&raw).map_err(|e| {
         Error::diagnostic(
             format!(
-                "Restore {} from a backup and reopen the plan.",
+                "Restore {} from a backup and reopen the project.",
                 journal.display()
             ),
             e,
@@ -131,7 +131,7 @@ pub(super) fn commit(plan: &Plan, edits: &[files::Replacement]) -> Result<(), Er
     let Some(last) = edits.last() else {
         return Ok(());
     };
-    let roots = [Some(plan.root.as_path()), plan.draft_root.as_deref()];
+    let roots = [Some(plan.root.as_path())];
     let relative = |root: &Path, path: &Path| {
         path.strip_prefix(root.join(DIR))
             .ok()

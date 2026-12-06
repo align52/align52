@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use align52_proto::call::{self, Code, Error};
-use align52_proto::{Adopt, Outcome, SessionId, ShimHold};
+use align52_proto::{Adopt, Call, Outcome, SessionId, ShimHold};
 
 use crate::calls::{Caller, Cx};
 use crate::conn::Link;
@@ -40,6 +40,9 @@ pub fn adopt(cx: &mut Cx, args: Adopt) -> Result<SessionId, Error> {
     let Caller::Session(terminal) = cx.who else {
         return Err(Error::new(Code::Denied, "only a shell's token adopts"));
     };
+    if crate::agents::live(&args.agent).is_none() {
+        return Err(Error::new(Code::Invalid, "This agent is unavailable."));
+    }
     let session = state::fresh(cx.core.seams.now()).map_err(effects::stored)?;
     let project = effects::read(cx.core, |tx| {
         let shell = tx.terminal(terminal)?;
@@ -49,7 +52,24 @@ pub fn adopt(cx: &mut Cx, args: Adopt) -> Result<SessionId, Error> {
         }
     })?
     .ok_or_else(|| Error::new(Code::Gone, "The project has closed."))?;
-    let brief = crate::plan_runs::brief(cx.core, project, "", false)?;
+    let brief = crate::plan_runs::start_text(
+        cx.core,
+        project,
+        std::path::Path::new(&args.cwd),
+        &args.agent,
+    );
+    if let Err(error) = crate::board_permissions::start(
+        cx.core,
+        project,
+        std::path::Path::new(&args.cwd),
+        &args.agent,
+    ) {
+        crate::terminal::run_note(
+            cx.core,
+            terminal,
+            &format!("{} The agent’s own permissions apply.\r\n", error.message),
+        );
+    }
     let event = Event::Adopt {
         session,
         terminal,
@@ -60,9 +80,22 @@ pub fn adopt(cx: &mut Cx, args: Adopt) -> Result<SessionId, Error> {
         let why = effects::refusal("session.adopt", r);
         return Err(why.unwrap_or_else(|| Error::new(Code::Conflict, "session.adopt repeated")));
     }
-    cx.core.plan_runs.adopt(session, brief);
+
+    cx.core.plan_runs.adopt(session, brief.into());
     cx.core.shims.adopted.push((session, cx.link.clone()));
     Ok(session)
+}
+
+pub(crate) fn full_permissions(core: &mut Core) -> Result<bool, Error> {
+    Ok(effects::read(core, |tx| {
+        tx.pref(align52_proto::PrefKey::AgentFullPermissions)
+    })?
+    .is_some_and(|p| {
+        matches!(
+            p.value,
+            align52_proto::PrefValue::AgentFullPermissions(true)
+        )
+    }))
 }
 
 /// A connection ended: the sessions its shim adopted end with it. One whose
@@ -86,6 +119,81 @@ pub fn left(core: &mut Core, link: &Rc<Link>) {
     }
 }
 
+fn holder(core: &Core, session: SessionId) -> Option<Rc<Link>> {
+    core.shims
+        .adopted
+        .iter()
+        .find(|(id, link)| *id == session && link.peer().is_some_and(|p| p.holds))
+        .map(|(_, link)| link.clone())
+}
+
+/// The device addresses a session, even when its terminal subsequently returns
+/// to a login shell. A successful reply means its PTY writer accepted the line.
+pub fn give_page(cx: &mut Cx, args: align52_proto::GivePage) -> Option<align52_proto::Control> {
+    let checked = effects::read(cx.core, |tx| tx.session(args.session_id)).and_then(|row| {
+        let session = row
+            .filter(|s| {
+                s.project_id == args.project_id && s.state != align52_proto::SessionState::Ended
+            })
+            .ok_or_else(|| Error::new(Code::Gone, "The session has closed."))?;
+        if args.text.is_empty() || args.text.chars().any(char::is_control) {
+            return Err(Error::new(Code::Invalid, "Expected one prompt line."));
+        }
+        if session.adopted {
+            holder(cx.core, session.id)
+                .map(Some)
+                .ok_or_else(|| Error::new(Code::Gone, UNHELD))
+        } else {
+            Ok(None)
+        }
+    });
+    let shim = match checked {
+        Ok(shim) => shim,
+        Err(e) => return Some(call::PagesGive::reply(cx.id, Err(e))),
+    };
+    let (core, device, id) = (cx.core.me.clone(), cx.link.clone(), cx.id);
+    tokio::task::spawn_local(async move {
+        let send = async {
+            if let Some(link) = &shim {
+                let yes = link.call::<call::ShimHold>(&ShimHold {
+                    hold: true,
+                    stop: false,
+                });
+                if !matches!(
+                    tokio::time::timeout(ANSWER, yes).await,
+                    Ok(Ok(Outcome::Ok(_)))
+                ) {
+                    return Err(UNHELD.to_owned());
+                }
+            }
+            let core = core.upgrade().ok_or_else(|| UNHELD.to_owned())?;
+            let held = shim
+                .as_ref()
+                .map(|link| crate::launch::Holder(link.pid.get()));
+            let typing = crate::launch::send_to_prompt(
+                &mut core.borrow_mut(),
+                args.session_id,
+                held.as_ref(),
+                args.bracketed,
+                |_| args.text,
+            )?;
+            effects::written(typing, shim.is_some()).await
+        }
+        .await;
+        if let Some(link) = shim {
+            link.call::<call::ShimHold>(&ShimHold {
+                hold: false,
+                stop: false,
+            });
+        }
+        device.send(&call::PagesGive::reply(
+            id,
+            send.map_err(|why| Error::new(Code::Failed, why)),
+        ));
+    });
+    None
+}
+
 /// Takes a follow-up for an adopted session and types it once its shim holds
 /// the terminal; reports a failure instead when it cannot hold it. Any other
 /// follow-up is handed back for the launcher, unless paused.
@@ -99,10 +207,7 @@ pub fn deliver(core: &mut Core, d: Deliver) -> Option<Deliver> {
         }
         return Some(d);
     }
-    let shim = core.shims.adopted.iter().find(|(session, link)| {
-        *session == d.session && link.peer().is_some_and(|peer| peer.holds)
-    });
-    let Some(link) = shim.map(|(_, link)| link.clone()) else {
+    let Some(link) = holder(core, d.session) else {
         effects::failed(core, d.attempt, UNHELD.into());
         return None;
     };
@@ -132,50 +237,6 @@ pub fn deliver(core: &mut Core, d: Deliver) -> Option<Deliver> {
         type_held(&mut core, d, link);
     });
     None
-}
-
-/// Only a foreground agent receives plan text. The shell stays held until the write finishes.
-pub fn plan_line(core: &mut Core, id: SessionId, prompt: bool) {
-    let Some((_, link)) = core
-        .shims
-        .adopted
-        .iter()
-        .find(|(s, l)| *s == id && l.peer().is_some_and(|p| p.holds))
-    else {
-        return;
-    };
-    let link = link.clone();
-    let hold = |hold| ShimHold { hold, stop: false };
-    let answer = link.call::<call::ShimHold>(&hold(true));
-    let me = core.me.clone();
-    tokio::task::spawn_local(async move {
-        let held = tokio::time::timeout(ANSWER, answer).await;
-        if matches!(held, Ok(Ok(Outcome::Ok(_))))
-            && let Some(core) = me.upgrade()
-        {
-            let typing = {
-                let mut core = core.borrow_mut();
-                let session = effects::read(&mut core, |tx| tx.session(id)).ok().flatten();
-                session
-                    .filter(|s| s.state == align52_proto::SessionState::Working)
-                    .filter(|_| {
-                        effects::read(&mut core, |tx| tx.open_asked(id))
-                            .is_ok_and(|(mine, _)| mine == 0)
-                    })
-                    .and_then(|s| s.terminal_id)
-                    .filter(|t| crate::terminal::foreground_is(&core, *t, link.pid.get()))
-                    .and_then(|t| {
-                        crate::plan_runs::line_for(&core, id, prompt).map(|line| (t, line))
-                    })
-                    .and_then(|(t, line)| crate::terminal::paste(&mut core, t, &line)?.ok())
-                    .map(|typing| crate::plan_runs::track_line(&mut core, id, typing, prompt))
-            };
-            if let Some(typing) = typing {
-                let _ = effects::written(typing, true).await;
-            }
-        }
-        link.call::<call::ShimHold>(&hold(false));
-    });
 }
 
 /// Has the shim of an adopted session end its agent, whose session the
@@ -259,7 +320,6 @@ pub fn fixture_shell(
         }
         None => {
             let shell = Terminal {
-                worker: None,
                 agent: None,
                 id: state::fresh(now)?,
                 rev: Rev::ZERO,

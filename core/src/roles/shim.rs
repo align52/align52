@@ -68,7 +68,7 @@ fn load_command(data: &Path, agent: &str) -> Vec<String> {
 }
 
 /// Makes `<data>/shims` hold this program under each agent's name and as
-/// `align52`, which hooks and `align52 ask` run; a link where the system
+/// `align52`, which hooks run; a link where the system
 /// allows one. The core's shells put the folder first on their PATH.
 ///
 /// On macOS the link is symbolic. A hard link gives the program a second
@@ -78,7 +78,19 @@ fn load_command(data: &Path, agent: &str) -> Vec<String> {
 /// hook started under the program's own name. A symbolic link leaves the
 /// program one name.
 pub fn install(data: &Path, exe: &Path) -> io::Result<PathBuf> {
-    let folder = data.join(SHIMS);
+    let root = align52_proto::install::executable_root(data);
+    let folder = if root == data {
+        data.join(SHIMS)
+    } else {
+        // A running session retains its build even after a new host has installed its sidecar.
+        exe.parent()
+            .ok_or_else(|| io::Error::other("missing executable directory"))?
+            .join(SHIMS)
+    };
+    #[cfg(target_os = "macos")]
+    if root != data {
+        retire_shims(data)?;
+    }
     // A core a hook started runs from the folder, which is filled already.
     if exe.parent() == Some(folder.as_path()) {
         return Ok(folder);
@@ -97,6 +109,43 @@ pub fn install(data: &Path, exe: &Path) -> io::Result<PathBuf> {
         }
     }
     Ok(folder)
+}
+
+#[cfg(target_os = "macos")]
+fn retire_shims(data: &Path) -> io::Result<()> {
+    let old = data.join(SHIMS);
+    if !old.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return Ok(());
+    }
+    let bin = data.join("bin");
+    let mut builds = None;
+    for name in agents::rules::shimmed().chain(["align52", "cursor-agent", "copilot"]) {
+        let path = old.join(name);
+        let ours = if let Ok(target) = path.read_link() {
+            target.parent().and_then(Path::parent) == Some(bin.as_path())
+                && target.file_name() == Some("align52".as_ref())
+        } else if path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+            let known = builds.get_or_insert_with(|| {
+                std::fs::read_dir(&bin)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                    .filter_map(|entry| {
+                        crate::plan::file_digest(&entry.path().join("align52")).ok()
+                    })
+                    .collect::<Vec<_>>()
+            });
+            crate::plan::file_digest(&path).is_ok_and(|hash| known.contains(&hash))
+        } else {
+            false
+        };
+        if ours {
+            std::fs::remove_file(path)?;
+        }
+    }
+    let _ = std::fs::remove_dir(old);
+    Ok(())
 }
 
 pub fn run(rules: &'static Rules, args: Vec<OsString>) -> ExitCode {
@@ -133,7 +182,7 @@ pub fn run(rules: &'static Rules, args: Vec<OsString>) -> ExitCode {
         Err(Some(Fail(FAILED, why)))
     });
     match adopted {
-        Ok(link) => observe(
+        Ok((_id, link)) => observe(
             agent,
             rules,
             real_bin.as_deref(),
@@ -279,16 +328,20 @@ fn pass(real: &Path, args: Vec<OsString>) -> ExitCode {
 
 /// `session.adopt` on a connection that offers `shim.hold`. `Err(None)` when
 /// the terminal already has a live session.
-fn adopt(agent: &'static dyn Agent) -> Result<Client, Option<Fail>> {
+fn adopt(agent: &'static dyn Agent) -> Result<(align52_proto::SessionId, Client), Option<Fail>> {
     let hold = call::Name::ShimHold.as_str().to_owned();
     let mut link = super::session("shim", vec![hold])?;
     let cwd = std::env::current_dir().map(|d| d.to_string_lossy().into_owned());
     let adopt = Adopt {
         agent: agent.id().into(),
         cwd: cwd.unwrap_or_default(),
+        project_command_on_path: Some(
+            std::env::var_os("PATH")
+                .is_some_and(|path| find("align52", &path, |_, _| true).is_some()),
+        ),
     };
     match link.call::<call::SessionAdopt>(&adopt) {
-        Ok(Ok(_)) => Ok(link),
+        Ok(Ok(id)) => Ok((id, link)),
         Ok(Err(e)) if e.code == Code::Conflict => Err(None),
         Ok(Err(e)) => Err(Some(Fail(FAILED, e.message))),
         Err(e) => Err(Some(super::ended(e))),
@@ -378,10 +431,12 @@ fn observe(
 
     let mut run = Command::new(&start_exe);
     run.args(&lead);
+    run.env("ALIGN52_PAGES_EXE", &exe);
     // Its files, where it reads its hooks from one, in its folder of the
     // data folder; one that cannot be written leaves it to run untouched.
     let home = agents::home(data, agent);
-    if let Err(why) = agents::checks::keep(&home, &agent.files(&exe)) {
+    let files = agent.files(&exe);
+    if let Err(why) = agents::checks::keep(&home, &files) {
         let _ = writeln!(
             io::stderr(),
             "align52: {} runs unobserved: {why}",
@@ -398,11 +453,8 @@ fn observe(
     {
         run.arg("--standalone");
     }
-    let mut return_route = None;
-    if agent.id() == "codex" {
-        let (route, setting) = super::returns::route();
-        return_route = Some(PathBuf::from(&route));
-        run.args(["-c", &setting]).env(super::returns::ROUTE, route);
+    if agent.id() == "agy" {
+        run.env("ALIGN52_AGY_HOOK", &exe);
     }
     run.args(agent.attach(&exe, &home));
     run.envs(agent.environment(&exe, &home));
@@ -434,9 +486,13 @@ fn observe(
             }
         }
     }
-    run.args(rules.approval(&combined_words))
-        .args(&kept_config)
-        .args(args);
+    if matches!(
+        link.call::<call::SessionFullPermissions>(&align52_proto::Empty {}),
+        Ok(Ok(true))
+    ) {
+        run.args(rules.approval(&combined_words));
+    }
+    run.args(&kept_config).args(args);
     #[cfg(feature = "fixtures")]
     run.env(super::fixture::REAL, "1");
     let modes = sys::modes();
@@ -473,9 +529,6 @@ fn observe(
         let _interrupts = sys::ignore_interrupts();
         child.wait()
     };
-    if let Some(dir) = return_route {
-        super::returns::close(&dir);
-    }
     let typed = hold.ended();
     if let Some(modes) = &modes {
         // Leaves the modes a full-screen agent set, without clearing the screen.
@@ -679,5 +732,27 @@ fn answer(mut link: Client, hold: &Arc<Hold>, tty: bool, agent: u32, tree: &sys:
         if link.send(&reply).is_err() {
             return hold.gone();
         }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod migration_tests {
+    use super::*;
+    #[test]
+    fn retire_only_links_and_copies_of_known_builds() {
+        let data = align52_test_folder::root();
+        let build = data.join("bin/previous");
+        let shims = data.join(SHIMS);
+        std::fs::create_dir_all(&build).unwrap();
+        std::fs::create_dir(&shims).unwrap();
+        let exe = build.join("align52");
+        std::fs::write(&exe, "previous build").unwrap();
+        std::os::unix::fs::symlink(&exe, shims.join("align52")).unwrap();
+        std::fs::copy(&exe, shims.join("agy")).unwrap();
+        std::fs::write(shims.join("codex"), "someone else's launcher").unwrap();
+        retire_shims(&data).unwrap();
+        assert!(!shims.join("align52").exists());
+        assert!(!shims.join("agy").exists());
+        assert!(shims.join("codex").is_file() && exe.is_file());
     }
 }

@@ -375,23 +375,13 @@ fn uuid(text: &str) -> align52_proto::Uuid {
 }
 
 #[test]
-fn claude_runs_with_its_hooks_its_id_and_auto_approval() {
+fn claude_runs_with_its_hooks_its_id_and_own_permissions() {
     let claude = agents::find("claude").unwrap();
     let argv = claude.launch(&run("Fix it", Some("sonnet"), None));
     let settings: Value = serde_json::from_str(&argv[4]).unwrap();
     let rest: Vec<&str> = argv.iter().map(String::as_str).collect();
     assert_eq!(rest[..4], ["claude", "--model", "sonnet", "--settings"]);
-    assert_eq!(
-        rest[5..],
-        [
-            "--session-id",
-            RUN,
-            "--permission-mode",
-            "auto",
-            "--",
-            "Fix it"
-        ]
-    );
+    assert_eq!(rest[5..], ["--session-id", RUN, "--", "Fix it"]);
     let hooks = settings["hooks"].as_object().unwrap();
     assert_eq!(hooks.len(), 8);
     let stop = &hooks["Stop"][0]["hooks"][0];
@@ -404,17 +394,7 @@ fn claude_runs_with_its_hooks_its_id_and_auto_approval() {
     let argv = claude.launch(&run("Go on", Some("sonnet"), Some("abc")));
     let rest: Vec<&str> = argv.iter().map(String::as_str).collect();
     assert_eq!(rest[0], "claude");
-    assert_eq!(
-        rest[3..],
-        [
-            "--resume",
-            "abc",
-            "--permission-mode",
-            "auto",
-            "--",
-            "Go on"
-        ]
-    );
+    assert_eq!(rest[3..], ["--resume", "abc", "--", "Go on"]);
     assert!(claude.probe(Path::new("/x"), Path::new("/y")).is_none());
 }
 
@@ -453,7 +433,7 @@ fn codex_runs_trusted_with_its_hooks_after_a_probe() {
             "o3"
         ]
     );
-    assert_eq!(rest[rest.len() - 3..], ["--approve-for-me", "--", "Fix it"]);
+    assert_eq!(rest[rest.len() - 2..], ["--", "Fix it"]);
     let hooks: Vec<&str> = (rest.iter())
         .filter(|a| a.starts_with("hooks."))
         .copied()
@@ -472,10 +452,7 @@ fn codex_runs_trusted_with_its_hooks_after_a_probe() {
         !rest.contains(&"--model"),
         "a resumed thread keeps its model"
     );
-    assert_eq!(
-        rest[rest.len() - 5..],
-        ["--approve-for-me", "resume", "t-1", "--", "Go on"]
-    );
+    assert_eq!(rest[rest.len() - 4..], ["resume", "t-1", "--", "Go on"]);
 
     // The probe asks the app server about the same hooks, and trusts
     // exactly those, with the hashes it gives, plus any the person trusted.

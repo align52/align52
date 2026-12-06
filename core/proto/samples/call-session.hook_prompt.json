@@ -1,0 +1,1 @@
+{"t":"call","id":5,"name":"session.hook_prompt","args":"{\"hook_event_name\":\"PermissionRequest\",\"tool_input\":{\"file_path\":\"notes.md\"},\"tool_name\":\"Read\"}"}

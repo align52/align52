@@ -14,11 +14,11 @@ function inspect() {
   const keys =
     'button:not(.part-card),kbd,[role=switch],.surface-chip,.folder-evidence :is(code,span),.plan-status';
   const pictures = 'img,video,canvas,iframe,svg,.ring-o,.glyph,.sw,.st,.brand,.plan-mark';
-  const frame = '.win,.main,.side,.bar,.rail,.deck,.pane,.surface,.tabs,.tabw,.scrim';
+  const frame = '.win,.main,.side,.bar,.rail,.deck,.pane,.surface,.tabs,.tabw,.scrim,.pb-port.kit-ground';
   // “Craft” (docs/build/craft-foundation.md): inside one surface, the tile that carries its state and the well that
   // holds its material are that surface's own parts, not a second card.
   const parts = '.craft-surface .craft-tile,.craft-surface .craft-well';
-  const root = document.querySelector('[role=dialog]') || document.body;
+  const root = document.querySelector('dialog[open],[role=dialog]') || document.body;
   const boxes = new Set(),
     nested = [];
   const name = (el) => el.tagName.toLowerCase() + (el.classList.length ? '.' + [...el.classList].join('.') : '');
@@ -43,7 +43,9 @@ function inspect() {
     const writing = el.matches('textarea,input,.cap,.cap-find,.find,.reply') && parseFloat(s.borderTopLeftRadius) === 6 &&
       alpha && [0.045,0.06].some(value => Math.abs(Number(alpha[1])-value)<0.004) &&
       s.boxShadow.split('inset').length === 2 && s.boxShadow.includes('0px 0px 0px 1px') && s.outlineStyle === 'none';
-    if (writing || el.closest(keys) || el.closest(pictures) || el.closest(parts) || el.matches(frame)) continue;
+    const kitPart = el.matches('.kit-maker-tile,.kit-miniature,.kit-tile-face,.kit-thumb,.kit-frame-page,.kit-token,.pb-cell,.kit-field,.kit-sketch-paper') ||
+      (el.matches('.kit-selection,.drawing-bar,.kit-sketch-edits') && el.closest('.pb-workspace'));
+    if (kitPart || writing || el.closest(keys) || el.closest(pictures) || el.closest(parts) || el.matches(frame)) continue;
     const fill = ink(s.backgroundColor) || s.backgroundImage !== 'none';
     const rounded = ['TopLeft', 'TopRight', 'BottomLeft', 'BottomRight'].some(
       (k) => parseFloat(s['border' + k + 'Radius']) > 0,
@@ -125,7 +127,7 @@ async function checkpoint(page, name) {
 
 function sheetStates(ids) {
   return [
-    ...['thoughts', 'agents', 'behaviour', 'models', 'projects', 'voice', 'appearance', 'terminal', 'about'].map(
+    ...['thoughts', 'agents', 'models', 'projects', 'voice', 'appearance', 'terminal', 'about'].map(
       (at) => ({ kind: 'settings', at }),
     ),
     ...[
@@ -213,56 +215,15 @@ async function sheets() {
       if (sheet.at === 'agents') {
         await page.locator('.ag button[aria-expanded=false]').first().click();
         await checkpoint(page, 'settings-agent-details');
-        await page.getByRole('button', { name: 'Add your own agent' }).click();
-        await checkpoint(page, 'settings-agent-editor');
       }
       await page.evaluate(() => __ws.dismiss());
     }
-    await boardSituations(browser, server.url);
   } finally {
     await browser.close();
     server.close();
   }
 }
 
-/** Section 1 and 3 of the owner's first try (y-board): no standing row under the board, the keys of a selection
- *  and the zoom control on one floating ground each, and the drawing bar one flat ground, also with its colour field
- *  open. Measured here as well as audited for boxes inside boxes. */
-async function boardSituations(browser, url) {
-  const { visit } = require('./state-pictures.cjs');
-  const page = await visit(browser, url, 'board', 'many');
-  const row = await page.evaluate(() => {
-    const port = document.querySelector('.project-board').getBoundingClientRect();
-    const table = document.querySelector('.board-worktable').getBoundingClientRect();
-    return { row: !!document.querySelector('.board-command-row,.board-actions'), gap: table.bottom - port.bottom };
-  });
-  if (row.row || Math.abs(row.gap) > 0.5) throw Error('A standing row stands under the board: ' + JSON.stringify(row));
-  await checkpoint(page, 'board-at-rest');
-  await page.locator('[data-board-key=purpose] .board-card').press('Space');
-  await checkpoint(page, 'board-selection-keys');
-  const port = await page.locator('.project-board').boundingBox();
-  await page.mouse.move(port.x + port.width / 2, port.y + port.height / 2);
-  await page.keyboard.down('Meta'); await page.mouse.wheel(0, 20); await page.keyboard.up('Meta');
-  await page.locator('.board-zoom[data-shown]').waitFor();
-  await checkpoint(page, 'board-zoom-control');
-  await page.locator('.project-board').focus();
-  await page.keyboard.press('Escape');
-  await page.keyboard.press('p');
-  await page.locator('.board-ink-tools .drawing-bar').waitFor();
-  await checkpoint(page, 'board-drawing-bar');
-  await page.locator('.board-ink-tools [aria-label="Add colour"]').click();
-  await page.locator('.colour-field').waitFor();
-  await checkpoint(page, 'board-colour-field');
-  await page.context().close();
-  const pad = await visit(browser, url, 'pad', 'many');
-  await pad.locator('.scratch-bar [aria-label="Add colour"]').click();
-  await pad.locator('.colour-field').waitFor();
-  await checkpoint(pad, 'pad-drawing-bar');
-  await pad.context().close();
-}
-
-// These two drive the real service; one engine is enough for them.
-const webkitOnly = new Set(['project-picture-check', 'project-surface-check']);
 function suite() {
   const dir = temporaryFolder(path.join(os.tmpdir(), 'flat-check-'));
   const log = process.env.ALIGN52_FLAT_LOG || path.join(dir, 'boxes.jsonl');
@@ -272,19 +233,9 @@ function suite() {
     const env = { ...process.env, ALIGN52_FLAT_LOG: log, ALIGN52_FLAT_NARROW: '1' };
     for (const browser of require('./check-engines.cjs')()) {
       const engine = browser.name();
-      const out = path.join(dir, engine);
-      const drivers = [
-        ['flat-check', '--sheets'],
-        ['project-start-check', '--pictures', out],
-        ['board-check', out],
-        ['project-picture-check', '--pictures', out],
-        ['surface-shots', out],
-        ['project-surface-check', '--pictures', out],
-        ['surface-matrix'],
-      ];
+      const drivers = [['flat-check','--sheets'], ['page-board-check']];
       const driverLimitSec = Number(process.env.ALIGN52_FLAT_DRIVER_TIMEOUT || 600);
       for (const [file, ...args] of drivers) {
-        if (engine === 'chromium' && webkitOnly.has(file)) continue;
         const driverLabel = `flat-check/${file}${engine === 'webkit' ? ' --webkit' : ''}`;
         console.log(`START ${driverLabel} (limit ${driverLimitSec}s)`);
         const t0 = Date.now();

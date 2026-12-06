@@ -5,7 +5,7 @@
 //!
 //! | Exit | Meaning |
 //! | --- | --- |
-//! | 0 | done; for `ask` and a hook that waited, answered |
+//! | 0 | done; for a hook that waited, answered |
 //! | 1 | the core refused the call, or the connection ended |
 //! | 3 | no answer: the question was withdrawn, or its session has ended |
 //! | 64 | wrong arguments |
@@ -16,10 +16,10 @@
 //!
 //! None is 2, which Claude Code reads as a hook blocking its tool.
 
-pub mod message;
-mod passing;
-pub mod project;
-pub(crate) mod returns;
+pub mod pages;
+
+mod folder;
+
 pub mod shim;
 
 #[cfg(feature = "fixtures")]
@@ -34,8 +34,7 @@ use std::time::Duration;
 
 use align52_proto::call::{self, Code};
 use align52_proto::{
-    Answer, Ask, AskKey, Auth, Hello, QuestionKind, Response, Role, Secret, SessionEvent, Uuid,
-    VERSION, Versions,
+    Answer, AskKey, Auth, Hello, Response, Role, Secret, SessionEvent, Uuid, VERSION, Versions,
 };
 use serde_json::{Value, json};
 
@@ -91,54 +90,7 @@ pub fn exit(result: Result<(), Fail>) -> ExitCode {
     }
 }
 
-/// “A run and its pane”. Feed the frozen prompt on stdin while teeing the
-/// reviewer's reply into its terminal and its bounded result file.
-pub fn review_driver(mut args: impl Iterator<Item = OsString>) -> ExitCode {
-    exit((|| {
-        let err = |e: io::Error| Fail(FAILED, e.to_string());
-        let exe = args.next().ok_or_else(|| usage("review-driver <agent>"))?;
-        let mut input = std::fs::File::open("prompt").map_err(err)?;
-        let mut output = io::stdout().lock();
-        io::copy(&mut input, &mut output)
-            .and_then(|_| writeln!(output))
-            .map_err(err)?;
-        output.flush().map_err(err)?;
-        let mut saved = std::fs::File::create_new("stdout").map_err(err)?;
-        let mut child = std::process::Command::new(exe)
-            .args(args)
-            .env_remove(TOKEN)
-            .env_remove(SOCKET)
-            .stdin(std::fs::File::open("prompt").map_err(err)?)
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .map_err(err)?;
-        let mut stream = child.stdout.take().expect("piped above");
-        let mut left = 16 << 20;
-        let mut chunk = [0; 8192];
-        loop {
-            let n = stream.read(&mut chunk).map_err(err)?;
-            if n == 0 {
-                break;
-            }
-            output
-                .write_all(&chunk[..n])
-                .and_then(|()| output.flush())
-                .map_err(err)?;
-            let kept = left.min(n);
-            saved.write_all(&chunk[..kept]).map_err(err)?;
-            left -= kept;
-        }
-        let status = child.wait().map_err(err)?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(Fail(FAILED, format!("The reviewer ended with {status}.")))
-        }
-    })())
-}
-
-/// `align52 event <kind> [TEXT] [--id ID] [--turn N] [--subagent]`, and for
-/// a question also `[--request KEY] [--detail TEXT] [--choice TEXT]... [--text]`.
+/// `align52 event <kind> [TEXT] [--id ID] [--turn N] [--subagent]`, with
 /// `continued`'s text is the key of the waited question it settles.
 pub fn event(args: Vec<OsString>) -> ExitCode {
     exit(described(args).and_then(|event| {
@@ -158,7 +110,7 @@ pub fn hook(args: Vec<OsString>) -> ExitCode {
             .ok_or_else(|| Fail(USAGE, format!("no agent is called {agent}")))?;
         // Its agent writes the payload and closes the pipe; one that does
         // not is bounded like everything else.
-        let mut bound = Some(Bound::new(UNREACHABLE.into()));
+        let bound = Bound::new(UNREACHABLE.into());
         let mut payload = Vec::new();
         let read = io::stdin().take(MAX_PAYLOAD + 1).read_to_end(&mut payload);
         let malformed = |why: String| Fail(MALFORMED, format!("{} hook: {why}", agent.id()));
@@ -169,11 +121,70 @@ pub fn hook(args: Vec<OsString>) -> ExitCode {
             }
             Ok(_) => {}
         }
+        if args == ["pages"] {
+            let event: serde_json::Value = serde_json::from_slice(&payload).unwrap_or_default();
+            if std::env::var_os(TOKEN).is_some()
+                && let Some(hook) = agents::page_turn::boundary(agent.id(), &event)
+                && let Ok(mut client) = session("hook", Vec::new())
+                && let Ok(Ok(reply)) = client.call::<call::SessionPageHook>(&hook)
+                && let Some(out) = agents::page_turn::output(agent.id(), &hook, reply)
+            {
+                writeln!(io::stdout(), "{out}").map_err(|e| Fail(FAILED, e.to_string()))?;
+            }
+            return Ok(());
+        }
+        if agent.id() == "agy" && args == ["startup"] {
+            let event: serde_json::Value = serde_json::from_slice(&payload).unwrap_or_default();
+            if event["parent_tool_call_id"].is_null()
+                && event["agent_id"].is_null()
+                && let Ok(mut client) = session("hook", Vec::new())
+                && let Ok(Ok(reply)) =
+                    client.call::<call::SessionPageHook>(&align52_proto::PageHook::Start)
+                && let Some(text) = reply.context
+            {
+                let out =
+                    serde_json::json!({"injectSteps":[{"systemMessage":{"systemMessage":text}}]});
+                writeln!(io::stdout(), "{out}").map_err(|e| Fail(FAILED, e.to_string()))?;
+            }
+            return Ok(());
+        }
+        let event: serde_json::Value = serde_json::from_slice(&payload).unwrap_or_default();
+        let startup = match agent.id() {
+            "claude" | "codex" => {
+                event["hook_event_name"] == "SessionStart" && event["agent_id"].is_null()
+            }
+            "pi" => event["event"] == "before_agent_start",
+            "opencode" => event["type"] == "board.context",
+            _ => false,
+        };
+        if startup
+            && let Ok(mut client) = session("hook", Vec::new())
+            && let Ok(Ok(reply)) =
+                client.call::<call::SessionPageHook>(&align52_proto::PageHook::Start)
+            && let Some(text) = reply.context
+        {
+            let out = if matches!(agent.id(), "claude" | "codex") {
+                serde_json::json!({"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":text}})
+            } else {
+                serde_json::json!({"context":text})
+            };
+            writeln!(io::stdout(), "{out}").map_err(|e| Fail(FAILED, e.to_string()))?;
+        }
         crate::usage::record_hook_diagnostic(agent.id(), args, &payload);
         // A refused direct write never becomes activity.
         // The core being unavailable cannot veto a tool ("How agents use the surface").
-        if agent.id() == "codex" {
-            returns::hook(&payload)?;
+        if matches!(agent.id(), "claude" | "codex") {
+            let event: serde_json::Value = serde_json::from_slice(&payload).unwrap_or_default();
+            if std::env::var_os("ALIGN52_PAGES_EXE").is_some()
+                && let Some(hook) = agents::page_turn::boundary(agent.id(), &event)
+                && std::env::current_dir()
+                    .is_ok_and(|cwd| agents::page_hooks::registered(&cwd, agent.id()))
+                && let Ok(mut client) = session("hook", Vec::new())
+                && let Ok(Ok(reply)) = client.call::<call::SessionPageHook>(&hook)
+                && let Some(out) = agents::page_turn::output(agent.id(), &hook, reply)
+            {
+                writeln!(io::stdout(), "{out}").map_err(|e| Fail(FAILED, e.to_string()))?;
+            }
         }
         // “Usage”: the status line Align52 gives a run whose `get_usage`
         // failed draws nothing and passes the limits on.
@@ -186,67 +197,6 @@ pub fn hook(args: Vec<OsString>) -> ExitCode {
             return Ok(());
         }
         let mut connected = None;
-        if let Some(boundary) = agents::plan::boundary(agent.id(), args, &payload) {
-            let Ok(mut client) = session("hook", Vec::new()) else {
-                return Ok(());
-            };
-            let answer = client
-                .call::<call::SessionPlanHook>(&boundary.hook)
-                .ok()
-                .and_then(Result::ok);
-            let mut answer = answer;
-            if matches!(
-                boundary.hook,
-                align52_proto::PlanHook::Prompt | align52_proto::PlanHook::Context
-            ) && let Some(reason) = answer.as_mut().and_then(|a| a.context.as_mut())
-                && reason.lines().any(|l| l == "Changed code has no part yet:")
-            {
-                // A model may take longer than the core connection deadline.
-                drop(bound.take());
-                if let Ok(Ok(Some(hints))) =
-                    client.call::<call::RegistrySuggest>(&align52_proto::Empty {})
-                {
-                    let mut lines = reason.lines().map(str::to_owned).collect::<Vec<_>>();
-                    for hint in hints {
-                        if let align52_proto::CodePiece::File { path } = hint.code
-                            && let Some(line) = lines.iter_mut().find(|l| **l == path)
-                        {
-                            line.push_str(&format!(" (likely {})", hint.part));
-                        }
-                    }
-                    *reason = lines.join("\n");
-                }
-            }
-            if let Some(answer) = answer
-                && let Some(output) = boundary.output(agent.id(), &answer)
-            {
-                writeln!(io::stdout(), "{output}").map_err(|e| Fail(FAILED, e.to_string()))?;
-                if answer.refuse.is_some() || agent.id() == "goose" {
-                    return Ok(());
-                }
-            }
-            connected = Some(client);
-        }
-        if agent.id() == "codex"
-            && let Some(reference) = project::posted_picture(&payload)
-            && let Ok(mut client) = connected
-                .take()
-                .map_or_else(|| session("hook", Vec::new()), Ok)
-        {
-            client
-                .call::<call::PicturePresent>(&reference)
-                .map_err(ended)?
-                .map_err(|e| {
-                    Fail(
-                        FAILED,
-                        format!(
-                            "{} Run align52 project read to check the picture.",
-                            e.message
-                        ),
-                    )
-                })?;
-            connected = Some(client);
-        }
         // “Settings › Agents”: forward only measured numbers. A missing reading or a core without
         // this call must never change the answer an agent gets from its hook.
         let usage = crate::usage::from_hook(agent.id(), &payload);
@@ -296,7 +246,8 @@ pub fn hook(args: Vec<OsString>) -> ExitCode {
             Some(Heard::Wait(ask)) => {
                 let mut c = connect()?;
                 drop(bound);
-                let answer = waited(&mut c, &ask)?;
+                let native = std::str::from_utf8(&payload).map_err(|e| malformed(e.to_string()))?;
+                let answer = waited(&mut c, native.to_owned())?;
                 let reply = agent.reply(args, &payload, &answer);
                 deliver(&mut c, &ask.request, reply.as_deref())
             }
@@ -319,49 +270,6 @@ pub(crate) fn end_of(file: &Path) -> Option<String> {
         _ => text.split_once('\n').map_or("", |(_, rest)| rest),
     };
     Some(whole.to_owned())
-}
-
-/// `align52 ask [--request KEY] [--detail TEXT] [--choice TEXT]... [--text]
-/// [PROMPT...]`; without a prompt, standard input's first line is the prompt
-/// and the rest the detail. Prints the answer: `yes` or `no`, the choice, or
-/// the text.
-pub fn ask(args: Vec<OsString>) -> ExitCode {
-    exit((|| {
-        let mut flags = Flags::parse(args, &["--text"])?;
-        let mut prompt = flags.words.join(" ");
-        if prompt.is_empty() {
-            let mut input = String::new();
-            let size = io::stdin()
-                .take(MAX_PAYLOAD + 1)
-                .read_to_string(&mut input)
-                .map_err(|e| Fail(USAGE, format!("Send the question as UTF-8 text: {e}")))?;
-            if size as u64 > MAX_PAYLOAD {
-                return Err(Fail(
-                    USAGE,
-                    "The question is too large. Please shorten it and try again.".into(),
-                ));
-            }
-            let (first, rest) = input.trim().split_once('\n').unwrap_or((input.trim(), ""));
-            prompt = first.trim().into();
-            if !rest.trim().is_empty() && !flags.has("--detail") {
-                flags.pairs.push(("--detail".into(), rest.trim().into()));
-            }
-        }
-        if prompt.is_empty() {
-            return Err(usage("ask [PROMPT...]"));
-        }
-        let ask = flags.ask(prompt)?;
-        flags.done()?;
-        let bound = Bound::new(UNREACHABLE.into());
-        let mut c = session("ask", Vec::new())?;
-        drop(bound);
-        let answer = waited(&mut c, &ask)?;
-        let choices = match &ask.kind {
-            QuestionKind::Choice { choices } => choices.as_slice(),
-            _ => &[],
-        };
-        deliver(&mut c, &ask.request, Some(&said(&answer, choices)))
-    })())
 }
 
 /// An answer as an agent reads it: `yes` or `no`, the choice's text, or the
@@ -489,8 +397,8 @@ pub fn report(c: &mut Client, event: &SessionEvent) -> Result<(), Fail> {
 
 /// Asks and waits for the answer, for as long as the connection lasts: the
 /// core withdraws the question when this process ends.
-fn waited(c: &mut Client, ask: &Ask) -> Result<Answer, Fail> {
-    match c.call::<call::QuestionAsk>(ask) {
+fn waited(c: &mut Client, payload: String) -> Result<Answer, Fail> {
+    match c.call::<call::SessionHookPrompt>(&payload) {
         Ok(Ok(answer)) => Ok(answer),
         Ok(Err(e)) if e.code == Code::Gone => Err(Fail(WITHDRAWN, e.message)),
         Ok(Err(e)) => Err(Fail(
@@ -516,7 +424,7 @@ fn deliver(c: &mut Client, request: &str, text: Option<&str>) -> Result<(), Fail
         request: request.into(),
         undelivered: text.is_none(),
     };
-    if let Ok(Err(e)) = c.call::<call::QuestionReceived>(&key) {
+    if let Ok(Err(e)) = c.call::<call::SessionHookReceipt>(&key) {
         let _ = writeln!(
             io::stderr(),
             "align52: the answer's receipt was refused: {}",
@@ -544,7 +452,7 @@ fn words(args: Vec<OsString>) -> Result<Vec<String>, Fail> {
 
 /// `event`'s arguments as the `session.event` they describe.
 fn described(args: Vec<OsString>) -> Result<SessionEvent, Fail> {
-    let mut flags = Flags::parse(args, &["--subagent", "--text"])?;
+    let mut flags = Flags::parse(args, &["--subagent"])?;
     let (kind, text) = match flags.words.as_slice() {
         [kind] => (kind.clone(), None),
         [kind, text @ ..] => (kind.clone(), Some(text.join(" "))),
@@ -566,13 +474,12 @@ fn described(args: Vec<OsString>) -> Result<SessionEvent, Fail> {
         "activity" => "text",
         "turn_finished" => "answer",
         "turn_failed" => "error",
-        "question" => "question",
+        "question" => return Err(usage("event <session lifecycle event>")),
         "continued" => "request",
         "exited" => "code",
         _ => "",
     };
     match (field, text) {
-        ("question", Some(prompt)) => event[field] = json!(flags.ask(prompt)?),
         ("code", Some(code)) => {
             let code = code
                 .parse::<u32>()
@@ -626,35 +533,6 @@ impl Flags {
 
     fn has(&self, name: &str) -> bool {
         self.switches.iter().any(|s| s == name) || self.pairs.iter().any(|(n, _)| n == name)
-    }
-
-    /// The question these flags describe, under its key or a new one.
-    fn ask(&mut self, prompt: String) -> Result<Ask, Fail> {
-        let mut choices = Vec::new();
-        while let Some(choice) = self.take("--choice") {
-            choices.push(choice);
-        }
-        let kind = match (choices.is_empty(), self.has("--text")) {
-            (false, false) => QuestionKind::Choice { choices },
-            (true, true) => QuestionKind::Text,
-            (true, false) => QuestionKind::Confirm,
-            (false, true) => {
-                return Err(Fail(USAGE, "a question has choices or takes text".into()));
-            }
-        };
-        let ask = json!({
-            "request": self.take("--request").unwrap_or_else(|| Uuid::now_v7().to_string()),
-            "prompt": prompt,
-            "detail": self.take("--detail"),
-        });
-        let mut ask: Value = ask;
-        if let (Value::Object(fields), Ok(Value::Object(kind))) =
-            (&mut ask, serde_json::to_value(kind))
-        {
-            fields.extend(kind);
-        }
-        // Through the protocol's own checks, so a prompt too long fails here.
-        serde_json::from_value(ask).map_err(|e| Fail(USAGE, format!("the question: {e}")))
     }
 
     /// Fails on a flag nothing took.

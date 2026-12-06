@@ -16,7 +16,7 @@ Integration repairs are in `3fd1dbd3` and the regenerated pictures and recording
 - Home’s background jumped when New task reopened over a working agent. It now holds the frame already on screen. In a visible Mac window, 115 keys reached the Composer, with zero refused or lost and a 17 ms 95th-percentile delay.
 - Updated the browser and Mac checks to use the direct folder picker, the agent menu, the terminal’s Find field and the current package review. The public guide and short product-page text use the joined controls.
 
-Reviewed twelve 1280-pixel views in three sheets. The List uses a full-width pane so Changed is visible. The notch sheet keeps the whole screen and enlarges the count in its caption. All 46 screens have five states at three widths. All 24 motion recordings decode. [Home, board and List](../../output/rebuild/join-3-sheet-1.jpg), [Part, package, tool and Composer](../../output/rebuild/join-3-sheet-2.jpg), [Popup, Find, sidebar and notch](../../output/rebuild/join-3-sheet-3.jpg)
+Reviewed twelve 1280-pixel views in three sheets. The List uses a full-width pane so Changed is visible. The notch sheet keeps the whole screen and enlarges the count in its caption. All 46 screens have five states at three widths. All 24 motion recordings decode. Home, board and List, Part, package, tool and Composer, Popup, Find, sidebar and notch
 
 ## Stand-ins gone, and stand-ins that stay
 

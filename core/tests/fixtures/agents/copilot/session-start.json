@@ -1,7 +1,0 @@
-{
-  "sessionId": "e4af4090-8156-45c1-9003-6e53a49e3f8e",
-  "timestamp": 1795077323027,
-  "cwd": "/private/tmp/tt-live/project",
-  "source": "new",
-  "initialPrompt": "Align52 test: use your shell tool to run the command `touch align52-live.txt`, then reply with only this word and nothing else: started"
-}

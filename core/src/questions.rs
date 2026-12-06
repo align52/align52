@@ -4,10 +4,10 @@
 //!
 //! An agent names its question by its own key, which the core keeps per
 //! session, so a token can never reach another session's question: `ask
-//! <session> <request>` for `question.ask`. A question the agent asked in
+//! <session> <request>` for `session.hook_prompt`. A question the agent asked in
 //! its terminal comes as a `session.event`, which the state machine keys
 //! `hook <session> <turn> <request>` after the guards every event passes.
-//! A `question.ask` call is its question's waiter: the reply is the answer.
+//! A `session.hook_prompt` call is its question's waiter: the reply is the answer.
 //! A waiter whose connection ends withdraws its question at once; asking
 //! again with the key while the turn is alive reopens it, or returns the
 //! answer stored meanwhile. Every rule about which question may open,
@@ -44,7 +44,7 @@ pub struct Questions {
     focus: Option<QuestionId>,
 }
 
-/// A pending `question.ask`.
+/// A pending `session.hook_prompt`.
 struct Wait {
     question: QuestionId,
     link: Rc<Link>,
@@ -87,13 +87,40 @@ impl Questions {
     }
 }
 
-/// `question.ask`: waits, and the reply is the answer.
-pub fn ask(cx: &mut Cx, args: Value) -> Option<Control> {
+/// `session.hook_prompt`: waits, and the reply is the answer.
+pub fn hook_prompt(cx: &mut Cx, args: Value) -> Option<Control> {
     let id = cx.id;
-    let asked = call::QuestionAsk::args(args).and_then(|ask| {
+    let asked = call::SessionHookPrompt::args(args).and_then(|payload| {
         let session = session(cx.core, token(cx.who)?)?;
+        let dialect = session.agent.as_str();
+        // Scripted launches use the fixture's hook even when the simulated
+        // session carries a maker's real name for the board and statistics.
+        #[cfg(feature = "fixtures")]
+        let dialect = if cx.core.seams.simulated_launcher()
+            && serde_json::from_str::<Value>(&payload).is_ok_and(|v| v["wait"] == true)
+        {
+            "fixture"
+        } else {
+            dialect
+        };
+        let native = crate::agents::find(dialect)
+            .ok_or_else(|| Error::new(Code::Invalid, "Unknown session agent."))?;
+        let Some(crate::agents::Heard::Wait(ask)) = native
+            .event(&[], payload.as_bytes())
+            .map_err(|why| Error::new(Code::Invalid, why))?
+        else {
+            return Err(Error::new(
+                Code::Invalid,
+                "Expected this agent’s native permission or input hook.",
+            ));
+        };
+        // Adapter-created choices and details obey the same wire bounds as
+        // terminal-reported events before any state is stored.
+        let ask = serde_json::to_value(ask)
+            .and_then(serde_json::from_value)
+            .map_err(|why| Error::new(Code::Invalid, why.to_string()))?;
         let q = open(cx.core, &session, ask);
-        q.map_err(|r| refuse("question.ask", r))
+        q.map_err(|r| refuse("session.hook_prompt", r))
     });
     let reply = match asked {
         Ok(q) if q.state == Q::Open => {
@@ -108,7 +135,7 @@ pub fn ask(cx: &mut Cx, args: Value) -> Option<Control> {
         Ok(q) => q.answer.ok_or_else(withdrawn),
         Err(e) => Err(e),
     };
-    Some(call::QuestionAsk::reply(id, reply))
+    Some(call::SessionHookPrompt::reply(id, reply))
 }
 
 /// Opens the question an agent asks, or finds the one its key already
@@ -188,21 +215,14 @@ fn respond(cx: &mut Cx, name: &str, question: QuestionId, response: Response) ->
     }
 }
 
-/// `question.withdraw`: the asker gives up on its question.
-pub fn withdraw(cx: &mut Cx, args: AskKey) -> Result<(), Error> {
-    let q = own(cx, &args)?;
-    let event = Event::Withdraw { question: q.id };
-    effects::call(cx.core, "question.withdraw", event)
-}
-
-/// `question.received`: the asker has the answer; the receipt says when.
+/// `session.hook_receipt`: the asker has the answer; the receipt says when.
 /// One it could not give its agent (`undelivered`) leaves a task whose words
 /// were that answer not done (`Event::Undelivered`).
 pub fn received(cx: &mut Cx, args: AskKey) -> Result<(), Error> {
     let q = own(cx, &args)?;
     if args.undelivered && q.state == Q::Answered {
         let event = Event::Undelivered { question: q.id };
-        match effects::call(cx.core, "question.received", event) {
+        match effects::call(cx.core, "session.hook_receipt", event) {
             Err(e) if e.code != Code::Gone => return Err(e),
             _ => {}
         }
@@ -282,7 +302,7 @@ pub fn deliver(core: &mut Core, question: QuestionId) {
         let waits = w.question != question;
         if !waits {
             w.link
-                .send(&call::QuestionAsk::reply(w.call, reply.clone()));
+                .send(&call::SessionHookPrompt::reply(w.call, reply.clone()));
         }
         waits
     });
@@ -294,8 +314,10 @@ pub fn release(core: &mut Core, withdrawn: &[QuestionId]) {
     core.questions.waits.retain(|w| {
         let waits = !withdrawn.contains(&w.question);
         if !waits {
-            w.link
-                .send(&call::QuestionAsk::reply(w.call, Err(self::withdrawn())));
+            w.link.send(&call::SessionHookPrompt::reply(
+                w.call,
+                Err(self::withdrawn()),
+            ));
         }
         waits
     });

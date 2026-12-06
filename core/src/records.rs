@@ -590,7 +590,7 @@ pub fn put(cx: &mut Cx, args: Put) -> Result<Revision, Error> {
     };
     let core = &mut *cx.core;
     let mut tx = core.store.begin().map_err(fail)?;
-    let (mut kept, mut own, _look, mut commands) = (false, false, false, false);
+    let (mut kept, mut own, mut commands, mut revoke_board) = (false, false, false, false);
     match target {
         PutTarget::Cards { .. } | PutTarget::Looks { .. } => {
             return Err(invalid("Project discovery was removed.".into()));
@@ -616,7 +616,6 @@ pub fn put(cx: &mut Cx, args: Put) -> Result<Revision, Error> {
                     }
                 }
                 PrefValue::OwnAgents(agents) => crate::agents::plain::own(agents).map(|_| ()),
-                PrefValue::AgentRoles(roles) => crate::plan::challenge::validate_roles(roles),
                 // A command kept as it was stands: only its own agent's row
                 // says why this build refuses it.
                 PrefValue::AgentCommands(list) => {
@@ -631,6 +630,7 @@ pub fn put(cx: &mut Cx, args: Put) -> Result<Revision, Error> {
             }
             .map_err(invalid)?;
             check(tx.pref(value.key()).map_err(fail)?.map(|p| p.rev))?;
+            revoke_board = value == PrefValue::AgentBoardPermissions(false);
             tx.put_pref(&value)
         }
         PutTarget::Layouts { id, patch } => {
@@ -675,6 +675,9 @@ pub fn put(cx: &mut Cx, args: Put) -> Result<Revision, Error> {
     .map_err(fail)?;
     let change = tx.commit().map_err(fail)?;
     let revision = published(core, change);
+    if revoke_board {
+        crate::board_permissions::remove_all(core.terminals.data())?;
+    }
     if kept {
         crate::effects::keep(core, false);
     }

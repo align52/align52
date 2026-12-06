@@ -14,10 +14,10 @@ The public-site checks pass. A separate desktop check, `scripts/status-window-ch
 
 ## Done when
 
-1. **Page.** Both engines render the four exact paragraphs, the prism light and the slanted window. The page check compares the entire visible copy. [Desktop](../../output/site-plain/chromium-first-1440.png) · [Phone](../../output/site-plain/webkit-first-390.png)
+1. **Page.** Both engines render the four exact paragraphs, the prism light and the slanted window. The page check compares the entire visible copy. Desktop · Phone
 2. **Controls.** `verify-pages.cjs --fresh` checked both release addresses, both clipboard contents, selection after a clipboard failure, the sticky first-screen key and the Windows key with the deferred script blocked.
 3. **Photography.** `render-site.cjs` rebuilt the demo, three panes, ten lifted layers and the guide pictures. A second `render-site.cjs shots` run passed the same byte-for-byte freshness stamp.
-4. **Sharpness.** Both engines measured the selected bitmap against twice its CSS width across all three image sizes. The interaction check decoded the PNG fallbacks and sampled every masked rectangle. [Chromium at 2×](../../output/site-plain/chromium-window-2x.png) · [WebKit at 2×](../../output/site-plain/webkit-window-2x.png)
+4. **Sharpness.** Both engines measured the selected bitmap against twice its CSS width across all three image sizes. The interaction check decoded the PNG fallbacks and sampled every masked rectangle. Chromium at 2× · WebKit at 2×
 5. **Removal.** The static build, internal links and 17 guide checks passed after removing the story, iframe and retired site assets. The three photographs and two media files used by desktop test fixtures now live under `scripts/fixtures/media/`.
 6. **Checks.** Chromium and WebKit passed layout, pointer, focus, tap, reduced-motion and plain-ground checks. The UI build, 88 UI tests, workflow rules, guide picture checks and native installer stand-ins passed. The Windows runs used both Windows PowerShell and PowerShell 7.
-7. **Photographs.** All 16 PNGs were inspected. Each engine has three first screens, four active phrases at 1440 and a double-density close-up. [All photographs](../../output/site-plain/) · [1180 first screen](../../output/site-plain/webkit-first-1180.png) · [Flow](../../output/site-plain/chromium-phrase-flow.png) · [Screen drawing](../../output/site-plain/chromium-phrase-screen.png)
+7. **Photographs.** All 16 PNGs were inspected. Each engine has three first screens, four active phrases at 1440 and a double-density close-up. All photographs · 1180 first screen · Flow · Screen drawing

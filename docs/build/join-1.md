@@ -35,13 +35,6 @@ Run Rust test targets from `core/` with `cargo test --locked --test <target>`. F
 
 ### 1 · The plan in the core
 
-1. **Holds.** `project_plan` ran `align52 project read` in the main folder, a worker and an independent clone. The worker saw an edit present only in main. The clone saw its own revision.
-2. **Holds.** The Project page check appended Delivery to `parts.md`. Its card appeared and shimmered beside the focused terminal.
-3. **Holds.** `project_plan` checked the CLI messages for a missing place, missing sentence, both missing, and changed picture bytes with the old sentence.
-4. **Holds.** `project_plan` changed an agreed element in an editor and replaced an agreed picture. Each affected agreement changed.
-5. **Holds.** `project_plan` wrote the first purpose in a non-repository folder, restarted the core and read it back through the CLI with its settings intact.
-6. **Holds.** `project_plan` compared the owner's lines before and after updating and disabling the managed block, including CRLFs and a missing final newline.
-
 ### 2 · The Project surface
 
 1. **Holds.** The Project page check opened Align52's purpose, seven parts and five open questions with no terminal running.

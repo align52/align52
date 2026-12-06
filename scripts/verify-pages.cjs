@@ -5,23 +5,15 @@ const path = require('node:path');
 const { createServer } = require('node:http');
 const root = path.resolve(process.env.ALIGN52_PAGES || path.join(__dirname, '../build/pages'));
 const prefix = '/';
-const screens = [[1440, 900], [1280, 800], [390, 844]];
-const heroTitle = 'You can see your agent’s plan before the screen exists.';
+const screens = [[1440,900], [1024,768], [390,844]];
+const heroTitle = 'You can see what your agents will build.';
 const stopHeadings = [
-  'Your agent’s plan appears on a board beside its terminal while the agent works.',
-  'The plan holds what you would otherwise have to imagine: the screen, the steps, the rule and what is still open.',
-  'You can change any line of the plan in place, take any change back, and hand a part to your agent with your next message.',
-  'Statistics shows what each agent used in a project, day by day, beside your subscription limits.',
-  'Align52 works with the terminal agents you already use and installs nothing into them.',
-  'What the plan holds',
-  'Around the plan',
-  'Install',
+  'A draft page becomes truth when an agent builds it.',
+  'Any agent can pick up the same page.',
+  'Your note reaches the agent with the page’s address.',
+  'Tokens, limits and sessions across your agents.',
 ];
-const supportedAgents = [
-  'Claude Code', 'Codex', 'Cursor', 'Antigravity', 'Pi', 'OpenCode',
-  'Qwen Code', 'Goose', 'Crush', 'Droid', 'Copilot', 'Aider',
-];
-const small = 'macOS 13 or later on Apple silicon, Windows on x64.';
+const supportedAgents = ['Claude Code','Codex','Antigravity','OpenCode','Pi'];
 const release = 'https://github.com/align52/align52/releases/latest/download/';
 const mac = ['Mac', release + 'Align52_aarch64.dmg', 'curl -fsSL https://align52.com/install.sh | sh'];
 const win = ['Windows', release + 'Align52_x64-setup.exe', 'irm https://align52.com/install.ps1 | iex'];
@@ -72,119 +64,75 @@ function assertBoxStable(label, before, after) {
   }
 }
 
-async function checkBrandMorph(page, { expectNoGl = null, expectPlay = null } = {}) {
-  const nogl = await page.locator('html').evaluate(el => el.classList.contains('nogl'));
-  if (expectNoGl !== null) assert.equal(nogl, expectNoGl, `expected html.nogl=${expectNoGl}`);
-  const shouldPlay = expectPlay !== null ? expectPlay : !nogl;
-  const heroBefore = await page.locator('#hero').boundingBox();
-  const brandBefore = await page.locator('#brand').boundingBox();
-  const rest = await page.evaluate(() => {
-    const hm = document.querySelector('#brand .brandmark');
-    const a = hm?.querySelector('.wm-a');
-    const fx = document.getElementById('markfx');
-    return {
-      play: !!hm?.classList.contains('play'),
-      aOp: a ? parseFloat(getComputedStyle(a).opacity) : -1,
-      fxOp: fx ? parseFloat(getComputedStyle(fx).opacity) : -1,
-    };
-  });
-  assert.equal(rest.play, false, 'wordmark starts at rest');
-  assert.ok(rest.aOp > 0.9 && rest.fxOp < 0.1, `wordmark starts with static A visible: ${JSON.stringify(rest)}`);
+// Scroll through the published guide. Finish transitions through the animation API
+// so neither the majority boundary nor the resting geometry depends on elapsed time.
+async function guide(browser, url, save) {
+  const ctx = await browser.newContext({deviceScaleFactor:2});
+  const page = await ctx.newPage();
+  const errors = attachGuards(page, url);
+  try {
+    for (const [width, height] of [[1920,1080], ...screens]) {
+      await page.setViewportSize({width,height});
+      await page.goto(url + 'docs/');
+      const current = page.locator('.contents [aria-current="location"]');
+      const mark = page.locator('.section-mark');
+      const linkBoxes = () => page.locator('.section-links a').evaluateAll(links =>
+        links.map(a => [a.offsetLeft, a.offsetTop, a.offsetWidth, a.offsetHeight]));
+      const originalBoxes = await linkBoxes();
+      await page.locator('#feedback').evaluate(s => s.scrollIntoView());
+      await page.waitForFunction(() => document.querySelector('.contents [aria-current]')?.hash === '#feedback');
+      await mark.evaluate(el => el.getAnimations().forEach(a => a.finish()));
+      assert.equal(await current.count(), 1);
+      const entry = await current.boundingBox();
+      assertBoxStable(width + ' mark rests behind the current entry', entry, await mark.boundingBox());
+      assert.ok(entry.y >= 0 && entry.x >= 0 && entry.x + entry.width <= width + 1);
+      assert.deepEqual(await linkBoxes(), originalBoxes);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      if (width >= 1440) {
+        const article = await page.locator('.doc article').boundingBox();
+        assert.ok(article.width > (width === 1920 ? 1000 : 900), width + ' wide article');
+      }
+      await save(page, 'docs-' + width);
 
-  async function observe(label, trigger) {
-    // Observe #brand .brandmark, .wm-a, and #markfx from BEFORE the hover/focus so nothing is missed or sampled late.
-    await page.evaluate(() => {
-      const hm = document.querySelector('#brand .brandmark');
-      const a = hm?.querySelector('.wm-a');
-      const fx = document.getElementById('markfx');
-      const t0 = performance.now();
-      const samples = [];
-      const record = (why) => {
-        samples.push({
-          t: Math.round(performance.now() - t0),
-          why,
-          play: !!hm?.classList.contains('play'),
-          aOp: a ? parseFloat(getComputedStyle(a).opacity) : -1,
-          fxOp: fx ? parseFloat(getComputedStyle(fx).opacity) : -1,
-        });
-      };
-      let active = true;
-      let raf = 0;
-      const mo = new MutationObserver(() => record('attr'));
-      if (hm) mo.observe(hm, { attributes: true, attributeFilter: ['class'] });
-      const tick = () => {
-        if (!active) return;
-        record('raf');
-        raf = requestAnimationFrame(tick);
-      };
-      record('before');
-      raf = requestAnimationFrame(tick);
-      window.__brandMorphObs = {
-        read: () => { record('read'); return samples.slice(); },
-        stop: () => {
-          active = false;
-          cancelAnimationFrame(raf);
-          mo.disconnect();
-          record('stop');
-          return samples.slice();
-        },
-      };
-    });
-
-    await trigger();
-
-    if (shouldPlay) {
-      await page.waitForFunction(
-        () => window.__brandMorphObs.read().some(s => s.play && s.aOp < 0.2 && s.fxOp > 0.8),
-        null,
-        { timeout: 6000, polling: 50 },
-      ).catch(async () => {
-        const trace = await page.evaluate(() => window.__brandMorphObs.stop());
-        assert.fail(`static A hides while #markfx plays on ${label}; trace=${JSON.stringify(trace.slice(-12))}`);
-      });
-      assertBoxStable(`hero on ${label} morph`, heroBefore, await page.locator('#hero').boundingBox());
-      assertBoxStable(`brand on ${label} morph`, brandBefore, await page.locator('#brand').boundingBox());
-      await page.waitForFunction(
-        () => {
-          const list = window.__brandMorphObs.read();
-          const last = list[list.length - 1];
-          return list.some(s => s.play) && last && !last.play && last.aOp > 0.8 && last.fxOp < 0.2;
-        },
-        null,
-        { timeout: 8000, polling: 50 },
-      ).catch(async () => {
-        const trace = await page.evaluate(() => window.__brandMorphObs.stop());
-        assert.fail(`morph returns to static wordmark after ${label}; trace=${JSON.stringify(trace.slice(-12))}`);
-      });
-      const samples = await page.evaluate(() => window.__brandMorphObs.stop());
-      assert.ok(samples.some(s => s.play), `${label} plays wordmark A morph`);
-      assert.ok(samples.some(s => s.play && s.aOp < 0.2 && s.fxOp > 0.8), `static A hides while #markfx plays on ${label}`);
-      const last = samples[samples.length - 1];
-      assert.ok(!last.play && last.aOp > 0.8 && last.fxOp < 0.2, `morph returns to static wordmark after ${label}: ${JSON.stringify(last)}`);
-      assertBoxStable(`hero after ${label} morph`, heroBefore, await page.locator('#hero').boundingBox());
-      assertBoxStable(`brand after ${label} morph`, brandBefore, await page.locator('#brand').boundingBox());
-    } else {
-      await page.waitForTimeout(400);
-      assertBoxStable(`hero on static ${label}`, heroBefore, await page.locator('#hero').boundingBox());
-      assertBoxStable(`brand on static ${label}`, brandBefore, await page.locator('#brand').boundingBox());
-      const samples = await page.evaluate(() => window.__brandMorphObs.stop());
-      assert.ok(samples.every(s => !s.play), `static mode (${label}) does not play wordmark A morph: ${JSON.stringify(samples.filter(s => s.play).slice(0, 5))}`);
-      assert.ok(samples.every(s => s.aOp > 0.9 && s.fxOp < 0.1), `static mode (${label}) keeps static A visible and #markfx hidden: ${JSON.stringify(samples.slice(-5))}`);
-      assertBoxStable(`hero after static ${label}`, heroBefore, await page.locator('#hero').boundingBox());
-      assertBoxStable(`brand after static ${label}`, brandBefore, await page.locator('#brand').boundingBox());
+      // At this height the two adjacent sections can each occupy half of
+      // the reading area. Cross the halfway point in both directions.
+      await page.setViewportSize({width, height:420});
+      for (const motion of ['no-preference', 'reduce']) {
+        await page.emulateMedia({reducedMotion:motion});
+        await page.locator('#make-a-page').evaluate(s => s.scrollIntoView());
+        await page.waitForFunction(() => document.querySelector('.contents [aria-current]')?.hash === '#make-a-page');
+        for (const delta of [12, -12, 12]) {
+          await page.evaluate(delta => {
+            const header = document.querySelector('.bar').offsetHeight;
+            const rail = document.querySelector('.contents');
+            const top = header + (getComputedStyle(rail.firstElementChild).display === 'flex' ? rail.offsetHeight : 0);
+            const boundary = document.querySelector('#feedback').getBoundingClientRect().top + scrollY;
+            scrollTo(0, boundary - (top + innerHeight) / 2 + delta);
+          }, delta);
+          const expected = delta > 0 ? '#feedback' : '#agents';
+          await page.waitForFunction(id => document.querySelector('.contents [aria-current]')?.hash === id, expected);
+          const transition = await mark.evaluate(el => {
+            const style = getComputedStyle(el);
+            el.getAnimations().forEach(a => a.finish());
+            return [style.transitionProperty, parseFloat(style.transitionDuration), style.animationName];
+          });
+          assert.equal(transition[2], 'none');
+          if (motion === 'reduce') assert.equal(transition[1], 0);
+          else {
+            assert.equal(transition[0], 'transform');
+            assert.ok(transition[1] > 0);
+          }
+          assertBoxStable('resting mark', await current.boundingBox(), await mark.boundingBox());
+        }
+      }
+      await page.emulateMedia({reducedMotion:'no-preference'});
     }
-  }
-
-  await observe('hover', () => page.locator('#brand').hover());
-  await page.mouse.move(10, 10);
-  await page.evaluate(() => document.activeElement && document.activeElement.blur && document.activeElement.blur());
-  await observe('focus', () => page.locator('#brand').focus());
-  await page.evaluate(() => document.activeElement && document.activeElement.blur && document.activeElement.blur());
-  return { nogl, shouldPlay };
+    assert.deepEqual(errors, []);
+  } finally { await ctx.close(); }
 }
 
 async function pages(browser, url, save) {
-  const context = await browser.newContext();
+  const context = await browser.newContext({deviceScaleFactor:2});
   const page = await context.newPage();
   const errors = attachGuards(page, url);
 
@@ -195,18 +143,14 @@ async function pages(browser, url, save) {
     assert.equal(await page.evaluate(() => scrollY), 0, width + ' starts at top');
     assert.equal(await page.locator('h1').textContent(), heroTitle);
     assert.equal(await page.locator('#line').textContent(), mac[2]);
-    assert.equal(await page.locator('#line-mac').textContent(), mac[2]);
-    assert.equal(await page.locator('#line-win').textContent(), win[2]);
-    assert.deepEqual(await page.locator('main h2').allTextContents(), stopHeadings);
-    assert.deepEqual(await page.locator('.marquee .track').first().locator('li').allTextContents(), supportedAgents);
-    assert.equal(await page.locator('#hero .small').first().textContent(), small);
-    assert.equal(await page.locator('#install .small').textContent(), small);
-    assert.deepEqual(await page.locator('#install .links a').evaluateAll(as => as.map(a => [a.textContent, a.getAttribute('href')])), [
-      ['Download for Mac', mac[1]],
-      ['Download for Windows', win[1]],
-      ['Releases', 'https://github.com/align52/align52/releases'],
-      ['Guide', 'docs/'],
-    ]);
+    assert.equal(await page.locator('#primary-download').getAttribute('href'),mac[1]);
+    assert.equal(await page.locator('#other-download').getAttribute('href'),win[1]);
+    assert.deepEqual(await page.locator('main h2').allTextContents(),stopHeadings);
+    assert.deepEqual(await page.locator('.agents li').allTextContents(),supportedAgents);
+    for (const item of ['#primary-download','.alternates','.copy']) {
+      const box = await page.locator(item).boundingBox();
+      assert.ok(box && box.y > 0 && box.y + box.height <= height,`${width}: ${item} on first screen`);
+    }
     assert.deepEqual(await page.locator('footer nav a').evaluateAll(as => as.map(a => [a.textContent, a.getAttribute('href')])), [
       ['Guide', 'docs/'],
       ['GitHub', 'https://github.com/align52/align52'],
@@ -252,7 +196,11 @@ async function pages(browser, url, save) {
     }
     assert.ok(topCheck.brandW > 50 && topCheck.brandRight < topCheck.nav[0].x - 4, `${width} wordmark clear of nav`);
     assert.equal(await page.locator('iframe').count(), 0);
-    if (screens.some(s => s[0] === width)) await save(page, 'first-' + width);
+    if (screens.some(s => s[0] === width)) {
+      await save(page, 'first-' + width);
+      await page.locator('img').evaluateAll(imgs=>Promise.all(imgs.map(img=>{img.loading='eager';return img.decode();})));
+      await save(page,'full-'+width,{fullPage:true,animations:'disabled'});
+    }
 
     for (const suffix of ['', 'docs/']) {
       if (suffix) {
@@ -284,7 +232,7 @@ async function pages(browser, url, save) {
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto(url + suffix);
     const text = await page.locator('body').innerText();
-    assert.doesNotMatch(text, /Notebook|Activity view|Session history|review[- ]first|Homebrew|Sparkle|Gemini CLI|Copilot CLI|!/i);
+    assert.doesNotMatch(text, /typed plan|stages|challenges|packages|document view|list view|Activity view|Session history|review[- ]first|Homebrew|Sparkle|Gemini CLI|Copilot CLI|!/i);
     const lowContrast = await page.evaluate((isGuide) => {
       const rgba = css => css.match(/[\d.]+/g).map(Number);
       const luminance = rgb => rgb.slice(0, 3).reduce((sum, channel, i) => {
@@ -301,7 +249,7 @@ async function pages(browser, url, save) {
         for (let node = el; node; node = node.parentElement) backgrounds.unshift(rgba(getComputedStyle(node).backgroundColor));
         const ground = backgrounds.reduce((base, [r, g, b, a = 1]) => [r, g, b].map((value, i) => value * a + base[i] * (1 - a)), [10, 10, 11]);
         const ink = luminance(rgba(style.color));
-        const bg = luminance(el.closest('kbd') ? [221, 224, 229] : ground);
+        const bg = luminance(el.closest('kbd,.key,#primary-download') ? [221, 224, 229] : ground);
         return (Math.max(ink, bg) + .05) / (Math.min(ink, bg) + .05) < 4.5;
       }).map(el => el.textContent.trim().slice(0, 50));
     }, suffix === 'docs/');
@@ -323,36 +271,14 @@ async function pages(browser, url, save) {
   }
   assert.equal((await page.request.get(url + 'appcast.xml')).status(), 404);
 
-  // 3. Hero layout stability (no shift across init and top-bar mark hover morph) + scroll-through in both engines.
-  await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto(url, { waitUntil: 'domcontentloaded' });
-  const heroBefore = await page.locator('#hero').boundingBox();
-  await page.waitForLoadState('load');
-  await page.waitForTimeout(350);
-  const heroAfter = await page.locator('#hero').boundingBox();
-  for (const k of ['x', 'y', 'width', 'height']) {
-    assert.ok(Math.abs(heroAfter[k] - heroBefore[k]) < 1, `hero ${k} shifted: ${heroBefore[k]} -> ${heroAfter[k]}`);
-  }
-  const brandMode = await checkBrandMorph(page);
-  if (brandMode.nogl) console.log('NOTE ' + browser.browserType().name() + ' ran in .nogl fallback (no WebGL2)');
-  for (const sel of ['#plan', '#holds', '#yours', '#stats', '#agents', '#more', '#install', 'footer']) {
-    await page.evaluate(s => {
-      const r = document.querySelector(s).getBoundingClientRect();
-      window.scrollTo({ top: window.scrollY + r.top - 72, behavior: 'instant' });
-    }, sel);
-    await page.waitForTimeout(sel === '#plan' ? 2400 : 350);
-  }
-  assert.ok(await page.locator('#top').evaluate(el => el.classList.contains('solid')), 'top bar turns solid below hero');
-  assert.ok(await page.locator('.scene').evaluateAll(list => list.every(s => s.classList.contains('on'))), 'all scenes activated on scroll');
-  assert.ok(await page.locator('#plan .resolve').evaluateAll(list => list.every(el => {
-    const st = getComputedStyle(el);
-    return parseFloat(st.opacity) > 0.9 && (st.maskImage === 'none' || st.webkitMaskImage === 'none');
-  })), 'resolved elements finish visible and unmasked');
-  // Marquee pause toggle works.
-  await page.locator('.holdkey').click();
-  assert.equal(await page.locator('.track').first().evaluate(el => getComputedStyle(el).animationPlayState), 'paused');
+  await page.goto(url);
+  const brand = await page.locator('#brand').boundingBox();
+  await page.locator('#brand').hover();
+  assertBoxStable('brand on hover',brand,await page.locator('#brand').boundingBox());
   assert.deepEqual(errors, []);
   await context.close();
+
+  await guide(browser, url, save);
 
   // 4. Platform install line switching and Copy button (clipboard + selection fallback) on Mac and Windows UAs.
   for (const primary of [mac, win]) {
@@ -373,6 +299,7 @@ async function pages(browser, url, save) {
     const copyErrors = attachGuards(p, url);
     await p.goto(url);
     assert.equal(await p.locator('#line').textContent(), primary[2]);
+    assert.equal(await p.locator('#primary-download').getAttribute('href'),primary[1]);
     const heroCopy = p.locator('#hero .copy');
     await heroCopy.click();
     await p.waitForFunction(() => document.querySelector('#hero .copy span').textContent === 'Copied');
@@ -386,62 +313,37 @@ async function pages(browser, url, save) {
     await copy.close();
   }
 
-  // 5. Reduced-motion fallback: single viewport hero, still engine, scenes visible, marquee static, footer wordmark visible.
-  const rm = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
-  const pRm = await rm.newPage();
-  const rmErrors = attachGuards(pRm, url);
-  await pRm.goto(url);
-  await pRm.waitForTimeout(250);
-  assert.ok(await pRm.locator('#passage').evaluate(el => el.getBoundingClientRect().height <= window.innerHeight + 2), 'reduced motion collapses hero passage');
-  assert.equal(await pRm.locator('#cue').evaluate(el => getComputedStyle(el).display), 'none');
-  assert.equal(await pRm.evaluate(() => window.__a52?.running ?? false), false, 'reduced motion does not run loop');
-  assert.ok(await pRm.locator('.scene .rise, .scene .resolve').evaluateAll(list => list.every(el => parseFloat(getComputedStyle(el).opacity) > 0.9)));
-  assert.equal(await pRm.locator('.track').first().evaluate(el => getComputedStyle(el).animationName), 'none');
-  assert.ok(await pRm.locator('#wm .fc').evaluateAll(list => list.every(el => parseFloat(getComputedStyle(el).opacity) > 0.9)));
-  await checkBrandMorph(pRm, { expectPlay: false });
-  assert.deepEqual(rmErrors, []);
-  await rm.close();
-
-  // 6. No-JavaScript fallback: readable page, still image loads, install lines and downloads present, scenes visible.
-  const nojs = await browser.newContext({ viewport: { width: 1440, height: 900 }, javaScriptEnabled: false });
-  const pNojs = await nojs.newPage();
-  const nojsErrors = attachGuards(pNojs, url);
-  await pNojs.goto(url);
-  assert.ok(await pNojs.locator('html').evaluate(el => el.classList.contains('no-js')));
-  assert.equal(await pNojs.locator('#gl').evaluate(el => getComputedStyle(el).display), 'none');
-  const nojsBg = await pNojs.locator('#stage').evaluate(el => getComputedStyle(el).backgroundImage);
-  assert.match(nojsBg, /hero-still\.webp/);
-  const stillResp = await pNojs.request.get(url + 'assets/hero-still.webp');
-  assert.equal(stillResp.status(), 200);
-  assert.ok((await stillResp.body()).length > 1000);
-  assert.equal(await pNojs.locator('h1').textContent(), heroTitle);
-  assert.equal(await pNojs.locator('#line-mac').textContent(), mac[2]);
-  assert.equal(await pNojs.locator('#line-win').textContent(), win[2]);
-  assert.ok(await pNojs.locator('.scene .rise, .scene .resolve').evaluateAll(list => list.every(el => parseFloat(getComputedStyle(el).opacity) > 0.9)));
-  assert.ok(await pNojs.locator('#wm .fc').evaluateAll(list => list.every(el => parseFloat(getComputedStyle(el).opacity) > 0.9)));
-  assert.deepEqual(nojsErrors, []);
-  await nojs.close();
-
-  // 7. WebGL-failure fallback: getContext returns null -> .nogl still hero, readable page, copy keys work, zero errors.
-  const nogl = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-  await nogl.addInitScript(() => {
+  // Reduced motion and no-JS keep the identity and the complete story visible.
+  for (const javaScriptEnabled of [true,false]) {
+    const ctx = await browser.newContext({viewport:{width:1440,height:900},reducedMotion:'reduce',javaScriptEnabled});
+    const fallback = await ctx.newPage();
+    const faults = attachGuards(fallback,url);
+    await fallback.goto(url);
+    await fallback.evaluate(()=>scrollTo(0,200));
+    assert.equal(await fallback.locator('#gl').isVisible(),false);
+    assert.match(await fallback.locator('#stage').evaluate(el=>getComputedStyle(el).backgroundImage),/hero-still\.webp/);
+    assert.ok(!(await fallback.locator('script[src="engine.js"]').count()));
+    assert.equal(await fallback.locator('h1').innerText(),heroTitle);
+    assert.equal(await fallback.locator('#line').innerText(),mac[2]);
+    if (!javaScriptEnabled) assert.ok(await fallback.locator('#server-example').isVisible());
+    assert.deepEqual(faults,[]);
+    await ctx.close();
+  }
+  // When WebGL is unavailable the install command and the resting ribbon still work.
+  const nogl = await browser.newContext({viewport:{width:1440,height:900}});
+  await nogl.addInitScript(()=>{
     const get = HTMLCanvasElement.prototype.getContext;
-    HTMLCanvasElement.prototype.getContext = function(type, ...args) {
-      if (type === 'webgl' || type === 'webgl2' || type === 'experimental-webgl') return null;
-      return get.call(this, type, ...args);
+    HTMLCanvasElement.prototype.getContext = function(type,...args) {
+      return type.includes('webgl') ? null : get.call(this,type,...args);
     };
   });
-  const pNogl = await nogl.newPage();
-  const noglErrors = attachGuards(pNogl, url);
-  await pNogl.goto(url);
-  await pNogl.waitForTimeout(250);
-  assert.ok(await pNogl.locator('html').evaluate(el => el.classList.contains('nogl')));
-  assert.equal(await pNogl.locator('#gl').evaluate(el => getComputedStyle(el).display), 'none');
-  assert.match(await pNogl.locator('#stage').evaluate(el => getComputedStyle(el).backgroundImage), /hero-still\.webp/);
-  assert.ok(await pNogl.locator('#hero .copy').isVisible(), 'copy button still works without WebGL');
-  assert.equal(await pNogl.locator('h1').textContent(), heroTitle);
-  await checkBrandMorph(pNogl, { expectNoGl: true });
-  assert.deepEqual(noglErrors, []);
+  const fallback = await nogl.newPage();
+  const faults = attachGuards(fallback,url);
+  await fallback.goto(url); await fallback.evaluate(()=>scrollTo(0,130));
+  await fallback.waitForFunction(()=>typeof window.A52Engine==='function');
+  assert.equal(await fallback.locator('#gl').isVisible(),false);
+  assert.ok(await fallback.locator('.copy').isVisible());
+  assert.deepEqual(faults,[]);
   await nogl.close();
 }
 
@@ -453,4 +355,4 @@ if (require.main === module) (async () => {
   } else console.log('PASS tokens and guide pictures match the stamp');
   if (!process.argv.includes('--stamp')) await exercise(pages);
 })().catch(error => { console.error(error); process.exitCode = 1; });
-module.exports = { exercise, pages, checkBrandMorph };
+module.exports = { exercise, pages };

@@ -1,4 +1,0 @@
-{"role": "user", "message": {"content": [{"type": "text", "text": "Earlier: say hello."}]}}
-{"role": "assistant", "message": {"content": [{"type": "text", "text": "Hello."}]}}
-{"type": "turn_ended", "status": "success"}
-{"role": "user", "message": {"content": [{"type": "text", "text": "Align52 test: run git status and say what it shows."}]}}

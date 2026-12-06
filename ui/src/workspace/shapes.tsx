@@ -1,8 +1,5 @@
-// “The drawing bar” (the owner, 2026-11-28: "drawing is not just boxes, maybe a human would like to draw how an app
-// works with a decision tree"). The shapes the Pen and the Draw pane draw, drawn in one hand: a free line, a straight
-// line, an arrow, a box, an ellipse, a diamond and text. The board keeps each shape as a pin of its own with its kind
-// (core: PinBody::Shape), the Draw pane keeps them in its pad (ScratchPad.shapes), and both draw them with this file.
-import type { ShapeKind } from '../../../core/proto/protocol.ts';
+// The board pen and the sketch editor share these tools and shape geometry.
+import type { ShapeKind } from './drawing-types.ts';
 
 export type PenTool = 'free' | ShapeKind;
 /** The drawing bar's shape keys, in order, each with its name and its shortcut. */

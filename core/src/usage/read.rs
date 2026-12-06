@@ -22,18 +22,16 @@ pub enum Kind {
     Claude,
     Codex,
     Agy,
-    Copilot,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [Kind::Claude, Kind::Codex, Kind::Agy, Kind::Copilot];
+    pub const ALL: [Kind; 3] = [Kind::Claude, Kind::Codex, Kind::Agy];
 
     pub fn id(self) -> &'static str {
         match self {
             Kind::Claude => "claude",
             Kind::Codex => "codex",
             Kind::Agy => "agy",
-            Kind::Copilot => "copilot",
         }
     }
 
@@ -43,7 +41,7 @@ impl Kind {
 
     /// The counters as this agent records them; the others are unknown.
     pub fn tokens(self, c: &Count) -> Tokens {
-        let reasoning_apart = matches!(self, Kind::Codex | Kind::Copilot);
+        let reasoning_apart = matches!(self, Kind::Codex);
         Tokens {
             input: Some(c.input),
             output: Some(c.output),
@@ -355,7 +353,6 @@ pub fn read(
             Kind::Claude => claude(&line, &mut out, seen, &mut changed),
             Kind::Codex => codex(&line, &mut out),
             Kind::Agy => agy(&line, &mut out),
-            Kind::Copilot => copilot(&line, &mut out),
         }
     }
     out.seen = changed.into_iter().collect();
@@ -385,7 +382,6 @@ fn identify(kind: Kind, path: &Path, f: &mut Follow) {
         // `brain/<conversation>/.system_generated/logs/transcript.jsonl`
         Kind::Agy => f.session = name(path.ancestors().nth(3)),
         // `session-state/<session>/events.jsonl`
-        Kind::Copilot => f.session = name(path.parent()),
         // Its first `session_meta` names it.
         Kind::Codex => {}
     }
@@ -823,104 +819,6 @@ fn agy(line: &[u8], out: &mut FileRead) {
     }
 }
 
-#[derive(Deserialize)]
-struct CopilotRecord {
-    #[serde(rename = "type", default)]
-    kind: String,
-    #[serde(default)]
-    id: Option<String>,
-    #[serde(default)]
-    timestamp: Option<String>,
-    #[serde(default)]
-    data: Option<CopilotData>,
-}
-
-#[derive(Deserialize)]
-struct CopilotData {
-    #[serde(rename = "sessionId", default)]
-    session: Option<String>,
-    #[serde(default)]
-    context: Option<CopilotContext>,
-    #[serde(rename = "modelMetrics", default)]
-    models: Option<HashMap<String, CopilotModel>>,
-}
-
-#[derive(Deserialize)]
-struct CopilotContext {
-    #[serde(default)]
-    cwd: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct CopilotModel {
-    #[serde(default)]
-    usage: Option<CopilotUsage>,
-}
-
-#[derive(Deserialize)]
-struct CopilotUsage {
-    #[serde(rename = "inputTokens")]
-    input: Option<u64>,
-    #[serde(rename = "outputTokens")]
-    output: Option<u64>,
-    #[serde(rename = "cacheReadTokens")]
-    cache_read: Option<u64>,
-    #[serde(rename = "cacheWriteTokens")]
-    cache_write: Option<u64>,
-    #[serde(rename = "reasoningTokens")]
-    reasoning: Option<u64>,
-}
-
-/// Copilot writes its counts per model only in `session.shutdown`, once for
-/// each run of a session: a resumed session's next run counts from zero.
-fn copilot(line: &[u8], out: &mut FileRead) {
-    if !(has(line, br#""type":"session.shutdown""#) || has(line, br#""type":"session.start""#)) {
-        return;
-    }
-    let Ok(r) = serde_json::from_slice::<CopilotRecord>(line) else {
-        return;
-    };
-    let Some(data) = r.data else { return };
-    match r.kind.as_str() {
-        "session.start" => {
-            if data.session.is_some() {
-                out.follow.session = data.session;
-            }
-            if let Some(cwd) = data.context.and_then(|c| c.cwd) {
-                out.follow.folder = Some(cwd);
-            }
-        }
-        "session.shutdown" => {
-            let time = millis(r.timestamp.as_deref());
-            let run = r.id.unwrap_or_else(|| out.follow.offset.to_string());
-            let mut models: Vec<_> = data.models.unwrap_or_default().into_iter().collect();
-            models.sort_by(|a, b| a.0.cmp(&b.0));
-            for (model, m) in models {
-                let Some(u) = m.usage else { continue };
-                let (Some(input), Some(output)) = (u.input, u.output) else {
-                    out.missing += 1;
-                    continue;
-                };
-                let cache_read = u.cache_read.unwrap_or(0);
-                let cache_write = u.cache_write.unwrap_or(0);
-                let count = Count {
-                    input,
-                    output,
-                    cache_read,
-                    cache_write,
-                    reasoning: u.reasoning.unwrap_or(0),
-                    total: input
-                        .saturating_add(output)
-                        .saturating_add(cache_read)
-                        .saturating_add(cache_write),
-                };
-                out.add(&run, time, Some(model), count);
-            }
-        }
-        _ => {}
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1268,33 +1166,5 @@ mod tests {
         )
         .unwrap();
         assert_eq!(total(&again), 0);
-    }
-
-    #[test]
-    fn copilot_counts_each_run_of_a_session_at_its_end() {
-        let d = dir("copilot");
-        let shutdown = |id: &str, i: u64| {
-            format!(
-                r#"{{"type":"session.shutdown","id":"{id}","timestamp":"2026-11-30T10:00:00Z","data":{{"totalPremiumRequests":3,"modelMetrics":{{"m-a":{{"requests":{{"count":1,"cost":1}},"usage":{{"inputTokens":{i},"outputTokens":2,"cacheReadTokens":3,"cacheWriteTokens":4,"reasoningTokens":1}}}}}}}}}}"#
-            )
-        };
-        let text = format!(
-            "{}\n{}\n{}\n",
-            r#"{"type":"session.start","data":{"sessionId":"c9","context":{"cwd":"/w/p"}}}"#,
-            shutdown("e1", 10),
-            shutdown("e2", 0)
-        );
-        let path = file(&d, "session-state/c9/events.jsonl", &text);
-        let r = read(
-            Kind::Copilot,
-            &path,
-            Follow::default(),
-            &mut HashMap::new(),
-            1,
-        )
-        .unwrap();
-        assert_eq!(total(&r), 19 + 9);
-        assert_eq!(r.turns.len(), 2);
-        assert_eq!(r.follow.folder.as_deref(), Some("/w/p"));
     }
 }

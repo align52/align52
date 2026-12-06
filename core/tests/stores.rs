@@ -318,13 +318,7 @@ fn only_the_project_record_and_core_data_change_in_the_persons_home() {
 
     // Claude Code: launched, a whole turn with a question answered, and
     // its own exit.
-    let mut run = launch(
-        &core,
-        &mut w,
-        project,
-        "claude",
-        "fake-claude --append-system-prompt",
-    );
+    let mut run = launch(&core, &mut w, project, "claude", "fake-claude --settings");
     hook(&mut run.screen, "session-start");
     hook(&mut run.screen, "user-prompt-submit");
     let q = asked(&mut w, &mut run.screen, "permission-request-bash");
@@ -443,7 +437,27 @@ fn only_the_project_record_and_core_data_change_in_the_persons_home() {
     let mut changed = Vec::new();
     let paths: BTreeSet<&PathBuf> = before.keys().chain(after.keys()).collect();
     for path in paths {
-        if path.starts_with(record) {
+        let shop = Path::new("projects/shop");
+        let project_file = path.strip_prefix(shop).ok().is_some_and(|p| {
+            matches!(
+                p.to_str(),
+                Some(
+                    "" | "AGENTS.md"
+                        | "CLAUDE.md"
+                        | ".align52"
+                        | ".align52/.gitignore"
+                        | ".align52/guide.md"
+                        | ".gitignore"
+                        | ".claude"
+                        | ".claude/settings.local.json"
+                        | ".codex"
+                        | ".codex/hooks.json"
+                        | ".codex/rules"
+                        | ".codex/rules/align52-board.rules"
+                )
+            ) || p.starts_with(".align52/guide")
+        });
+        if path.starts_with(record) || project_file {
             continue;
         }
         let (was, is) = (before.get(path), after.get(path));

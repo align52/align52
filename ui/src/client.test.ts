@@ -166,27 +166,6 @@ test('the page offers only what the core answers: a core of an earlier build lis
   assert.equal(client.offers('chatgpt.sign_in'), false);
 });
 
-test('the window can read the project sample and mark a part at the revision it saw', async () => {
-  const { client, sent, push } = fake();
-  const sample = new URL('../../core/proto/samples/reply-plan.read.json', import.meta.url);
-  const project = '01930000-0000-7000-8000-000000000002';
-  const reading = client.call('plan.read', { project_id: project });
-  await settle();
-  const request = lastCall(sent);
-  assert.deepEqual(request.args, { project_id: project });
-  push({ ...JSON.parse(readFileSync(sample, 'utf8')), id: request.id });
-  const page = await reading;
-  assert.equal(page.project_id, project);
-  assert.equal(page.items.filter(row => row.element.body.kind === 'part').length, 7);
-  const taking = client.call('plan.mark', { project_id: page.project_id, if_rev: page.rev, at: 'part/core', agreed:true });
-  await settle();
-  const take = lastCall(sent);
-  assert.equal(take.name, 'plan.mark');
-  assert.deepEqual(take.args, { project_id: page.project_id, if_rev: 9, at: 'part/core', agreed:true });
-  push({ t: 'reply', id: take.id, ok: { rev: 10 } });
-  assert.equal((await taking).rev, 10);
-});
-
 test('Scratch keeps its stored name on opening and after a change', () => {
   const records = new Records();
   for (const [rev, name] of ['Loose shells', 'Scratch'].entries()) {
@@ -198,9 +177,9 @@ test('Scratch keeps its stored name on opening and after a change', () => {
 
 test('a board refusal keeps the action on the board and the OS diagnosis in Details', async () => {
   const { client, sent, push } = fake();
-  const read = client.call('plan.read', {});
+  const read = client.call('pages.list', {});
   await settle();
-  const message = 'Align52 could not read the project plan. Read the plan again.';
+  const message = 'Align52 could not read the page index. Read the plan again.';
   const details = 'Too many open files (os error 24)';
   push({t:'reply', id:lastCall(sent).id, err:{code:'failed', message, details}});
   await assert.rejects(read, (e: unknown) => e instanceof CallError && String(e) === message && e.details === details);
@@ -208,10 +187,10 @@ test('a board refusal keeps the action on the board and the OS diagnosis in Deta
 
 test('a window connected to the previous core moves its OS message into Details', async () => {
   const { client, sent, push } = fake();
-  const read = client.call('plan.read', {});
+  const read = client.call('pages.list', {});
   await settle();
   const old = 'Cannot read the plan: Too many open files (os error 24)';
   push({t:'reply', id:lastCall(sent).id, err:{code:'failed', message:old}});
   await assert.rejects(read, (e: unknown) => e instanceof CallError &&
-    String(e) === 'Align52 could not read the project plan. Try again.' && e.details === old);
+    String(e) === 'Align52 could not read the page index. Try again.' && e.details === old);
 });

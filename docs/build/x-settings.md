@@ -5,14 +5,14 @@ Declined: 0.
 
 Comparison sheets, before and after, close up (WebKit; Chromium measured the same, see Checks):
 
-- [Sheet 1: columns of a section (1, 11, 20)](../../output/rebuild/x-settings-sheet-1.jpg)
-- [Sheet 2: 360 px, large text: one rule for label above (4, 22, 23, 24, 27)](../../output/rebuild/x-settings-sheet-2.jpg)
-- [Sheet 3: the keyboard after an action, and its ring (2, 6, 7)](../../output/rebuild/x-settings-sheet-3.jpg)
-- [Sheet 4: chips and menus (3, 5, 18, 26)](../../output/rebuild/x-settings-sheet-4.jpg)
-- [Sheet 5: Behaviour's sentences (9, 10)](../../output/rebuild/x-settings-sheet-5.jpg)
-- [Sheet 6: failures and refusals (13, 14, 15, 16)](../../output/rebuild/x-settings-sheet-6.jpg)
-- [Sheet 7: the foot and the sheet's left edge (8, 17)](../../output/rebuild/x-settings-sheet-7.jpg)
-- [Sheet 8: Agents, About, Models, Projects (12, 19, 21, 25, 28)](../../output/rebuild/x-settings-sheet-8.jpg)
+- Sheet 1: columns of a section (1, 11, 20)
+- Sheet 2: 360 px, large text: one rule for label above (4, 22, 23, 24, 27)
+- Sheet 3: the keyboard after an action, and its ring (2, 6, 7)
+- Sheet 4: chips and menus (3, 5, 18, 26)
+- Sheet 5: Behaviour's sentences (9, 10)
+- Sheet 6: failures and refusals (13, 14, 15, 16)
+- Sheet 7: the foot and the sheet's left edge (8, 17)
+- Sheet 8: Agents, About, Models, Projects (12, 19, 21, 25, 28)
 
 ## One treatment for one kind of thing
 

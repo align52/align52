@@ -8,6 +8,7 @@
 //! or was lost with a core that crashed, is replayed from its history.
 //! Closing a tab closes its stream and nothing else.
 
+pub(crate) mod dev_server;
 #[cfg(feature = "fixtures")]
 pub mod fixture;
 pub(crate) mod process;
@@ -20,7 +21,6 @@ mod shell_init;
 
 use crate::calls::Cx;
 use crate::effects::{self, stored};
-use crate::plan::prove::Ended;
 use crate::serve::{self, Core};
 use crate::state::{self, Error as Refused};
 use crate::store::AttemptKind;
@@ -110,6 +110,7 @@ impl Kills {
 }
 
 struct Live {
+    detector: dev_server::Detector,
     term: Rc<RefCell<Term>>,
     process: Process,
     kills: Kills,
@@ -124,118 +125,6 @@ struct Live {
     /// An agent's terminal: its token, which the shell that follows the
     /// agent's end gets ([`shell_after`]).
     shell_after: Option<Secret>,
-    /// “Proofs”: the proof its direct child runs, until that child ends.
-    proof: Option<crate::plan::prove::Running>,
-}
-
-/// “A run and its pane”. A bounded fresh-eyes reader uses the same PTY and
-/// terminal history as a package. Only model calls without an agent are headless.
-#[derive(Clone)]
-pub(crate) struct Reviewer(mpsc::UnboundedSender<ReviewStart>);
-
-struct ReviewStart {
-    title: String,
-    argv: Vec<String>,
-    cwd: PathBuf,
-    env: Vec<(String, std::ffi::OsString)>,
-    done: std::sync::mpsc::Sender<Result<(), String>>,
-}
-
-impl Reviewer {
-    pub(crate) fn run(
-        &self,
-        title: String,
-        argv: Vec<String>,
-        cwd: &Path,
-        env: Vec<(&str, String)>,
-    ) -> Result<(), String> {
-        let (done, end) = std::sync::mpsc::channel();
-        self.0
-            .send(ReviewStart {
-                title,
-                argv,
-                cwd: cwd.to_owned(),
-                env: env
-                    .into_iter()
-                    .map(|(k, v)| (k.to_owned(), v.into()))
-                    .collect(),
-                done,
-            })
-            .map_err(|_| "The review terminal closed.".to_owned())?;
-        end.recv()
-            .map_err(|_| "The review terminal closed.".to_owned())?
-    }
-}
-
-pub(crate) fn reviewer(core: &Core, project: ProjectId, at: String, agent: String) -> Reviewer {
-    let (send, mut requests) = mpsc::unbounded_channel::<ReviewStart>();
-    let weak = core.me.clone();
-    tokio::task::spawn_local(async move {
-        while let Some(request) = requests.recv().await {
-            let Some(core) = weak.upgrade() else { break };
-            let row = Terminal {
-                worker: Some(align52_proto::WorkerKind::Reviewer),
-                agent: Some(agent.clone()),
-                id: TerminalId::mint(),
-                rev: Rev::ZERO,
-                project_id: Some(project),
-                kind: TerminalKind::Task,
-                title: request.title,
-                argv: request.argv,
-                cwd: request.cwd.to_string_lossy().into_owned(),
-                cols: 96,
-                rows: 30,
-                state: TerminalState::Running,
-                exit: None,
-                offset: Offset::ZERO,
-            };
-            let token = Secret::mint();
-            let id = row.id;
-            let start = {
-                let mut core = core.borrow_mut();
-                effects::write(&mut core, |tx| {
-                    tx.insert_terminal(&row, None).map_err(stored)
-                })
-                .map_err(|e| e.message)
-                .and_then(|()| {
-                    spawn_with(&mut core, &row, &token, request.env).map_err(|e| e.to_string())
-                })
-            };
-            if let Err(why) = start {
-                effects::ended(&mut core.borrow_mut(), id, None, Some(Offset::ZERO));
-                let _ = request.done.send(Err(why));
-                continue;
-            }
-            crate::live::worker(
-                &mut core.borrow_mut(),
-                project,
-                id,
-                agent.clone(),
-                at.clone(),
-                align52_proto::LiveWord::Reading,
-            );
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
-            let result = loop {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                let mut core = core.borrow_mut();
-                match effects::read(&mut core, |tx| tx.terminal(id)) {
-                    Ok(Some(row)) if row.state != TerminalState::Running => {
-                        break match row.exit {
-                            Some(0) => Ok(()),
-                            code => Err(format!("The reviewer ended with {code:?}.")),
-                        };
-                    }
-                    Ok(Some(_)) if tokio::time::Instant::now() < deadline => (),
-                    _ => {
-                        stop(&mut core, id);
-                        break Err("The reviewer timed out.".to_owned());
-                    }
-                }
-            };
-            let _ = request.done.send(result);
-        }
-    });
-    Reviewer(send)
 }
 
 impl Terminals {
@@ -279,7 +168,9 @@ impl Terminals {
             let exe = std::env::current_exe();
             let installed = exe.and_then(|exe| crate::roles::shim::install(&self.data, &exe));
             let folder = self.data.join(crate::roles::shim::SHIMS);
-            installed.ok().or_else(|| folder.is_dir().then_some(folder))
+            installed
+                .ok()
+                .or_else(|| (cfg!(windows) && folder.is_dir()).then_some(folder))
         });
         shims.as_deref()
     }
@@ -391,7 +282,6 @@ fn start_once(
             argv => (TerminalKind::Task, argv),
         };
         let row = Terminal {
-            worker: None,
             agent: start.agent.clone(),
             id,
             rev: Rev::ZERO,
@@ -439,6 +329,23 @@ pub fn spawn_with(
     token: &Secret,
     more: Vec<(String, std::ffi::OsString)>,
 ) -> std::io::Result<()> {
+    // A shell may start a client with no shim. Its native project instructions
+    // must exist before that client reads its first request, even on an empty board.
+    if t.kind == TerminalKind::Shell
+        && let Some(id) = t.project_id
+    {
+        let (project, options) =
+            effects::read(core, |tx| Ok((tx.project(id)?, tx.plan_settings(id)?)))
+                .map_err(|e| std::io::Error::other(e.message))?;
+        if let Some(p) = project.filter(|p| p.kind == align52_proto::ProjectKind::Folder) {
+            let root = Path::new(&p.folder);
+            crate::plan::with_lock(root, |root| {
+                crate::project_guide::install(root)?;
+                crate::plan::Plan::sync_block(root, options.agents_md)
+            })
+            .map_err(|e| std::io::Error::other(e.message))?;
+        }
+    }
     let terminals = &mut core.terminals;
     if terminals.closing {
         return Err(std::io::Error::other("Align52 is shutting down"));
@@ -447,6 +354,7 @@ pub fn spawn_with(
     let plan = terminals.plan(t, token, more, size);
     let (process, input, reports) = Process::start(plan)?;
     let live = Live {
+        detector: Default::default(),
         term: Rc::new(RefCell::new(Term::new(size, input))),
         process,
         kills: terminals.kills.clone(),
@@ -456,7 +364,6 @@ pub fn spawn_with(
         closed: false,
         watch: None,
         shell_after: (t.kind == TerminalKind::Agent).then(|| token.clone()),
-        proof: None,
     };
     terminals.live.insert(t.id, live);
     tokio::task::spawn_local(run(core.me.clone(), t.id, reports));
@@ -464,29 +371,10 @@ pub fn spawn_with(
     Ok(())
 }
 
-/// “Proofs”: starts the terminal `t`, a row its caller stored with `token`, whose direct child runs a proof; once
-/// that child ends, its end is the run's outcome and the pane goes on as the person's shell, as an agent's does. A
-/// terminal that cannot be opened is the run's end too: it failed to start.
-pub(crate) fn start_proof(
-    core: &mut Core,
-    t: &Terminal,
-    token: Secret,
-    proof: crate::plan::prove::Running,
-) -> Result<(), String> {
-    if let Err(e) = spawn(core, t, &token) {
-        crate::plan::prove::ended(core, proof, Ended::NotStarted);
-        return Err(e.to_string());
+pub(crate) fn run_note(core: &Core, id: TerminalId, note: &str) {
+    if let Some(live) = core.terminals.live.get(&id) {
+        live.term.borrow_mut().push(note.as_bytes());
     }
-    let live = core.terminals.live.get_mut(&t.id).expect("started above");
-    (live.shell_after, live.proof) = (Some(token), Some(proof));
-    Ok(())
-}
-
-/// “Proofs”: the terminal running a project's proof now, if one does: a proof runs once at a time.
-pub(crate) fn proving(core: &Core, project: ProjectId, key: &str) -> Option<TerminalId> {
-    let mut live = core.terminals.live.iter();
-    live.find(|(_, l)| l.project == Some(project) && l.proof.as_ref().is_some_and(|p| p.key == key))
-        .map(|(id, _)| *id)
 }
 
 impl Terminals {
@@ -500,12 +388,13 @@ impl Terminals {
     ) -> Plan {
         let shell = t.kind == TerminalKind::Shell;
         // A shell finds the shims first, so that an agent typed there is
-        // adopted; any other child finds `align52`, for `align52 ask`, in the
-        // core's own folder, last, with no shim on its PATH at all.
+        // adopted. Managed runs get the service executable's directory.
+        // On macOS it comes first so no protected older install wins the lookup.
         let own = crate::roles::program().ok();
         let own = own.as_deref().and_then(Path::parent);
         let path = match shell {
             true => process::path(self.shims(), None),
+            false if cfg!(target_os = "macos") => process::path(own, None),
             false => process::path(None, own),
         };
         let mut env = process::environment(&self.data, token, path);
@@ -572,10 +461,7 @@ fn shell_after(core: &mut Core, id: TerminalId) -> bool {
         (false, _) => t.cwd.clone(),
     };
     let shell = process::shell();
-    // “Visible workers”. Keep the job title when its CLI gives the pane back to the shell.
-    if t.worker.is_none() {
-        t.title = name(&shell);
-    }
+    t.title = name(&shell);
     (t.kind, t.argv, t.cwd, t.agent) = (TerminalKind::Shell, vec![shell], cwd, None);
     let live = core.terminals.live.get_mut(&id).expect("looked up above");
     let size = live.term.borrow().size();
@@ -609,11 +495,17 @@ async fn run(core: Weak<RefCell<Core>>, id: TerminalId, mut reports: mpsc::Recei
         };
         let Some(me) = core.upgrade() else { return };
         let mut core = me.borrow_mut();
+        let weak = core.me.clone();
         let Some(live) = core.terminals.live.get_mut(&id) else {
             return;
         };
         let exit = match report {
             Some(Report::Output(bytes)) => {
+                if let Some(project) = live.project
+                    && live.exited.is_none()
+                {
+                    live.detector.output(&bytes, &weak, project);
+                }
                 live.term.borrow_mut().push(&bytes);
                 let shown = live.watch.as_mut().and_then(|w| w.read(&bytes));
                 if let Some(prompt) = shown {
@@ -639,29 +531,21 @@ async fn run(core: Weak<RefCell<Core>>, id: TerminalId, mut reports: mpsc::Recei
             Some(Report::Failed(why)) => {
                 let says = format!("align52: cannot start this terminal: {why}\r\n");
                 live.term.borrow_mut().push(says.as_bytes());
-                if let Some(proof) = live.proof.take() {
-                    crate::plan::prove::ended(&mut core, proof, Ended::NotStarted);
-                }
                 None
             }
             Some(Report::Exited(code)) => {
+                live.detector = Default::default();
+                let project = live.project;
                 live.exited = Some(code);
                 live.process.exited();
                 let closed = live.closed;
-                let proof = live.proof.take().map(|p| (p, live.stopping));
+                if let Some(project) = project {
+                    core.plans.signal(project);
+                }
                 // The direct child is the session's agent, or the shell an
                 // adopted agent ran in: the session ends with it, not with
                 // what it left holding the terminal.
                 left(&mut core, id, code);
-                // A proof's outcome is its child's end, not what it left holding the terminal.
-                if let Some((proof, stopped)) = proof {
-                    let how = if stopped {
-                        Ended::Stopped
-                    } else {
-                        Ended::Exited(code)
-                    };
-                    crate::plan::prove::ended(&mut core, proof, how);
-                }
                 if !closed {
                     linger = Some(Box::pin(tokio::time::sleep(LINGER)));
                     continue;
@@ -678,6 +562,9 @@ async fn run(core: Weak<RefCell<Core>>, id: TerminalId, mut reports: mpsc::Recei
             // Lingered long enough, or every thread is gone.
             None => live.exited.flatten(),
         };
+        if let Some(project) = core.terminals.live.get(&id).and_then(|l| l.project) {
+            core.plans.signal(project);
+        }
         if !shell_after(&mut core, id) {
             end(&mut core, id, exit);
         }
@@ -698,15 +585,6 @@ fn end(core: &mut Core, id: TerminalId, exit: Option<u32>) {
     let Some(mut live) = core.terminals.live.remove(&id) else {
         return;
     };
-    // A proof whose child's end never came ends with its terminal.
-    if let Some(proof) = live.proof.take() {
-        let how = if live.stopping {
-            Ended::Stopped
-        } else {
-            Ended::Exited(exit)
-        };
-        crate::plan::prove::ended(core, proof, how);
-    }
     live.stop();
     let mut term = live.term.borrow_mut();
     term.ended(exit);
@@ -792,13 +670,23 @@ pub fn foreground_is(core: &Core, id: TerminalId, pid: Option<u32>) -> bool {
 /// has written it, or why it did not. `None`, with nothing typed, when its
 /// child has exited or is being stopped; `Some(Err)` when the terminal
 /// takes no input.
-pub fn paste(core: &mut Core, id: TerminalId, text: &str) -> Option<Result<Typing, String>> {
+pub fn paste(
+    core: &mut Core,
+    id: TerminalId,
+    text: &str,
+    bracketed: bool,
+) -> Option<Result<Typing, String>> {
     const PASTE: (&str, &str) = ("\x1b[200~", "\x1b[201~");
     let live = core.terminals.live.get(&id)?;
     if live.exited.is_some() || live.stopping {
         return None;
     }
-    let typed = [PASTE.0, &pasteable(text), PASTE.1, "\r"].concat();
+    let text = pasteable(text);
+    let typed = if bracketed {
+        [PASTE.0, &text, PASTE.1, "\r"].concat()
+    } else {
+        text + "\r"
+    };
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let done = live
         .term
@@ -979,9 +867,7 @@ pub fn close_project(cx: &mut Cx, args: CloseProject) -> Result<(), Error> {
         }
         Ok(())
     })?;
-    cx.core.live.close(args.id);
     cx.core.plans.close(args.id);
-    cx.core.registry.close(args.id);
     if args.stop {
         for live in cx.core.terminals.live.values_mut() {
             if live.project == Some(args.id) {

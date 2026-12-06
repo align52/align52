@@ -54,43 +54,31 @@ pub const MIGRATIONS: &[&str] = &[
     SCHEMA_V4,
     SCHEMA_V5,
     SCHEMA_V6,
-    "CREATE TABLE code_changes (project TEXT NOT NULL, piece TEXT NOT NULL, digest TEXT NOT NULL,
-     location TEXT NOT NULL, session TEXT NOT NULL, PRIMARY KEY(project, piece, location));",
-    SCHEMA_PACKAGES,
+    "",
+    "",
     SCHEMA_HOME,
-    "CREATE TABLE part_changes (project TEXT NOT NULL, part TEXT NOT NULL, changed INTEGER NOT NULL,
-     PRIMARY KEY(project, part)) STRICT;",
-    // Each parallel package used version 11. Reconcile all three tables on upgrade.
     "",
     "",
-    "CREATE TABLE IF NOT EXISTS challenge_jobs (thought TEXT PRIMARY KEY, project TEXT NOT NULL, part TEXT NOT NULL, data TEXT NOT NULL) STRICT;
-     CREATE INDEX IF NOT EXISTS challenge_part ON challenge_jobs(project, part);
-     CREATE TABLE IF NOT EXISTS package_usage (thought TEXT NOT NULL REFERENCES package_runs(thought) ON DELETE CASCADE,
-     session TEXT NOT NULL, reading TEXT NOT NULL, tokens INTEGER NOT NULL,
-     PRIMARY KEY(thought, session, reading)) STRICT;
-     CREATE TABLE IF NOT EXISTS record_runs (run TEXT NOT NULL, project TEXT NOT NULL, first_id TEXT PRIMARY KEY,
+    "",
+    "CREATE TABLE IF NOT EXISTS record_runs (run TEXT NOT NULL, project TEXT NOT NULL, first_id TEXT PRIMARY KEY,
      line TEXT NOT NULL, dirty INTEGER NOT NULL, finished INTEGER NOT NULL) STRICT;
      CREATE UNIQUE INDEX IF NOT EXISTS record_open ON record_runs(run) WHERE finished=0;
      CREATE INDEX IF NOT EXISTS record_pending ON record_runs(dirty) WHERE dirty=1;",
     // Rename the old default once. The person may choose that name again later.
     "UPDATE projects SET data=json_set(data,'$.name','Scratch'), rev=(SELECT rev+1 FROM meta)
        WHERE data->>'kind'='scratch' AND data->>'name'='Scratchpad';
-     UPDATE meta SET rev=rev+1 WHERE changes()>0;
-     DELETE FROM challenge_jobs WHERE thought NOT IN (SELECT id FROM thoughts);
-     CREATE TRIGGER remove_challenge_job AFTER DELETE ON thoughts BEGIN
-       DELETE FROM challenge_jobs WHERE thought=OLD.id;
-     END;",
+     UPDATE meta SET rev=rev+1 WHERE changes()>0;",
     // Rebuild plan, “Routing”: these settings belonged to the retired placer.
     "DELETE FROM prefs WHERE id IN ('route_by', 'show_target');",
-    "CREATE TABLE plan_seen (device TEXT NOT NULL, project TEXT NOT NULL, place TEXT NOT NULL, receipt TEXT NOT NULL, PRIMARY KEY(device,project,place)) STRICT;
-     DELETE FROM questions WHERE request_key LIKE 'plan %';
-     DELETE FROM prefs WHERE id='before_ending';",
+    "DELETE FROM prefs WHERE id='before_ending';",
     // “Terminals first”. These choices only styled the retired background surface.
     "DELETE FROM prefs WHERE id IN ('motion_style','motion_palette','motion_hue','motion_lumen');",
-    "CREATE TABLE plan_sources (project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-     session TEXT NOT NULL, kind TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(session,kind)) STRICT;",
+    "",
     SCHEMA_USAGE,
     SCHEMA_USAGE_STATS,
+    "DELETE FROM prefs WHERE id='agent_roles';",
+    "ALTER TABLE plan_options ADD COLUMN dev_command TEXT; ALTER TABLE plan_options ADD COLUMN preview_address TEXT;",
+    "ALTER TABLE plan_options ADD COLUMN board_remind INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// A SHA-256 digest: of a device key, a session token or a call's arguments.
@@ -723,7 +711,7 @@ impl<'s> Tx<'s> {
         for s in self.all::<Session>(Table::Sessions, orphaned, [])? {
             self.update_session(&Session {
                 state: SessionState::Ended,
-                pointer: None,
+
                 ..s
             })?;
         }
@@ -917,142 +905,8 @@ impl<'s> Tx<'s> {
         Ok(exchanges)
     }
 
-    /// “The code registry”: exact bytes let a worker's change be recognized after Keep.
-    pub(crate) fn code_changes(
-        &self,
-        project: ProjectId,
-    ) -> Result<Vec<(String, String, SessionId)>> {
-        let mut q = self.db.prepare(
-            "SELECT piece, digest, session FROM code_changes WHERE project=?1 ORDER BY rowid",
-        )?;
-        let rows = q.query_map([key(&project)?], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?))
-        })?;
-        rows.map(|row| {
-            let (piece, digest, session) = row?;
-            Ok((
-                piece,
-                digest,
-                serde_json::from_value(Value::String(session))
-                    .map_err(|e| Error::Corrupt(e.to_string()))?,
-            ))
-        })
-        .collect()
-    }
-    pub(crate) fn plan_sources<T: DeserializeOwned>(
-        &self,
-        kind: &str,
-    ) -> Result<Vec<(SessionId, Vec<T>)>> {
-        let mut q = self
-            .db
-            .prepare("SELECT session, data FROM plan_sources WHERE kind=?1")?;
-        let rows = q.query_map([kind], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-        })?;
-        rows.map(|row| {
-            let (session, data) = row?;
-            Ok((
-                serde_json::from_value(Value::String(session))?,
-                serde_json::from_str(&data)?,
-            ))
-        })
-        .collect()
-    }
-
-    pub(crate) fn save_plan_sources<T: Serialize>(
-        &self,
-        project: ProjectId,
-        session: SessionId,
-        kind: &str,
-        files: &[T],
-    ) -> Result<()> {
-        if files.is_empty() {
-            self.db.execute(
-                "DELETE FROM plan_sources WHERE session=?1 AND kind=?2",
-                params![key(&session)?, kind],
-            )?;
-        } else {
-            self.db.execute(
-                "INSERT OR REPLACE INTO plan_sources VALUES (?1,?2,?3,?4)",
-                params![
-                    key(&project)?,
-                    key(&session)?,
-                    kind,
-                    serde_json::to_string(files)?
-                ],
-            )?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn record_code(
-        &self,
-        project: ProjectId,
-        piece: &str,
-        digest: &str,
-        location: &str,
-        session: SessionId,
-    ) -> Result<()> {
-        self.db.execute("INSERT OR REPLACE INTO code_changes(project,piece,digest,location,session) VALUES (?1,?2,?3,?4,?5)",
-            params![key(&project)?,piece,digest,location,key(&session)?])?;
-        Ok(())
-    }
-
     pub fn project(&self, id: ProjectId) -> Result<Option<Project>> {
         self.get(Table::Projects, &id)
-    }
-
-    /// "Work packages 22 to 28", Rows. Keep the last edit observed on this Mac.
-    pub fn mark_part_changed(&self, project: ProjectId, part: &str, now: Time) -> Result<()> {
-        self.db.execute(
-            "INSERT OR REPLACE INTO part_changes VALUES (?1, ?2, ?3)",
-            params![key(&project)?, part, now.get() as i64],
-        )?;
-        Ok(())
-    }
-
-    pub fn seen_writes(
-        &self,
-        device: DeviceId,
-        project: ProjectId,
-    ) -> Result<BTreeMap<String, String>> {
-        let mut stmt = self
-            .db
-            .prepare("SELECT place,receipt FROM plan_seen WHERE device=?1 AND project=?2")?;
-        Ok(stmt
-            .query_map(params![key(&device)?, key(&project)?], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })?
-            .collect::<rusqlite::Result<_>>()?)
-    }
-    pub fn see_writes(
-        &self,
-        device: DeviceId,
-        project: ProjectId,
-        writes: &[align52_proto::SeenWrite],
-    ) -> Result<()> {
-        for w in writes {
-            self.db.execute(
-                "INSERT OR REPLACE INTO plan_seen VALUES (?1,?2,?3,?4)",
-                params![key(&device)?, key(&project)?, w.at, w.record],
-            )?;
-        }
-        Ok(())
-    }
-
-    pub fn part_changes(&self, project: ProjectId) -> Result<BTreeMap<String, Time>> {
-        let mut query = self
-            .db
-            .prepare("SELECT part, changed FROM part_changes WHERE project = ?1")?;
-        let rows = query.query_map([key(&project)?], |r| Ok((r.get(0)?, r.get::<_, i64>(1)?)))?;
-        let mut changes = BTreeMap::new();
-        for row in rows {
-            let (part, stamp) = row?;
-            if let Some(time) = Time::new(stamp as u64) {
-                changes.insert(part, time);
-            }
-        }
-        Ok(changes)
     }
 
     /// The project that holds a canonical folder.
@@ -1066,19 +920,30 @@ impl<'s> Tx<'s> {
         Ok(self
             .db
             .query_row(
-                "SELECT in_git, agents_md FROM plan_options WHERE project = ?1",
+                "SELECT agents_md,dev_command,preview_address,board_remind FROM plan_options WHERE project = ?1",
                 [key(&id)?],
                 |r| {
+                    use align52_proto::BoardLevel;
+                    let enabled = r.get(0)?;
+                    let level = match (enabled, r.get(3)?) {
+                        (false, _) => BoardLevel::Off,
+                        (true, false) => BoardLevel::Mention,
+                        (true, true) => BoardLevel::Remind,
+                    };
                     Ok(align52_proto::ProjectSettings {
-                        plan_in_git: r.get(0)?,
-                        agents_md: r.get(1)?,
+                        agents_md: enabled,
+                        board_level: Some(level),
+                        dev_command: r.get(1)?,
+                        preview_address: r.get(2)?,
                     })
                 },
             )
             .optional()?
             .unwrap_or(align52_proto::ProjectSettings {
-                plan_in_git: true,
                 agents_md: true,
+                board_level: Some(align52_proto::BoardLevel::Mention),
+                dev_command: None,
+                preview_address: None,
             }))
     }
 
@@ -1088,29 +953,10 @@ impl<'s> Tx<'s> {
         set: &align52_proto::ProjectSettings,
     ) -> Result<()> {
         self.db.execute(
-            "INSERT OR REPLACE INTO plan_options VALUES (?1, ?2, ?3)",
-            rusqlite::params![key(&id)?, set.plan_in_git, set.agents_md],
+            "INSERT INTO plan_options(project,in_git,agents_md,dev_command,preview_address,board_remind) VALUES (?1,1,?2,?3,?4,?5) ON CONFLICT(project) DO UPDATE SET agents_md=excluded.agents_md,dev_command=excluded.dev_command,preview_address=excluded.preview_address,board_remind=excluded.board_remind",
+            rusqlite::params![key(&id)?, set.agents_md, set.dev_command, set.preview_address, set.level() == align52_proto::BoardLevel::Remind],
         )?;
         Ok(())
-    }
-
-    /// “Same page”: what the person typed in the project, newest first: tasks typed or spoken into the window
-    /// and prompts typed into its terminals, never a generated one.
-    pub(crate) fn persons_words(&self, id: ProjectId) -> Result<Vec<Thought>> {
-        self.all(
-            Table::Thoughts,
-            "WHERE project_id = ?1 AND data ->> 'source' IN ('typed', 'voice', 'terminal') ORDER BY id DESC",
-            [key(&id)?],
-        )
-    }
-
-    /// Every live run of the project receives its plan edits, including workers in copies.
-    pub fn project_runs(&self, id: ProjectId) -> Result<Vec<Session>> {
-        self.all(
-            Table::Sessions,
-            "WHERE project_id = ?1 AND state <> 'ended'",
-            [key(&id)?],
-        )
     }
 
     pub fn session(&self, id: SessionId) -> Result<Option<Session>> {
@@ -1280,10 +1126,19 @@ impl<'s> Tx<'s> {
     /// in `folder` or a folder inside it.
     pub fn occupied(&self, folder: &str) -> Result<bool> {
         let inside = |cwd: &str| Path::new(cwd).starts_with(folder);
-        let sessions: Vec<Session> = self.all(Table::Sessions, "WHERE state <> 'ended'", [])?;
         let running = "WHERE state = 'running'";
         let terminals: Vec<Terminal> = self.all(Table::Terminals, running, [])?;
-        Ok(sessions.iter().any(|s| inside(&s.cwd)) || terminals.iter().any(|t| inside(&t.cwd)))
+        Ok(
+            self.has_live_session_in(Path::new(folder))?
+                || terminals.iter().any(|t| inside(&t.cwd)),
+        )
+    }
+
+    pub(crate) fn has_live_session_in(&self, folder: &Path) -> Result<bool> {
+        let sessions: Vec<Session> = self.all(Table::Sessions, "WHERE state <> 'ended'", [])?;
+        Ok(sessions
+            .iter()
+            .any(|s| Path::new(&s.cwd).starts_with(folder)))
     }
 
     /// “Keeping work”. An idle agent may keep its terminal attached while its
@@ -1552,32 +1407,6 @@ impl Tx<'_> {
     }
 
     /// “The picture panel”: preserve the panel tab when its terminal shows a new picture.
-    pub fn put_picture_panel(
-        &mut self,
-        preview: &Preview,
-        placement: &align52_proto::PlacedPicture,
-    ) -> Result<()> {
-        let mut record = serde_json::to_value(preview)?;
-        record["panel"] = serde_json::to_value(align52_proto::PicturePanel {
-            shown: placement.clone(),
-        })?;
-        self.upsert(Table::Previews, &record)
-    }
-
-    pub fn picture_placement(&self, id: PreviewId) -> Result<Option<align52_proto::PicturePanel>> {
-        let raw: Option<String> = self
-            .db
-            .query_row(
-                "SELECT json_extract(data, '$.panel') FROM previews WHERE id=?1",
-                [key(&id)?],
-                |row| row.get(0),
-            )
-            .optional()?
-            .flatten();
-        Ok(raw.map(|v| serde_json::from_str(&v)).transpose()?)
-    }
-
-    /// False when there is no such preview.
     pub fn delete_preview(&mut self, id: PreviewId) -> Result<bool> {
         self.delete(Table::Previews, &id)
     }
@@ -1742,8 +1571,6 @@ impl Tx<'_> {
                 self.wrote.entry((table, child)).or_insert(before);
             }
         }
-        self.db
-            .execute("DELETE FROM package_runs WHERE thought=?1", [&key])?;
         self.delete(Table::Thoughts, &id)
     }
 
@@ -2217,18 +2044,6 @@ CREATE TABLE seeds (
 
 const SCHEMA_V6: &str = "CREATE TABLE plan_options (project TEXT PRIMARY KEY, in_git INTEGER NOT NULL, agents_md INTEGER NOT NULL) STRICT;";
 
-// “The project's folder”: work records and messages belong to this machine.
-const PACKAGE_RESULT_ORDER: &str = "ORDER BY (data->>'kind'='answer') DESC,rev DESC LIMIT 1";
-
-const SCHEMA_PACKAGES: &str = "
-CREATE TABLE package_runs (
-    thought TEXT PRIMARY KEY, project TEXT NOT NULL, package TEXT NOT NULL, data TEXT NOT NULL
-) STRICT;
-CREATE INDEX package_project ON package_runs(project, package);
-CREATE TABLE package_messages (project TEXT NOT NULL, data TEXT NOT NULL) STRICT;
-CREATE TABLE package_checks(project TEXT NOT NULL,event TEXT NOT NULL,data TEXT NOT NULL, PRIMARY KEY(project,event)) STRICT;
-CREATE INDEX package_messages_project ON package_messages(project);
-";
 // “Package 28. Record”. The run and its pending file write commit together.
 pub(crate) struct PendingRun {
     pub project: ProjectId,
@@ -2255,12 +2070,6 @@ impl Tx<'_> {
                 align52_proto::BoardId::mint().uuid()
             );
             line.action = "interrupted".into();
-            // “Proofs”: a proof's run ended with the boot that ran it.
-            if let Some(proof) = &mut line.proof {
-                line.action = "ran".into();
-                (proof.outcome, proof.ended) =
-                    (align52_proto::ProofOutcome::Interrupted, Some(now));
-            }
             self.db.execute(
                 "UPDATE record_runs SET line=?2, dirty=1, finished=1 WHERE first_id=?1",
                 params![first, serde_json::to_string(&line)?],
@@ -2327,224 +2136,6 @@ impl Tx<'_> {
     }
 }
 
-impl Tx<'_> {
-    pub(crate) fn challenge_job(
-        &self,
-        id: ThoughtId,
-    ) -> Result<Option<crate::plan::challenge::Job>> {
-        self.value::<String>("SELECT data FROM challenge_jobs WHERE thought=?1", &id)?
-            .map(|s| Ok(serde_json::from_str(&s)?))
-            .transpose()
-    }
-    pub(crate) fn last_challenge(
-        &self,
-        project: ProjectId,
-        part: &str,
-    ) -> Result<Option<crate::plan::challenge::Job>> {
-        self.db.query_row("SELECT data FROM challenge_jobs WHERE project=?1 AND part=?2 ORDER BY rowid DESC LIMIT 1",
-            params![key(&project)?, part], |r| r.get::<_,String>(0)).optional()?
-            .map(|s| Ok(serde_json::from_str(&s)?)).transpose()
-    }
-    pub(crate) fn put_challenge_job(&self, job: &crate::plan::challenge::Job) -> Result<()> {
-        self.db.execute(
-            "INSERT INTO challenge_jobs VALUES (?1,?2,?3,?4)",
-            params![
-                key(&job.id)?,
-                key(&job.project)?,
-                job.part,
-                serde_json::to_string(job)?
-            ],
-        )?;
-        Ok(())
-    }
-    pub(crate) fn package_job(&self, thought: ThoughtId) -> Result<Option<crate::packages::Job>> {
-        self.value::<String>("SELECT data FROM package_runs WHERE thought=?1", &thought)?
-            .map(|s| Ok(serde_json::from_str(&s)?))
-            .transpose()
-    }
-    pub(crate) fn put_package_job(&self, id: ThoughtId, job: &crate::packages::Job) -> Result<()> {
-        self.db.execute(
-            "INSERT INTO package_runs VALUES (?1,?2,?3,?4)",
-            params![
-                key(&id)?,
-                key(&job.build.project_id)?,
-                job.build.package,
-                serde_json::to_string(job)?
-            ],
-        )?;
-        Ok(())
-    }
-    pub(crate) fn update_package_job(
-        &self,
-        id: ThoughtId,
-        job: &crate::packages::Job,
-    ) -> Result<()> {
-        self.db.execute(
-            "UPDATE package_runs SET data=?1 WHERE thought=?2",
-            params![serde_json::to_string(job)?, key(&id)?],
-        )?;
-        Ok(())
-    }
-    /// “Vision and Build”. The same observation can arrive twice. An absolute
-    /// session counter uses one key, while individual steps have provider IDs.
-    pub(crate) fn package_usage(
-        &self,
-        thought: ThoughtId,
-        session: SessionId,
-        row: &align52_proto::RunUsage,
-    ) -> Result<bool> {
-        Ok(self.db.execute(
-            "INSERT INTO package_usage SELECT thought, ?2, ?3, ?4 FROM package_runs WHERE thought=?1
-             ON CONFLICT(thought,session,reading) DO UPDATE SET tokens=excluded.tokens WHERE excluded.tokens > tokens",
-            params![key(&thought)?, key(&session)?, row.reading, row.tokens as i64],
-        )? != 0)
-    }
-
-    pub(crate) fn package_tokens(&self, thought: ThoughtId) -> Result<Option<u64>> {
-        Ok(self.db.query_row(
-            "SELECT sum(tokens) FROM package_usage WHERE thought=?1",
-            [key(&thought)?],
-            |r| Ok(r.get::<_, Option<i64>>(0)?.map(|n| n as u64)),
-        )?)
-    }
-    pub(crate) fn package_jobs(&self, project: ProjectId) -> Result<Vec<ThoughtId>> {
-        let mut q = self.db.prepare_cached(
-            "SELECT thought FROM package_runs WHERE project=?1 ORDER BY rowid DESC",
-        )?;
-        q.query_map([key(&project)?], |r| r.get::<_, String>(0))?
-            .map(|r| parse(&r?))
-            .collect()
-    }
-    pub(crate) fn turn_result(&self, id: ResultId) -> Result<Option<TurnResult>> {
-        self.get(Table::Results, &id)
-    }
-    pub(crate) fn package_result_id(&self, thought: ThoughtId) -> Result<Option<ResultId>> {
-        let raw: Option<String> = self.value(
-            &format!("SELECT id FROM results WHERE thought_id=?1 {PACKAGE_RESULT_ORDER}"),
-            &thought,
-        )?;
-        raw.map(|s| parse(&s)).transpose()
-    }
-    pub(crate) fn post_package_message(
-        &self,
-        project: ProjectId,
-        message: &align52_proto::PackageMessage,
-    ) -> Result<()> {
-        self.db.execute(
-            "INSERT INTO package_messages VALUES (?1,?2)",
-            params![key(&project)?, serde_json::to_string(message)?],
-        )?;
-        Ok(())
-    }
-    pub(crate) fn package_messages(
-        &self,
-        project: ProjectId,
-    ) -> Result<Vec<align52_proto::PackageMessage>> {
-        let mut q = self
-            .db
-            .prepare_cached("SELECT data FROM package_messages WHERE project=?1 ORDER BY rowid")?;
-        q.query_map([key(&project)?], |r| r.get::<_, String>(0))?
-            .map(|r| Ok(serde_json::from_str(&r?)?))
-            .collect()
-    }
-
-    pub(crate) fn package_message_counts(
-        &self,
-        project: ProjectId,
-    ) -> Result<std::collections::BTreeMap<String, u32>> {
-        let mut q = self.db.prepare_cached("SELECT json_extract(data,'$.message.package'),count(*) FROM package_messages WHERE project=?1 GROUP BY 1")?;
-        Ok(
-            q.query_map([key(&project)?], |row| Ok((row.get(0)?, row.get(1)?)))?
-                .collect::<rusqlite::Result<_>>()?,
-        )
-    }
-
-    pub(crate) fn package_message_page(
-        &self,
-        project: ProjectId,
-        request: &align52_proto::ReadPackageMessages,
-    ) -> Result<align52_proto::PackageMessagePage> {
-        let mut query = self.db.prepare_cached(
-            "SELECT rowid,data FROM package_messages WHERE project=?1 AND rowid>?2
-             AND json_extract(data,'$.message.package')=?3 ORDER BY rowid",
-        )?;
-        let mut rows = query.query(params![
-            key(&project)?,
-            request.after.unwrap_or(0),
-            request.package
-        ])?;
-        let mut page = align52_proto::PackageMessagePage {
-            messages: Vec::new(),
-            next: None,
-        };
-        let mut bytes = 256; // Leave space for the reply and its cursor.
-        let mut last = None;
-        while let Some(row) = rows.next()? {
-            let raw: String = row.get(1)?;
-            bytes += raw.len() + 1;
-            if bytes >= align52_proto::MAX_FRAME {
-                page.next = Some(last.ok_or(Error::TooLarge(raw.len()))?);
-                break;
-            }
-            page.messages.push(serde_json::from_str(&raw)?);
-            last = Some(row.get(0)?);
-        }
-        Ok(page)
-    }
-}
-
-impl Tx<'_> {
-    /// A later Ready replaces an earlier check. Only the reader that still
-    /// owns this row may publish marks for that version of the plan.
-    pub(crate) fn reserve_check(&self, project: ProjectId, event: &str) -> Result<i64> {
-        self.db.execute(
-            "INSERT OR REPLACE INTO package_checks VALUES (?1,?2,'null')",
-            params![key(&project)?, event],
-        )?;
-        Ok(self.db.last_insert_rowid())
-    }
-
-    pub(crate) fn finish_check(
-        &self,
-        row: i64,
-        check: &align52_proto::PackageCheck,
-    ) -> Result<bool> {
-        Ok(self.db.execute(
-            // A person can finish a fresh check while the automatic result
-            // line is being written. Keep their marks and attach the line.
-            "UPDATE package_checks SET data=CASE WHEN data='null' THEN ?1
-                 ELSE json_set(data,'$.line',json_extract(?1,'$.line')) END
-             WHERE rowid=?2 AND (data='null' OR json_extract(?1,'$.line') IS NOT NULL)",
-            params![serde_json::to_string(check)?, row],
-        )? == 1)
-    }
-
-    pub(crate) fn put_package_check(
-        &self,
-        project: ProjectId,
-        event: &str,
-        c: &align52_proto::PackageCheck,
-    ) -> Result<()> {
-        self.db.execute(
-            "INSERT INTO package_checks VALUES (?1,?2,?3)
-             ON CONFLICT(project,event) DO UPDATE SET data=json_set(excluded.data,'$.line',
-                coalesce(json_extract(excluded.data,'$.line'),json_extract(package_checks.data,'$.line')))",
-            params![key(&project)?, event, serde_json::to_string(c)?],
-        )?;
-        Ok(())
-    }
-    pub(crate) fn package_checks(
-        &self,
-        project: ProjectId,
-    ) -> Result<Vec<align52_proto::PackageCheck>> {
-        let mut q = self.db.prepare_cached(
-            "SELECT data FROM package_checks WHERE project=?1 AND data<>'null' ORDER BY rowid DESC",
-        )?;
-        q.query_map([key(&project)?], |r| r.get::<_, String>(0))?
-            .map(|r| Ok(serde_json::from_str(&r?)?))
-            .collect()
-    }
-}
 const SCHEMA_HOME: &str = "CREATE TABLE plan_usage (agent TEXT NOT NULL, plan TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(agent,plan)) STRICT;";
 
 /// “Usage” (`usage.rs`): each followed file of an agent's with where its

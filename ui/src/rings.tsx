@@ -1,6 +1,4 @@
-// Who runs the thought in the Composer's field: one control in its foot, and the list it opens (capture.tsx draws
-// both). The owner, of the row of rings with "+3" and its system menu, 2026-11-19: "make this a dropdown maybe but
-// styled correctly" (design/ui-directions/NOTES.md §13).
+// The task field and its agent picker share the selected agent.
 import { usePicker } from './picker.ts';
 import type { AgentHealth } from '../../core/proto/protocol.ts';
 import { localChoice } from './model-options.ts';

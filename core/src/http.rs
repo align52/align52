@@ -38,22 +38,8 @@ pub enum Body<'a> {
     /// Text fields, URL-encoded, as a sign-in's token endpoint takes them.
     Fields(&'a [(&'a str, &'a str)]),
     /// A JSON text with no control character, as `serde_json` writes one
-    /// once [`plain_json`] has escaped those it leaves.
+    /// for the request.
     Json(&'a str),
-}
-
-/// A JSON text with every control character escaped: `serde_json` leaves
-/// DEL and the C1 controls as they are, which no configuration line holds.
-/// Outside a string a JSON text has none, so each is inside one.
-pub fn plain_json(json: &str) -> String {
-    let mut out = String::with_capacity(json.len());
-    for c in json.chars() {
-        match c.is_control() {
-            true => out.push_str(&format!("\\u{:04x}", u32::from(c))),
-            false => out.push(c),
-        }
-    }
-    out
 }
 
 /// `text` as a part of an address or a URL-encoded form: every byte but

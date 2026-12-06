@@ -555,3 +555,121 @@ mod tests {
         assert!(client.write(b"more").is_err());
     }
 }
+
+/// Install the network and message gates while the private child is blank.
+pub fn close_live_page_network(view: &wry::WebView, server: Option<tauri::Url>) -> webview2_com::Result<()> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_22, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+    };
+    use webview2_com::{take_pwstr, NavigationStartingEventHandler, WebResourceRequestedEventHandler};
+    use windows_core::{Interface, HSTRING, PWSTR};
+    use wry::WebViewExtWindows;
+    let core = view.webview();
+    let env = view.environment();
+    unsafe {
+        if server.is_some() {
+            use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_13;
+            let mut private = windows_core::BOOL::default();
+            core.cast::<ICoreWebView2_13>()?.Profile()?.IsInPrivateModeEnabled(&mut private)?;
+            if !private.as_bool() {
+                return Err(webview2_com::Error::CallbackError("WebView2 could not create a private preview.".into()));
+            }
+        }
+        let settings = core.Settings()?;
+        settings.SetIsWebMessageEnabled(false)?;
+        settings.SetAreHostObjectsAllowed(false)?;
+        settings.SetAreDefaultScriptDialogsEnabled(false)?;
+        let mut token = 0;
+        if let Some(origin) = server.clone() {
+            core.add_NavigationStarting(
+                &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                    if let Some(args) = args {
+                        let mut uri = PWSTR::null();
+                        let mut user = windows_core::BOOL::default();
+                        args.Uri(&mut uri)?;
+                        args.IsUserInitiated(&mut user)?;
+                        if !crate::live_page::server_navigation(&origin, &take_pwstr(uri), user.as_bool()) {
+                            args.SetCancel(true)?;
+                        }
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+            core.add_NewWindowRequested(
+                &webview2_com::NewWindowRequestedEventHandler::create(Box::new(|_, args| {
+                    if let Some(args) = args {
+                        args.SetHandled(true)?;
+                        let mut user = windows_core::BOOL::default();
+                        args.IsUserInitiated(&mut user)?;
+                        if user.as_bool() {
+                            let mut uri = PWSTR::null();
+                            args.Uri(&mut uri)?;
+                            crate::live_page::external_link(&take_pwstr(uri));
+                        }
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+        }
+        let origin = server.clone();
+        core.add_FrameNavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let mut uri = PWSTR::null();
+                    args.Uri(&mut uri)?;
+                    let uri = take_pwstr(uri);
+                    if !origin.as_ref().map_or_else(
+                        || matches!(uri.as_str(), "about:blank" | "about:srcdoc"),
+                        |o| crate::live_page::same_origin(o, &uri),
+                    ) {
+                        args.SetCancel(true)?;
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        core.cast::<ICoreWebView2_22>()?.AddWebResourceRequestedFilterWithRequestSourceKinds(
+            &HSTRING::from("*"),
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+            COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+        )?;
+        core.add_WebResourceRequested(
+            &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let mut uri = PWSTR::null();
+                    args.Request()?.Uri(&mut uri)?;
+                    let uri = take_pwstr(uri);
+                    if !(matches!(uri.as_str(), "about:blank" | "about:srcdoc")
+                        || (server.is_some()
+                            && tauri::Url::parse(&uri)
+                                .is_ok_and(|u| matches!(u.scheme(), "http" | "https" | "ws" | "wss")))
+                        || uri.starts_with("data:")
+                        || uri.starts_with("blob:"))
+                    {
+                        let denied =
+                            env.CreateWebResourceResponse(None, 403, &HSTRING::from("Forbidden"), &HSTRING::new())?;
+                        args.SetResponse(&denied)?;
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+    }
+    webview2_com::CallDevToolsProtocolMethodCompletedHandler::wait_for_async_operation(
+        Box::new(move |handler| unsafe {
+            core.CallDevToolsProtocolMethod(
+                &HSTRING::from("Page.setInterceptFileChooserDialog"),
+                &HSTRING::from(r#"{"enabled":true}"#),
+                &handler,
+            )
+            .map_err(Into::into)
+        }),
+        Box::new(|result, _| result),
+    )?;
+    let _ = view.set_memory_usage_level(wry::MemoryUsageLevel::Low);
+    Ok(())
+}

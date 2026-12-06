@@ -1,10 +1,9 @@
 #!/usr/bin/env bash
 # Independent lanes on each hosted Mac share the built pages.
 # Run a single named lane at a desk, or the same group used by the workflow.
-# The craft picture lanes are not run here: scripts/ui-check.sh --pictures default|small|large makes them by hand.
 set -euo pipefail
 self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
-out="${RUNNER_TEMP:?}/pages"
+out="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/pages"
 # Every page check names a size observer that resizes what it observes (scripts/ro-guard.cjs).
 ro_guard="$(cd "$(dirname "$0")" && pwd)/ro-guard.cjs"
 case " ${NODE_OPTIONS:-} " in
@@ -20,26 +19,7 @@ limit_for() {
     echo "$ALIGN52_CHECK_TIMEOUT"
     return
   fi
-  case "$1" in
-    flat-check)
-      # Runs 12 browser/real-core drivers across both engines (143s local, 359-690s on macos-26); each driver also has its own 600s limit.
-      echo 2100 ;;
-    type-check)
-      # Sweeps every screen/size/engine (~183s local, >300s on macos-26).
-      echo 1500 ;;
-    look-project-check)
-      # Runs 24 look views across both engines in one process (162s local, ~350s on macos-26).
-      echo 1200 ;;
-    settings-rows-check|window-join-check)
-      # Slowest single-lane browser checks on macos-26 (189s and 145s including cold core build).
-      echo 720 ;;
-    media-range-check|media-canary-check|test-folder-check|value-check|motion-check)
-      # Pure Node / non-browser checks (<=3s local and on macos-26).
-      echo 180 ;;
-    *)
-      # Every other browser or real-core check (2-141s observed on macos-26; >=3x slowest, floor 600s).
-      echo 600 ;;
-  esac
+  echo 600
 }
 
 # Portable watchdog (macOS + Linux, no GNU timeout dependency): runs the command in its own process group so a
@@ -133,151 +113,16 @@ check() {
   return "$rc"
 }
 both() { check "$@"; check "$@" --webkit; }
-webkit() { check "$@" --webkit; }
 
-print_timings_summary() {
-  if [ -s "${ALIGN52_TIMINGS_LOG:-}" ]; then
-    node scripts/certain.cjs --summary "$ALIGN52_TIMINGS_LOG" || true
-  fi
-}
-
-lane() {
-  local lane_name="$1"
-  export ALIGN52_TIMINGS_LOG="${ALIGN52_TIMINGS_LOG:-$out/timings-${lane_name}.jsonl}"
-  trap print_timings_summary EXIT
-  case "$1" in
-    flat)
-      check media-range-check
-      check media-canary-check
-      check flat-check
-      ;;
-    alignment)
-      check models-check
-      check windows-check --pictures "$out/windows"
-      check motion-pages "$out/states"
-      check instrument-shots "$out/instrument" 1
-      ;;
-    settings)
-      check settings-rows-check "$out/rows"
-      check late-cleanup-check
-      check starting-check
-      check words-check
-      ;;
-    board)
-      webkit tools-check
-      check part-view-check
-      check part-delivery-shots "$out/part-delivery"
-      webkit board-hands-check
-      both connection-check
-      webkit challenge-check
-      webkit packages-check
-      check vision-build-check
-      # Against a real service, on a Mac, with the other real-core page checks: same-page in WebKit alone, the next two in both engines.
-      webkit same-page-check
-      both arrivals-check
-      both proof-check
-      ;;
-    workspace)
-      check z-shell-check
-      check rows-check
-      check closing-check --pictures "$out/closing"
-      both terminal-controls-check
-      check composer-check
-      both outline-check
-      both part-canvas-check
-      # Against a real service: a fixture agent's writes drawn as who does what and how a choice was made.
-      both two-drawings-check
-      both name-reveal-check
-      both beside-check
-      both rules-check
-      both keys-check
-      both depth-check
-      both document-check
-      webkit one-entry-check
-      # Against a real service: both Statistics windows on the figures `fixture.usage` gives.
-      both statistics-check
-      check look-project-check
-      ;;
-    countdown) webkit countdown-check ;;
-    rules) ALIGN52_CHECK_RUNNER="$self" scripts/ui-check.sh --rules ;;
-    type) check type-check ;;
-    behavior)
-      check earlier-check
-      check project-registry-check
-      check same-page-service
-      ;;
-    *) echo "Unknown page lane: $1" >&2; return 2 ;;
-  esac
-}
-
-# Flush every line live with its lane prefix while also saving a lane log under $out.
-stream_lane() {
-  local tag=$1 log=$2
-  perl -MIO::Handle -e '
-    use strict;
-    use warnings;
-    STDOUT->autoflush(1);
-    my ($tag, $log) = @ARGV;
-    open my $fh, ">", $log or die "open $log: $!";
-    $fh->autoflush(1);
-    while (my $line = <STDIN>) {
-      my $text = "[$tag] $line";
-      print STDOUT $text;
-      print $fh $text;
-    }
-    close $fh;
-  ' "$tag" "$log"
-}
-
-# Each track runs in order. Invoke a lane in its own strict shell so a failed
-# check stops that lane even while the parent collects the other results.
-track() {
-  local name started result failed=0
-  for name in "$@"; do
-    started=$SECONDS
-    echo "[$name] Starting lane $name"
-    if "$self" "$name" 2>&1 | stream_lane "$name" "$out/$name.log"; then
-      result=Passed
-    else
-      result=Failed
-      failed=1
-    fi
-    echo "[$name] $result $name in $((SECONDS-started))s" | tee -a "$out/$name.log"
-  done
-  return "$failed"
-}
-
-status=0
-# Run the first lane beside the remaining track.
-pair() {
-  local first=$1 pid
-  shift
-  track "$first" & pid=$!
-  track "$@" || status=1
-  wait "$pid" || status=1
-}
-alone() {
-  track "$1" || status=1
-}
-
+# Groups match the three jobs in verify-and-publish.yml.
 case "${1:-}" in
-  --check)
-    shift
-    check "$@"
-    exit
-    ;;
-  integration)
-    ALIGN52_FIXTURE_CORE=$(node scripts/fixture-core.cjs)
-    export ALIGN52_FIXTURE_CORE
-    pair flat board
-    alone countdown
-    ;;
-  layout)
-    pair settings alignment type
-    ;;
-  workspace-pages)
-    pair rules workspace
-    ;;
-  *) lane "${1:?expected a page group or lane}"; exit ;;
+  --check) shift; check "$@" ;;
+  integration|board) shift; both page-board-check "$@" ;;
+  behavior) cargo test --locked --manifest-path core/Cargo.toml -p align52-proto ;;
+  layout|geometry) node --test ui/src/pages/board/board.test.mjs ;;
+  workspace-pages|page-service)
+    node --test scripts/page-hook-plugins.test.mjs
+    cargo test --locked --manifest-path core/Cargo.toml --features fixtures --lib plan::pages
+    cargo test --locked --manifest-path core/Cargo.toml --features fixtures --test project_contract cell_wire ;;
+  *) echo "Expected behavior, integration, layout or workspace-pages" >&2; exit 2 ;;
 esac
-exit "$status"

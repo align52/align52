@@ -263,14 +263,14 @@ fn front_keeping_keyboard(window: &tauri::WebviewWindow, passive: bool) {
 fn make_or_raise(app: &AppHandle, label: &str, at: Option<&str>, keyboard: Keyboard) -> tauri::Result<()> {
     let passive = crate::passive_run();
     if let Some(window) = app.get_webview_window(label) {
-        window.unminimize()?;
-        if keyboard == Keyboard::Keep {
+        if !passive {
+            window.unminimize()?;
+        }
+        if passive || keyboard == Keyboard::Keep {
             front_keeping_keyboard(&window, passive);
         } else {
             window.show()?;
-            if !passive {
-                window.set_focus()?;
-            }
+            window.set_focus()?;
         }
         // “The workspace”: return the caret after the native window is in place.
         if let Some(at) = at {
@@ -334,6 +334,7 @@ fn make_or_raise(app: &AppHandle, label: &str, at: Option<&str>, keyboard: Keybo
             let mut homes = HOME.lock().unwrap();
             let at = homes.iter().position(|(label, _)| label == window.label());
             if crate::frames::own(load.url().as_str()) {
+                crate::live_page::forget(window.label());
                 match at {
                     Some(at) => homes[at].1 = load.url().clone(),
                     None => homes.push((window.label().to_owned(), load.url().clone())),
@@ -605,15 +606,13 @@ pub fn ready(app: &AppHandle, label: &str, by: &str) {
         return;
     }
     let passive = crate::passive_run();
-    if label.starts_with("ws-plan-") || passive && detached_tab(label) {
+    if passive || label.starts_with("ws-plan-") {
         // “The workspace”: showing the second screen preserves the terminal's keyboard.
         // The ordinary show operation can make a window key even without a set_focus call.
         front_keeping_keyboard(&window, passive);
     } else {
         let _ = window.show();
-        if !passive {
-            let _ = window.set_focus();
-        }
+        let _ = window.set_focus();
     }
     println!("{}", json!({"event": "window", "label": label, "ms": crate::since_start(), "by": by}));
     if label.starts_with(PREFIX) {

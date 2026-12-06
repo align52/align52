@@ -123,6 +123,10 @@ fn a_run_is_the_direct_child_of_a_new_terminal_and_has_its_sessions_token() {
     );
     assert_eq!(row.agent.as_deref(), Some("fixture"));
     assert_eq!(row.cwd, s.w.model.projects[&s.project].folder);
+    let guide = std::fs::read_to_string(Path::new(&row.cwd).join(".align52/guide.md")).unwrap();
+    for command in ["show", "built", "read", "still-true"] {
+        assert!(guide.contains(&format!("align52 {command} ")));
+    }
     // The adapter's command line, its program found on the PATH: no shell.
     let program = Path::new(&row.argv[0]);
     assert!(program.is_absolute(), "{:?}", row.argv);
@@ -130,10 +134,8 @@ fn a_run_is_the_direct_child_of_a_new_terminal_and_has_its_sessions_token() {
     assert_eq!(row.argv[1], "--hook");
     let canonical = |p: &str| std::fs::canonicalize(p).unwrap();
     assert_eq!(canonical(&row.argv[2]), canonical(EXE));
-    assert_eq!(row.argv.len(), 6);
-    assert_eq!(row.argv[3], "--instructions");
-    assert!(row.argv[4].contains("align52 project read"));
-    assert_eq!(row.argv[5], "fix the build");
+    assert_eq!(row.argv.len(), 4);
+    assert!(row.argv[3].eq("fix the build"));
     // It runs, and its hooks reach its own session with its token.
     let mut agent = screen(&s, terminal);
     agent.until("fix the build");
@@ -280,8 +282,8 @@ fn the_agents_exit_code_ends_its_session_and_its_terminal_goes_on_as_a_shell() {
 
 /// How each agent Align52 starts in a terminal that stays ends, as the
 /// real tool does when the person quits it (measured on Claude Code 2.1.328,
-/// Codex 0.169, Antigravity 1.5.12, OpenCode 2.3.0 and Copilot 1.0.83 in a
-/// terminal of their own; Pi and Qwen Code, not installed here, as the
+/// Codex 0.169, Antigravity 1.5.12, and OpenCode 2.3.0 in a
+/// terminal of their own; Pi, not installed here, as the
 /// terminal libraries they draw with leave it): the modes it turns on, the
 /// teardown it writes, what it asks the terminal as it goes, its closing
 /// lines and its code. Then one that crashes and restores nothing, as Codex
@@ -336,24 +338,6 @@ const ENDINGS: &[(&str, &[&str])] = &[
             "emit:\\e[?2004h\\e[>1u\\e[?25l",
             "print:",
             "emit:\\e[?2004l\\e[<u\\e[?25h",
-            "exit:0",
-        ],
-    ),
-    (
-        "Qwen Code",
-        &[
-            "emit:\\e[?2004h\\e[?1004h\\e[?25l",
-            "print:Agent powering down. Goodbye!",
-            "print:Interaction Summary  Tool Calls: 0  Success Rate: 0.0%",
-            "emit:\\e[?2004l\\e[?1004l\\e[?25h",
-            "exit:0",
-        ],
-    ),
-    (
-        "Copilot",
-        &[
-            "emit:\\e[>4;2m\\e[?1049h\\e[?2004h\\e[?1004h\\e[?1003h\\e[?1006h\\e[=1;1u\\e[22;0t",
-            "emit:\\e]111;\\a\\e]110;\\a\\e[23;0t\\e[?1006l\\e[?1003l\\e[?1002l\\e[?1004l\\e[?2004l\\e[=0;1u\\e[>4;0m\\e[?1049l\\e[?25h\\e]111;\\a\\e]110;\\a",
             "exit:0",
         ],
     ),
@@ -438,7 +422,9 @@ fn a_silent_agent_finishes_by_exiting_with_0_and_fails_otherwise() {
         brief(&mut s, &format!("exit:{code}"));
         let (t, session, terminal) = started(&mut s, "tidy up");
         // No hooks are attached to it.
-        assert_eq!(s.w.model.terminals[&terminal].argv.len(), 4);
+        let argv = &s.w.model.terminals[&terminal].argv;
+        assert_eq!(argv.len(), 2);
+        assert!(!argv[1].contains("align52 show"));
         s.w.until("the session ends", |m| {
             m.session(session).state == SessionState::Ended
         });
@@ -487,90 +473,6 @@ fn a_follow_up_is_typed_into_its_live_agent_which_takes_it_as_its_prompt() {
     s.w.until("the follow-up is done", |m| m.status(f) == Status::Done);
     assert_eq!(s.w.model.results_of(f)[0].summary, "Tests added.");
     assert_eq!(agent.text().matches("prompt:").count(), 1, "typed once");
-}
-
-/// “Same page”: a follow-up about entries on the board types the person's words and one line per entry, and
-/// nothing of the board's selection brief, nor the person's words a second time.
-#[test]
-fn a_follow_up_about_board_entries_types_the_words_and_one_line_per_entry() {
-    let mut s = Scene::real("la", "fixture");
-    let plan = s.data.0.join("app/.align52/project");
-    std::fs::create_dir_all(plan.join("states")).unwrap();
-    std::fs::write(
-        plan.join("parts.md"),
-        "# Parts\n\n## Alarm clock\nKey: part/alarm-clock\n\nRings in the morning.\n",
-    )
-    .unwrap();
-    std::fs::write(
-        plan.join("states/alarm-clock.md"),
-        "# States\n\n## Ringing\nKey: states/alarm-clock/ringing\n\nIt rings.\n",
-    )
-    .unwrap();
-    std::fs::write(
-        plan.join("decided.md"),
-        "# Decided\n\n## Keep it quiet\nKey: decided/quiet\nBy: person\n\nKeep it quiet.\n",
-    )
-    .unwrap();
-    let (t, session, terminal) = started(&mut s, "fix the build");
-    let mut agent = screen(&s, terminal);
-    agent.line("event:ready");
-    agent.line("event:turn_started");
-    agent.line("event:turn_finished:Fixed.");
-    s.w.until("the first turn is done", |m| {
-        m.status(t) == Status::Done && m.session(session).state == SessionState::Idle
-    });
-    let f = ThoughtId::mint();
-    s.w.ok::<call::ThoughtCapture>(&Capture {
-        session_id: Some(session),
-        about: vec![
-            "states/alarm-clock/ringing".into(),
-            "states/alarm-clock".into(),
-            "part/alarm-clock".into(),
-            "decided/quiet".into(),
-        ],
-        board_context: Some("Selected on the board: everything".into()),
-        ..typed(f, "make it ring softer")
-    });
-    s.tick(HOLD_MS);
-    let lines = [
-        "make it ring softer",
-        "About \"Ringing\" in Alarm clock (align52 project read --at \"states/alarm-clock/ringing\").",
-        "About \"States\" in Alarm clock (align52 project read --at \"states/alarm-clock\").",
-        "About \"Alarm clock\" (align52 project read --at \"part/alarm-clock\").",
-        "About \"Keep it quiet\" (align52 project read --at \"decided/quiet\").",
-    ];
-    // On Mac and Linux the fixture agent reads the paste line by line and says
-    // each line it read as a prompt.
-    #[cfg(unix)]
-    {
-        agent
-            .until("prompt:About \"Keep it quiet\" (align52 project read --at \"decided/quiet\").");
-        // The terminal's own echo of the paste may stand between the
-        // prompts on the screen: each line is found as a prompt, in order.
-        let text = agent.text();
-        let mut at = 0;
-        for line in lines {
-            let prompt = format!("prompt:{line}");
-            let found = text[at..].find(&prompt).unwrap_or_else(|| {
-                panic!("{line:?} was not read as a prompt in its order: {text}")
-            });
-            at += found + prompt.len();
-        }
-    }
-    // A Windows console hands a line reader the whole paste as one line with
-    // its line breaks taken: the same words and entries in the same order.
-    #[cfg(windows)]
-    {
-        let whole = format!("prompt:{}", lines.concat());
-        agent.until(&whole);
-    }
-    let text = agent.text();
-    assert!(!text.contains("Selected on the board"), "{text}");
-    assert!(!text.contains("persons_words"), "{text}");
-    assert_eq!(s.w.model.thought(f).text, "make it ring softer");
-    s.w.until("the follow-up runs", |m| {
-        m.session(session).thought_id == Some(f)
-    });
 }
 
 /// A follow-up's text is pasted with no control character in it but its
@@ -876,6 +778,7 @@ fn a_follow_up_is_never_typed_for_a_holder_that_does_not_have_the_terminal() {
     let stream = client::connect(&s.data.0).unwrap();
     let mut holder = Client::hello(stream, hello).unwrap().unwrap();
     let adopt = Adopt {
+        project_command_on_path: None,
         agent: "fixture".into(),
         cwd: "/".into(),
     };
@@ -943,7 +846,7 @@ fn a_restart_mid_run_interrupts_the_thought_and_starts_nothing() {
         );
         assert_eq!(s.w.model.terminals[&terminal].state, left, "{prefix}");
         assert_eq!(s.w.model.session(session).state, SessionState::Ended);
-        let record = s.w.ok::<call::PlanRecord>(&align52_proto::ReadRecord {
+        let record = s.w.ok::<call::PagesRecord>(&align52_proto::ReadRecord {
             project_id: Some(s.project),
             before: None,
             decisions: false,

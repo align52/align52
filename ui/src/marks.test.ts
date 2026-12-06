@@ -9,7 +9,7 @@ async function sha256Hex(bytes: Uint8Array) {
 }
 
 test('every supported agent has a mark and deprecated Gemini CLI is absent', () => {
-  for (const product of ['claude', 'codex', 'cursor', 'agy', 'pi', 'opencode', 'qwen', 'goose', 'crush', 'droid', 'copilot', 'aider']) {
+  for (const product of ['claude', 'codex', 'agy', 'pi', 'opencode']) {
     assert.ok(hasMark(product), `missing mark for ${product}`);
   }
   assert.equal(hasMark('gemini'), false, 'deprecated Gemini CLI must have no mark');
@@ -25,7 +25,7 @@ test('every shipped mark file matches its recorded sha256 and SVG files are stat
       assert.equal(/<script|\bon[a-z]+\s*=|(?:href|src)\s*=\s*["']?https?:\/\/|url\(\s*["']?https?:\/\/|foreignObject|<image|<iframe|@import/i.test(text), false, `${product}: unsafe SVG construct`);
     }
   }
-  for (const product of ['claude', 'codex', 'copilot', 'droid', 'goose']) {
+  for (const product of ['claude', 'codex']) {
     assert.ok((MARKS[product]?.length ?? 0) > 0, `missing path mark for ${product}`);
   }
 });

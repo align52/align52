@@ -129,7 +129,7 @@ async function tabMarkChecks(browser, url) {
   const { once } = require('node:events'), { randomUUID } = require('node:crypto');
   const { temporaryFolder } = require('./test-folder.cjs');
   const { open, scene } = require('./motion-pages.cjs');
-  const { planService } = require('./project-surface-check.cjs');
+  const {pageService: planService} = require('./page-service.cjs');
   const uuid7 = () => {
     const hex = Date.now().toString(16).padStart(12, '0') + randomUUID().replace(/-/g, '').slice(12);
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-7${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;

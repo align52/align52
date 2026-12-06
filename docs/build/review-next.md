@@ -47,21 +47,3 @@ Joined `build/rv-rows` (`f4bdd3b7`, `23e06746`), `build/rv-path` (`ffd43c0a`), a
 - Captured and inspected five 2x WebKit screenshots at 1440 px (`list-project-surface-1440.png`, `list-core-1440.png`, `part-core-list-1440.png`, `board-view-menu-1440.png`, `document-1440.png`): path sits at top left in all five with no right-side view row, and both Lists use the full 1344 px content width (5 mockup tiles across on Project surface; plain heading-aligned rows on Core).
 
 ## Follow-up join (`build/same-page` at `a2572b10`)
-
-1. **`git merge build/same-page` (`21ce9b38`)**:
-   - Auto-merged `scripts/project-picture-check.cjs` (keeping both our `rv-rows`/`rv-path` selector updates and the 45 s video readiness wait) and `ui/src/workspace/deck.tsx` (keeping both the `startAgent` shell-observer fix and `rv-path`'s constant `Project` tab label).
-   - Resolved conflicts in `site/app/SOURCE`, `site/app/window/index.html`, `site/app/window/assets/workspace-*.js`, and `site/assets/product/workspace-draw*.webp` in favour of HEAD before regenerating all site assets with `node scripts/render-site.cjs`.
-2. **List picture tile maker-line alignment (`ui/src/workspace/list-entries.css`)**:
-   - Changed `.entry-list-pictures` from `align-items: start` to `align-items: stretch`, set `.list-entry-row` to `display: flex; flex-direction: column`, and gave `.list-entry-line` `flex: 1; grid-template-rows: auto 1fr auto`.
-   - Verified in WebKit at 2x (`list-project-surface-1440.png`): across all five tiles in row 1 (including the two-line tile 4 beside three-line siblings), every maker+day line sits on `y = 721 px`; across all four tiles in row 2, every maker line sits on `y = 978 px`.
-3. **Native smoke (`host/scripts/smoke.sh`)**:
-   - Audited all 1,436 lines of `host/scripts/smoke.sh` (and the scripts it invokes): no step referenced the removed `.plan-view-switch`, `.part-view-switch`, `.part-face`, `.part-flow`, or the old plan tab name, so no smoke step needed editing.
-   - Ran `SHELL=/bin/zsh SHOTS=<tmp> host/scripts/smoke.sh --ci-native` twice in a row:
-     - Run 1: **163 PASS, 1 FAIL** (0 passive failures; sole failure: `the native writing button check` — `AssertionError: Native check requires an awake, unlocked display` on macOS 27).
-     - Run 2: **163 PASS, 1 FAIL** (0 passive failures; same sole failure: `the native writing button check` on the locked macOS 27 display).
-4. **Follow-up verification**:
-   - `cd ui && npm run check && npm test && npm run build`: exit 0 (141/141 tests).
-   - `cargo check --manifest-path core/Cargo.toml --offline --all-targets --features fixtures`: exit 0.
-   - `value-check.cjs` (0), `motion-check.cjs` (0), `type-check.cjs` (0), `workflows-test.rb` (0), `git diff --check` (0).
-   - Dual-engine page checks (all exit 0 in both Chromium and WebKit): `outline-check`, `part-canvas-check`, `part-view-check`, `project-surface-check`, `two-drawings-check`, `tools-check`, `board-check`, `board-hands-check`, `keys-check`, `rows-check`.
-   - Site checks: `render-site.cjs` (0), `verify-pages.cjs --fresh --stamp` (0, PASS), `build-site.py` (0), `guide-check.cjs` (0, 17/17), `verify-pages.cjs` (0, PASS in Chromium and WebKit), `story-check.cjs` (0, PASS in Chromium and WebKit, 9 layers).

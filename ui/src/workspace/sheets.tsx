@@ -5,10 +5,7 @@ import { motionAllowed, timing as motionTiming } from '../motion/timing.ts';
 import { Failed, Loading } from '../signs/index.tsx';
 // “Frames”. A popup holds the keyboard until dismissal and returns it to its opener.
 import { resultOf, why } from '../page.ts';
-import { ResultDetail } from './package-result.tsx';
-import { usePackageReturn } from './package-activity.ts';
-import { planFor } from './plan-reader.ts';
-import { openPad, reportViews } from './model.ts';
+import { reportViews } from './model.ts';
 import type { ComponentChildren } from 'preact';
 import type { Thought } from '../../../core/proto/protocol.ts';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
@@ -124,25 +121,20 @@ export function ResultPane({ id }: { id: string }) {
 }
 
 function ResultContents({thought}: {thought:Thought}) {
-  const {run,line}=usePackageReturn(thought);
   const project=thought.project_id;
   const answer=resultOf(thought)?.summary;
   const session=records.sessions.get(thought.session_id ?? '');
   const speaker=session?.agent ?? thought.agent;
   const failed=thought.status === 'failed';
   const terminal=session?.terminal_id && records.terminals.has(session.terminal_id) && thought.reason !== 'launch';
-  const report=reportViews.get(thought.id) ?? true;
-  useEffect(()=> project && run ? planFor(project).listen() : undefined,[project,run?.package]);
-  const select=(value:boolean)=>{reportViews.set(thought.id,value);redraw();};
   return <section class="result-pane" role="tabpanel" aria-label="Result">
     <header><h1 title={thought.text}>{title(thought)}</h1>
-      {run?.result && <div class="seg" aria-label="Result view"><button aria-pressed={report} onClick={()=>select(true)}>Result</button><button aria-pressed={!report} onClick={()=>select(false)}>Changes</button></div>}
       {thought.workdir && <Diffstat w={thought.workdir}/>}</header>
     {failed && <div class="task-failure"><Failed>{why(thought)}.</Failed>
       {terminal ? <button class="btn" onClick={()=>focusSession(session.id)}>Open terminal</button> :
         <button class="btn" onClick={()=>void call('thought.retry',{id:thought.id}).catch(fail)}>Try again</button>}
     </div>}
-    {report && run?.result && project ? <ResultDetail run={run} project={project} line={line}/> : thought.workdir ? <ChangeReview t={thought}/> :
+    {thought.workdir ? <ChangeReview t={thought}/> :
       (answer || !failed) && <p class="task-result" draggable={!!answer} onDragStart={e => answer && dragWords(e,answer,speaker)}>{answer ?? records.sessions.get(thought.session_id ?? '')?.activity.at(-1)}</p>}
   </section>;
 }
@@ -226,7 +218,7 @@ function Body({ d }: { d: NonNullable<typeof ui.sheet> }) {
     case 'capture':
       return (
         <Frame bare title="Follow up" aside={!core.in && <span class="cap-starting" role="status">Starting…</span>}>
-          <Capture session={d.session} visibleProject={ui.view} draw={openPad} started={dismiss} agents={row => openDraftSettings(d,row)} speech={() => openDraftSettings(d)} />
+          <Capture session={d.session} visibleProject={ui.view} started={dismiss} agents={row => openDraftSettings(d,row)} speech={() => openDraftSettings(d)} />
         </Frame>
       );
     case 'settings':

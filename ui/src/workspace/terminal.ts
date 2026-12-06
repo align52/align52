@@ -15,7 +15,7 @@ import { LINK, links, ours, spell } from '../keys.ts';
 import { FILES, shownPath } from '../system.ts';
 
 import { sessionOf } from './model.ts';
-import { dragWords, dropReference, referenceOver } from './board-drag.ts';
+import { dragWords } from './board-drag.ts';
 
 /** The fewest columns and rows a terminal is ever asked to have. A pane that cannot be measured is no size: one not
  *  laid out yet, hidden, or squeezed to nothing on its way somewhere has no room at all, and xterm.js's fit answers
@@ -103,11 +103,6 @@ export class Engine {
     this.term.loadAddon(this.fit);
     this.term.loadAddon(this.search);
     this.term.open(viewport);
-    this.element.addEventListener('dragover', referenceOver);
-    this.element.addEventListener('drop', e => dropReference(e, text => {
-      this.term.focus();
-      this.paste(text);
-    }));
     // xterm paints its selection. Let the browser drag the selected cells
     // without xterm starting a fresh selection on that same mouse press.
     viewport.addEventListener('mousedown', e => {

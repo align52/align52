@@ -19,7 +19,6 @@ import { serves, talkKey } from '../page.ts';
 import { CALM, HERE, KEPT, KEYS_KEPT, mac } from '../system.ts';
 import { ready as hearsHere } from '../speech/local.ts';
 import { BrandMark, I, Key } from '../ui.tsx';
-import { BehaviourPane } from './behaviour.tsx';
 import { AgentsPane } from './agents.tsx';
 import { ProjectsPane } from './projects.tsx';
 import { ASKS, UpdateRow, checks, update } from './update.tsx';
@@ -29,7 +28,7 @@ import { Speech, serviceName } from './consent.tsx';
 import { Choice, FailedRow, Recorder, Row, Switch, setPref, unfoot } from './form.tsx';
 import { agent, agentName, call, closeSettings, fail, loadTerms, page, pref, records, redraw, sentence, ui } from './model.ts';
 
-export const SECTIONS = [['thoughts', 'Tasks'], ['agents', 'Agents'], ['behaviour', 'Behaviour'], ['models', 'Models'], ['projects', 'Projects'], ['voice', 'Voice'], ['appearance', 'Appearance'], ['terminal', 'Terminal'], ['about', 'About']] as const;
+export const SECTIONS = [['thoughts', 'Tasks'], ['agents', 'Agents'], ['models', 'Models'], ['projects', 'Projects'], ['voice', 'Voice'], ['appearance', 'Appearance'], ['terminal', 'Terminal'], ['about', 'About']] as const;
 export type Section = (typeof SECTIONS)[number][0];
 /** The section last shown: Settings opens there again unless a link asks for another. */
 export const shown = { at: 'thoughts' as Section };
@@ -250,10 +249,6 @@ const To = ({ at, children }: { at: Section; children: ComponentChildren }) => <
 function AboutPane() {
   const version = useSetting(getVersion);
   const speech = pref('speech_by'), usual = agent(), days = pref('keep_days'), keys = pref('keys').length > 0;
-  const chat = pref('chatgpt'), localModel = pref('own_model'), modelChoices = pref('model_choices');
-  const helperOff = modelChoices?.helper?.kind === 'off' || (modelChoices ? !Object.values(modelChoices.jobs).some(Boolean) : false);
-  const helperOnChat = !helperOff && (modelChoices?.helper?.kind === 'chatgpt' || !modelChoices?.helper) && chat?.state === 'signed_in';
-  const helperOnLocal = !helperOff && !helperOnChat && (modelChoices?.helper?.kind === 'local' || !modelChoices?.helper) && !!localModel;
   // A build made here never asks for a new version, nor one whose switch the person turned off; until the host has
   // said, this one may.
   const asks = update.now.state !== 'off' && checks();
@@ -268,9 +263,6 @@ function AboutPane() {
       <h3>What leaves {HERE}</h3>
       <Row name="Your tasks" hint={`Each goes to the agent that runs it${usual ? ` (${agentName(usual.id)} unless you choose another)` : ''}, in a terminal on ${HERE} under that agent’s own sign-in.`}>
         <span class="v">To the selected agent</span><To at="agents">Agents</To>
-      </Row>
-      <Row name="Plan helper" hint={helperOnChat ? 'Plan helper requests go to ChatGPT under your sign-in.' : helperOnLocal ? `The plan helper runs on your local model on ${HERE}, so nothing is sent away.` : 'The plan helper is off, so nothing is sent.'}>
-        <span class="v">{helperOnChat ? 'To ChatGPT' : 'Nothing'}</span><To at="models">Models</To>
       </Row>
       <Row name="Your voice" hint={speech ? 'Align52 sends the recording when you finish dictating.' : hearsHere() ? `What you say becomes text on ${HERE}; only its model came once, from huggingface.co.` : 'Voice is not set up, so nothing is recorded.'}>
         <span class="v">{speech ? `To ${serviceName(speech.server)}` : 'Nothing'}</span><To at="voice">Voice</To>
@@ -287,7 +279,6 @@ function AboutPane() {
       </Row>
       <h3>Licences</h3>
       <Licence name="Hack" what="The terminal's font, MIT and Bitstream Vera" file="Hack-3.003-LICENSE.md" />
-      <Licence name="Elephant-Goldfish Model" what="Fresh-eyes reviewer prompts, Apache 2.0" file="Elephant-Goldfish-LICENSE.txt" />
       <Licence name="Nerd Fonts symbols" what="Symbols in terminal prompts, MIT" file="NerdFonts-3.4.0-LICENSE.txt" />
       <Licence name="Whisper" what={`The model for speech on ${HERE}, MIT`} file="Whisper-model-LICENSE.txt" />
       <Licence name="whisper.cpp" what="What runs that model, MIT" file="whisper.cpp-1.9.5-LICENSE.txt" />
@@ -298,15 +289,13 @@ function AboutPane() {
 }
 
 const PANES: Record<Section, () => ComponentChildren> = {
-  thoughts: () => <ThoughtsPane />, agents: () => <AgentsPane />, behaviour: () => <BehaviourPane />, models: () => serves('settings.models') ? <ModelsPane /> : null, projects: () => <ProjectsPane />, voice: () => <VoicePane />,
+  thoughts: () => <ThoughtsPane />, agents: () => <AgentsPane />, models: () => serves('settings.models') ? <ModelsPane /> : null, projects: () => <ProjectsPane />, voice: () => <VoicePane />,
   appearance: () => <AppearancePane />, terminal: () => <TerminalPane />, about: () => <AboutPane />,
 };
 
-// A core kept running through an update may predate “Settings › Behaviour”.
 export function Settings({ at: requested }: { at: Section }) {
-  const behaviour = serves('settings.sentences');
-  const sections = behaviour ? SECTIONS : SECTIONS.filter(([id]) => id !== 'behaviour');
-  const at = requested === 'behaviour' && !behaviour ? 'thoughts' : requested;
+  const sections = SECTIONS;
+  const at = requested;
   shown.at = at;
   const nav = useRef<HTMLDivElement>(null);
   const [horizontal, orient] = useState(false);
@@ -338,7 +327,7 @@ export function Settings({ at: requested }: { at: Section }) {
     };
     window.addEventListener('keydown', keys, true);
     return () => window.removeEventListener('keydown', keys, true);
-  }, [behaviour]);
+  }, []);
   // In the list the arrows move, as in any list of sections; the section follows the keyboard.
   const arrows = (e: KeyboardEvent) => {
     const i = sections.findIndex(([id]) => id === at);
@@ -357,7 +346,7 @@ export function Settings({ at: requested }: { at: Section }) {
     const stops = (row: Element) => [...row.querySelectorAll<HTMLElement>('button,input,textarea,select,[tabindex="0"]')]
       .filter((x) => x.tabIndex >= 0 && !x.matches(':disabled') && x.getClientRects().length);
     const seen = (e: FocusEvent) => {
-      const at = e.target as HTMLElement, row = at.closest('.set,.line,.behaviour-sentence');
+      const at = e.target as HTMLElement, row = at.closest('.set,.line');
       had = { at, row, index: row ? stops(row).indexOf(at) : -1 };
     };
     const keep = () => {

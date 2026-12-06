@@ -247,36 +247,6 @@ export function reconcile(l: Layout, running: string[], known: Set<string>, id =
   return out;
 }
 
-/** “The workspace”. A newly announced worker shares the view with the active pane.
- * Saved tabs and background sessions keep the place the person gave them. */
-export function placeWorkers(l: Layout, workers: string[], narrow: boolean, id = freshId, availableWidth?: number): Layout {
-  let out = l;
-  for (const worker of workers) {
-    if (paneOf(out, worker) || out.background.includes(worker)) continue;
-    const active = selectedPane(out);
-    if (!active || narrow) {
-      out = open(out, worker, active?.id, id);
-      continue;
-    }
-    // “Visible workers”. Repeated arrivals must leave room to read the active pane.
-    // Prefer the neighboring worker pane when a fresh split would squeeze either pane.
-    const bounds = availableWidth === undefined ? undefined : geometry(out, availableWidth, 1).panes;
-    const here = bounds?.get(active.id);
-    if (here && here.w < 2 * 320) {
-      // Draw can sit to the right of every worker. Reuse an existing worker pane
-      // even when none is immediately to the right of the person's work.
-      const workerPanes = panes(out).filter(pane => pane.id !== active.id && workers.includes(pane.active ?? ''));
-      const neighbor = workerPanes.find(pane =>
-        Math.abs((bounds?.get(pane.id)?.x ?? -1) - (here.x + here.w)) <= 1) ?? workerPanes[0];
-      const opened = open(out, worker, neighbor?.id ?? active.id, id);
-      out = neighbor ? {...opened, selected: active.id} : opened;
-    } else {
-      out = {...split(out, active.id, 'x', worker, false, id), selected: active.id};
-    }
-  }
-  return out;
-}
-
 /** What is shown beside a terminal (the core's `previews`): its id, and its terminal's. */
 export type Beside = { id: string; of: string; tab?: boolean };
 
@@ -377,6 +347,7 @@ export function withProject(l: Layout, visible: boolean): Layout {
 
 /** “Same page”, Open beside: the terminal's share of its width once Project stands at its right. */
 export const BESIDE_RATIO = 40;
+
 /** Project leaves wherever it stands for a pane of its own at the right of `terminal`'s pane, taking 60 % of that
  *  pane's width. The terminal's pane stays selected with the terminal in front, and focus mode ends so both show. */
 export function besideTerminal(l: Layout, terminal: string, id = freshId): Layout {
@@ -392,38 +363,4 @@ export function besideTerminal(l: Layout, terminal: string, id = freshId): Layou
   };
   walk(out.tree);
   return { ...out, selected: home.id, focus: false };
-}
-
-// “The picture panel”: Draw opens beside the source terminal, or joins its
-// tab row when narrow. Reopening a moved pad respects the person's arrangement.
-export const DRAW = 'draw';
-export function openDraw(l: Layout, terminal: string | undefined, narrow: boolean, newId = freshId) {
-  const source = terminal && paneOf(l, terminal);
-  if (paneOf(l, DRAW) || !source || narrow) return open(l, DRAW, source ? source.id : undefined, newId);
-  return split(select(l,source.id,terminal), source.id, 'x', DRAW, false, newId);
-}
-
-// “The picture panel”: crossing the narrow breakpoint changes the pad's seat.
-// An ordinary update leaves a tab where the person dragged it.
-export function fitDraw(l: Layout, terminal: string | undefined, narrow: boolean) {
-  if (!terminal || !paneOf(l,DRAW) || !paneOf(l,terminal)) return l;
-  return beside(l,[{id:DRAW,of:terminal,tab:narrow}],freshId,!narrow);
-}
-
-// The active terminal sharing an edge with the pad owns its next request.
-// When two share an edge, keep the terminal that originally opened the pad.
-export function drawNeighbor(l: Layout, source: string | undefined, terminals: Set<string>) {
-  const pad = paneOf(l,DRAW);
-  if (!pad) return source;
-  if (source && pad.tabs.includes(source)) return source;
-  const areas = geometry({...l,focus:false},1000,1000).panes;
-  const box = areas.get(pad.id)!;
-  const adjacent = panes(l).filter(p => {
-    if (!p.active || !terminals.has(p.active)) return false;
-    const r = areas.get(p.id)!;
-    const overlapX = Math.min(r.x+r.w,box.x+box.w)-Math.max(r.x,box.x);
-    const overlapY = Math.min(r.y+r.h,box.y+box.h)-Math.max(r.y,box.y);
-    return (overlapX>0 && Math.abs(overlapY+SEAM)<0.001) || (overlapY>0 && Math.abs(overlapX+SEAM)<0.001);
-  });
-  return (adjacent.find(p=>p.active===source) ?? adjacent[0])?.active ?? pad.tabs.find(t=>terminals.has(t));
 }

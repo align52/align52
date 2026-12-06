@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   type Layout, background, beside, close, empty, geometry, move, normalize, open, paneOf, panes, ratioAt, reconcile, resize, select,
-  selectedPane, drawNeighbor, fitDraw, openDraw, placeWorkers, DRAW, PROJECT, withProject, split, tabs, textSize, toggleFocus, besideTerminal, BESIDE_RATIO,
+  selectedPane, PROJECT, withProject, split, tabs, textSize, toggleFocus, besideTerminal, BESIDE_RATIO,
 } from './layout.ts';
 
 /** Ids in order, so a test can name the panes and splits it makes. */
@@ -221,77 +221,6 @@ test('a posted picture joins a narrow terminal without changing the visible tab 
   const widened = beside(folded, [{ ...picture, tab: false }], undefined, true);
   assert.equal(panes(widened).length, 2);
   assert.equal(selectedPane(widened)?.active, 'term');
-});
-
-test('Draw shares a window, keeps its moved location and folds to a narrow tab', () => {
-  const l=withProject(open(empty(),'shell'),true);
-  const wide=openDraw(l,'shell',false);
-  assert.deepEqual(shape(wide),['x',50,'project,shell',DRAW]);
-  const narrow=openDraw(l,'shell',true);
-  assert.deepEqual(shape(narrow),'project,shell,draw');
-  const moved=move(wide,DRAW,paneOf(wide,'shell')!.id);
-  assert.deepEqual(shape(openDraw(moved,'shell',false)),shape(moved));
-  assert.deepEqual(shape(close(wide,DRAW)),shape(l));
-  const solo=openDraw(withProject(empty(),true),undefined,false);
-  const arrived=placeWorkers(solo,['worker'],false);
-  assert.equal(selectedPane(arrived)?.active,DRAW);
-  assert.deepEqual(shape(arrived),['x',50,'project,draw','worker']);
-  assert.equal(selectedPane(placeWorkers(solo,['worker'],true))?.active,'worker');
-});
-
-test('moving a pad changes its source terminal, resizing keeps the active tab', () => {
-  const id=ids(), terminals=new Set(['left','right']);
-  let l=open(empty(),'left',undefined,id);
-  l=split(l,l.selected!,'x','right',false,id);
-  l=openDraw(l,'right',false,id);
-  assert.equal(drawNeighbor(l,'right',terminals),'right');
-  l=move(l,DRAW,paneOf(l,'left')!.id,{edge:'left'},id);
-  assert.equal(drawNeighbor(l,'right',terminals),'left');
-  l=fitDraw(l,'left',true);
-  assert.equal(paneOf(l,DRAW)?.active,DRAW);
-  assert.equal(paneOf(l,DRAW)?.id,paneOf(l,'left')?.id);
-  l=fitDraw(l,'left',false);
-  assert.ok(paneOf(l,DRAW)?.id!==paneOf(l,'left')?.id);
-  assert.equal(paneOf(l,'left')?.active,'left');
-});
-
-test('announced workers stay beside the selected pane and reconnect in the same place', () => {
-  const id = ids();
-  const active = toggleFocus(split(open(empty(), PROJECT, undefined, id), 'n1', 'x', 'shell', false, id));
-  const wide = placeWorkers(active, ['challenge','trial'], false, id);
-  assert.equal(selectedPane(wide)?.active, 'shell');
-  assert.equal(wide.focus, false);
-  assert.equal(panes(wide).length, 4);
-  for (const worker of ['challenge','trial']) assert.equal(paneOf(wide, worker)?.active, worker);
-  assert.equal(placeWorkers(wide, ['challenge','trial'], false, id), wide);
-  const ended = reconcile(wide, ['shell'], new Set(tabs(wide)), id);
-  assert.equal(ended, wide);
-  const moved = background(wide, 'trial');
-  assert.equal(placeWorkers(moved, ['trial'], false, id), moved);
-});
-
-test('successive workers stay beside a readable board when a second split would squeeze it', () => {
-  const id = ids();
-  const board = open(empty(), PROJECT, undefined, id);
-  const placed = placeWorkers(board,['drawer','challenger','trial'],false,id,900);
-  assert.equal(panes(placed).length,2);
-  assert.equal(selectedPane(placed)?.active, PROJECT);
-  assert.equal(paneOf(placed,'challenger')?.active,'trial');
-  assert.equal(paneOf(placed,'trial')?.id,paneOf(placed,'drawer')?.id);
-
-  const drawing = openDraw(placed, 'drawer', false, id);
-  const reading = placeWorkers(drawing, ['drawer','challenger','trial','read-back'], false, id, 900);
-  assert.equal(selectedPane(reading)?.active, DRAW);
-  assert.equal(paneOf(reading,'drawer')?.active, 'read-back');
-  assert.equal(panes(reading).length, panes(drawing).length);
-});
-
-test('a worker selects its tab in the current narrow pane', () => {
-  const id = ids(), before = open(empty(), PROJECT, undefined, id);
-  const after = placeWorkers(before, ['reviewer'], true, id);
-  assert.equal(panes(after).length, 1);
-  assert.deepEqual(selectedPane(after)?.tabs, [PROJECT, 'reviewer']);
-  assert.equal(selectedPane(after)?.active, 'reviewer');
 });
 
 test('Open beside puts Project in a pane at the terminal\'s right, at 60 % of its width, wherever Project stood', () => {

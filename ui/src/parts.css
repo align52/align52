@@ -65,7 +65,7 @@ i{font-style:normal}
    of a few percent, a tight contact shadow, one soft shadow and a halo in its own colour. Under the pointer its face
    brightens; pressed, the highlight goes, a shade falls along its top and it shrinks a little; with nothing to do it
    is quiet; while its work is on its way it shows that it works: the state mark, turning. No filter anywhere. */
-.key{background:var(--lit) 0 100%/100% 1px no-repeat,var(--sheen-main);color:var(--ink);box-shadow:var(--depth-main)}
+.key{background:var(--sheen-main);color:var(--ink);box-shadow:var(--depth-main)}
 kbd.keycap{background:var(--raised);color:var(--fg2);box-shadow:none;display:inline-grid;grid-auto-flow:column;place-items:center;min-width:var(--key-h);height:var(--key-h);padding:0 var(--sp1);border-radius:var(--r1)}
 kbd .i{width:12px;height:12px}
 .key{display:inline-flex;align-items:center;justify-content:center;gap:var(--sp1);flex:none;height:var(--ctl-h);padding:0 var(--sp3) 0 var(--sp2);border-radius:var(--r1);font:var(--f-title);white-space:nowrap}
@@ -74,7 +74,7 @@ kbd .i{width:12px;height:12px}
 /* What sends: Return, with Command before it where the person set Return to start a new line. */
 .key .key-ret{display:inline-flex;align-items:center;gap:var(--sp1)}
 .key kbd{color:rgb(13 13 14/.7)}
-.key:hover{background:var(--lit) 0 100%/100% 1px no-repeat,var(--sheen-main-hover)}
+.key:hover{background:var(--sheen-main-hover)}
 .key:active{background:var(--sheen-main-down);box-shadow:var(--depth-main-down);transform:scale(var(--press-scale))}
 .key:disabled{opacity:1;background:var(--fill);color:var(--fg3);box-shadow:none;transform:none}
 @media (prefers-reduced-motion:no-preference){.key{transition:transform var(--t-switch) var(--ease)}}
@@ -89,7 +89,10 @@ kbd .i{width:12px;height:12px}
 .act.danger span,.btn.danger{color:var(--fail)}
 button:is(.act,.btn).danger:hover{color:var(--fail);background:color-mix(in srgb,var(--fail) 12%,var(--surface))}
 button:is(.act,.btn).danger:active{color:var(--fail);background:color-mix(in srgb,var(--fail) 22%,var(--surface))}
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:var(--sp2);height:var(--ctl-h);padding:0 var(--sp3);border-radius:var(--r1);font:var(--f-small);color:var(--fg);box-shadow:inset 0 0 0 1px var(--line2);white-space:nowrap;flex:none}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:var(--sp2);height:var(--ctl-h);padding:0 var(--sp3);border-radius:var(--r1);font:var(--f-small);color:var(--fg);background:var(--craft-key);box-shadow:var(--depth-key);white-space:nowrap;flex:none}
+.btn:hover{background:var(--craft-key-hover);box-shadow:var(--depth-key-hover)}
+.btn:active{background:var(--craft-key);box-shadow:var(--depth-key-down)}
+.btn:disabled{background:var(--fill);box-shadow:none;color:var(--hint)}
 /* A label and its key (ui.tsx Key): the hint after the label, at one distance, in the key's own role. Where a row has
    no room for both, the hint goes: it wraps under the label and is cut off there, and stays in the tooltip and the
    menu. It is never made smaller, and never squeezes the label. */
@@ -98,7 +101,7 @@ button:is(.act,.btn).danger:active{color:var(--fail);background:color-mix(in srg
 /* A field is a line: a hairline at rest, the lit edge while it has the keyboard. */
 .reply{display:inline-flex;align-items:center;gap:var(--sp2);flex:1 1 180px;min-width:0;height:var(--row-h);padding:0 var(--sp2);border-radius:var(--r1);color:var(--fg)}
 .reply input{min-height:var(--ctl-h);flex:1;min-width:0;width:0;font:var(--f-text)}
-.reply:has(input:focus){background:var(--lit) 0 100%/100% 1px no-repeat,var(--hover)}
+.reply:has(input:focus){background:var(--hover)}
 
 /* An agent's plain mark (ui.tsx Glyph): its glyph or letters with no circle, --g px wide, in the colour of what it stands in;
    a tone says what the agent did (it failed, it asks, it is signed out or not here), and while its work goes on it
@@ -162,11 +165,11 @@ button:is(.act,.btn).danger:active{color:var(--fail);background:color-mix(in srg
 .cap{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;column-gap:var(--sp3);min-width:0;cursor:text}
 .cap textarea{grid-column:2;min-width:0;field-sizing:content;max-height:calc(3*round(22px*var(--ts),1px) + 2 * var(--sp3));padding:var(--sp3) 0;resize:none;overflow:auto;font:var(--f-question);letter-spacing:var(--ls-question);caret-color:var(--accent)}
 .cap-row{grid-column:1/-1;display:flex;align-items:center;gap:var(--sp2);min-width:0;padding-top:var(--sp2);border-top:1px solid var(--line);cursor:default}
-.capture:is(:focus-within,.has) .cap-row{border-image:var(--lit) 1}
+.capture:is(:focus-within,.has) .cap-row{border-color:var(--field-focus)}
 /* Package 31, Lit edges. A single line marks the active Composer on its dark ground. */
 .capture:not(.raised){--hover:rgb(255 255 255/.07);--sel:rgb(255 255 255/.11);--fill:rgb(255 255 255/.06);--fg2:var(--fg-field);--fg3:var(--fg-field);--line2:rgb(255 255 255/.22)}
 .capture:not(.raised) .cap{position:relative;padding:var(--sp1) var(--sp3) var(--sp2);border-radius:var(--r4);background:var(--surface);box-shadow:var(--surface-edge);transition:none}
-.capture:not(.raised) .cap::after{content:"";position:absolute;inset:auto var(--sp3) 0;height:var(--hairline);background:var(--edge,var(--lit));opacity:0;transition:opacity var(--t-sheet) var(--ease);pointer-events:none}
+.capture:not(.raised) .cap::after{content:"";position:absolute;inset:auto var(--sp3) 0;height:var(--hairline);background:var(--field-focus);opacity:0;transition:opacity var(--t-sheet) var(--ease);pointer-events:none}
 .capture:not(.raised):is(:focus-within,.has) .cap{background:var(--surface-lit)}
 .capture:not(.raised):is(:focus-within,.has) .cap::after{opacity:.9}
 .capture:not(.raised) .cap-row{padding-top:var(--optical-inset);border-top:0}
@@ -197,7 +200,7 @@ button:is(.act,.btn).danger:active{color:var(--fail);background:color-mix(in srg
 .cap-list [aria-selected=true]{background:var(--sel);color:var(--fg)}
 /* The list's field to find a project, and what a row says of why it is there: one line each, cut, never wrapped. */
 .cap-find{display:flex;align-items:center;gap:var(--sp1);height:var(--row-h);padding:0 var(--sp2);border-radius:var(--r1);color:var(--fg)}
-.cap-find:focus-within{background:var(--lit) 0 100%/100% 1px no-repeat,var(--hover)}
+.cap-find:focus-within{background:var(--hover)}
 .cap-find input{flex:1;min-width:0;width:0;font:var(--f-small);color:var(--fg)}
 .cap-find input::placeholder{color:var(--fg3)}
 .cap-find .i{width:14px;height:14px;color:var(--fg3);flex:none}
@@ -248,7 +251,7 @@ button:is(.act,.btn).danger:active{color:var(--fail);background:color-mix(in srg
 .cap-ask:focus-visible{outline:0}
 /* The row Return takes while the field has the keyboard: the first, or where the arrows moved it. */
 .cap-ask[data-held] .qa.rows>.ans.on{background:var(--sel);color:var(--fg)}
-.capture.asks .cap::after{--edge:linear-gradient(90deg,var(--asks),#f3d3a6 40%,var(--asks));opacity:.9}
+.capture.asks .cap::after{opacity:.9}
 
 /* “The picture panel”: Draw accompanies the Composer in the workspace window. */
 .cap-draw{height:var(--row-h);padding:0 var(--sp2);border-radius:var(--r1);font:var(--f-small);color:var(--fg2)}
@@ -276,15 +279,13 @@ kbd:not(button kbd){background:var(--raised);border-radius:var(--r1);padding-inl
 button kbd.keycap{background:transparent;padding-inline:0}
 
 /* A visible writing surface has the same edge in every pane. Terminal input stays with xterm. */
-:root body :is(input:not([type]),input[type=text],input[type=search],input[type=password],input[type=url],textarea):not(.xterm-helper-textarea):where(:not([data-group-draft] *)){
+:root body :is(input:not([type]),input[type=text],input[type=search],input[type=password],input[type=url],textarea):not(.xterm-helper-textarea):where(:not([data-group-draft] *, .kit-compose .kit-field)){
   appearance:none;color:var(--fg);background:var(--field-fill);border:0;border-radius:var(--r2);
   box-shadow:inset 0 0 0 1px var(--field-edge);caret-color:var(--accent);
 }
-:root body :is(input:not([type]),input[type=text],input[type=search],input[type=password],input[type=url],textarea):not(.xterm-helper-textarea):where(:not([data-group-draft] *)):focus{
+:root body :is(input:not([type]),input[type=text],input[type=search],input[type=password],input[type=url],textarea):not(.xterm-helper-textarea):where(:not([data-group-draft] *, .kit-compose .kit-field)):focus{
   outline:none;background:var(--field-edge);box-shadow:inset 0 0 0 1px var(--field-focus);
 }
-:root body .flow-picture input.flow-name,:root body .flow-picture input.flow-name:focus{border:1px solid var(--field-focus);box-shadow:none}
-:root body .flow-picture input.flow-name[data-new]{border:1px dashed color-mix(in srgb,var(--tool-flow) 80%,transparent)}
 :root body input.shape-words-editor:not(.xterm-helper-textarea),:root body .board-thing:not(.shape-text) textarea.shape-writing:not(.xterm-helper-textarea){
   background:transparent;border:0;outline:none;box-shadow:none;
 }

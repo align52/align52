@@ -1,20 +1,18 @@
 <h1><img src="assets/brand/readme-ident.gif" width="600" alt="Align52"></h1>
 
-Align52 gives you and your coding agents a shared picture of what to build, from the first sketch to the result you check together. Each project surface shows the plan agents write through the `align52 project` command in five views (Board, List, Document, Rules and Record), alongside Statistics showing usage and limits for the agents that report them. Entries an agent writes hold at once with that agent's mark and stay marked as new until you see those entries, and Take back undoes changes on the surface in one step.
+Align52 puts a board of pages beside your project's terminals. Agents can show a draft, link it to another page and mark a page or a piece as built. Open a tile to see the page. Zoom out to see the areas and their connections.
 
-Your agents run in terminal tabs and split panes beside the project surface, with each tab carrying the mark of the agent running inside that terminal. The New session menu (`⌘N`) starts an agent in a project, and Settings holds each agent's start command.
-
-Align52 opens on the project you used last, with that project's surface and terminals ready in the workspace window. Both the Project tab and Draw can open in a window of their own, and the menu bar icon shows terminals waiting for your reply.
+Use Write or Draw to add your own page. Select a page or point at one of its pieces to give its address to a terminal. Send to agent submits the address and your words to the terminal you choose. Statistics shows project usage and the limits agents report.
 
 - [User guide](site/docs/index.html)
-- [Rebuild plan](docs/rebuild-plan.md)
+- [Pages and project storage](docs/build/pages-contract.md)
 - [Host and distribution](host/README.md)
 
 ## The three parts
 
 | Folder | Responsibility |
 | --- | --- |
-| [`core/`](core/README.md) | The Rust service `align52` manages the project’s plain plan files, device records in SQLite, terminal processes, agent hooks, questions, packages and results. The core serves one data folder on a private local socket (a named pipe on Windows) and keeps running when the windows close. |
+| [`core/`](core/README.md) | The Rust service `align52` manages the project’s page index, content and edit journal, device records in SQLite, terminal processes, agent hooks, questions and results. The core serves one data folder on a private local socket (a named pipe on Windows) and keeps running when the windows close. |
 | `ui/` | The workspace uses a Preact client written in TypeScript and built with Vite. The core owns project records. The window remembers local choices and recovers unsaved sketches from browser storage. The protocol types come from `core/proto/protocol.ts`, which the core generates. |
 | [`host/`](host/README.md) | The Tauri v2 host provides the workspace window, waiting-terminal menu, voice capture and global shortcuts. The host bundles the core and the built workspace page, starts the core on demand and connects the workspace window to the core. |
 
@@ -52,10 +50,9 @@ More, each described at the top of its file: `host/scripts/measure.sh` (idle cos
 
 ## Where things are decided
 
-- [docs/rebuild-plan.md](docs/rebuild-plan.md): the second rebuild plan: the shared surface for a person and their agents, what was decided and cut, and the build order. The first plan (why the rebuild, its phases and their state) is in that file's git history.
 - [docs/core-design.md](docs/core-design.md): the specification of the core and its protocol.
 - [docs/rebuild-inventory.md](docs/rebuild-inventory.md): the historical inventory of Align52 1.2.
-- [UI rules](docs/ui-rules.md) and the [Prism drawings and motion](docs/design/prism-hand.html) describe the current interface. The [Instrument designs](design/ui-directions/NOTES.md) and [motion lab](design/motion-lab/NOTES.md) document earlier design work.
+- [UI rules](docs/ui-rules.md) describe the current interface. The [Instrument designs](design/ui-directions/NOTES.md) and [motion lab](design/motion-lab/NOTES.md) document earlier design work.
 
 ## The public site
 

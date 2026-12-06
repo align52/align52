@@ -64,7 +64,6 @@ pub struct Core {
     /// The clock, the hold timers, and the router and launcher when this build has them.
     pub seams: crate::effects::Seams,
     /// Who waits for which question, and what `glance` counts.
-    pub(crate) live: crate::live::Activity,
     pub(crate) plans: crate::plan::watch::Plans,
     pub questions: crate::questions::Questions,
     /// The core itself, for a timer that fires later.
@@ -81,7 +80,6 @@ pub struct Core {
     /// data folder (`Core::put_agents`).
     pub said: crate::agents::checks::ToKeep,
     pub terminals: crate::terminal::Terminals,
-    pub(crate) registry: crate::registry::Registry,
     pub plan_runs: crate::plan_runs::Runs,
     /// The agents adopted by shims, each with the connection it belongs to.
     pub shims: crate::shim::Shims,
@@ -123,7 +121,6 @@ impl Core {
     /// and is queued at once for the links subscribed to its collections.
     pub fn publish(&mut self, change: Option<Change>) {
         if let Some(mut change) = change {
-            crate::live::workers(self, &change);
             for set in &change.sets {
                 if let align52_proto::Set::Sessions(rows) = set {
                     for s in &rows.put {
@@ -137,10 +134,10 @@ impl Core {
                         .chain(&rows.del)
                     {
                         if let Some(s) = rows.put.iter().find(|s| s.id == *id) {
+                            crate::plan::pages::service::ended(self, s);
                             self.plans.signal(s.project_id);
                         }
                         self.plan_runs.forget(*id);
-                        self.registry.end_turn(*id);
                     }
                 }
             }
@@ -152,9 +149,7 @@ impl Core {
     /// A connection ended; the questions only it waited for are withdrawn.
     pub fn remove(&mut self, link: &Rc<Link>) {
         self.links.retain(|l| !Rc::ptr_eq(l, link));
-        crate::live::disconnected(self, link);
         self.plans.left(link);
-        self.registry.left(link);
         crate::questions::left(self, link);
         crate::shim::left(self, link);
         crate::speech::left(self, link);
@@ -236,7 +231,6 @@ async fn serve(opts: Options, limit_error: Option<io::Error>) -> io::Result<()> 
             retire: None,
             memory: Default::default(),
             seams: Default::default(),
-            live: Default::default(),
             plans: Default::default(),
             questions: Default::default(),
             me: me.clone(),
@@ -246,7 +240,6 @@ async fn serve(opts: Options, limit_error: Option<io::Error>) -> io::Result<()> 
             looks: opts.detect,
             said: Default::default(),
             terminals,
-            registry: Default::default(),
             plan_runs: Default::default(),
             shims: Default::default(),
             diffs: Default::default(),
@@ -260,8 +253,9 @@ async fn serve(opts: Options, limit_error: Option<io::Error>) -> io::Result<()> 
             fixture_check: opts.check,
         })
     });
-    crate::plan_runs::restore_sources(&mut core.borrow_mut()).map_err(io::Error::other)?;
-    crate::plan::challenge::clean_previous(core.borrow().terminals.data());
+    if let Err(e) = crate::plan::pages::service::recover(&mut core.borrow_mut()) {
+        say(format_args!("Could not recover session pages: {e}"));
+    }
     crate::plan::record::flush_runs(&mut core.borrow_mut());
     crate::plan::watch::start(&mut core.borrow_mut());
     crate::questions::start(&mut core.borrow_mut()).map_err(io::Error::other)?;

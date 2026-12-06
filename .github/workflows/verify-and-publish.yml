@@ -65,6 +65,7 @@ jobs:
           mkdir -p "$ALIGN52_SCREENSHOTS"
           node --test scripts/guide-check.cjs
           node scripts/verify-pages.cjs
+          node scripts/story-check.cjs
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
@@ -163,7 +164,7 @@ jobs:
         run: npm run check
       - name: The page scripts parse
         run: for file in scripts/*.cjs; do node --check "$file"; done
-      - name: Core compatibility and code registry
+      - name: Page protocol and generated types
         run: scripts/ci-pages.sh behavior
 
   board:

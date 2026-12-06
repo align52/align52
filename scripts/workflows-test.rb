@@ -277,64 +277,26 @@ class WorkflowTest < Minitest::Test
     assert(jobs('verify-and-publish').fetch('board').fetch('steps').any? { |step| step['run'] == 'scripts/ci-pages.sh integration' })
     Dir.mktmpdir do |dir|
       FileUtils.mkdir_p(File.join(dir, 'scripts'))
-      FileUtils.mkdir_p(File.join(dir, 'ui/dist'))
-      %w[ci-pages.sh ui-check.sh test-folder.sh].each { |name| FileUtils.cp(File.join(__dir__, name), File.join(dir, 'scripts')) }
-      File.write(File.join(dir, 'node'), <<~'SH')
-        #!/bin/sh
-        if [ "$1" = scripts/fixture-core.cjs ]; then
-          echo 'fixture-core.cjs' >> "$INVENTORY"
-          echo "$RUNNER_TEMP/fixture/align52"
-        else
-          case "$1" in
-            scripts/flat-check.cjs|scripts/tools-check.cjs|scripts/countdown-check.cjs)
-              [ "$ALIGN52_FIXTURE_CORE" = "$RUNNER_TEMP/fixture/align52" ] || exit 1 ;;
-          esac
-          echo "$(basename "$1") ${TEXT:-} $2 $3" >> "$INVENTORY"
-        fi
-        [ "$1" != "scripts/${BREAK_CHECK:-none}.cjs" ]
-      SH
-      File.chmod(0755, File.join(dir, 'node'))
-      inventory = File.join(dir, 'inventory')
-      env = { 'PATH' => "#{dir}:#{ENV.fetch('PATH')}", 'INVENTORY' => inventory, 'RUNNER_TEMP' => dir }
-      (groups.map { |group| [group] } + [['integration'], ['behavior']]).each do |args|
-        before = File.exist?(inventory) ? File.size(inventory) : 0
-        output, status = Open3.capture2e(env, 'bash', 'scripts/ci-pages.sh', *args, chdir: dir)
+      FileUtils.cp(File.join(__dir__, 'ci-pages.sh'), File.join(dir, 'scripts'))
+      %w[node cargo].each do |command|
+        file = File.join(dir, command)
+        File.write(file, "#!/bin/sh\necho \"$*\" >> \"$INVENTORY\"\n")
+        File.chmod(0755,file)
+      end
+      inventory = File.join(dir,'inventory')
+      env = {'PATH'=>"#{dir}:#{ENV.fetch('PATH')}",'INVENTORY'=>inventory,'RUNNER_TEMP'=>dir}
+      %w[behavior integration layout workspace-pages].each do |group|
+        output, status = Open3.capture2e(env,'bash','scripts/ci-pages.sh',group,chdir:dir)
         assert status.success?, output
-        next if args.first == 'behavior'
-        checks = File.read(inventory, nil, before).lines.map { |line| line.split.first }
-        assert_empty checks & %w[state-pictures.cjs states-check.cjs], 'No lane makes the craft pictures'
-        if args.first == 'integration'
-          assert_equal 'fixture-core.cjs', checks.first
-          assert_equal 'countdown-check.cjs', checks.last
-        end
-        assert_equal args.first == 'layout', checks.include?('type-check.cjs')
       end
-      calls = File.readlines(inventory, chomp: true).map(&:split)
-      expected = %w[fixture-core media-range-check media-canary-check flat-check models-check windows-check motion-pages instrument-shots
-        settings-rows-check late-cleanup-check starting-check words-check part-view-check part-delivery-shots vision-build-check
-        z-shell-check rows-check closing-check composer-check type-check earlier-check project-registry-check same-page-service test-folder-check
-        value-check motion-check frames-check record-check look-project-check]
-      both = %w[connection-check terminal-controls-check window-join-check outline-check part-canvas-check beside-check rules-check keys-check depth-check arrivals-check two-drawings-check document-check proof-check name-reveal-check statistics-check]
-      webkit_only = %w[tools-check board-hands-check challenge-check packages-check countdown-check same-page-check one-entry-check]
-      assert_equal (expected + both + both + webkit_only).map { |file| file + '.cjs' }.sort, calls.map(&:first).sort
-      both.each do |file|
-        assert_equal [[], ['--webkit']], calls.select { |row| row.first == file + '.cjs' }.map { |row| row.drop(1) }.sort
-      end
-      webkit_only.each do |file|
-        assert_equal [['--webkit']], calls.select { |row| row.first == file + '.cjs' }.map { |row| row.drop(1) }
-      end
-      File.write(inventory, '')
-      _, status = Open3.capture2e(env.merge('BREAK_CHECK' => 'fixture-core'), 'bash', 'scripts/ci-pages.sh', 'integration', chdir: dir)
-      refute status.success?
-      assert_equal ['fixture-core.cjs'], File.readlines(inventory, chomp: true)
-      _, status = Open3.capture2e(env.merge('BREAK_CHECK' => 'flat-check'), 'bash', 'scripts/ci-pages.sh', 'integration', chdir: dir)
-      refute status.success?, 'A failed background lane passed the group'
-      _, status = Open3.capture2e(env.merge('BREAK_CHECK' => 'countdown-check'), 'bash', 'scripts/ci-pages.sh', 'integration', chdir: dir)
-      refute status.success?, 'A failed countdown passed the group'
-      File.write(inventory, '')
-      _, status = Open3.capture2e(env.merge('BREAK_CHECK' => 'arrivals-check'), 'bash', 'scripts/ci-pages.sh', 'board', chdir: dir)
-      refute status.success?, 'A mid-lane failing check passed its lane'
-      refute_includes File.readlines(inventory, chomp: true), 'proof-check.cjs', 'A lane kept running after a failing check'
+      assert_equal [
+        'test --locked --manifest-path core/Cargo.toml -p align52-proto',
+        'scripts/page-board-check.cjs', 'scripts/page-board-check.cjs --webkit',
+        '--test ui/src/pages/board/board.test.mjs',
+        '--test scripts/page-hook-plugins.test.mjs',
+        'test --locked --manifest-path core/Cargo.toml --features fixtures --lib plan::pages',
+        'test --locked --manifest-path core/Cargo.toml --features fixtures --test project_contract cell_wire'
+      ], File.readlines(inventory,chomp:true)
     end
   end
 
@@ -361,53 +323,24 @@ class WorkflowTest < Minitest::Test
         'PATH' => "#{dir}:#{ENV.fetch('PATH')}",
         'RUNNER_TEMP' => dir,
         'ALIGN52_CHECK_TIMEOUT' => '1',
-        'HANG_CHECK' => 'countdown-check',
+        'HANG_CHECK' => 'page-board-check',
         'CHILD_PID_FILE' => child_pid_file,
       }
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      output, status = Open3.capture2e(env, 'bash', 'scripts/ci-pages.sh', 'countdown', chdir: dir)
+      output, status = Open3.capture2e(env, 'bash', 'scripts/ci-pages.sh', 'integration', chdir: dir)
       elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
       refute status.success?, "Hanging check should fail:
 #{output}"
       assert_operator elapsed, :<, 10, "Hanging check was not stopped promptly (#{elapsed.round(1)}s):
 #{output}"
-      assert_includes output, 'START countdown-check --webkit'
-      assert_includes output, 'working on countdown-check'
-      assert_match(/TIMEOUT: countdown-check --webkit exceeded 1s limit/, output)
+      assert_includes output, 'START page-board-check'
+      assert_includes output, 'working on page-board-check'
+      assert_match(/TIMEOUT: page-board-check exceeded 1s limit/, output)
       child_pid = File.read(child_pid_file).strip.to_i
       assert_operator child_pid, :>, 0
       assert_raises(Errno::ESRCH, "Spawned child #{child_pid} survived timeout") { Process.kill(0, child_pid) }
 
-      # 2. Paired group (rules inside ui-check.sh --rules beside workspace): streams live BEFORE the timeout and stops/names hung check.
-      child_pid_file2 = File.join(dir, 'child2.pid')
-      env2 = env.merge('ALIGN52_CHECK_TIMEOUT' => '2', 'HANG_CHECK' => 'value-check', 'CHILD_PID_FILE' => child_pid_file2)
-      started2 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      saw_live_at = nil
-      output2 = +''
-      status2 = nil
-      Open3.popen2e(env2, 'bash', 'scripts/ci-pages.sh', 'workspace-pages', chdir: dir) do |stdin, out_err, wait_thr|
-        stdin.close
-        out_err.each_line do |line|
-          output2 << line
-          if saw_live_at.nil? && line.include?('[rules] working on value-check')
-            saw_live_at = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started2
-          end
-        end
-        status2 = wait_thr.value
-      end
-      elapsed2 = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started2
-      assert saw_live_at, "Never received live output from hanging check:\n#{output2}"
-      assert_operator saw_live_at, :<, 1.5, "Output was buffered until timeout (#{saw_live_at.round(2)}s vs 2s limit):\n#{output2}"
-      refute status2.success?, "Hanging rule check should fail the group:
-#{output2}"
-      assert_operator elapsed2, :<, 10, "Hanging rule check was not stopped promptly (#{elapsed2.round(1)}s):
-#{output2}"
-      assert_includes output2, '[rules] START value-check'
-      assert_includes output2, '[rules] working on value-check'
-      assert_match(/\[rules\] TIMEOUT: value-check exceeded 2s limit/, output2)
-      child_pid2 = File.read(child_pid_file2).strip.to_i
-      assert_operator child_pid2, :>, 0
-      assert_raises(Errno::ESRCH, "Spawned child #{child_pid2} survived timeout") { Process.kill(0, child_pid2) }
+
     end
   end
 end

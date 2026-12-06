@@ -108,14 +108,6 @@ fn open_terminal(c: &mut Client, id: ProjectId, argv: Vec<String>) {
     .unwrap()
     .unwrap();
 }
-fn read(id: ProjectId) -> ReadPlan {
-    ReadPlan {
-        project_id: Some(id),
-        since: None,
-        since_record: None,
-        cursor: None,
-    }
-}
 fn large_tree(root: &Path) {
     fs::create_dir_all(root).unwrap();
     assert!(
@@ -159,21 +151,8 @@ fn large_tree(root: &Path) {
             fs::write(folder.join(format!("{n}.txt")), b"x").unwrap();
         }
     }
-    fs::create_dir_all(root.join(".align52/project")).unwrap();
-    fs::write(
-        root.join(".align52/project/parts.md"),
-        "## Clock\nKey: part/clock\n\nKeep time.\n",
-    )
-    .unwrap();
     fs::create_dir_all(root.join("src")).unwrap();
     fs::write(root.join("src/clock.rs"), "fn clock() {}").unwrap();
-}
-
-fn watch(project: ProjectId, since: Option<String>) -> WatchCode {
-    WatchCode {
-        project_id: project,
-        since,
-    }
 }
 
 #[test]
@@ -208,106 +187,17 @@ fn a_large_project_leaves_room_for_the_board_and_terminals() {
     let mut s = Scene::in_folder(core, data, &root, "fixture");
     let id = s.project;
     let mut reader = s.core.device();
-    let page = ok::<call::PlanRead>(&mut reader, &read(id));
-    ok::<call::RegistryWatch>(&mut reader, &watch(id, None));
-    ok::<call::RegistryMap>(
+    let index = ok::<call::PagesList>(
         &mut reader,
-        &MapCode {
+        &ListPages {
             project_id: Some(id),
-            code: CodePiece::File {
-                path: "src/clock.rs".into(),
-            },
-            at: "part/clock".into(),
+            since: None,
+            cursor: None,
         },
     );
-    let registry = ReadRegistry {
-        project_id: id,
-        cursor: None,
-    };
-    let rows = ok::<call::RegistryRead>(&mut reader, &registry);
-    assert_eq!(rows.entries.len(), 1);
-    let mut item = page
-        .board
-        .iter()
-        .find(|b| b.key == "part/clock")
-        .unwrap()
-        .clone();
-    let mut rev = ok::<call::PlanRead>(&mut reader, &read(id)).rev;
+    assert!(index.pages.is_empty());
     let project = resting(pid);
     let mut peak = project;
-    for n in 1..=200 {
-        item.x = n;
-        rev = ok::<call::BoardWrite>(
-            &mut reader,
-            &EditBoard {
-                project_id: Some(id),
-                if_rev: rev,
-                put: vec![item.clone()],
-                remove: vec![],
-                action: None,
-                plan: None,
-                restore_order: None,
-            },
-        )
-        .rev;
-        peak = peak.max(handles(pid));
-    }
-    assert!(
-        ok::<call::PlanRead>(&mut reader, &read(id))
-            .board
-            .contains(&item)
-    );
-    let mut since = read(id);
-    since.since = Some(rev);
-    reader
-        .send(&call::PlanRead::request(CallId(890), &since))
-        .unwrap();
-    std::thread::sleep(Duration::from_millis(250));
-    fs::write(
-        root.join(".align52/project/parts.md"),
-        "## Clock\nKey: part/clock\n\nShow time.\n",
-    )
-    .unwrap();
-    let Frame::Control(Control::Reply(reply)) = reader.recv().unwrap() else {
-        panic!("expected outside plan save");
-    };
-    assert!(
-        call::PlanRead::result(reply.outcome)
-            .unwrap()
-            .items
-            .iter()
-            .any(|i| i.element.text == "Show time.")
-    );
-    std::thread::sleep(Duration::from_millis(500));
-    let generation = ok::<call::RegistryWatch>(&mut reader, &watch(id, None));
-    let before_ignored = resting(pid);
-    fs::create_dir_all(root.join("scratch-cache/new/deeper")).unwrap();
-    fs::write(root.join("scratch-cache/new/deeper/clock.rs"), "ignored").unwrap();
-    std::thread::sleep(Duration::from_millis(350));
-    assert_eq!(
-        ok::<call::RegistryWatch>(&mut reader, &watch(id, None)),
-        generation
-    );
-    assert_eq!(resting(pid), before_ignored);
-    reader
-        .send(&call::RegistryWatch::request(
-            CallId(891),
-            &watch(id, Some(generation.clone())),
-        ))
-        .unwrap();
-    fs::write(root.join("src/clock.rs"), "fn clock() { tick(); }").unwrap();
-    let Frame::Control(Control::Reply(reply)) = reader.recv().unwrap() else {
-        panic!("expected source save");
-    };
-    assert_ne!(
-        call::RegistryWatch::result(reply.outcome).unwrap(),
-        generation
-    );
-    let rows = ok::<call::RegistryRead>(&mut reader, &registry);
-    assert!(matches!(
-        rows.entries[0].ownership,
-        CodeOwnership::ChangedOutside { .. }
-    ));
     let before_window = resting(pid);
     let mut window = s.core.watch();
     let with_window = resting(pid);
@@ -370,195 +260,4 @@ fn a_large_project_leaves_room_for_the_board_and_terminals() {
     assert!(peak < if cfg!(windows) { 400 } else { 160 }, "peak {peak}");
     drop(reader);
     s.core.stop();
-}
-
-#[cfg(unix)]
-#[test]
-fn optional_watches_yield_to_reads_and_the_service_recovers_after_emfile() {
-    let data = Folder::new("tt-fd48");
-    let root = data.0.join("app");
-    let dir = root.join(".align52/project");
-    fs::create_dir_all(&dir).unwrap();
-    // Even on inotify (one descriptor per watcher), these independent asset
-    // parents exceed half of this deliberately small service limit.
-    let mut parts = String::from("## Clock\nKey: part/clock\n");
-    for n in 0..32 {
-        let asset = format!("art-{n}/clock.svg");
-        fs::create_dir(root.join(format!("art-{n}"))).unwrap();
-        fs::write(root.join(&asset), "<svg/>").unwrap();
-        parts.push_str(&format!("Picture: {asset} | Clock {n}\n"));
-    }
-    fs::write(dir.join("parts.md"), format!("{parts}\nKeep time.\n")).unwrap();
-    let mut cmd = client::serve_command(Path::new(EXE), &data.0);
-    limit(&mut cmd, 48, Some(48));
-    let core = Core::start_command(cmd, &data.0, &[], &[], Duration::from_secs(60));
-    let pid = core.pid();
-    let mut c = core.device();
-    let id = ok::<call::ProjectAdd>(
-        &mut c,
-        &AddProject {
-            id: ProjectId::mint(),
-            folder: root.to_string_lossy().into(),
-            name: None,
-            create: false,
-        },
-    );
-    let page = ok::<call::PlanRead>(&mut c, &read(id));
-    ok::<call::RegistryWatch>(&mut c, &watch(id, None));
-    ok::<call::RegistryRead>(
-        &mut c,
-        &ReadRegistry {
-            project_id: id,
-            cursor: None,
-        },
-    );
-    let mut item = page.board[0].clone();
-    item.x = 444;
-    ok::<call::BoardWrite>(
-        &mut c,
-        &EditBoard {
-            project_id: Some(id),
-            if_rev: page.rev,
-            put: vec![item.clone()],
-            remove: vec![],
-            action: None,
-            plan: None,
-            restore_order: None,
-        },
-    );
-    assert!(
-        ok::<call::PlanRead>(&mut c, &read(id))
-            .board
-            .contains(&item)
-    );
-    assert_eq!(
-        core.said
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|l| l.starts_with("Plan changes will be read on demand"))
-            .count(),
-        1
-    );
-    resting(pid);
-    // Connections can queue before hello. In particular, registering the last
-    // accepted socket with the runtime may itself need a temporary descriptor.
-    // Keep the listener busy without requiring another successful handshake.
-    let clients: Vec<_> = (0..60).map(|_| client::connect(&data.0).unwrap()).collect();
-    std::thread::sleep(Duration::from_millis(100));
-    let failed = c.call::<call::PlanRead>(&read(id)).unwrap().unwrap_err();
-    assert!(
-        failed.message.contains("Close an unused terminal"),
-        "{failed:?}"
-    );
-    assert!(!failed.message.contains("os error"), "{failed:?}");
-    assert!(
-        failed
-            .details
-            .as_deref()
-            .is_some_and(|s| s.contains("(os error 24)")),
-        "{failed:?}"
-    );
-    drop(clients);
-
-    assert!(
-        ok::<call::PlanRead>(&mut core.device(), &read(id))
-            .board
-            .contains(&item)
-    );
-    assert_eq!(
-        core.said
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|l| l.starts_with("Plan changes will be read on demand"))
-            .count(),
-        1
-    );
-    core.stop();
-}
-
-/// Both binaries run under the same read-only macOS policy. The OS rejects
-/// any project write even if an outside edit races with Record observation.
-#[cfg(target_os = "macos")]
-#[test]
-#[ignore = "requires a named existing project and an optional baseline executable"]
-fn measure_read_only_project() {
-    let root = fs::canonicalize(std::env::var_os("ALIGN52_MEASURE_PROJECT").unwrap()).unwrap();
-    let exe = std::env::var_os("ALIGN52_MEASURE_EXE").unwrap_or_else(|| EXE.into());
-    let data = Folder::new("tt-fdro");
-    let mut cmd = Command::new("/usr/bin/sandbox-exec");
-    let policy = format!(
-        "(version 1)(allow default)(deny file-write* (subpath {}))",
-        serde_json::to_string(root.to_str().unwrap()).unwrap()
-    );
-    cmd.args(["-p", &policy])
-        .arg(exe)
-        .args(["serve", "--data"])
-        .arg(&data.0);
-    limit(&mut cmd, 256, None);
-    let core = Core::start_command(cmd, &data.0, &[], &[], Duration::from_secs(180));
-    let pid = core.pid();
-    let mut c = core.device();
-    let id = ok::<call::ProjectAdd>(
-        &mut c,
-        &AddProject {
-            id: ProjectId::mint(),
-            folder: root.to_string_lossy().into(),
-            name: None,
-            create: false,
-        },
-    );
-    let page = c.call::<call::PlanRead>(&read(id)).unwrap();
-    let generation = c.call::<call::RegistryWatch>(&watch(id, None)).unwrap();
-    let registry = c
-        .call::<call::RegistryRead>(&ReadRegistry {
-            project_id: id,
-            cursor: None,
-        })
-        .unwrap();
-    let again = c.call::<call::PlanRead>(&read(id)).unwrap();
-    std::thread::sleep(Duration::from_millis(350));
-    println!(
-        "read-only {}: PID {pid}, {} descriptors, plan={:?}, watch={generation:?}, registry={:?}, reread={:?}",
-        root.display(),
-        handles(pid),
-        page.as_ref().map(|p| p.rev),
-        registry.as_ref().map(|r| r.no_part_yet),
-        again.as_ref().map(|p| p.rev)
-    );
-    let output = Command::new("lsof")
-        .args(["-nP", "-a", "-p", &pid.to_string(), "-Fft"])
-        .output()
-        .unwrap();
-    let listing = String::from_utf8_lossy(&output.stdout);
-    println!(
-        "lsof entries={} directory entries={} kqueues={}",
-        listing.lines().filter(|s| s.starts_with('f')).count(),
-        listing.lines().filter(|s| *s == "tDIR").count(),
-        listing.lines().filter(|s| *s == "tKQUEUE").count()
-    );
-    if std::env::var_os("ALIGN52_MEASURE_EXE").is_none() {
-        let rev = page.unwrap().rev;
-        generation.unwrap();
-        registry.unwrap();
-        assert_eq!(again.unwrap().rev, rev);
-        // The real project's board belongs to the owner. Exercise its read
-        // path repeatedly, then open disposable PTYs without editing it.
-        for _ in 0..200 {
-            assert_eq!(ok::<call::PlanRead>(&mut c, &read(id)).rev, rev);
-        }
-        let mut window = core.watch();
-        for _ in 0..10 {
-            open_terminal(
-                &mut window.c,
-                id,
-                vec![EXE.into(), "fixture-terminal".into(), "serve".into()],
-            );
-        }
-        let with_terminals = resting(pid);
-        println!("200 read-only plan reads and ten terminals: {with_terminals} descriptors");
-        assert!(with_terminals < 170);
-        core.stop();
-    }
 }

@@ -302,15 +302,11 @@ function table(head, rows) {
   return all.map((r) => r.map((c, i) => (i ? c.padStart(w[i]) : c.padEnd(w[i]))).join('  ')).join('\n');
 }
 
-// A native task-entry check needs a project which already has its bottom composer.
+// Open the task sheet for a project in the native fixture.
 async function openProjectComposer(app) {
   const id = await app.ask('workspace', "[...__ws.records.projects.values()].find(p=>p.kind==='folder' && p.open).id");
-  const plan = await app.rpc('plan.read',{project_id:id});
-  if (!plan.items.length) await app.rpc('plan.write',{project_id:id,edit:{kind:'write',after:null,element:{
-    key:'purpose',name:'Purpose',text:'Rehearse the show.',pictures:[],body:{kind:'purpose'},
-  }}});
   const project = JSON.stringify(id);
-  await app.ask('workspace', `(__ws.dismiss(), __ws.show(${project}), __ws.setLayout(${project}, __ws.L.open(__ws.layout(${project}),__ws.L.PROJECT)), true)`);
-  if (!await app.until('workspace',"!!document.querySelector('.project-composer textarea')?.offsetWidth",'true',8)) throw Error('The project composer did not open');
+  await app.ask('workspace', `(__ws.dismiss(), __ws.show(${project}), __ws.open({kind:'capture',session:''}), true)`);
+  if (!await app.until('workspace',"!!document.querySelector('#capture-input')?.offsetWidth",'true',8)) throw Error('The task composer did not open');
 }
 module.exports = { openProjectComposer, launch, awake, screens, sleep, table, THOUGHT, RELEASE, DEBUG, root };

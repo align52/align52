@@ -89,8 +89,7 @@ async function firstPass(core, started) {
 
 /** A home holding links to the agents' files changed since `since`, in their folders. */
 function mirror(to, since) {
-  const roots = ['.claude/projects', '.codex/sessions', '.codex/archived_sessions', '.gemini/antigravity-cli/brain',
-    '.copilot/session-state'];
+  const roots = ['.claude/projects', '.codex/sessions', '.codex/archived_sessions', '.gemini/antigravity-cli/brain'];
   let files = 0, bytes = 0;
   const walk = (rel, depth) => {
     let entries;
@@ -173,13 +172,6 @@ async function realData(temp) {
     console.log(`${agent} counters, Align52: input ${o.input}, output ${o.output}, cache read ${o.cacheRead}, cache write ${o.cacheWrite}, sub-agents ${o.sub}`);
     console.log(`${agent} counters, ccusage: input ${c.input}, output ${c.output}, cache read ${c.cacheRead}, cache write ${c.cacheWrite} (${c.seconds.toFixed(1)} s)`);
   }
-  // Copilot ran on none of these days here; its 29 whole days before today are compared instead.
-  const since30 = ymd(today.getTime() - 29 * DAY);
-  const copilot = view.days.filter((d) => d.agent === 'copilot' && d.day >= since30 && d.day <= until)
-    .reduce((n, d) => n + d.tokens.total, 0);
-  const c30 = ccusage('copilot', since30, until);
-  const diff30 = c30.total ? ((copilot - c30.total) / c30.total) * 100 : 0;
-  rows.push(['copilot', String(copilot), String(c30.total), `${diff30 >= 0 ? '+' : ''}${diff30.toFixed(3)} % (${since30} to ${until})`]);
   for (const r of rows) console.log(r.map((c, i) => (i ? c.padStart(16) : c.padEnd(8))).join(' '));
   for (const l of view.limits) {
     for (const w of l.windows) {

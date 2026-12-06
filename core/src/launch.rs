@@ -34,6 +34,7 @@ const INDIRECT: &str =
 
 /// A run's command line, and the check it needs before it starts, if any.
 pub struct Prepared {
+    full_permissions: bool,
     pub(crate) local: Option<(crate::own::Own, crate::own::Connection)>,
     agent: &'static dyn Agent,
     argv: Vec<String>,
@@ -58,6 +59,7 @@ pub fn prepare(
     data: &Path,
     allowed: &[String],
     brief: &str,
+    full_permissions: bool,
 ) -> Result<Prepared, String> {
     let agent =
         agents::find(&l.agent).ok_or_else(|| format!("this build cannot run {}", l.agent))?;
@@ -69,7 +71,7 @@ pub fn prepare(
     let hook =
         crate::roles::program().map_err(|e| format!("Align52 cannot find its own program: {e}"))?;
     let channel = Channel::of(agent);
-    let home = channel.home(agents::home(data, agent), l.session);
+    let home = agents::home(data, agent);
     let command = agents::command(agent);
     let message = l.words.as_ref().unwrap_or(&l.prompt);
     let instructions = match &l.words {
@@ -79,23 +81,21 @@ pub fn prepare(
         ),
         None => brief.to_owned(),
     };
-    let combined;
-    let prompt = if channel == Channel::Message {
-        combined = format!("{message}\n\nAlign52 instructions\n{instructions}");
-        &combined
-    } else {
-        message
-    };
+    let mut prompt = message.to_owned();
+    if channel == Channel::Message && !instructions.is_empty() {
+        prompt.push_str("\n\n");
+        prompt.push_str(&instructions);
+    }
     let run = Run {
         session: l.session,
         cwd: Path::new(&l.cwd),
-        prompt,
+        prompt: &prompt,
         words: None,
-        // “Agents on a local model”: the provider supplies Pi and Aider's model argument.
+        // “Agents on a local model”: the provider supplies Pi's model argument.
         model: l
             .model
             .as_deref()
-            .filter(|_| l.local_server.is_none() || !matches!(agent.id(), "pi" | "aider")),
+            .filter(|_| l.local_server.is_none() || agent.id() != "pi"),
         resume: l.resume.as_deref(),
         hook: &hook,
         home: &home,
@@ -103,16 +103,18 @@ pub fn prepare(
         args: agents::theirs(agent.program(), &command),
     };
     let mut argv = agent.launch(&run);
-    let probe = agent.probe(&hook, Path::new(&l.cwd));
-    let (mut files, mut env) = (agent.files(&hook), agent.environment(&hook, &home));
-    if agent.id() == "codex" {
-        let (route, setting) = crate::roles::returns::route();
-        argv.splice(1..1, ["-c".into(), setting]);
-        env.push((crate::roles::returns::ROUTE, route));
+    if full_permissions {
+        let flags = agents::rules::of(agent.id()).map_or(&[][..], |r| r.approval(run.args));
+        let at = 1;
+        argv.splice(at..at, flags.iter().map(|v| (*v).to_owned()));
     }
-    channel.configure(&instructions, &home, &mut argv, &mut files, &mut env);
+    let probe = agent.probe(&hook, Path::new(&l.cwd));
+    let (files, mut env) = (agent.files(&hook), agent.environment(&hook, &home));
+    env.push(("ALIGN52_PAGES_EXE", hook.to_string_lossy().into_owned()));
+    channel.configure(&instructions, &mut argv, &mut env);
     let hook_instructions = (channel == Channel::Hook).then_some(instructions);
     Ok(Prepared {
+        full_permissions,
         local: None,
         hook_instructions,
         agent,
@@ -186,6 +188,7 @@ pub fn start(
     token: &Secret,
 ) -> Result<Terminal, String> {
     let Prepared {
+        full_permissions,
         agent,
         hook_instructions,
         ..
@@ -201,7 +204,6 @@ pub fn start(
         return Err("the folder is closed".into());
     }
     let t = Terminal {
-        worker: None,
         agent: Some(agent.id().into()),
         id,
         rev: Rev::ZERO,
@@ -222,11 +224,19 @@ pub fn start(
         exit: None,
         offset: Offset::ZERO,
     };
+    let needs_note = !full_permissions && !agent.typed();
     let env = env
         .into_iter()
         .map(|(key, value)| (key.to_owned(), value.into()));
     terminal::spawn_with(core, &t, token, env.collect())
         .map_err(|e| format!("cannot open a terminal: {e}"))?;
+    if needs_note {
+        terminal::run_note(
+            core,
+            id,
+            "This run uses the agent’s permission rules. A command that needs approval may wait in this terminal or end an unattended run.\r\n",
+        );
+    }
     if let Some(instructions) = hook_instructions {
         core.plan_runs.adopt(l.session, instructions);
     }
@@ -248,8 +258,18 @@ pub fn deliver(
     d: &Deliver,
     held: Option<&Holder>,
 ) -> Result<terminal::Typing, String> {
+    send_to_prompt(core, d.session, held, true, |agent| told(agent, d))
+}
+
+pub(crate) fn send_to_prompt(
+    core: &mut Core,
+    session: align52_proto::SessionId,
+    held: Option<&Holder>,
+    bracketed: bool,
+    words: impl FnOnce(&str) -> String,
+) -> Result<terminal::Typing, String> {
     let found = effects::read(core, |tx| {
-        let s = tx.session(d.session)?;
+        let s = tx.session(session)?;
         let t = s.as_ref().and_then(|s| s.terminal_id);
         Ok((s, t.map(|t| tx.terminal(t)).transpose()?.flatten()))
     });
@@ -271,14 +291,11 @@ pub fn deliver(
             ))
         }
         _ => {
-            let mut text = told(&s.agent, d);
-            if let Some(line) = crate::plan_runs::line_for(core, s.id, true) {
-                text = format!("{line}\n\n{text}");
-            }
-            match terminal::paste(core, t.id, &text) {
+            let text = words(&s.agent);
+            match terminal::paste(core, t.id, &text, bracketed) {
                 None => Err(EXITED.into()),
                 Some(Err(why)) => Err(unwritten(why)),
-                Some(Ok(typing)) => Ok(crate::plan_runs::track_line(core, s.id, typing, true)),
+                Some(Ok(typing)) => Ok(typing),
             }
         }
     }
@@ -322,15 +339,8 @@ mod tests {
         for (agent, expected_message) in [
             ("claude", message),
             ("codex", message),
-            ("cursor-agent", message),
             ("opencode", "--prompt=Draft the parts"),
             ("pi", message),
-            ("qwen", "--prompt-interactive=Draft the parts"),
-            ("goose", "--text=Draft the parts"),
-            ("crush", message),
-            ("droid", message),
-            ("copilot", "--interactive=Draft the parts"),
-            ("aider", "--message=Draft the parts"),
             ("agy", message),
             ("fixture", message),
             ("fixture-silent", message),
@@ -350,21 +360,30 @@ mod tests {
                 resume: None,
                 worktree: None,
             };
-            let p = prepare(&l, Path::new("data"), &[], note).unwrap();
+            let p = prepare(&l, Path::new("data"), &[], note, false).unwrap();
+            let opt_in = prepare(&l, Path::new("data"), &[], note, true).unwrap();
+            let flag = match agent {
+                "claude" | "agy" => Some("--dangerously-skip-permissions"),
+                "codex" => Some("--dangerously-bypass-approvals-and-sandbox"),
+                "opencode" => Some("--auto"),
+
+                _ => None,
+            };
+            if let Some(flag) = flag {
+                assert!(!p.argv.iter().any(|arg| arg == flag), "{agent}");
+                assert!(opt_in.argv.iter().any(|arg| arg == flag), "{agent}");
+            }
             let instructions = format!(
                 "{note}\n\nTask details (follow the person’s message if these differ)\n{request}"
             );
             let last = p.argv.last().unwrap();
             if agent == "agy" {
-                assert_eq!(
-                    last,
-                    &format!("{message}\n\nAlign52 instructions\n{instructions}")
-                );
+                assert_eq!(last, &format!("{expected_message}\n\n{instructions}"));
                 continue;
             }
             assert_eq!(last, expected_message, "{agent}");
             match agent {
-                "codex" | "copilot" | "crush" | "droid" => {
+                "codex" => {
                     assert_eq!(p.hook_instructions.as_ref(), Some(&instructions));
                     assert!(!p.argv.iter().any(|s| s.contains(note)));
                 }
@@ -372,21 +391,8 @@ mod tests {
                     p.env
                         .contains(&("ALIGN52_START_INSTRUCTIONS", instructions))
                 ),
-                "aider" | "cursor-agent" => {
-                    assert!(
-                        p.home.starts_with("data")
-                            && p.home.ends_with(l.session.uuid().to_string())
-                    );
-                    assert!(
-                        p.files
-                            .iter()
-                            .any(|(_, text)| text.ends_with(&instructions))
-                    );
-                    assert!(p.argv.iter().any(|arg| Path::new(arg).starts_with(&p.home)));
-                }
                 _ => {
                     let flag = match agent {
-                        "goose" => "--system",
                         "fixture" | "fixture-silent" | "fixture-probed" => "--instructions",
                         _ => "--append-system-prompt",
                     };

@@ -1,4 +1,4 @@
-//! The roles (design §4) through the real binary: `event`, `hook`, `ask`, the
+//! The roles (design §4) through the real binary: `event`, `hook`, the
 //! shim and the fixture agent, each run as a process with a terminal's
 //! session token, as an agent's hook or a person's shell runs them.
 //!
@@ -14,8 +14,8 @@ use align52_core::roles::{self, shim};
 use align52_proto::call::{self, Call, Code};
 use align52_proto::{
     Adopt, AnswerQuestion, Auth, Capture, Control, Event as Said, Frame, Hello, Mode, QuestionId,
-    QuestionKind, QuestionState, Reason, Ref, Response, Role, Secret, Session, SessionEvent,
-    SessionId, SessionState, ShimHold, Status, TerminalKind, ThoughtId, VERSION, Versions,
+    Reason, Ref, Response, Role, Secret, Session, SessionEvent, SessionId, SessionState, ShimHold,
+    Status, TerminalKind, ThoughtId, VERSION, Versions,
 };
 #[cfg(unix)]
 use align52_proto::{OpenTerminal, StartTerminal, TerminalId, TerminalState};
@@ -73,23 +73,6 @@ fn run(mut c: Command, stdin: &str) -> Output {
         assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
     }
     child.wait_with_output().unwrap()
-}
-
-#[test]
-fn a_picture_receipt_for_a_missing_file_reports_the_next_step() {
-    let mut s = Scene::new("tt-missing-picture");
-    let (_, _, token) = started(&mut s, "Show a picture");
-    let event = serde_json::json!({
-        "hook_event_name":"PostToolUse", "tool_name":"Bash",
-        "tool_input":{"command":"align52 project show sketch.svg --at part/clock --says Dial"},
-        "tool_response":"Placed .align52/project/scratch/missing/sketch.svg on part/clock."
-    });
-    let out = run(
-        role(&s.data.0, &token, &["hook", "codex"]),
-        &event.to_string(),
-    );
-    assert_eq!(out.status.code(), Some(1));
-    assert!(text(&out.stderr).contains("align52 project read"));
 }
 
 fn text(bytes: &[u8]) -> String {
@@ -185,131 +168,6 @@ fn event_reports_to_the_session_of_its_terminal() {
     }
 }
 
-// ask
-
-#[test]
-fn ask_prints_the_answer_a_device_gives_and_confirms_it() {
-    let mut s = Scene::new("ra");
-    let (_, session, mut agent) = s.launch("deploy");
-    let token = token(&mut s, session);
-    let mut ask = role(
-        &s.data.0,
-        &token,
-        &["ask", "--choice", "staging", "--choice"],
-    );
-    ask.args([
-        "production",
-        "--detail",
-        "after the tests",
-        "Deploy",
-        "where?",
-    ]);
-    let child = ask.stdout(Stdio::piped()).spawn().unwrap();
-    let q = s.shown();
-    let row = s.w.model.question(q).clone();
-    assert_eq!(row.prompt, "Deploy where?");
-    assert_eq!(row.detail.as_deref(), Some("after the tests"));
-    assert_eq!(row.session_id, Some(session));
-    let choices = vec!["staging".to_owned(), "production".into()];
-    assert_eq!(row.kind, QuestionKind::Choice { choices });
-    answer(&mut s, q, Response::Choice { choice: 1 });
-    let out = child.wait_with_output().unwrap();
-    assert_eq!(
-        (out.status.code(), text(&out.stdout)),
-        (Some(0), "production\n".into())
-    );
-    s.w.until("the receipt", |m| {
-        m.question(q)
-            .answer
-            .as_ref()
-            .is_some_and(|a| a.delivered.is_some())
-    });
-
-    // From standard input: the first line asks, the rest is the detail.
-    let mut child = role(&s.data.0, &token, &["ask", "--request", "push"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(b"Push?\nto main\nnow\n")
-        .unwrap();
-    s.w.until("the second question", |m| m.questions.len() == 2);
-    let (&q, row) =
-        s.w.model
-            .questions
-            .iter()
-            .find(|(id, _)| **id != q)
-            .unwrap();
-    assert_eq!(
-        (row.prompt.as_str(), row.detail.as_deref()),
-        ("Push?", Some("to main\nnow"))
-    );
-    assert_eq!(row.kind, QuestionKind::Confirm);
-    answer(&mut s, q, Response::Deny);
-    let out = child.wait_with_output().unwrap();
-    assert_eq!(
-        (out.status.code(), text(&out.stdout)),
-        (Some(0), "no\n".into())
-    );
-    agent.sync();
-}
-
-#[test]
-fn ask_ends_withdrawn_when_killed_or_when_its_turn_ends_and_a_key_asks_once() {
-    let mut s = Scene::new("rw");
-    let (_, session, mut agent) = s.launch("migrate");
-    let token = token(&mut s, session);
-    let data = s.data.0.clone();
-    let ask = |request: &str| {
-        let mut c = role(&data, &token, &["ask", "--request", request, "Go?"]);
-        c.stdout(Stdio::piped()).stderr(Stdio::piped());
-        c.spawn().unwrap()
-    };
-
-    // Killed: its question is withdrawn at once.
-    let mut killed = ask("first");
-    let q = s.shown();
-    killed.kill().unwrap();
-    killed.wait().unwrap();
-    s.w.until("withdrawn", |m| {
-        m.question(q).state == QuestionState::Withdrawn
-    });
-
-    // Asked again with its key while the turn lives: the same question.
-    let again = ask("first");
-    s.w.until("reopened", |m| m.question(q).state == QuestionState::Open);
-    assert_eq!(s.w.model.questions.len(), 1);
-    answer(&mut s, q, Response::Affirm);
-    let out = again.wait_with_output().unwrap();
-    assert_eq!(
-        (out.status.code(), text(&out.stdout)),
-        (Some(0), "yes\n".into())
-    );
-    // And once more: the stored answer, at once.
-    let out = ask("first").wait_with_output().unwrap();
-    assert_eq!(
-        (out.status.code(), text(&out.stdout)),
-        (Some(0), "yes\n".into())
-    );
-    assert_eq!(s.w.model.questions.len(), 1);
-
-    // The turn ends under a waiting ask: withdrawn, exit 3.
-    let waiting = ask("second");
-    s.w.until("the second question", |m| m.questions.len() == 2);
-    agent.finish("Done.");
-    let out = waiting.wait_with_output().unwrap();
-    assert_eq!(out.status.code(), Some(roles::WITHDRAWN.into()));
-    assert_eq!(text(&out.stdout), "");
-    assert_eq!(text(&out.stderr).lines().count(), 1);
-}
-
-// hook
-
-/// A waiting question in the fixture agent's words.
 fn waiting(request: &str, choices: &[&str]) -> String {
     let question = serde_json::json!({
         "request": request, "kind": "choice", "choices": choices, "prompt": "Which?"
@@ -435,7 +293,7 @@ fn a_role_without_a_good_token_or_a_core_fails_fast_with_one_line() {
         ),
         (
             {
-                let mut c = role(&data, &good, &["ask", "Go?"]);
+                let mut c = role(&data, &good, &["event", "ready"]);
                 c.env(roles::TOKEN, "not a token");
                 c
             },
@@ -589,7 +447,7 @@ fn a_shim_adopts_its_agent_attaches_its_hooks_and_reports_its_exit() {
     let line = got(&out);
     let (hook, rest) = line
         .strip_prefix("fixture-agent --hook ")
-        .and_then(|rest| rest.split_once(" --approve "))
+        .and_then(|rest| rest.split_once(" event:ready "))
         .unwrap_or_else(|| panic!("{line}"));
     let hook = Path::new(hook);
     assert_eq!(hook.file_stem().unwrap(), "align52");
@@ -599,7 +457,7 @@ fn a_shim_adopts_its_agent_attaches_its_hooks_and_reports_its_exit() {
     );
     assert_eq!(
         rest,
-        "event:ready event:turn_started:rename the module print:busy exit:4"
+        "event:turn_started:rename the module print:busy exit:4"
     );
     assert!(text(&out.stdout).contains("\nbusy\n"));
     // Its typed prompt's thought keeps it among the live records.
@@ -685,15 +543,7 @@ fn an_agent_typed_in_a_shell_of_the_core_is_adopted() {
     assert_eq!(
         shims,
         [
-            "agy",
-            "align52",
-            "claude",
-            "codex",
-            "copilot",
-            "cursor-agent",
-            "fixture",
-            "opencode",
-            "pi"
+            "agy", "align52", "claude", "codex", "fixture", "opencode", "pi"
         ]
     );
     let typed = b"fixture event:ready event:turn_started:tidy exit:4\r";
@@ -851,7 +701,7 @@ fn a_follow_up_is_typed_while_the_shim_holds_and_never_after_its_agent_left() {
 
 /// A connection with the shell's token that adopts as a shim does, offering
 /// `shim.hold` or not, and answers what the test says.
-fn fake_shim(sh: &Shell, holds: bool) -> (Client, SessionId) {
+fn fake_shim(sh: &Shell, agent: &str, holds: bool, command_on_path: bool) -> (Client, SessionId) {
     let stream = client::connect(&sh.s.data.0).unwrap();
     let hello = Hello {
         v: Versions(VERSION, VERSION),
@@ -862,7 +712,8 @@ fn fake_shim(sh: &Shell, holds: bool) -> (Client, SessionId) {
     };
     let mut c = Client::hello(stream, hello).unwrap().unwrap();
     let adopt = Adopt {
-        agent: "fixture".into(),
+        project_command_on_path: Some(command_on_path),
+        agent: agent.into(),
         cwd: "/".into(),
     };
     let session = c.call::<call::SessionAdopt>(&adopt).unwrap().unwrap();
@@ -881,7 +732,7 @@ fn fake_shim(sh: &Shell, holds: bool) -> (Client, SessionId) {
 fn a_follow_up_the_shim_cannot_hold_for_fails_and_is_never_typed() {
     let mut sh = Shell::new("rn");
     // The shim says its agent is gone.
-    let (mut shim, session) = fake_shim(&sh, true);
+    let (mut shim, session) = fake_shim(&sh, "fixture", true, true);
     // A second adoption in the same shell is refused while this one lives.
     let mut twice = sh.s.core.agent(&SHELL);
     let adopt = serde_json::json!({ "agent": "fixture", "cwd": "/" });
@@ -909,7 +760,7 @@ fn a_follow_up_the_shim_cannot_hold_for_fails_and_is_never_typed() {
     sh.ended(session);
 
     // A shim that cannot hold: the follow-up fails at once.
-    let (_shim, session) = fake_shim(&sh, false);
+    let (_shim, session) = fake_shim(&sh, "fixture", false, true);
     let f = sh.follow_up(session, "and the docs");
     sh.s.w.until("failed", |m| m.status(f) == Status::Failed);
     assert!(!sh.s.log().delivered.contains(&f));
@@ -1111,4 +962,412 @@ fn event_start_to_exit() {
         ms(times[times.len() * 9 / 10]),
         ms(times[times.len() - 1]),
     );
+}
+
+/// Replay the agent's native boundary through the installed CLI and a fixture
+/// session token. The code edited by the fixture is the only change report.
+#[test]
+fn page_turns_for_five_fixture_agents() {
+    use serde_json::{Value, json};
+    let mut scene = Scene::new("five-page-hooks");
+    let (_, _, token) = started(&mut scene, "Describe the clock");
+    let root = scene.data.0.join("app");
+    let source = root.join("clock.rs");
+    std::fs::write(root.join("clock.md"), "# Clock").unwrap();
+    let command = |args: &[&str], body: &str| {
+        let mut cmd = role(&scene.data.0, &token, args);
+        cmd.current_dir(&root)
+            .env("HOME", scene.data.0.join("home"));
+        let out = run(cmd, body);
+        assert!(out.status.success(), "{args:?} {}", text(&out.stderr));
+        text(&out.stdout)
+    };
+    let fixture = |name: &str| {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agents");
+        serde_json::from_slice::<Value>(&std::fs::read(base.join(name)).unwrap()).unwrap()
+    };
+    let write = |first, second| {
+        std::fs::write(
+            &source,
+            format!("fn clock() {{ tick({first}); }}\nfn other() {{ tick({second}); }}"),
+        )
+        .unwrap()
+    };
+    for agent in ["claude", "codex", "agy", "opencode", "pi"] {
+        let (begin, end) = match agent {
+            "claude" | "codex" => (
+                fixture(&format!("{agent}/user-prompt-submit.json")),
+                fixture(&format!("{agent}/stop.json")),
+            ),
+            "agy" => (
+                json!({"hookEventName":"PreInvocation"}),
+                json!({"hookEventName":"Stop","fullyIdle":true,"continuationActive":false}),
+            ),
+            "pi" => (
+                fixture("pi/before-agent-start.json"),
+                json!({"event":"agent_before_settle","entries":[]}),
+            ),
+            _ => (
+                fixture("opencode/execution-started.json"),
+                fixture("opencode/execution-succeeded.json"),
+            ),
+        };
+        let event = |payload: &Value| command(&["hook", agent, "pages"], &payload.to_string());
+        let show = || {
+            command(
+                &[
+                    "show",
+                    "clock.md",
+                    "--as",
+                    "clock",
+                    "--describes",
+                    "clock.rs:clock",
+                ],
+                "",
+            )
+        };
+        let index = || {
+            let path = root.join(".align52/project/pages/index.json");
+            serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap()
+        };
+        write(0, 0);
+        show();
+        for n in 1..=4 {
+            event(&begin);
+            write(n, 0);
+            let out = event(&end);
+            if n <= 3 {
+                let message = "You changed what these pages describe: clock. Renew them with align52 show, or say align52 still-true <name>.";
+                let expected = match agent {
+                    "claude" => {
+                        r#"{"hookSpecificOutput":{"additionalContext":"MESSAGE","hookEventName":"Stop"}}"#
+                    }
+                    "codex" => r#"{"decision":"block","reason":"MESSAGE"}"#,
+                    "agy" => r#"{"decision":"continue","reason":"MESSAGE"}"#,
+                    _ => r#"{"context":"MESSAGE"}"#,
+                };
+                let expected = format!("{}\n", expected.replace("MESSAGE", message));
+                assert_eq!(out.as_bytes(), expected.as_bytes(), "{agent}");
+                assert!(event(&end).is_empty());
+                command(&["still-true", "clock"], "");
+            } else {
+                assert!(out.is_empty(), "{agent}: {out}");
+            }
+        }
+        assert_eq!(index()["clock"]["described_files_changed"], true);
+        show();
+        event(&begin);
+        write(5, 0);
+        show();
+        write(6, 0);
+        assert!(event(&end).is_empty(), "{agent}: renewed in this turn");
+        show();
+        event(&begin);
+        write(6, 1);
+        assert!(event(&end).is_empty(), "{agent}: unrelated symbol");
+        assert_eq!(index()["clock"]["described_files_changed"], true);
+        show();
+        event(&begin);
+        std::fs::write(
+            &source,
+            "fn clock ( ) {\n tick(6);\n}\nfn other(){tick(1);}\n",
+        )
+        .unwrap();
+        assert!(event(&end).is_empty());
+        assert_eq!(index()["clock"]["described_files_changed"], false);
+    }
+    command(
+        &[
+            "show",
+            "clock.md",
+            "--as",
+            "absent",
+            "--describes",
+            "clock.rs:missing",
+        ],
+        "",
+    );
+    assert!(
+        command(&["read", "absent"], "")
+            .contains("Could not locate clock.rs:missing. Tracking the whole file.")
+    );
+}
+
+#[test]
+fn foreign_adopted_sessions_get_no_project_brief() {
+    for agent in ["claude", "codex", "agy", "opencode", "pi"] {
+        let sh = Shell::new("adopt-pages");
+        let (_shim, _) = fake_shim(&sh, agent, true, true);
+        let (args, payload) = match agent {
+            "claude" | "codex" => (
+                vec!["hook", agent],
+                r#"{"hook_event_name":"SessionStart","session_id":"fixture-session"}"#,
+            ),
+            "agy" => (vec!["hook", agent, "startup"], "{}"),
+            "opencode" => (vec!["hook", agent], r#"{"type":"board.context"}"#),
+            _ => (
+                vec!["hook", agent],
+                r#"{"event":"before_agent_start","session":"fixture","at":"1","prompt":"Start"}"#,
+            ),
+        };
+        let send = || {
+            let mut cmd = role(&sh.s.data.0, &SHELL, &args);
+            cmd.env("HOME", sh.s.data.0.join("home"));
+            let out = run(cmd, payload);
+            assert!(out.status.success(), "{agent}: {}", text(&out.stderr));
+            text(&out.stdout)
+        };
+        assert!(send().is_empty(), "{agent}");
+    }
+}
+
+/// Real CLI, native hook envelopes and a real project setting change in one
+/// service. Use a fresh session per dialect so one cannot consume another's turn.
+#[test]
+fn board_levels_in_five_dialects() {
+    use align52_proto::{BoardLevel, ProjectOptions, ProjectSettings};
+    use serde_json::json;
+    for agent in ["claude", "codex", "agy", "opencode", "pi"] {
+        let mut scene = Scene::new("board-level");
+        let root = scene.data.0.join("app");
+        let settings = |scene: &mut Scene, level| {
+            scene.w.ok::<call::SettingsProject>(&ProjectOptions {
+                project_id: scene.project,
+                set: Some(ProjectSettings {
+                    agents_md: true,
+                    board_level: Some(level),
+                    dev_command: None,
+                    preview_address: None,
+                }),
+            })
+        };
+        let (begin, write, end) = match agent {
+            "agy" => (
+                json!({"hookEventName":"PreInvocation"}),
+                json!({"hookEventName":"PostToolUse","toolCall":{"name":"replace_file_content","args":{"TargetFile":"timer.ts"}}}),
+                json!({"hookEventName":"Stop","fullyIdle":true}),
+            ),
+            "pi" => (
+                json!({"event":"before_agent_start"}),
+                json!({"event":"tool_result","tool":"edit","input":{"path":"timer.ts"}}),
+                json!({"event":"agent_before_settle"}),
+            ),
+            "opencode" => (
+                json!({"type":"session.execution.started"}),
+                json!({"type":"tool.completed","tool":"edit","input":{"filePath":"timer.ts"}}),
+                json!({"type":"session.execution.succeeded"}),
+            ),
+            "codex" => (
+                json!({"hook_event_name":"UserPromptSubmit"}),
+                json!({"hook_event_name":"PostToolUse","tool_name":"apply_patch","tool_input":{"patch":"*** Update File: timer.ts"}}),
+                json!({"hook_event_name":"Stop"}),
+            ),
+            _ => (
+                json!({"hook_event_name":"UserPromptSubmit"}),
+                json!({"hook_event_name":"PostToolUse","tool_name":"Edit","tool_input":{"file_path":"timer.ts"}}),
+                json!({"hook_event_name":"Stop"}),
+            ),
+        };
+        let (_, _, token) = started(&mut scene, "Edit the timer");
+        let data = scene.data.0.clone();
+        let command = |args: &[&str], body: &str| {
+            let mut cmd = role(&data, &token, args);
+            cmd.current_dir(&root);
+            let out = run(cmd, body);
+            assert!(
+                out.status.success(),
+                "{agent} {args:?}: {}",
+                text(&out.stderr)
+            );
+            text(&out.stdout)
+        };
+        let hook = |v: &serde_json::Value| command(&["hook", agent, "pages"], &v.to_string());
+        // Own the strings/paths used by the CLI so the device can keep writing settings.
+        let personal = "Keep my rules.\r\n";
+        std::fs::write(root.join("AGENTS.md"), personal).unwrap();
+        let hooks = [
+            ".claude/settings.local.json",
+            ".codex/hooks.json",
+            ".agents/hooks.json",
+            ".opencode/plugins/align52-pages.js",
+            ".pi/extensions/align52-pages.js",
+        ];
+        let grants = [".codex/rules/align52-board.rules", "opencode.jsonc"];
+        for level in [BoardLevel::Off, BoardLevel::Mention, BoardLevel::Remind] {
+            settings(&mut scene, level);
+            let on = level != BoardLevel::Off;
+            assert_eq!(
+                std::fs::read_to_string(root.join("AGENTS.md"))
+                    .unwrap()
+                    .contains("align52 show"),
+                on
+            );
+            for name in hooks.iter().chain(&grants) {
+                assert_eq!(root.join(name).is_file(), on, "{name}");
+            }
+            if on {
+                for file in &hooks[..3] {
+                    let contents = std::fs::read_to_string(root.join(file)).unwrap();
+                    assert_eq!(contents.contains("PreToolUse"), on, "{file}");
+                }
+                for file in &hooks[3..] {
+                    let contents = std::fs::read_to_string(root.join(file)).unwrap();
+                    assert_eq!(contents.contains("const watchShell = true;"), on, "{file}");
+                }
+            }
+            std::fs::write(root.join("timer.ts"), "same").unwrap();
+            hook(&begin);
+            std::fs::write(root.join("timer.ts"), "same").unwrap();
+            hook(&write);
+            assert!(hook(&end).is_empty(), "{agent}: unchanged bytes");
+            hook(&begin);
+            std::fs::write(root.join("timer.ts"), format!("{level:?}")).unwrap();
+            hook(&write);
+            let message = hook(&end);
+            assert_eq!(
+                message.contains("You changed timer.ts"),
+                level == BoardLevel::Remind,
+                "{agent}: {message}"
+            );
+            assert!(hook(&end).is_empty());
+            hook(&begin);
+            std::fs::write(root.join("timer.ts"), "one more change").unwrap();
+            hook(&write);
+            assert!(hook(&end).is_empty());
+        }
+        settings(&mut scene, BoardLevel::Off);
+        assert_eq!(
+            std::fs::read(root.join("AGENTS.md")).unwrap(),
+            personal.as_bytes()
+        );
+        assert!(command(&["show", "-", "--as", "pause"], "# Pause\n").contains("Showed pause"));
+        let outside = scene.data.0.join("external.sql");
+        std::fs::write(&outside, "CREATE TABLE lap (id int);").unwrap();
+        assert!(
+            command(&["show", outside.to_str().unwrap(), "--as", "schema"], "")
+                .contains("Showed schema")
+        );
+        assert!(command(&["read", "schema"], "").contains("CREATE TABLE"));
+
+        // A fresh run that showed or renewed a page must stay quiet, even if its first
+        // change followed the show. A different run's page does not consume its reminder.
+        for renew in [false, true] {
+            let mut shown = Scene::new("already-shown");
+            settings(&mut shown, BoardLevel::Remind);
+            let dir = shown.data.0.join("app");
+            if renew {
+                let mut seed = bare(Path::new(EXE), &["show", "-", "--as", "pause"]);
+                seed.current_dir(&dir);
+                assert!(run(seed, "# First version").status.success());
+            }
+            let (_, _, token) = started(&mut shown, "Change this timer");
+            let invoke = |args: &[&str], body: &str| {
+                let mut proc = role(&shown.data.0, &token, args);
+                proc.current_dir(&dir).env("ALIGN52_PAGES_EXE", EXE);
+                let out = run(proc, body);
+                assert!(out.status.success(), "{}", text(&out.stderr));
+                text(&out.stdout)
+            };
+            let event = |payload: &serde_json::Value| {
+                invoke(&["hook", agent, "pages"], &payload.to_string())
+            };
+            event(&begin);
+            invoke(&["show", "-", "--as", "pause"], "# New decision");
+            std::fs::write(dir.join("timer.ts"), "new").unwrap();
+            event(&write);
+            assert_eq!(
+                invoke(&["built", "pause"], ""),
+                "Built pause. Describes timer.ts.\n"
+            );
+            assert!(event(&end).is_empty(), "{agent}, renewed={renew}");
+            event(&begin);
+            std::fs::write(dir.join("timer.ts"), "different").unwrap();
+            event(&write);
+            let notice = if renew && matches!(agent, "claude" | "codex") {
+                // A headless launch may invoke only its run-scoped hook.
+                invoke(&["hook", agent], &end.to_string())
+            } else {
+                event(&end)
+            };
+            assert!(
+                notice.contains("You changed what these pages describe: pause."),
+                "{agent}"
+            );
+            assert!(event(&end).is_empty());
+        }
+    }
+}
+
+#[test]
+fn shell_edits_are_observed_only_inside_the_reported_tool_call() {
+    use align52_proto::{BoardLevel, ProjectOptions, ProjectSettings};
+    use serde_json::json;
+    let mut scene = Scene::new("shell-change");
+    scene.w.ok::<call::SettingsProject>(&ProjectOptions {
+        project_id: scene.project,
+        set: Some(ProjectSettings {
+            agents_md: true,
+            board_level: Some(BoardLevel::Remind),
+            dev_command: None,
+            preview_address: None,
+        }),
+    });
+    let (_, _, token) = started(&mut scene, "Implement pause");
+    let dir = scene.data.0.join("app");
+    let event = |name| {
+        let payload = json!({"hook_event_name":name, "tool_name":"Bash","tool_use_id":"call-1","tool_input":{"command":"node update.js > timer.ts"}});
+        let mut proc = role(&scene.data.0, &token, &["hook", "claude", "pages"]);
+        proc.current_dir(&dir);
+        let out = run(proc, &payload.to_string());
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        text(&out.stdout)
+    };
+    event("UserPromptSubmit");
+    std::fs::write(dir.join("timer.ts"), "someone else").unwrap();
+    event("PreToolUse");
+    event("PostToolUse");
+    assert!(event("Stop").is_empty());
+    event("UserPromptSubmit");
+    event("PreToolUse");
+    std::fs::write(dir.join("timer.ts"), "pause").unwrap();
+    event("PostToolUse");
+    assert!(event("Stop").contains("You changed timer.ts"));
+}
+
+#[test]
+fn a_generated_session_in_the_project_does_not_get_a_board_reminder() {
+    let mut scene = Scene::new("generated-session");
+    scene
+        .w
+        .ok::<call::SettingsProject>(&align52_proto::ProjectOptions {
+            project_id: scene.project,
+            set: Some(align52_proto::ProjectSettings {
+                agents_md: true,
+                board_level: Some(align52_proto::BoardLevel::Remind),
+                dev_command: None,
+                preview_address: None,
+            }),
+        });
+    let id = ThoughtId::mint();
+    let mut capture = typed(id, "Edit the timer");
+    capture.project_id = Some(scene.project);
+    capture.source = align52_proto::Source::Generated;
+    scene.w.ok::<call::ThoughtCapture>(&capture);
+    scene.tick(HOLD_MS);
+    let session = scene.w.model.thought(id).session_id.unwrap();
+    let key = token(&mut scene, session);
+    let dir = scene.data.0.join("app");
+    let send = |payload: &str| {
+        let mut cmd = role(&scene.data.0, &key, &["hook", "claude", "pages"]);
+        cmd.current_dir(&dir);
+        let output = run(cmd, payload);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        text(&output.stdout)
+    };
+    send(r#"{"hook_event_name":"UserPromptSubmit"}"#);
+    std::fs::write(dir.join("clock.ts"), "pause").unwrap();
+    send(
+        r#"{"hook_event_name":"PostToolUse","tool_name":"Write","tool_input":{"file_path":"clock.ts"}}"#,
+    );
+    assert!(send(r#"{"hook_event_name":"Stop"}"#).is_empty());
 }

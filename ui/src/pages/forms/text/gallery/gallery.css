@@ -1,0 +1,11 @@
+html, body { height: auto; min-height: 100%; margin: 0; overflow: visible; background: var(--bg); }
+.forms-text-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, var(--sheet-s)), 1fr));
+  align-items: start;
+  gap: var(--sp6);
+  padding: var(--sp4);
+}
+.forms-text-case { min-width: 0; border-top: var(--hairline) solid var(--line); }
+.forms-text-case h2 { margin: 0; padding: var(--sp2) var(--sp4) 0; color: var(--fg2); font: var(--f-section); }
+.forms-text-case iframe { display: block; width: 100%; border: 0; }

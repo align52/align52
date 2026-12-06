@@ -1,4 +1,0 @@
-.writer-mark { display: grid; place-items: center; line-height: 0; }
-.writer-mark > svg { width: var(--craft-glyph); height: var(--craft-glyph); }
-.author-mark.writer-mark > svg { width: 14px; height: 14px; }
-.writer-mark[data-new]:not(.author-mark) > svg { filter: drop-shadow(0 0 2px color-mix(in srgb, currentColor 45%, transparent)); }

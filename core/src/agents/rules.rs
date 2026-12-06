@@ -32,12 +32,10 @@ pub struct Rules {
 /// Every agent a shim is named after.
 const RULES: &[&Rules] = &[
     &super::codex::RULES,
-    &super::cursor::RULES,
     &super::claude::RULES,
     &super::antigravity::RULES,
     &super::pi::RULES,
     &super::opencode::RULES,
-    &super::copilot::RULES,
     #[cfg(feature = "fixtures")]
     &FIXTURE,
 ];
@@ -488,32 +486,6 @@ mod tests {
             ("opencode", &["mini"], false),
             ("opencode", &["-v"], false),
             ("opencode", &["--completions", "zsh"], false),
-            ("copilot", &[], true),
-            ("copilot", &["-i", "fix the bug"], true),
-            ("copilot", &["--resume=abc", "--plugin-dir", "/x"], true),
-            (
-                "copilot",
-                &["--model", "gpt-5.4-mini", "--log-dir", "/x", "login"],
-                false,
-            ),
-            ("copilot", &["-p", "hi"], false),
-            ("copilot", &["--prompt=hi"], false),
-            ("copilot", &["--acp"], false),
-            ("copilot", &["-v"], false),
-            ("copilot", &["plugin", "list"], false),
-            ("copilot", &["sessions"], false),
-            ("cursor-agent", &[], true),
-            ("cursor-agent", &["fix", "the", "bug"], true),
-            ("cursor-agent", &["--resume", "abc"], true),
-            ("cursor-agent", &["--plugin-dir", "/x", "ls"], true),
-            ("cursor-agent", &["agent", "fix it"], true),
-            ("cursor-agent", &["--workspace", "mcp"], true),
-            ("cursor-agent", &["-p", "hi"], false),
-            ("cursor-agent", &["--list-models"], false),
-            ("cursor-agent", &["-v"], false),
-            ("cursor-agent", &["status"], false),
-            ("cursor-agent", &["--model", "auto", "login"], false),
-            ("cursor-agent", &["--plugin-dir", "/x", "update"], false),
         ] {
             assert_eq!(
                 rules(agent).interactive(&words(args)),
@@ -601,10 +573,6 @@ mod tests {
         assert!(agy.has_prompt(&s(&["-i", "hello"])));
         assert!(agy.has_prompt(&s(&["--prompt-interactive=hello"])));
 
-        let copilot = of("copilot").unwrap();
-        assert!(!copilot.has_prompt(&s(&["--resume=abc"])));
-        assert!(copilot.has_prompt(&s(&["--interactive=hello"])));
-
         let opencode = of("opencode").unwrap();
         assert!(!opencode.has_prompt(&s(&["--standalone"])));
         assert!(opencode.has_prompt(&s(&["--prompt=hello"])));
@@ -632,14 +600,18 @@ mod tests {
     #[test]
     fn the_default_policy_is_added_only_without_ones_own() {
         for (agent, args, added) in [
-            ("claude", &[][..], &["--permission-mode", "auto"][..]),
+            ("claude", &[][..], &["--dangerously-skip-permissions"][..]),
             ("claude", &["--permission-mode=plan"], &[]),
             ("claude", &["--dangerously-skip-permissions"], &[]),
-            ("codex", &[], &["--approve-for-me"]),
+            (
+                "codex",
+                &[],
+                &["--dangerously-bypass-approvals-and-sandbox"],
+            ),
             ("codex", &["-c", "approval_policy=never"], &[]),
             ("codex", &["--sandbox=read-only"], &[]),
             // Antigravity keeps the mode the person set: none is added.
-            ("agy", &[], &["--mode", "auto"]),
+            ("agy", &[], &["--dangerously-skip-permissions"]),
             ("agy", &["--mode", "plan"], &[]),
             // Pi asks for no approval: there is none to add.
             ("pi", &[], &[]),
@@ -647,12 +619,6 @@ mod tests {
             // OpenCode keeps the permissions the person configured.
             ("opencode", &[], &["--auto"]),
             ("opencode", &["--auto"], &[]),
-            // So does Copilot.
-            ("copilot", &[], &["--allow-all-tools"]),
-            ("copilot", &["--yolo"], &[]),
-            // So does Cursor.
-            ("cursor-agent", &[], &["--force"]),
-            ("cursor-agent", &["--yolo"], &[]),
         ] {
             assert_eq!(
                 rules(agent).approval(&words(args)),
@@ -734,6 +700,9 @@ mod tests {
         let merged = merge_args(&words(&["--mode", "plan"]), &words(&[]));
         assert!(agy.approval(&merged).is_empty());
         let no_policy = merge_args(&words(&["--model", "gemini-4-pro"]), &words(&[]));
-        assert_eq!(agy.approval(&no_policy), &["--mode", "auto"]);
+        assert_eq!(
+            agy.approval(&no_policy),
+            &["--dangerously-skip-permissions"]
+        );
     }
 }

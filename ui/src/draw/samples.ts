@@ -134,7 +134,7 @@ export function lanesModel(title: string, steps: [string, string, string?, boole
   const lanes = actors.map((name): ModelLane => ({ name, actor: kind(name), ...(AGENTS[name] ? { agent: AGENTS[name] } : {}) }));
   return { kind: 'lanes', title, nodes, edges, groups: [], lanes };
 }
-const AGENTS: Record<string, string> = { 'Claude Code': 'claude', Codex: 'codex', Antigravity: 'agy', OpenCode: 'opencode', Copilot: 'copilot', Cursor: 'cursor-agent', Pi: 'pi' };
+const AGENTS: Record<string, string> = { 'Claude Code': 'claude', Codex: 'codex', Antigravity: 'agy', OpenCode: 'opencode', Pi: 'pi' };
 
 /** “Two drawings”: how a choice was made: its question and its options in order, [words, what it would mean, the
  *  ground of the one taken]. */

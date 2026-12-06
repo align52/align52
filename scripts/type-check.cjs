@@ -66,7 +66,7 @@ const mine = `(w) => Object.assign(w.__speech.talk, { id: w.__fake.records.dicta
 const VIEWS = [
   ['busy'], ['normal'], ['quiet'], ['first'],
   ['workspace', `(w) => w.__ws.show(Object.values(w.__fake.records.ids.projects)[0])`], ['busy', `(w) => w.__ws.show(Object.values(w.__fake.records.ids.projects)[2])`], ['busy', `(w) => w.__ws.command('sidebar')`],
-  ...['thoughts', 'agents', 'behaviour', 'models', 'projects', 'voice', 'appearance', 'terminal', 'about'].map((at) => ['busy', sheet({ kind: 'settings', at })]), ['normal', sheet({ kind: 'settings', at: 'about' }), 'plain'], ['busy', `(w) => w.__ws.command('new-task')`],
+  ...['thoughts', 'agents', 'models', 'projects', 'voice', 'appearance', 'terminal', 'about'].map((at) => ['busy', sheet({ kind: 'settings', at })]), ['normal', sheet({ kind: 'settings', at: 'about' }), 'plain'], ['busy', `(w) => w.__ws.command('new-task')`],
   ['workspace', `(w) => (w.__ws.open({ kind: 'review', thought: [...w.__ws.records.thoughts.values()].find((t) => t.workdir?.changes === 'pending').id }))`],
   ['busy', `(w) => (w.__ws.command('new-task'), w.requestAnimationFrame(() => w.document.querySelector('.session-project').click()))`],
   // “Settings › Models”: the agent picker, the first-start welcome and the helper choices.

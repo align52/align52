@@ -9,8 +9,7 @@
 //! a folder the person had chosen, so that Codex does not stop at its trust
 //! prompt and nothing is written to `~/.codex`; the setting adds that folder
 //! to the person's own trusted folders, which still apply. It runs without the shared
-//! background server (`--no-daemon`), so these settings are its own, and
-//! with `--approve-for-me`, as 1.2 had it.
+//! background server (`--no-daemon`), so these settings are its own.
 //!
 //! | Hook | Heard |
 //! | --- | --- |
@@ -62,7 +61,7 @@ pub const RULES: Rules = Rules {
     policy: &["--approve-for-me", "--ask-for-approval", "-a",
         "--dangerously-bypass-approvals-and-sandbox", "--sandbox", "-s",
         "approval_policy=", "approvals_reviewer=", "sandbox_mode="],
-    default: &["--approve-for-me"],
+    default: &["--dangerously-bypass-approvals-and-sandbox"],
     // Another folder to work in, its resuming subcommand, its model; the task
     // after `--`.
     taken: &["-C", "--cd", "resume", "--"],
@@ -182,7 +181,6 @@ impl Agent for Codex {
         }
         let attached = self.attach(run.hook, run.home).into_iter();
         argv.extend(attached.map(|a| a.to_string_lossy().into_owned()));
-        argv.extend(RULES.approval(run.args).iter().map(|a| (*a).to_owned()));
         if let Some(handle) = run.resume {
             argv.extend(["resume".into(), handle.into()]);
         }

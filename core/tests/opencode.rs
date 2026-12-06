@@ -358,8 +358,8 @@ fn it_runs_with_a_server_of_its_own_and_its_plugin_named_by_a_variable() {
         panic!("one file: {files:?}");
     };
     assert_eq!(*path, "plugin/tui.js");
-    assert_eq!(*server_path, "plan/server.js");
-    assert!(server.contains("ctx.permission.hook"));
+    assert_eq!(*server_path, "board/server.js");
+    assert!(server.contains("ctx.session.hook"));
     assert!(plugin.contains(r#"const ALIGN52 = "/Applications/Align52/it's \"align52\"";"#));
     assert!(!plugin.contains("@ALIGN52@"));
     assert!(plugin.contains(r#"spawn(ALIGN52, ["hook", "opencode"]"#));
@@ -388,7 +388,7 @@ fn it_runs_with_a_server_of_its_own_and_its_plugin_named_by_a_variable() {
     };
     assert_eq!(*name, "OPENCODE_CLI_CONFIG_CONTENT");
     assert_eq!(*server_name, "OPENCODE_CONFIG_CONTENT");
-    assert!(server_config.contains("plan"));
+    assert!(server_config.contains("board"));
     let settings: Value = serde_json::from_str(value).unwrap();
     // As this system writes the path of a folder in it.
     let folder = Path::new("/data dir/agents/opencode").join("plugin");
@@ -446,6 +446,12 @@ fn it_is_signed_in_when_it_lists_an_account() {
 #[test]
 fn its_hook_waits_on_the_core_and_prints_the_answer_for_the_plugin() {
     let mut s = Scene::new("oc");
+    s.w.ok::<call::Put>(&align52_proto::Put {
+        target: align52_proto::PutTarget::Prefs(align52_proto::PrefPatch::Agent(Some(
+            "opencode".into(),
+        ))),
+        if_rev: None,
+    });
     let (_, session, mut agent) = s.launch("tidy up");
     let log = s.log();
     let launched = log.launched.iter().find(|l| l.session == session);

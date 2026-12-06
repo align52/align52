@@ -315,11 +315,11 @@ try {
             # The command prompt reckons: the answer is nowhere in what was typed.
             Line 'set /a 6*7'
             if (Has "(__ws.text().match(/^42/m) ?? ['no'])[0]" '42' 6) { Pass 'the shell is typed into and answers' } else { Fail 'the shell is typed into and answers' (Js '__ws.text()' 2) }
-            $pop = "document.querySelector('.plan-tab button.x')"
+            $pop = "document.querySelector('.project-tab button.x')"
             $null = Js "($pop.click(), 1)"
-            $planWindow = "ws-plan-$project"
-            if (Has "String(!!document.querySelector('.project-page'))" 'true' 12 $planWindow) {
-                Send "eval $planWindow __ws.call('host.window',{do:'close'})"
+            $boardWindow = "ws-plan-$project"
+            if (Has "String(!!document.querySelector('.pb-workspace[aria-label=`"Board of pages`"]'))" 'true' 12 $boardWindow) {
+                Send "eval $boardWindow __ws.call('host.window',{do:'close'})"
                 if (Has "String(!!document.querySelector('.tab[data-id=project]') && document.activeElement === __ws.engines.get('$terminal')?.term.textarea)" 'true' 12) {
                     Line 'set /a 11*7'
                     if (Has "(__ws.text().match(/^77/m) ?? ['no'])[0]" '77' 6) { Pass 'Project folds back from its own window and the same terminal accepts typing' } else { Fail 'typing after folding Project' $last }
@@ -397,48 +397,30 @@ try {
             }
         } else { Fail 'New session opens a terminal for the agent' $last }
 
-        # ——— A thought, end to end. Typed in the project Composer and sent directly into the project.
-        $null = Js "(() => { const p='$project'; if (__ws.ui.sheet) __ws.dismiss(); __ws.show(p); __ws.setLayout(p, __ws.L.open(__ws.layout(p), __ws.L.PROJECT)); return true; })()"
-        $null = Has "String(!!__ws.planFor('$project').page)" 'true' 8
-        $null = Js "(async () => { const p='$project', r=__ws.planFor(p); if (!r.page?.items.length) { await r.ownWrite('plan.write', { project_id: p, edit: { kind: 'write', after: null, element: { key: 'purpose', name: 'Purpose', text: 'Rehearse the show.', pictures: [], body: { kind: 'purpose' } } } }); await r.ownWrite('plan.write', { project_id: p, edit: { kind: 'write', after: null, element: { key: 'part/stage', name: 'Stage', text: 'The shared stage for the rehearsal.', pictures: [], body: { kind: 'part' } } } }); } return true; })()"
-        $field = "document.querySelector('.project-composer #capture-input')"
-        if (-not (Has "String(!!$($field)?.offsetWidth && !document.querySelector('.project-composer #dest-chip'))" 'true' 8)) { Fail 'the project Composer shows its field without a destination chip' $last }
-        # Today's path view switcher lives at the left of the path row ("project › Board ⌄").
-        if (Has "String(!!document.querySelector('.project-path button[aria-haspopup=menu]'))" 'true' 6) {
-            Shot 'project-board'
-            $null = Js "(document.querySelector('.project-path button[aria-haspopup=menu]')?.click(), 1)"
-            if (Has "String(!!document.querySelector('.path-menu [data-view=Board]') && !!document.querySelector('.path-menu [data-view=List]'))" 'true' 5) {
-                $null = Js "(document.querySelector('.path-menu [data-view=List]')?.click(), 1)"
-                if (Has "document.querySelector('.project-path button[aria-haspopup=menu]')?.getAttribute('aria-label') ?? ''" 'View: List' 5) {
-                    $null = Js "(document.querySelector('.project-path button[aria-haspopup=menu]')?.click(), 1)"
-                    $null = Has "String(!!document.querySelector('.path-menu [data-view=Board]'))" 'true' 5
-                    $null = Js "(document.querySelector('.path-menu [data-view=Board]')?.click(), 1)"
-                    if (Has "document.querySelector('.project-path button[aria-haspopup=menu]')?.getAttribute('aria-label') ?? ''" 'View: Board' 5) {
-                        Pass 'the view switch lives in the path at the left and moves between Board and List'
-                    } else { Fail 'returning to Board from the path view menu' $last }
-                } else { Fail 'switching to List from the path view menu' $last }
-            } else { Fail 'the path view menu opens' $last }
-        } else { Fail 'the path view switcher is present' $last }
+        # Open the task field in the fixture project.
+        $null = Js "(() => { if (__ws.ui.sheet) __ws.dismiss(); __ws.show('$project'); __ws.open({kind:'capture',session:''}); return true; })()"
+        $field = "document.querySelector('.sheet #capture-input')"
+        if (-not (Has "String(!!$($field)?.offsetWidth)" 'true' 8)) { Fail 'the task Composer opens' $last }
         # Project Composer agent control: focus Composer first so its foot shows, then check chip & picker.
-        $null = Js "(document.querySelector('.project-composer textarea')?.focus(), 1)"
-        $capCheck = "(a => String(!!a && a.dataset.agent === 'fixture' && !!a.querySelector('.amark') && a.title === 'Agent for the next task: Fixture agent' && a.getAttribute('aria-label') === 'Choose agent, Fixture agent' && !document.querySelector('.hx .list, .rail .off, .home .rings, .project-composer .cap-row select, .project-composer .cap-weight')))(document.querySelector('.project-composer .cap-agent'))"
+        $null = Js "(document.querySelector('.sheet textarea')?.focus(), 1)"
+        $capCheck = "(a => String(!!a && a.dataset.agent === 'fixture' && !!a.querySelector('.amark') && a.title === 'Agent for the next task: Fixture agent' && a.getAttribute('aria-label') === 'Choose agent, Fixture agent' && !document.querySelector('.hx .list, .rail .off, .home .rings, .sheet .cap-row select, .sheet .cap-weight')))(document.querySelector('.sheet .cap-agent'))"
         if (Has $capCheck 'true' 5) {
             Pass 'who runs a thought is one control with the agent mark and name, no weight control and no row of rings'
         } else { Fail 'the Composer agent control' $last }
-        $null = Js "(document.querySelector('.project-composer .cap-agent')?.click(), 1)"
-        if (Has "String(!!document.querySelector('.project-composer .agent-list'))" 'true' 4) {
-            $other = Js "document.querySelector('.project-composer .agent-list [role=option]:not([data-agent=fixture]):not([data-s=off])')?.dataset.agent ?? ''" 2
+        $null = Js "(document.querySelector('.sheet .cap-agent')?.click(), 1)"
+        if (Has "String(!!document.querySelector('.sheet .agent-list'))" 'true' 4) {
+            $other = Js "document.querySelector('.sheet .agent-list [role=option]:not([data-agent=fixture]):not([data-s=off])')?.dataset.agent ?? ''" 2
             if ($other) {
-                $null = Js "(document.querySelector('.project-composer .agent-list [data-agent=$other]')?.click(), 1)"
-                if ((Has "document.querySelector('.project-composer .cap-agent')?.dataset.agent ?? ''" $other 4) -and "$(Js "__ws.records.prefs.get('agent')?.value + ' ' + __speech.cap.agent" 2)" -eq "fixture $other") {
+                $null = Js "(document.querySelector('.sheet .agent-list [data-agent=$other]')?.click(), 1)"
+                if ((Has "document.querySelector('.sheet .cap-agent')?.dataset.agent ?? ''" $other 4) -and "$(Js "__ws.records.prefs.get('agent')?.value + ' ' + __speech.cap.agent" 2)" -eq "fixture $other") {
                     Pass 'picking another agent from the Composer list keeps the default preference unchanged'
                 } else { Fail 'picking another agent from the Composer list' $last }
-                $null = Js "(document.querySelector('.project-composer .cap-agent')?.click(), 1)"
-                $null = Has "String(!!document.querySelector('.project-composer .agent-list [data-agent=fixture]'))" 'true' 3
-                $null = Js "(document.querySelector('.project-composer .agent-list [data-agent=fixture]')?.click(), 1)"
-                $null = Has "(document.querySelector('.project-composer .cap-agent')?.dataset.agent ?? '') + ' ' + __speech.cap.agent" 'fixture undefined' 3
+                $null = Js "(document.querySelector('.sheet .cap-agent')?.click(), 1)"
+                $null = Has "String(!!document.querySelector('.sheet .agent-list [data-agent=fixture]'))" 'true' 3
+                $null = Js "(document.querySelector('.sheet .agent-list [data-agent=fixture]')?.click(), 1)"
+                $null = Has "(document.querySelector('.sheet .cap-agent')?.dataset.agent ?? '') + ' ' + __speech.cap.agent" 'fixture undefined' 3
             } else {
-                Press '.project-composer .agent-list' 'Escape'
+                Press '.sheet .agent-list' 'Escape'
             }
         } else { Fail 'the Composer agent control opens its list' $last }
         $null = Js "($field.focus(), document.execCommand('selectAll'), document.execCommand('insertText', false, 'Hello from the smoke'), 1)"
@@ -708,42 +690,42 @@ try {
         }
 
         # Composer field growth + Ctrl+K destination list (no For later) + refused agent
-        $null = Js "(() => { const p='$project'; if (__ws.ui.sheet) __ws.dismiss(); __ws.show(p); __ws.setLayout(p, __ws.L.open(__ws.layout(p), __ws.L.PROJECT)); return true; })()"
-        if (Has "String(!!document.querySelector('.project-composer #capture-input')?.offsetWidth)" 'true' 6) {
-            $shortH = [int](Js "document.querySelector('.project-composer #capture-input').clientHeight" 2)
-            $null = Js "(document.querySelector('.project-composer #capture-input').focus(), document.execCommand('selectAll'), document.execCommand('insertText', false, 'A thought typed in the composer needs room for a second line. '.repeat(4)), 1)"
-            if (Has "String(document.querySelector('.project-composer #capture-input').clientHeight > $shortH)" 'true' 4) {
+        $null = Js "(() => { const p='$project'; if (__ws.ui.sheet) __ws.dismiss(); __ws.show(p); __ws.open({kind:'capture',session:''}); return true; })()"
+        if (Has "String(!!document.querySelector('.sheet #capture-input')?.offsetWidth)" 'true' 6) {
+            $shortH = [int](Js "document.querySelector('.sheet #capture-input').clientHeight" 2)
+            $null = Js "(document.querySelector('.sheet #capture-input').focus(), document.execCommand('selectAll'), document.execCommand('insertText', false, 'A thought typed in the composer needs room for a second line. '.repeat(4)), 1)"
+            if (Has "String(document.querySelector('.sheet #capture-input').clientHeight > $shortH)" 'true' 4) {
                 Pass 'the project Composer grows to fit a longer thought'
             } else { Fail 'Composer field growth' $last }
-            Press '.project-composer #capture-input' 'K' 'true' 'true'
-            if ((Has (Text '.project-composer .places-list') 'project' 4) -and "$(Js "String(!document.querySelector('.places-list [data-to=later]'))" 2)" -eq 'true') {
-                Press '.project-composer #cap-find' 'Escape'
+            Press '.sheet #capture-input' 'K' 'true' 'true'
+            if ((Has (Text '.sheet .places-list') 'project' 4) -and "$(Js "String(!document.querySelector('.places-list [data-to=later]'))" 2)" -eq 'true') {
+                Press '.sheet #cap-find' 'Escape'
                 if (Has "String(!document.querySelector('.places-list:popover-open:not([inert])') && document.activeElement?.id === 'capture-input')" 'true' 4) {
                     Pass 'the Ctrl+Shift+K destination list omits For later and Escape returns to the Composer'
                 } else { Fail 'Escape from destination list' $last }
             } else { Fail 'Ctrl+Shift+K destination list' $last }
-            $null = Js "(__speech.cap.agent = 'nobody', document.querySelector('.project-composer #capture-input').focus(), document.execCommand('selectAll'), document.execCommand('insertText', false, 'Nobody can run this'), 1)"
+            $null = Js "(__speech.cap.agent = 'nobody', document.querySelector('.sheet #capture-input').focus(), document.execCommand('selectAll'), document.execCommand('insertText', false, 'Nobody can run this'), 1)"
             Send 'key workspace Enter'
-            if ((Has (Text '.project-composer .capture [role=alert]') 'Align52 has no agent nobody' 6) -and "$(Js "document.querySelector('.project-composer #capture-input').value" 2)" -eq 'Nobody can run this') {
+            if ((Has (Text '.sheet .capture [role=alert]') 'Align52 has no agent nobody' 6) -and "$(Js "document.querySelector('.sheet #capture-input').value" 2)" -eq 'Nobody can run this') {
                 Pass 'a refused agent says why under the Composer and keeps the typed words'
             } else { Fail 'refused agent in Composer' $last }
-            $null = Js "(__speech.cap.agent = undefined, document.querySelector('.project-composer #capture-input').focus(), document.execCommand('selectAll'), document.execCommand('delete'), 1)"
-        }
+            $null = Js "(__speech.cap.agent = undefined, document.querySelector('.sheet #capture-input').focus(), document.execCommand('selectAll'), document.execCommand('delete'), 1)"
+        } else { Fail 'the task sheet opens for the destination and refusal checks' $last }
 
         # Scrolling without scrollbars + Settings checks (centered, Ctrl+2/ArrowDown, login refusal, About, Terminal switches, Text size, Models)
         $bars = "[...document.querySelectorAll('*')].filter(e => { const s = getComputedStyle(e); return /auto|scroll/.test(s.overflowY + s.overflowX) && (s.scrollbarWidth !== 'none' || e.offsetWidth - e.clientWidth - parseFloat(s.borderLeftWidth) - parseFloat(s.borderRightWidth) > 0.5); }).map(e => e.tagName + '.' + e.className).join(' ')"
         $null = Js "(__ws.show('statistics'), __ws.open({ kind: 'settings', at: 'about' }), 1)"
         $aboutOk = (Has "([...document.querySelectorAll('.set-pane .set')].find(r => r.querySelector('.t')?.textContent === 'Check for new versions')?.querySelector('.v')?.textContent ?? '')" 'Not for this copy' 5) -and
-            (Has "([...document.querySelectorAll('.set-pane .set')].find(r => r.querySelector('.t')?.textContent === 'Plan helper')?.querySelector('.v')?.textContent ?? '')" 'Nothing' 5) -and
+            (Has "([...document.querySelectorAll('.set-pane .set')].find(r => r.querySelector('.t')?.textContent === 'Your tasks')?.querySelector('.v')?.textContent ?? '')" 'To the selected agent' 5) -and
             (Has "([...document.querySelectorAll('.set-pane .set')].find(r => r.querySelector('.t')?.textContent === 'Anything else')?.querySelector('.v')?.textContent ?? '')" 'Nothing' 5)
-        if ($aboutOk) { Pass 'Settings > About reports Not for this copy, Plan helper Nothing, and Anything else Nothing'; Shot 'settings-about' } else { Fail 'Settings > About rows' $last }
+        if ($aboutOk) { Pass 'Settings > About reports Not for this copy, Your tasks To the selected agent, and Anything else Nothing'; Shot 'settings-about' } else { Fail 'Settings > About rows' $last }
         if (-not (Js $bars 3)) { Pass 'no scroller in the workspace shows a scrollbar' } else { Fail 'scrolling without bars' (Js $bars 2) }
         Press '.sheet' '2' 'true'
         $atExpr = "__ws.ui.sheet?.at + ' ' + (document.querySelector('.set-nav [aria-selected=true]')?.textContent ?? '').replace(/[^A-Za-z]/g, '')"
         if (Has $atExpr 'agents Agents' 4) {
             $null = Js "(document.querySelector('#set-tab-agents')?.focus(), 1)"
             Press '#set-tab-agents' 'ArrowDown'
-            if (Has $atExpr 'behaviour Behaviour' 4) {
+            if (Has $atExpr 'models Models' 4) {
                 Pass 'Settings navigates sections with Ctrl+2 and arrow keys'
                 $null = Js "(__ws.open({ kind: 'settings', at: 'projects' }), 1)"
                 if (Has $atExpr 'projects Projects' 4) { Shot 'settings-projects' } else { Fail 'Settings > Projects' $last }
@@ -754,8 +736,8 @@ try {
             Pass 'opening at login refuses in a test build and shows no switch'
         } else { Fail 'opening at login in a test build' $last }
         $null = Js "(__ws.open({ kind: 'settings', at: 'models' }), 1)"
-        if ((Has (Text '.settings') 'The helper runs on' 5) -and $last.Contains('Agents on the local model')) {
-            Pass 'Settings > Models shows the helper and local agent choices'
+        if ((Has (Text '.settings') 'Local model' 5) -and $last.Contains('Agents on the local model')) {
+            Pass 'Settings > Models shows the local model and its agent choices'
         } else { Fail 'Settings > Models' $last }
         $null = Js "(__ws.open({ kind: 'settings', at: 'appearance' }), 1)"
         $null = Js "(r => { const b = [...r.querySelectorAll('[role=radio]:enabled')].find(x => x.textContent === 'Large'); b?.click(); return !!b; })([...document.querySelectorAll('.set-pane .set')].find(r => r.querySelector('.t')?.textContent === 'Text size'))"

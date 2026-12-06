@@ -3,8 +3,7 @@ const {open} = require('./motion-pages.cjs');
 const {fixture} = require('./craft-scenes.cjs');
 const extra = {
   about:['release-notes','licence','checking','downloading','installing','restart-failed'],
-  agents:['details','agent-edit','role-menu','loading','command-failure'],
-  behaviour:['editing','adding','loading','thousand'],
+  agents:['details','agent-edit','loading','command-failure'],
   models:['editing','loading','model-menu','sign-in-pending'],
   projects:['menu','editing','thousand'],
   terminal:['editing'],
@@ -32,8 +31,7 @@ async function special(browser, url, screen, state) {
   if (state==='service') records.prefs.push({id:'speech_by',rev:3,value:{server:'https://speech.example',model:'Dictation'}});
   if (state==='thousand') {
     const label=i=>'京都 🎼 Rehearsal '+String(i+1).padStart(4,'0');
-    if(section==='behaviour') records.behaviour.sentences=Array.from({length:1000},(_,i)=>({text:label(i),enabled:i%2===0}));
-    else records.projectChoices=Array.from({length:1000},(_,i)=>({...records.projects[0],id:i ? 'project-'+i : records.projects[0].id,name:label(i)}));
+    records.projectChoices=Array.from({length:1000},(_,i)=>({...records.projects[0],id:i ? 'project-'+i : records.projects[0].id,name:label(i)}));
   }
   const page = await open(browser,{label:'workspace',url,records,projectFixture:fixtureCall,dpr:1,
     system:state==='windows-failure'?'windows':'mac'});
@@ -45,13 +43,11 @@ async function special(browser, url, screen, state) {
     const pane=page.locator('.set-pane'), button=name=>pane.getByRole('button',{name,exact:true});
     if(state==='details' || state==='command-failure') await button('Claude Code details').click();
     if(state==='agent-edit') {await button('Add your own agent').click();await page.locator('#own-name').fill('京都 🎼 Rehearsal');}
-    if(state==='role-menu') await button('Draws the plan').click();
     if(state==='editing' && section==='models') await button('Change').click();
     if(state==='model-menu') await button('Agent model').click();
     if(state==='menu') await button('Project').click();
     if(state==='editing' && section==='projects') await pane.getByRole('textbox').first().fill('京都, Répétition 🎼');
     if(state==='editing' && section==='terminal') await pane.locator('input[list]').fill('Iosevka');
-    if(state==='editing' && section==='behaviour') await pane.getByRole('textbox').first().focus();
     if(state==='adding') {await button('Add a sentence').click();await page.getByLabel('New start sentence').fill('Keep the conductor’s cue.');}
     if(state==='thousand') {
       if(section==='projects') {await button('Project').click();await page.evaluate(()=>__fake.push({t:'change',rev:700,sets:[{c:'projects',put:__fake.records.projectChoices}]}));await page.getByRole('menuitemradio').last().waitFor({state:'attached'});await page.keyboard.press('End');}

@@ -2,13 +2,13 @@
    animation. Nothing blinks; "needs you" and "failed" stand still; a refusal shakes once. Work going on is the work
    sign of the craft foundation (craft/sign.tsx, craft.css). */
 [data-sign=loading]{display:block;position:relative;overflow:hidden;}
-.plan-skeleton[data-sign=loading]{border-radius:var(--r1);background:var(--line2);width:65%;height:var(--sp2)}
+.loading-skeleton[data-sign=loading]{border-radius:var(--r1);background:var(--line2);width:65%;height:var(--sp2)}
 .loading-spinner[data-sign=loading]{display:inline-block;width:14px;height:14px;flex:none;border-radius:var(--r-round);background:transparent;border:2px solid var(--line2);border-top-color:var(--lit-ice)}
 :has(>[data-sign=arrived]){position:relative}
 /* The mark that stays is a point of ice light; the light that passes once is the cool end of the ramp. */
 [data-sign=arrived]{display:inline-flex;flex:none;vertical-align:middle;color:var(--arrived)}
 [data-sign=arrived] svg{overflow:visible;filter:drop-shadow(0 0 3px var(--arrived))}
-[data-sign=arrived]::after{content:"";position:absolute;inset:0;border-radius:inherit;background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--tool-look) 24%,transparent) 30%,color-mix(in srgb,var(--tool-package) 26%,transparent) 65%,transparent);opacity:0;pointer-events:none}
+[data-sign=arrived]::after{content:"";position:absolute;inset:0;border-radius:inherit;background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--bloom-ice) 24%,transparent) 30%,color-mix(in srgb,var(--bloom-steel) 26%,transparent) 65%,transparent);opacity:0;pointer-events:none}
 [data-sign=needs-you]{display:inline-block;width:7px;height:7px;flex:none;fill:var(--asks)}
 [data-sign=failed]:not([data-marked])::before{content:"";display:inline-block;vertical-align:middle;width:7px;height:7px;margin-inline-end:var(--sp2);border-radius:var(--r-round);background:var(--fail)}
 [data-sign=refused]{color:var(--fg2)}
@@ -21,7 +21,7 @@
 @keyframes refused{20%{transform:translateX(-7px)}40%{transform:translateX(6px)}60%{transform:translateX(-4px)}80%{transform:translateX(2px)}}
 @keyframes done{from{transform:translateX(-100%)}to{transform:none}}
 @media(prefers-reduced-motion:no-preference){
-  :root:not([data-effects=still],[data-effects=off]) .plan-skeleton[data-sign=loading]::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--lit-ice) 55%,transparent) 40%,color-mix(in srgb,var(--tool-package) 50%,transparent) 60%,transparent);transform:translateX(100%);animation:loading var(--t-loading) var(--ease-linear)}
+  :root:not([data-effects=still],[data-effects=off]) .loading-skeleton[data-sign=loading]::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--lit-ice) 55%,transparent) 40%,color-mix(in srgb,var(--bloom-steel) 50%,transparent) 60%,transparent);transform:translateX(100%);animation:loading var(--t-loading) var(--ease-linear)}
   :root:not([data-effects=still],[data-effects=off]) .loading-spinner[data-sign=loading]{animation:loading-spin var(--t-spinner) var(--ease-linear)}
   :root:not([data-effects=still],[data-effects=off]) [data-sign=arrived]:not([data-seen])::after{animation:arrived var(--t-arrived) var(--ease-linear)}
   :root:not([data-effects=still],[data-effects=off]) [data-refused=true]{animation:refused var(--t-feedback) var(--ease-linear)}

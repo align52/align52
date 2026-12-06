@@ -1,0 +1,79 @@
+/* The frame's document has no workspace reset or styles of its own. */
+html { color-scheme: dark; background: var(--bg); }
+body { margin: 0; }
+.forms-code, .forms-code * { box-sizing: border-box; }
+.forms-code {
+  display: grid;
+  gap: var(--sp3);
+  padding: var(--sp4);
+  color: var(--fg);
+  font: var(--f-text);
+  min-width: 0;
+}
+.forms-code p { margin: 0; overflow-wrap: anywhere; }
+.forms-code-heading {
+  margin: 0;
+  color: var(--fg);
+  font: var(--f-title);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.forms-code-heading small { color: var(--fg2); font: var(--f-small); }
+.forms-code-group { min-width: 0; display: grid; gap: var(--sp2); }
+.forms-code-group > .forms-code-group { margin: 0 0 var(--sp2) var(--sp2); }
+.forms-code-group > .forms-code-group:last-child { margin-bottom: 0; }
+/* Technical values may be long. Constrain them so the kit row label always has space. */
+.forms-code .kit-row-value { max-width: 52cqi; overflow: hidden; text-overflow: ellipsis; }
+.forms-code .kit-row-mark { color: var(--fg2); font: var(--f-num); width: auto; min-width: var(--craft-glyph); }
+.forms-code .kit-row > div:has(.kit-row-mark:empty) { grid-template-columns: 0 minmax(0, max-content) minmax(0, 1fr) max-content; }
+.forms-code .kit-row-mark:empty { min-width: 0; }
+.forms-code .kit-row > div:has(.kit-row-mark:not(:empty)) { grid-template-columns: max-content minmax(0, max-content) minmax(0, 1fr) max-content; }
+.forms-code-indent { margin-inline-start: var(--sp3); }
+.forms-code-fold { border-top: var(--hairline) solid var(--line); }
+.forms-code-fold > summary {
+  min-height: var(--ctl-h);
+  padding: var(--sp1) var(--sp2);
+  color: var(--fg2);
+  font: var(--f-code);
+  list-style-position: inside;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.forms-code-fold > summary:focus-visible { outline: var(--hairline) solid var(--accent); outline-offset: calc(-1 * var(--hairline)); }
+.forms-code-issue { color: var(--fg2); font: var(--f-small); }
+
+.forms-code-lines {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  overflow-x: auto;
+  border-block: var(--hairline) solid var(--line);
+  font: var(--f-code);
+}
+.forms-code-line {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: var(--sp2);
+  padding: 0 var(--sp2);
+}
+.forms-code-line code { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
+.forms-code-line-number { min-width: 3ch; text-align: end; color: var(--fg3); font-variant-numeric: tabular-nums; }
+.forms-code-line-number:has(span) { display: grid; grid-template-columns: minmax(3ch, max-content) minmax(3ch, max-content); gap: var(--sp1); }
+.forms-code-added { background: var(--add); }
+.forms-code-removed { background: var(--del); }
+.forms-code-hunk { color: var(--fg2); }
+.forms-code-keyword { color: var(--lit-ice); }
+.forms-code-literal { color: var(--patina); }
+.forms-code-comment { color: var(--fg3); }
+
+.forms-code-diagram { overflow-x:auto; min-width:0; }
+.forms-code-entities { display: block; height: auto; color: var(--draw-tie); }
+.forms-code-entity rect { fill: var(--bg); stroke: var(--line2); stroke-width: var(--hairline); }
+.forms-code-entity text { dominant-baseline: central; font: var(--f-code); fill: var(--fg); }
+
+.forms-code-entity .entity-field { fill:var(--fg2); }

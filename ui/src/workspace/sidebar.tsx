@@ -1,4 +1,3 @@
-import { Pointer } from './pointer.tsx';
 import { NeedsYou } from '../signs/index.tsx';
 import { waitingTerminals } from '../terminal-notices.ts';
 // The sidebar lists open projects and the sessions in each one. A row shows what runs;
@@ -8,13 +7,12 @@ import * as L from './layout.ts';
 import { command } from './main.tsx';
 import { type Item, popup } from './menu.ts';
 import {
-  LOOSE, closeTerminal, closeTab, closeWorkspace, cue, details, focusSession, keepInBackground, label, layout, newTerminal, open, partOf, popOut, pref, questionOf,
+  LOOSE, closeTerminal, closeTab, closeWorkspace, cue, details, focusSession, keepInBackground, label, layout, newTerminal, open, popOut, pref, questionOf,
   records, redraw, sessionOf, show, showTerminals, thoughtOf, ui, workspaces,
 } from './model.ts';
 import { BrandMark, I, Seat, madeAt, when } from '../ui.tsx';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { Clock, Shimmer, fontOf, roomBeside, wholeWords } from '../craft/index.tsx';
-import { planFor } from './plan-reader.ts';
 import { tip } from '../keys.ts';
 import { mac } from '../system.ts';
 import { MenuButton } from './chrome.tsx';
@@ -69,9 +67,7 @@ function Told({ project, id }: { project: string; id: string }) {
   const c = cue(id);
   if (c.s === 'asks') return <p class="craft-facts told-facts"><FactWords kind="waits" words="Waits on you" /></p>;
   if (c.s === 'working') {
-    const where = partOf(project, id);
-    const part = where?.now ? planFor(project).page?.items.find((i) => i.element.key === where.part)?.element.name : undefined;
-    return <p class="craft-facts told-facts"><FactWords kind="work" words={part ? 'Writes in ' + part : c.words} /></p>;
+    return <p class="craft-facts told-facts"><FactWords kind="work" words={c.words} /></p>;
   }
   return <p class="craft-facts told-facts"><FactWords words={c.words} /></p>;
 }
@@ -134,7 +130,7 @@ function Session({ project, id, bg }: { project: string; id: string; bg: boolean
         {time && <span class="meta">{time}</span>}
       </button>
       <button type="button" class="x" title={shut} aria-label={`Close ${name}`} onClick={() => closeTab(project, id)}><I n="x" /></button>
-    </div><Pointer session={s}/></>
+    </div></>
   );
 }
 
@@ -142,7 +138,7 @@ function Workspace({ id, name, folder, waits, loose = false }: { id: string; nam
   const folded = ui.folded.has(id);
   const rows = (loose ? [id, LOOSE] : [id]).flatMap((project) => {
     const l = layout(project);
-    return [...L.tabs(l).filter((t) => t !== L.PROJECT && t !== L.DRAW && !t.startsWith('result:') && !records.previews.has(t)).map((t) => ({ t, project, bg: false })),
+    return [...L.tabs(l).filter((t) => t !== L.PROJECT && !t.startsWith('result:') && !records.previews.has(t)).map((t) => ({ t, project, bg: false })),
       ...l.background.map((t) => ({ t, project, bg: true }))];
   })
     .sort((a, b) => (ORDER[cue(a.t).s] ?? 9) - (ORDER[cue(b.t).s] ?? 9) || Number(a.bg) - Number(b.bg));

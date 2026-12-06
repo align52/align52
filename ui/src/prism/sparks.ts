@@ -92,7 +92,7 @@ export function sparks(x: number, y: number, o: Burst = {}) {
     frame = requestAnimationFrame(tick);
   }
   // Token colours that are plain values: the two mixed tool colours are left to the drawings.
-  const colours = ['--lit-white', '--tool-flow', '--tool-look', '--tool-decision', '--tool-challenge', '--lit-ice', '--lit-mauve'].map(token);
+  const colours = ['--lit-white', '--patina', '--bloom-ice', '--bloom-steel', '--bloom-mauve', '--lit-ice', '--lit-mauve'].map(token);
   const life = (o.life ?? duration('--t-cheer')) / 1000,
     arc = o.arc ?? Math.PI * 2;
   const end = performance.now() + life * 1000;

@@ -52,6 +52,8 @@ pub struct Peer {
 #[derive(Default)]
 pub struct Link {
     peer: Cell<Option<Peer>>,
+    pub(crate) notebooks: RefCell<crate::plan::pages::run::Notebooks>,
+    pub(crate) page_uploads: RefCell<HashMap<String, std::fs::File>>,
     pub streams: RefCell<Streams>,
     /// Frames the task has not taken yet.
     out: RefCell<Vec<u8>>,
@@ -215,6 +217,7 @@ impl Link {
     pub fn close(&self, flush: bool) {
         if self.closing.get().is_none() {
             self.closing.set(Some(flush));
+            self.notebooks.borrow_mut().clear();
         }
         self.wake.notify_one();
     }
@@ -321,6 +324,7 @@ async fn run(core: Rc<RefCell<Core>>, link: Rc<Link>, stream: sys::Stream, hello
         // longer reads.
         sys::hang_up(&rd.unsplit(wr));
     }
+    link.notebooks.borrow_mut().clear();
     stream::end(&link);
     link.calls.take();
     core.borrow_mut().remove(&link);

@@ -1,11 +1,8 @@
-//! Device and session entry points for “The plan stays true”. A session's
-//! token chooses the main project even when its process has changed directory.
 use super::*;
 use crate::{
-    calls::{self, Caller, Cx},
+    calls::{Caller, Cx},
     effects,
 };
-
 pub(crate) fn project(cx: &mut Cx, named: Option<ProjectId>) -> Result<Project, Error> {
     let id = match cx.who {
         Caller::Session(t) => {
@@ -25,32 +22,7 @@ pub(crate) fn project(cx: &mut Cx, named: Option<ProjectId>) -> Result<Project, 
         .filter(|p| p.open && p.kind == ProjectKind::Folder)
         .ok_or_else(|| invalid(NO_PROJECT))
 }
-/// “Same page”: the lines a follow-up to `session` carries for the keys it is about, one per key.
-pub(crate) fn about(
-    core: &mut crate::serve::Core,
-    session: SessionId,
-    keys: &[String],
-) -> Result<Option<String>, Error> {
-    if keys.is_empty() {
-        return Ok(None);
-    }
-    let folder = effects::read(core, |tx| {
-        let Some(s) = tx.session(session)? else {
-            return Ok(None);
-        };
-        Ok(tx.project(s.project_id)?.map(|p| p.folder))
-    })?
-    .ok_or_else(|| Error::new(Code::Gone, "The session's project has closed."))?;
-    let plan = Plan::load(Path::new(&folder))?;
-    Ok(Some(
-        keys.iter()
-            .map(|key| plan.reference(key))
-            .collect::<Vec<_>>()
-            .join("\n"),
-    ))
-}
 
-/// “Same page”: the session that writes from its terminal, which its record lines name.
 pub(crate) fn writer(cx: &mut Cx) -> Option<Writer> {
     let Caller::Session(terminal) = cx.who else {
         return None;
@@ -60,681 +32,96 @@ pub(crate) fn writer(cx: &mut Cx) -> Option<Writer> {
         terminal,
     })
 }
-pub(crate) fn author(cx: &mut Cx) -> Result<PlanAuthor, Error> {
+
+pub(crate) fn author(cx: &mut Cx) -> Result<crate::plan::record::PageAuthor, Error> {
     match cx.who {
-        Caller::Session(t) => Ok(PlanAuthor::Agent {
+        Caller::Session(t) => Ok(crate::plan::record::PageAuthor::Agent {
             agent: effects::read(cx.core, |tx| tx.terminal_session(t))?
                 .map(|s| s.agent)
                 .unwrap_or_else(|| "terminal".into()),
         }),
-        _ => Ok(PlanAuthor::Person),
+        _ => Ok(crate::plan::record::PageAuthor::Person),
     }
 }
-fn pointer_place(plan: &Plan, place: &str) -> Result<String, Error> {
-    let place = place.trim();
-    if place.starts_with("pin/") || place.starts_with("board/") {
-        return Ok(plan
-            .board_place(place.strip_prefix("board/").unwrap_or(place))?
-            .key
-            .clone());
-    }
-    if matches!(
-        place,
-        "pad"
-            | "look"
-            | "registry"
-            | "settings/tasks"
-            | "settings/agents"
-            | "settings/behaviour"
-            | "settings/models"
-            | "settings/projects"
-            | "settings/voice"
-            | "settings/appearance"
-            | "settings/terminal"
-            | "settings/about"
-    ) {
-        return Ok(place.into());
-    }
-    for b in plan.blocks() {
-        if b.element.pictures.iter().any(|p| p.file == place) {
-            return Ok(format!("picture/{place}"));
-        }
-    }
-    let elements = plan.elements();
-    resolve(&elements, place).map(|e| e.key.clone())
-}
-
-pub(crate) fn point(cx: &mut Cx, mut pointer: ProjectPointer) -> Result<Empty, Error> {
-    let mut session = crate::plan_runs::session(cx)?;
-    if session.state != SessionState::Working || session.thought_id.is_none() {
-        return Err(invalid("Point from a working task."));
-    }
-    pointer.says = nonblank("sentence", &pointer.says)?
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let p = project(cx, None)?;
-    let plan = Plan::load_drafts(Path::new(&p.folder), Some(cx.core.terminals.data()))?;
-    pointer.place = if pointer.place == "result" {
-        format!(
-            "result:{}",
-            session
-                .thought_id
-                .ok_or_else(|| invalid("This session has no task result."))?
-                .uuid()
-        )
-    } else {
-        pointer_place(&plan, &pointer.place)?
-    };
-    session.pointer = Some(pointer);
-    effects::write(cx.core, |tx| {
-        tx.update_session(&session).map_err(effects::stored)
-    })?;
-    Ok(Empty {})
-}
-
-pub(crate) fn follow(cx: &mut Cx, args: FollowPointer) -> Result<Empty, Error> {
-    effects::write(cx.core, |tx| {
-        if let Some(mut s) = tx.session(args.session).map_err(effects::stored)?
-            && s.pointer.as_ref() == Some(&args.pointer)
-        {
-            s.pointer = None;
-            tx.update_session(&s).map_err(effects::stored)?;
-        }
-        Ok(())
-    })?;
-    Ok(Empty {})
-}
-
-pub(crate) fn folder(cx: &mut Cx, _: Empty) -> Result<String, Error> {
-    Ok(project(cx, None)?.folder)
-}
-pub(crate) fn read(cx: &mut Cx, args: ReadPlan) -> Option<Control> {
-    let result = project(cx, args.project_id).and_then(|p| watch::read(cx, p, args));
-    result.err().map(|e| call::PlanRead::reply(cx.id, Err(e)))
-}
-
-fn write<C: Call, T: Send + 'static>(
-    cx: &mut Cx,
-    id: Option<ProjectId>,
-    expected: Option<Rev>,
-    op: impl FnOnce(&Plan) -> Result<T, Error> + Send + 'static,
-    reply: fn(T, Rev) -> C::Result,
-) -> Option<Control>
-where
-    C::Result: 'static,
-{
-    let p = match project(cx, id) {
-        Ok(p) => p,
-        Err(e) => return Some(C::reply(cx.id, Err(e))),
-    };
-    let root = PathBuf::from(p.folder);
-    if let Err(e) = watch::open(cx.core, p.id, &root) {
-        return Some(C::reply(cx.id, Err(e)));
-    }
-    let writer = writer(cx);
-    let writes = cx.core.plans.writes(p.id);
-    let options = cx.core.plans.options(p.id);
-    let data = cx.core.terminals.data().to_owned();
-    calls::off_thread::<C, _>(
-        cx,
-        move || {
-            locked_drafts(&root, Some(&data), |before| {
-                let before = before.writing(writer);
-                before.check(expected)?;
-                let result = op(&before)?;
-                let after = Plan::load_under_lock(&before.root, Some(&data))?;
-                let settings = after.sync_settings(&options.borrow());
-                let rev = after.rev;
-                writes.record(before, after, writer.map(|w| w.session));
-                Ok((result, rev, settings))
-            })
-        },
-        move |core, result| {
-            let (value, rev, settings) = result?;
-            watch::written(core, p.id);
-            settings.map_err(|mut e| {
-                e.message = format!("The plan was saved. {} Reapply Project settings after correcting the project file.", e.message);
-                e
-            })?;
-            Ok(reply(value, rev))
-        },
-    )
-}
-use super::rules::{quotes as rules_quote, typed as rules_typed};
-
-fn revision(_: (), rev: Rev) -> Revision {
-    Revision { rev }
-}
-
-pub(crate) fn restore(cx: &mut Cx, args: RestoreLine) -> Option<Control> {
-    write::<call::PlanRestore, _>(
-        cx,
-        Some(args.project_id),
-        Some(args.if_rev),
-        move |p| p.restore_vision(&args),
-        revision,
-    )
-}
-
-fn receipt(mut value: WriteReceipt, rev: Rev) -> WriteReceipt {
-    value.rev = rev;
-    value
-}
-pub(crate) fn write_element(cx: &mut Cx, args: EditPlan) -> Option<Control> {
-    let who = author(cx);
-    let data = cx.core.terminals.data().to_owned();
-    // “Same page”: a session's rule on the person's words is checked against what the person typed.
-    let typed = match cx.who {
-        Caller::Session(_) if rules_quote(&args.edit) => {
-            match project(cx, args.project_id).and_then(|p| rules_typed(cx.core, p.id)) {
-                Ok(typed) => Some(typed),
-                Err(e) => return Some(call::PlanWrite::reply(cx.id, Err(e))),
-            }
-        }
-        _ => None,
-    };
-    write::<call::PlanWrite, _>(
-        cx,
-        args.project_id,
-        args.if_rev,
-        move |p| {
-            let who = who?;
-            let edit = match &typed {
-                Some(typed) => p.heard(args.edit.clone(), typed)?,
-                None => args.edit.clone(),
-            };
-            let value = p.authored(&edit, &who)?;
-            if who == PlanAuthor::Person
-                && matches!(&args.edit,PlanEdit::Write {element,..} if matches!(element.body,ElementBody::Vision|ElementBody::Purpose))
-            {
-                Plan::load_under_lock(&p.root, Some(&data))?.bind_vision_revision(&value.at)?;
-            }
-            Ok(value)
-        },
-        receipt,
-    )
-}
-pub(crate) fn write_board(cx: &mut Cx, args: EditBoard) -> Option<Control> {
-    let who = author(cx);
-    write::<call::BoardWrite, _>(
-        cx,
-        args.project_id,
-        Some(args.if_rev),
-        move |p| p.write_board(args, &who?),
-        receipt,
-    )
-}
-pub(crate) fn take_back(cx: &mut Cx, args: TakeBackWrite) -> Option<Control> {
-    let who = author(cx);
-    write::<call::PlanTakeBack, _>(
-        cx,
-        args.project_id,
-        None,
-        move |p| p.take_back(&args.record, &who?),
-        receipt,
-    )
-}
-pub(crate) fn mark(cx: &mut Cx, args: MarkAgreement) -> Option<Control> {
-    let who = author(cx);
-    write::<call::PlanMarkAgreement, _>(
-        cx,
-        args.project_id,
-        Some(args.if_rev),
-        move |p| p.mark(&args.at, args.agreed, &who?),
-        revision,
-    )
-}
-
-pub(crate) fn write_draft(cx: &mut Cx, args: WriteDraft) -> Option<Control> {
-    write::<call::PlanWriteDraft, _>(
-        cx,
-        Some(args.project_id),
-        Some(args.if_rev),
-        move |p| apply_first_draft(p, args.draft),
-        revision,
-    )
-}
-
-fn apply_first_draft(p: &Plan, draft: DraftProject) -> Result<(), Error> {
-    if p.blocks().next().is_some() {
-        return Err(conflict());
-    }
-    let mut elements = vec![PlanElement {
-        author: Some(PlanAuthor::Helper),
-        key: "purpose".into(),
-        name: "Purpose".into(),
-        text: nonblank("purpose", &draft.purpose)?.into(),
-        body: ElementBody::Purpose,
-        pictures: vec![],
-    }];
-    if let Some(vision) = draft.vision {
-        for (slug, name, text) in [
-            ("for-whom", "For whom", vision.for_whom),
-            ("done-when", "Done when", vision.done_when),
-            ("left-out", "Left out", vision.left_out),
-        ] {
-            elements.push(PlanElement {
-                author: Some(PlanAuthor::Helper),
-                key: format!("vision/{slug}"),
-                name: name.into(),
-                text: nonblank(name, &text)?.into(),
-                body: ElementBody::Vision,
-                pictures: vec![],
-            });
-        }
-    }
-    for part in draft.parts {
-        let key = new_key("part", &part.name, &elements);
-        elements.push(PlanElement {
-            author: Some(PlanAuthor::Helper),
-            key,
-            name: part.name,
-            text: part.text,
-            body: ElementBody::Part,
-            pictures: vec![],
-        });
-    }
-    let mut transfer = transfer::Transfer::new(p.docs.clone(), &[]);
-    for element in elements {
-        let edit = PlanEdit::Write {
-            element: element.clone(),
-            after: None,
-        };
-        transfer.write(p, &edit, &element, None)?;
-    }
-    let (docs, _) = transfer.finish();
-    let mut writes = p.replacements(&docs)?;
-    p.promote_record(&mut writes)?;
-    p.commit_written(
-        writes,
-        record::line("helper", "Vision", "wrote", "Project draft", "purpose"),
-    )?;
-    Ok(())
-}
-
 pub(crate) fn settings(cx: &mut Cx, args: ProjectOptions) -> Result<ProjectSettings, Error> {
     let p = project(cx, Some(args.project_id))?;
     let old = effects::read(cx.core, |tx| tx.plan_settings(p.id))?;
-    let Some(set) = args.set else { return Ok(old) };
+    let Some(mut set) = args.set else {
+        return Ok(old);
+    };
+    // A window predating these optional fields can still change its own switch.
+    set.dev_command = set.dev_command.or_else(|| old.dev_command.clone());
+    set.preview_address = set.preview_address.or_else(|| old.preview_address.clone());
+    crate::terminal::dev_server::normalize(&mut set)?;
+    let level = set.level();
+    set.agents_md = level != BoardLevel::Off;
+    set.board_level = Some(level);
+    let allow = !effects::read(cx.core, |tx| tx.pref(PrefKey::AgentBoardPermissions))?
+        .is_some_and(|p| p.value == PrefValue::AgentBoardPermissions(false));
     let root = Path::new(&p.folder);
     watch::open(cx.core, p.id, root)?;
-    locked(root, |plan| {
-        let apply = |set: &ProjectSettings| plan.sync_settings(set);
-        let result = apply(&set).and_then(|()| {
-            effects::write(cx.core, |tx| {
-                tx.put_plan_settings(p.id, &set).map_err(effects::stored)
+    if level == old.level()
+        && (set.preview_address != old.preview_address || set.dev_command != old.dev_command)
+    {
+        effects::write(cx.core, |tx| {
+            tx.put_plan_settings(p.id, &set).map_err(effects::stored)
+        })?;
+        cx.core.plans.signal(p.id);
+        return Ok(set);
+    }
+    let workers = effects::read(cx.core, |tx| tx.worktrees())?
+        .into_iter()
+        .filter(|t| t.project_id == Some(p.id))
+        .filter_map(|t| t.workdir.map(|w| PathBuf::from(w.path)))
+        .filter(|dir| crate::isolate::Git::worker_project(dir).as_deref() == Some(root))
+        .collect::<std::collections::BTreeSet<_>>();
+    let data = cx.core.terminals.data().to_owned();
+    let apply = |options: &ProjectSettings| {
+        let standing = with_lock(root, |r| {
+            // The offline CLI also recognizes a newly enrolled, empty project.
+            if !r.join(".align52/guide.md").exists() {
+                crate::project_guide::install(r)?;
+            }
+            Ok(if options.agents_md {
+                Some(crate::plan_runs::standing(&pages::index(r)?.areas))
+            } else {
+                None
             })
-        });
-        if result.is_err() {
-            apply(&old)?;
-        } else {
-            cx.core.plans.set_options(p.id, set.clone());
+        })?;
+        for dir in std::iter::once(root).chain(workers.iter().map(PathBuf::as_path)) {
+            with_lock(dir, |dir| {
+                Plan::write_block(dir, standing.clone())?;
+                for agent in ["claude", "codex", "agy", "opencode", "pi"] {
+                    crate::board_permissions::configure(&data, dir, agent, options.level(), allow)?;
+                }
+                Ok(())
+            })?;
         }
-        result
-    })?;
+        Ok(())
+    };
+    let result = apply(&set).and_then(|()| {
+        effects::write(cx.core, |tx| {
+            tx.put_plan_settings(p.id, &set).map_err(effects::stored)
+        })
+    });
+    if result.is_err() {
+        apply(&old)?;
+    }
+    result?;
+    if level != old.level() {
+        for dir in std::iter::once(root).chain(workers.iter().map(PathBuf::as_path)) {
+            cx.core.plan_runs.page_turns.level_changed(dir, level);
+        }
+    }
     cx.core.plans.signal(p.id);
     Ok(set)
 }
-/// “The picture panel”: the editable pad lives with the project. Compare its own version
-/// so a late write from a closing window cannot replace ink drawn in the new window.
-pub(crate) fn pad(cx: &mut Cx, args: EditPad) -> Result<Option<ScratchPad>, Error> {
-    let project = project(cx, Some(args.project_id))?;
-    let root = Path::new(&project.folder);
-    let path = files::path(root, &format!("{DIR}/scratch/pad.json"))?;
-    let read = || -> Result<Option<ScratchPad>, Error> {
-        files::optional(&path)?
-            .map(|s| serde_json::from_str(&s).map_err(files::read_err))
-            .transpose()
-    };
-    let Some(mut next) = args.set else {
-        return read();
-    };
-    locked(root, |p| {
-        if next.version != read()?.map_or(0, |pad| pad.version) {
-            return Err(conflict());
-        }
-        next.version = next.version.checked_add(1).ok_or_else(conflict)?;
-        let row = record::line(
-            "you",
-            "Pen",
-            "edited",
-            if next.caption.is_empty() {
-                "the drawing"
-            } else {
-                &next.caption
-            },
-            "pad",
-        );
-        p.record_changes(
-            vec![files::Replacement {
-                before: files::optional(&path)?,
-                path: path.clone(),
-                after: Some(serde_json::to_string(&next).map_err(files::write_err)?),
-            }],
-            vec![row],
-        )?;
-        Ok(Some(next))
-    })
-}
-
-/// “The picture panel”: a person's strokes and their sentence become one
-/// plan edit. The window can name an element, never an output directory.
-pub(crate) fn draw(cx: &mut Cx, args: DrawPicture) -> Option<Control> {
-    write::<call::PictureDraw, _>(
-        cx,
-        Some(args.project_id),
-        Some(args.if_rev),
-        move |p| {
-            picture_fields(&args.at, &args.sentence)?;
-            p.element(&args.at)?;
-            if !args.svg.starts_with("<svg ") || !args.svg.trim_end().ends_with("</svg>") {
-                return Err(invalid("The scratch needs an SVG drawing."));
-            }
-            let hash = agreement::digest(args.svg.as_bytes());
-            let name = format!("scratch-{}.svg", args.drawing.uuid());
-            let file = format!("{DIR}/scratch/{hash}/{name}");
-            let picture = PlanPicture {
-                view: None,
-                file,
-                sentence: args.sentence.trim().into(),
-            };
-            let path = files::path(&p.root, &picture.file)?;
-            let new = !path.exists();
-            if new {
-                files::atomic(&path, args.svg.as_bytes())?;
-            }
-            let edit = PlanEdit::Picture {
-                at: args.at,
-                picture: picture.clone(),
-            };
-            if let Err(e) = p.authored(&edit, &PlanAuthor::Person) {
-                if new {
-                    let _ = fs::remove_file(&path);
-                }
-                return Err(e);
-            }
-            Ok(picture)
-        },
-        |picture, _| picture,
-    )
-}
-
-pub(crate) fn write_picture_call(cx: &mut Cx, args: PlacePicture) -> Option<Control> {
-    picture_call::<call::PictureWrite>(cx, args, |w| w)
-}
-fn picture_call<C: Call>(
-    cx: &mut Cx,
-    mut args: PlacePicture,
-    reply: fn(WrittenPicture) -> C::Result,
-) -> Option<Control>
-where
-    C::Result: 'static,
-{
-    let prepared = (|| {
-        picture_fields(&args.at, &args.sentence)?;
-        let p = project(cx, args.project_id)?;
-        let (who, by) = match cx.who {
-            Caller::Session(t) => {
-                if args.terminal.is_some_and(|named| named != t) {
-                    return Err(Error::new(
-                        Code::Denied,
-                        "A session shows a picture beside its own terminal.",
-                    ));
-                }
-                args.terminal = Some(t);
-                (Some(author(cx)?), PreviewBy::Agent)
-            }
-            _ => (None, PreviewBy::Person),
-        };
-        let mut roots = vec![PathBuf::from(&p.folder)];
-        if let Some(t) = args.terminal {
-            let t = effects::read(cx.core, |tx| tx.terminal(t))?
-                .filter(|t| t.project_id == Some(p.id))
-                .ok_or_else(|| invalid("The terminal belongs to another project."))?;
-            let copy = PathBuf::from(&t.cwd);
-            if copy.starts_with(cx.core.terminals.data().join(crate::isolate::FOLDER)) {
-                roots.push(copy);
-            }
-            args.cwd.get_or_insert(t.cwd);
-        }
-        let root = PathBuf::from(p.folder);
-        watch::open(cx.core, p.id, &root)?;
-        let session = if let (PreviewBy::Agent, Some(t)) = (by, args.terminal) {
-            effects::read(cx.core, |tx| tx.terminal_session(t))?.map(|s| (s.id, s.turn, t))
-        } else {
-            None
-        };
-        Ok((p.id, root, roots, who, by, session))
-    })();
-    let (id, root, roots, who, by, session) = match prepared {
-        Ok(p) => p,
-        Err(e) => return Some(C::reply(cx.id, Err(e))),
-    };
-    let writes = cx.core.plans.writes(id);
-    let dest = root.clone();
-    calls::off_thread::<C, _>(
-        cx,
-        move || {
-            locked(&root, |p| {
-                let p =
-                    p.writing(session.map(|(session, _, terminal)| Writer { session, terminal }));
-                let file = Path::new(args.cwd.as_deref().unwrap_or(&root.to_string_lossy()))
-                    .join(&args.file);
-                let source = file.canonicalize().map_err(|e| {
-                    Error::new(
-                        Code::Failed,
-                        format!("Cannot read picture {}: {e}", args.file),
-                    )
-                })?;
-                if !roots
-                    .iter()
-                    .filter_map(|p| p.canonicalize().ok())
-                    .any(|r| source.starts_with(r))
-                {
-                    return Err(Error::new(
-                        Code::Denied,
-                        "The picture is outside this project and its worker's copy.",
-                    ));
-                }
-                let mut written =
-                    write_picture(&p, &source, &args, &who.unwrap_or(PlanAuthor::Person))?;
-                let after = Plan::load_under_lock(&root, None)?;
-                written.write.rev = after.rev;
-                let hash = after.assets.get(&written.picture.file).cloned().flatten();
-                writes.record(p, after, session.map(|(id, ..)| id));
-                Ok((written, hash, source))
-            })
-        },
-        move |core, result| {
-            let (written, hash, source) = result?;
-            let placed = PlacedPicture {
-                at: written.write.at.clone(),
-                picture: written.picture.clone(),
-                terminal: written.terminal,
-            };
-            watch::written(core, id);
-            if let Some(t) = placed.terminal {
-                if let Some((sid, turn, _)) = session
-                    && effects::read(core, |tx| tx.terminal_session(t))?
-                        .is_some_and(|s| s.id == sid && s.turn == turn)
-                    && let Some(hash) = hash
-                {
-                    crate::plan_runs::shown(core, id, sid, Some(&placed), &source, hash)?;
-                }
-                show_panel(core, &dest, t, by, &placed)?;
-            }
-            Ok(reply(written))
-        },
-    )
-}
-
-pub(crate) fn present(cx: &mut Cx, args: PictureReference) -> Result<(), Error> {
-    let Caller::Session(t) = cx.who else {
-        return Err(invalid(NO_PROJECT));
-    };
-    let p = project(cx, None)?;
-    let root = Path::new(&p.folder);
-    let plan = Plan::load(root)?;
-    let picture = plan
-        .element(&args.at)?
-        .pictures
-        .iter()
-        .find(|pic| pic.file == args.file)
-        .ok_or_else(|| Error::new(Code::Gone, "The picture is no longer at this place."))?;
-    if !files::path(root, &args.file)?.is_file() {
-        return Err(missing(&args.file));
-    }
-    show_panel(
-        cx.core,
-        root,
-        t,
-        PreviewBy::Agent,
-        &PlacedPicture {
-            at: args.at,
-            picture: picture.clone(),
-            terminal: Some(t),
-        },
-    )
-}
-fn show_panel(
-    core: &mut crate::serve::Core,
-    root: &Path,
-    t: TerminalId,
-    by: PreviewBy,
-    placed: &PlacedPicture,
-) -> Result<(), Error> {
-    let path = root.join(&placed.picture.file);
-    let title = path
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
-    // “The picture panel” shows one placement per terminal. Reuse
-    // its tab so a long review never runs out of ordinary previews.
-    let scratch = root.join(DIR).join("scratch");
-    let now = core.seams.now();
-    effects::write(core, |tx| {
-        let panel = tx
-            .previews_of(t)
-            .map_err(effects::stored)?
-            .into_iter()
-            .find(|p| Path::new(&p.target).starts_with(&scratch));
-        let id = match panel {
-            Some(p) => p.id,
-            None => crate::state::fresh(now).map_err(effects::stored)?,
-        };
-        tx.put_picture_panel(
-            &Preview {
-                id,
-                rev: Rev::ZERO,
-                terminal_id: t,
-                kind: PreviewKind::File,
-                target: path.to_string_lossy().into_owned(),
-                title,
-                by,
-            },
-            placed,
-        )
-        .map_err(effects::stored)
-    })
-}
-
-pub(crate) fn board_history(cx: &mut Cx, args: BoardHistory) -> Option<Control> {
-    write::<call::BoardHistory, _>(
-        cx,
-        Some(args.project_id),
-        None,
-        move |p| p.reverse_board(args),
-        |action_id, rev| BoardRevision { rev, action_id },
-    )
-}
-pub(crate) fn join(cx: &mut Cx, args: JoinBoard) -> Option<Control> {
-    let who = author(cx);
-    write::<call::BoardJoin, _>(
-        cx,
-        None,
-        Some(args.if_rev),
-        move |p| p.join(args, who?),
-        |key, _| key,
-    )
-}
-pub(crate) fn pin_at(cx: &mut Cx, args: PinAt) -> Option<Control> {
-    let who = author(cx);
-    write::<call::BoardPinAt, _>(
-        cx,
-        None,
-        Some(args.if_rev),
-        move |p| p.pin_at(args, who?),
-        |key, _| key,
-    )
-}
-// “Hands on the board”. Copy the original bytes of a project asset, even when
-// the preview reads only its opening lines or cannot display its file type.
-pub(crate) fn read_board_file(cx: &mut Cx, args: ReadBoardFile) -> Result<BoardFileBytes, Error> {
-    use std::io::{Read, Seek, SeekFrom};
-    let project = project(cx, Some(args.project_id))?;
-    let path = files::path(Path::new(&project.folder), &args.file)?;
-    if !fs::metadata(&path).map_err(files::read_err)?.is_file() {
-        return Err(invalid("The board can only copy files."));
-    }
-    let mut file = fs::File::open(path).map_err(files::read_err)?;
-    let meta = file.metadata().map_err(files::read_err)?;
-    let stamp = crate::files::stamp(&meta);
-    if !meta.is_file() || args.offset > meta.len() || args.stamp.is_some_and(|s| s != stamp) {
-        return Err(conflict());
-    }
-    file.seek(SeekFrom::Start(args.offset))
-        .map_err(files::read_err)?;
-    let mut bytes = vec![0; (meta.len() - args.offset).min(96 * 1024) as usize];
-    file.read_exact(&mut bytes).map_err(files::read_err)?;
-    if crate::files::stamp(&file.metadata().map_err(files::read_err)?) != stamp {
-        return Err(conflict());
-    }
-    Ok(BoardFileBytes {
-        bytes,
-        size: meta.len(),
-        stamp,
-    })
-}
-
-// Images travel in bounded frames. Only the completed image enters the project.
-pub(crate) fn upload_board_file(cx: &mut Cx, args: BoardUpload) -> Result<String, Error> {
-    use std::io::Write;
-    let project = project(cx, Some(args.project_id))?;
-    let directory = cx.core.terminals.data().join("board-uploads");
-    fs::create_dir_all(&directory).map_err(files::write_err)?;
-    let path = directory.join(format!("{}-{}", project.id.uuid(), args.id.uuid()));
-    // An empty final chunk cancels an interrupted transfer in the device cache.
-    if args.last && args.bytes.is_empty() && args.asset_name.is_none() {
-        return match fs::remove_file(path) {
-            Ok(()) => Ok(String::new()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-            Err(e) => Err(files::write_err(e)),
-        };
-    }
-    let mut options = fs::OpenOptions::new();
-    options.append(true).create_new(args.offset == 0);
-    let mut file = options.open(&path).map_err(files::write_err)?;
-    if file.metadata().map_err(files::read_err)?.len() != u64::from(args.offset) {
-        return Err(conflict());
-    }
-    file.write_all(&args.bytes).map_err(files::write_err)?;
-    if !args.last {
-        return Ok(String::new());
-    }
-    drop(file);
-    let project_root = fs::canonicalize(&project.folder).map_err(files::read_err)?;
-    let private = first_drafts(
-        &crate::terminal::folder(project_root),
-        cx.core.terminals.data(),
-    )?
-    .join("uploads");
-    let root = private.as_path();
-    let result = match args.asset_name {
-        Some(name) => board::keep_plan_asset(root, &path, &name),
-        None => board::keep_image(root, &path, &args.extension),
-    };
-    let _ = fs::remove_file(path);
-    result
+pub(crate) fn take_back(cx: &mut Cx, args: TakeBackWrite) -> Result<WriteReceipt, Error> {
+    let p = project(cx, args.project_id)?;
+    let who = author(cx)?;
+    let result = locked(Path::new(&p.folder), |store| {
+        store.take_back(&args.record, &who)
+    })?;
+    cx.core.plans.signal(p.id);
+    Ok(result)
 }

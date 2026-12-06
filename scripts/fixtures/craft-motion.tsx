@@ -3,7 +3,6 @@ import { render } from 'preact';
 import { Arrived, Done, Failed, Loading, NeedsYou, Refused } from '../../ui/src/signs';
 import { Turning, turnOf } from '../../ui/src/craft/sign.tsx';
 import { MARKS } from '../../ui/src/marks.ts';
-import { Drawing, tools, type ToolName } from '../../ui/src/drawings';
 import '../../ui/src/tokens.css';
 import '../../ui/src/parts.css';
 import '../../ui/src/workspace/board.css';
@@ -80,14 +79,6 @@ function sample(name: string) {
       <button class="btn" onClick={() => window.craft('kept')}>
         {name === 'kept' ? <Done>Kept</Done> : 'Keep'}
       </button>
-    );
-  if (name === 'board') return <Drawing name="board" />;
-  if (tools.includes(name as ToolName))
-    return (
-      <span>
-        <Drawing name={name as ToolName} play={1} />
-        {name}
-      </span>
     );
   return null;
 }

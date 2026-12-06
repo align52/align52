@@ -1,8 +1,4 @@
-// “Flat floating keys, smooth folds” (the owner, 2026-12-02: “Yes, exception only for folding open”). A fold opens and
-// closes by its own grid row: its height runs from nothing to what it holds, and back, while its lines arrive one after
-// another (project.css, `.fold-row`). This is the one place the house lets a style move anything but transform and opacity
-// (scripts/motion-check.cjs names it). Under reduced motion or still effects the height comes and goes at once. Nothing
-// here measures: the row's height is the browser's, so no size is written from an observer.
+// A fold animates its grid row height. Reduced motion makes the change immediate.
 import type { ComponentChildren, Ref } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { duration, motionAllowed } from '../motion/timing.ts';

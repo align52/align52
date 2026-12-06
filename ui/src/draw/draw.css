@@ -5,14 +5,14 @@
    active one in the accent. Words stand beside their line in the secondary tone, never on a line or a node. Inside a
    board's plane there is a ring and at most one shadow, no filter, and only transform and opacity move. */
 :root {
-  --draw-board: #111114;            /* the board: one step above the ground (--bg) */
+  --draw-board: #0e0e11;            /* the board: one step above the ground (--bg) */
   --draw-node: #1b1b1f;             /* a node: one step above its board */
   --draw-ring: rgb(255 255 255/.085);
   --draw-ring-node: rgb(255 255 255/.11);
   --draw-shadow: 0 12px 28px -16px rgb(0 0 0/.9);
   --draw-line: #4b4c53;             /* an idle line */
   --draw-line-quiet: #34353b;       /* a line a played flow did not take, dashed */
-  --draw-tie: #6a6b72;              /* an idle tie between boards or cards, on the ground */
+  --draw-tie: #74757d;              /* an idle tie between boards or cards, on the ground */
   --draw-active: var(--lit-ice);    /* the active line, the selected state, the step in play */
   --draw-active-fill: color-mix(in oklch, var(--lit-ice) 13%, var(--draw-node));
   --draw-subject-fill: color-mix(in oklch, var(--bloom-steel) 18%, var(--draw-node));

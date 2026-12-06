@@ -1,20 +1,35 @@
 {
   "name": "align52-ui",
-  "version": "3.0.0",
+  "version": "4.0.0",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "vite build",
     "check": "tsc -p . && npm test",
     "tauri": "tauri",
-    "test": "node --test src/keys.test.ts src/client.test.ts src/workspace/layout.test.ts src/motion/state.test.ts src/motion/pace.test.ts src/way.test.ts src/marks.test.ts src/system.test.ts src/speech/pcm.test.ts src/speech/loud.test.ts src/workspace/links.test.ts src/workspace/markdown.test.ts src/workspace/written.test.ts src/place.test.ts src/frame.test.ts src/workspace/part-glance.test.ts src/workspace/part-order.test.ts src/workspace/document-read.test.ts src/draw/draw.test.ts src/workspace/change-words.test.ts src/workspace/proof-run.test.ts src/workspace/statistics-read.test.ts src/workspace/pad-store.test.ts src/workspace/plan-reader.test.ts src/craft/wedge.test.ts"
+    "test": "node --test src/keys.test.ts src/client.test.ts src/workspace/layout.test.ts src/motion/state.test.ts src/motion/pace.test.ts src/way.test.ts src/marks.test.ts src/system.test.ts src/speech/pcm.test.ts src/speech/loud.test.ts src/workspace/links.test.ts src/workspace/markdown.test.ts src/place.test.ts src/frame.test.ts src/draw/draw.test.ts src/workspace/statistics-read.test.ts src/craft/wedge.test.ts src/kit/kit.test.ts src/pages/forms/code/forms.test.ts src/pages/forms/run/run.test.mjs src/pages/forms/text/forms.test.mjs src/pages/person/person.test.ts src/pages/person/workspace-bridge.test.mjs src/pages/board/board.test.mjs"
   },
   "dependencies": {
+    "@babel/parser": "7.29.9",
+    "@hpcc-js/wasm-graphviz": "1.32.0",
     "@tauri-apps/api": "2.12.5",
     "@xterm/addon-fit": "0.11.0",
     "@xterm/addon-search": "0.16.0",
     "@xterm/xterm": "6.0.0",
-    "preact": "11.2.0"
+    "beautiful-mermaid": "1.1.3",
+    "es-module-lexer": "2.3.2",
+    "linkedom": "0.18.15",
+    "marked": "18.4.0",
+    "mathjax-full": "3.2.2",
+    "papaparse": "5.7.1",
+    "preact": "11.2.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "sucrase": "3.35.1",
+    "vega": "6.4.0",
+    "vega-interpreter": "2.3.2",
+    "vega-lite": "6.5.0",
+    "yaml": "2.9.1"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.12.5",

@@ -3,7 +3,7 @@
 // English, neither translated; a German sentence that begins with an English word stays German, and the English
 // sentence after it stays English; a thought that goes from one language to the other is written as it was said on
 // both sides of the change; and a few words at the end stay in the language of what came before them. What is "said"
-// is the Mac's own voices, said into files (trials/speech/recordings.py): never a microphone, nothing aloud.
+// is the Mac's own voices, said into files (scripts/fixtures/speech/recordings.py): never a microphone, nothing aloud.
 //
 //   node scripts/speech-language-check.cjs <ggml-large-v3-turbo-q5_0.bin>
 const { temporaryFolder } = require('./test-folder.cjs');
@@ -36,7 +36,7 @@ const heard = (pcm, languages) => new Promise((ok, no) => {
   const rec = temporaryFolder(path.join(os.tmpdir(), 'align52-speech-lang-'));
   const failures = [];
   try {
-    execFileSync('python3', [path.join(root, 'trials/speech/recordings.py'), rec, 'de-3', 'de-4', 'de-5', 'en-3', 'en-4', 'en-5', 'mixs-4', 'mixs-7'], { stdio: 'ignore' });
+    execFileSync('python3', [path.join(root, 'scripts/fixtures/speech/recordings.py'), rec, 'de-3', 'de-4', 'de-5', 'en-3', 'en-4', 'en-5', 'mixs-4', 'mixs-7'], { stdio: 'ignore' });
     const clip = (name) => fs.readFileSync(path.join(rec, name + '.wav')).subarray(44);
     const pause = Buffer.alloc(2 * 6400), then = (...clips) => Buffer.concat(clips.flatMap((c, i) => (i ? [pause, c] : [c])));
     const german = 'das mikrofon darf nur laufen solange ich die taste gedrückt halte', english = 'refactor the recorder so the microphone stops the moment i let go of the key';

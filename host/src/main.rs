@@ -8,6 +8,7 @@ mod core;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod frames;
 mod keys;
+mod live_page;
 mod picture;
 // Opening Align52 when the computer starts: the system's own login item, or Run entry on Windows.
 // Linux has no packaged login integration. Its reply is shared with the tested login model.
@@ -187,6 +188,7 @@ fn bridge_open(webview: tauri::Webview, frames: Channel<InvokeResponseBody>, app
 /// A page whose window is gone lets go of its connection, so the core stops holding its streams
 /// for it and answers its terminals' questions again while no window is attached (design §9).
 fn forget_page(app: &AppHandle, label: &str) {
+    live_page::forget(label);
     if let Some(stream) = app.state::<Host>().pages.lock().unwrap().forget(label) {
         let _ = stream.shutdown(Shutdown::Both);
     }
@@ -469,6 +471,30 @@ fn command(app: &AppHandle, line: &str) {
         eval(format!("(async()=>{{try{{return await ({expr})}}catch(e){{return 'error: '+e}}}})().then(data=>window.__TAURI_INTERNALS__.invoke('debug_report',{{label:{label:?},data:data??null}}))"))
     };
     match verb {
+        #[cfg(all(debug_assertions, feature = "review", target_os = "macos"))]
+        "page-click" | "page-snapshot" if std::env::var_os("ALIGN52_PAGE_FIXTURE").is_some() => {
+            use live_page::FixtureAction;
+            let action = if verb == "page-click" {
+                let point = arg.split_once(' ').and_then(|(x, y)| Some((x.parse().ok()?, y.parse().ok()?)));
+                let Some((x, y)) = point else { return };
+                FixtureAction::Click { x, y }
+            } else {
+                FixtureAction::Snapshot(std::path::PathBuf::from(arg))
+            };
+            live_page::fixture_action(label, action);
+        }
+        #[cfg(all(debug_assertions, feature = "review", target_os = "macos"))]
+        "workspace-pointer" if std::env::var_os("ALIGN52_PAGE_FIXTURE").is_some() => {
+            if let (Ok((step, x, y)), Some(window)) = (
+                serde_json::from_str::<(native::PointerStep, f64, f64)>(rest),
+                app.get_webview_window(workspace::LABEL),
+            ) {
+                let _ = window.with_webview(move |view| {
+                    let webview = unsafe { &*view.inner().cast::<objc2_app_kit::NSView>() };
+                    native::fixture_pointer(webview, step, x, y);
+                });
+            }
+        }
         "capture" => pressed(app, presence::Key::Capture),
         "capture-down" => workspace::background_key(app, true, false),
         "capture-up" => workspace::background_key(app, false, false),
@@ -663,6 +689,12 @@ fn granted(passive: bool, kind: PermissionKind) -> bool {
 }
 
 fn main() {
+    if std::env::var_os("ALIGN52_PAGE_FIXTURE").is_some()
+        && !(REVIEW && cfg!(debug_assertions) && std::env::var_os("ALIGN52_PASSIVE").is_some())
+    {
+        eprintln!("The page fixture requires a passive debug Review build.");
+        return;
+    }
     START.get_or_init(Instant::now);
     // The core this app bundles, next to its own program; a check may name another.
     let (exe, build): (std::path::PathBuf, String) =
@@ -725,6 +757,7 @@ fn main() {
             bridge_open,
             bridge_send,
             bridge_host,
+            live_page::page_surface,
             debug_report,
             speech::speech_model,
             speech::speech_listen,
@@ -739,10 +772,9 @@ fn main() {
         })
         .on_menu_event(|app, event| tray::menu_event(app, event.id().as_ref()))
         .setup(move |app| {
-            let passive = std::env::var_os("ALIGN52_PASSIVE").is_some();
             // In the Dock with a menu, as 1.2 was; a passive run (the checks) stays out of both.
             #[cfg(target_os = "macos")]
-            app.set_activation_policy(if passive {
+            app.set_activation_policy(if passive_run() {
                 tauri::ActivationPolicy::Accessory
             } else {
                 tauri::ActivationPolicy::Regular

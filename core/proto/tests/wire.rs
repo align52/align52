@@ -207,9 +207,6 @@ fn every_call_round_trips() {
         seen,
     );
     let capture = Capture {
-        about: vec![],
-        work_at: None,
-        board_context: None,
         local_server: None,
         id: id(1),
         text: "Note to self".into(),
@@ -270,22 +267,7 @@ fn every_call_round_trips() {
         };
         round_trip::<call::ThoughtChanges>(read, diff.clone(), seen);
     }
-    for kind in [
-        QuestionKind::Confirm,
-        QuestionKind::Text,
-        QuestionKind::Choice {
-            choices: vec!["A".into()],
-        },
-    ] {
-        let ask = Ask {
-            request: "r".into(),
-            kind,
-            prompt: "Go on?".into(),
-            detail: Some("Deletes build/".into()),
-            source: None,
-        };
-        round_trip::<call::QuestionAsk>(ask, answer(), seen);
-    }
+    round_trip::<call::SessionHookPrompt>("{}".to_owned(), answer(), seen);
     for response in [
         Response::Affirm,
         Response::Deny,
@@ -303,15 +285,7 @@ fn every_call_round_trips() {
             seen,
         );
     }
-    round_trip::<call::QuestionWithdraw>(
-        AskKey {
-            request: "r".into(),
-            undelivered: false,
-        },
-        (),
-        seen,
-    );
-    round_trip::<call::QuestionReceived>(
+    round_trip::<call::SessionHookReceipt>(
         AskKey {
             request: "r".into(),
             undelivered: false,
@@ -361,9 +335,12 @@ fn every_call_round_trips() {
         );
     }
     let adopt = Adopt {
+        project_command_on_path: None,
         agent: "claude".into(),
         cwd: "/Users/someone/align52".into(),
     };
+    round_trip::<call::SessionFullPermissions>(Empty {}, false, seen);
+    round_trip::<call::SessionWriteHint>(Empty {}, true, seen);
     round_trip::<call::SessionAdopt>(adopt, id(3), seen);
     let hint = Hint {
         text: "fix the header in folio".into(),
@@ -600,9 +577,6 @@ fn every_call_round_trips() {
         );
     }
     let spoken = Capture {
-        about: vec![],
-        work_at: None,
-        board_context: None,
         local_server: None,
         id: id(1),
         text: String::new(),
@@ -820,7 +794,7 @@ fn every_call_round_trips() {
 
     seen.dedup();
     assert_eq!(seen.as_slice(), Name::ALL, "every call in table order");
-    assert_eq!(Name::ALL.len(), 126);
+    assert_eq!(Name::ALL.len(), 81);
 }
 
 #[test]
@@ -843,61 +817,97 @@ fn access_follows_the_authorization_table() {
     };
     // With no shared version both bootstrap calls are anyone's (the core's
     // calls.rs); with one, retiring the core is a device's.
+    assert_eq!(by(Access::Anyone), ["core.status"]);
     assert_eq!(
-        by(Access::Anyone),
+        by(Access::Device),
         [
-            "project.signal",
-            "project.where",
-            "plan.said",
-            "core.status"
+            "sub",
+            "put",
+            "delete",
+            "history",
+            "thought.capture",
+            "thought.start",
+            "thought.stop",
+            "thought.retry",
+            "thought.settle",
+            "thought.read",
+            "thought.changes",
+            "question.answer",
+            "question.focus",
+            "route.hint",
+            "route.guess",
+            "route.preview",
+            "route.terms",
+            "placings.count",
+            "placings.clear",
+            "agents.detect",
+            "chatgpt.sign_in",
+            "chatgpt.sign_out",
+            "own_model.set",
+            "own_model.remove",
+            "own_model.list",
+            "terminal.open",
+            "terminal.resize",
+            "terminal.stop",
+            "terminal.runs",
+            "project.add",
+            "project.scan",
+            "project.close",
+            "pages.give",
+            "pages.cell",
+            "pages.record",
+            "settings.models",
+            "models.agents",
+            "settings.project",
+            "pages.take_back",
+            "agents.usage",
+            "usage.read",
+            "project.startup",
+            "look.add",
+            "projects.offer",
+            "projects.look",
+            "projects.find",
+            "file.read",
+            "input",
+            "dictation.start",
+            "dictation.report",
+            "dictation.finish",
+            "dictation.cancel",
+            "speech.terms",
+            "key.set",
+            "key.remove",
+            "device.revoke",
+            "core.retire",
+            "fixture.stream",
+            "fixture.script",
+            "fixture.copy_completed",
+            "fixture.clock",
+            "fixture.records",
+            "fixture.usage"
         ]
     );
-    assert!(by(Access::Device).contains(&"core.retire"));
     assert_eq!(
         by(Access::Session),
         [
-            "question.ask",
-            "question.withdraw",
-            "question.received",
+            "session.hook_prompt",
+            "session.hook_receipt",
             "session.event",
+            "session.full_permissions",
+            "session.write_hint",
             "session.adopt",
-            "plan.folder",
-            "session.plan_hook",
-            "challenge.report",
-            "plan.join",
-            "plan.pin",
-            "project.point",
-            "session.plan_changes",
-            "package.report",
-            "package.post",
-            "registry.suggest",
+            "session.page_hook",
             "session.usage",
-            "session.turn_usage",
-            "picture.present"
+            "session.turn_usage"
         ]
     );
-    assert!(by(Access::Device).contains(&"plan.board_file"));
-    assert_eq!(by(Access::Device).len(), 85);
-    // An agent shows a preview beside its own terminal, as a device does beside any.
     assert_eq!(
         by(Access::Either),
         [
-            "plan.record",
-            "plan.read",
-            "package.activity",
-            "package.messages",
-            "registry.map",
-            "plan.write",
-            "plan.take_back",
-            "plan.mark",
-            "plan.facts",
-            "picture.write",
-            "challenge.change",
-            "package.launch",
-            "plan.prove",
-            "package.revert_turn",
-            "plan.board_write",
-            "package.read_result",
+            "pages.list",
+            "pages.upload",
+            "pages.edit",
+            "pages.anchor_notes",
+            "pages.content",
             "preview.open"
         ]
     );
@@ -915,22 +925,7 @@ fn access_follows_the_authorization_table() {
 }
 
 #[test]
-fn a_device_build_carries_only_the_project_package_and_attempt() {
-    let device_build = json!({
-        "project_id": id::<ProjectId>(2), "package": "package/clock", "attempt": id::<AttemptId>(1)
-    });
-    let request = call::PackageLaunch::args(device_build.clone()).unwrap();
-    assert_eq!(serde_json::to_value(request).unwrap(), device_build);
-}
-
-#[test]
 fn arguments_of_the_wrong_shape_are_invalid() {
-    let named_worker =
-        json!({"package":"package/clock", "attempt":id::<AttemptId>(1), "agent":"codex"});
-    assert_eq!(
-        call::PackageLaunch::args(named_worker).unwrap_err().code,
-        Code::Invalid
-    );
     let err = call::ThoughtStart::args(json!({"id": "not an id"})).unwrap_err();
     assert_eq!(err.code, Code::Invalid);
     assert_eq!(

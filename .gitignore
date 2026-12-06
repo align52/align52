@@ -6,22 +6,13 @@ node_modules/
 .env
 .env.*
 
-# Keep the Foundry pictures and motion clips that later packages check.
-/output/rebuild/*
-!/output/rebuild/states/
-!/output/rebuild/motion/
-!/output/rebuild/foundation-before/
-!/output/rebuild/foundation-comparison-*.jpg
-!/output/rebuild/join-3-sheet-*.jpg
-!/output/rebuild/join-4/
-!/output/rebuild/join-4-sheet-*.jpg
-!/output/rebuild/prism-sheet-*.jpg
-!/output/rebuild/prism/
-!/output/rebuild/join-5-sheet-*.jpg
-!/output/rebuild/p31/
-!/output/rebuild/p31-sheet-*.jpg
-!/output/rebuild/look-window-sheet-*.jpg
-!/output/rebuild/y-board-sheet-*.jpg
-!/output/rebuild/y-join-sheet-*.jpg
-!/output/rebuild/y-orb/
-!/output/rebuild/y-orb-sheet-1.jpg
+# Local project records, recordings and research workspaces.
+/.align52/
+/.tasktap/
+/.onboarding-research/
+/output/
+/trials/
+/design/previews/
+/design/ui-directions/current/
+/docs/rebuild-boards/
+/core/scripts/lab/

@@ -1,3 +1,4 @@
+import { RowSurface } from '../kit/rows.tsx';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { Glyph, I, Key, madeAt } from '../ui.tsx';
 import { shortcut, tip } from '../keys.ts';
@@ -6,7 +7,7 @@ import type { Project } from '../../../core/proto/protocol.ts';
 import { takeWindowRequest } from '../capture.tsx';
 import { uuid7 } from '../client.ts';
 import { startAgent } from './deck.tsx';
-import { agentName, call, drawWindow, fail, planWindow, records, runs, show, ui } from './model.ts';
+import { agentName, call, fail, projectWindow, records, runs, show, ui } from './model.ts';
 
 const leaf = (path: string) => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
 const matches = (word: string, filter: string) => word.toLocaleLowerCase().includes(filter.toLocaleLowerCase());
@@ -22,7 +23,7 @@ export async function receiveSession(request: string) {
 
 async function startProjectSession(project: Project, agent: string) {
   if (!project.open) await call('project.add', {id: project.id, folder: project.folder});
-  if (ui.out.has(project.id) || planWindow || drawWindow || (ui.only && ui.only !== project.id)) {
+  if (ui.out.has(project.id) || projectWindow || (ui.only && ui.only !== project.id)) {
     const request = uuid7(), key = requestPrefix + request, at = 'new-session:' + request;
     localStorage.setItem(key, JSON.stringify({project:project.id, agent}));
     try {
@@ -91,15 +92,15 @@ function SessionMenu({ anchor, close }: { anchor: HTMLButtonElement; close: (res
     {!agents.length ? <span class="session-message">No agent command found on this machine</span> : !project ?
       <span class="session-message">No project available</span> : <>
       {choosing ? <div class="session-heading">Projects <small>{filter}</small></div> :
-        <button type="button" value="project" role="menuitem" class="session-project" onClick={() => switchList(true)}>
+        <RowSurface as="button" type="button" value="project" role="menuitem" class="session-project" onClick={() => switchList(true)}>
           {project.name}<small>{leaf(project.folder)}</small><small class="session-query">{filter}</small><I n="chev" />
-        </button>}
-      {choosing ? folders.map(p => <button key={p.id} type="button" value={p.id} role="menuitem" aria-current={p.id === project.id || undefined}
-        onClick={() => { pick(p.id); switchList(false); }}>{p.name}<small>{leaf(p.folder)}</small></button>) :
-        choices.map(a => <button key={a.id} type="button" value={a.id} role="menuitem" onClick={() => {
+        </RowSurface>}
+      {choosing ? folders.map(p => <RowSurface as="button" key={p.id} type="button" value={p.id} role="menuitem" aria-current={p.id === project.id || undefined}
+        onClick={() => { pick(p.id); switchList(false); }}>{p.name}<small>{leaf(p.folder)}</small></RowSurface>) :
+        choices.map(a => <RowSurface as="button" key={a.id} type="button" value={a.id} role="menuitem" onClick={() => {
           close(false);
           void startProjectSession(project, a.id).catch(fail);
-        }}><Glyph agent={a.id} size={16}/>{agentName(a.id)}</button>)}
+        }}><Glyph agent={a.id} size={16}/>{agentName(a.id)}</RowSurface>)}
     </>}
   </div>;
 }

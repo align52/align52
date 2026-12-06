@@ -40,6 +40,4 @@ Confidence is high. The path representations differ on precisely this platform, 
 
 Core and host formatting and Clippy passed. The release host bundled the changed UI and core, all 56 host tests passed, and the ad-hoc signed bundle passed identity, entitlement and deep signature checks. The workflow-rule tests, Mac installer stand-ins and JavaScript syntax checks also passed.
 
-UI type checking and all 88 tests passed. The craft run validated all 3,870 pictures across 43 screens, five states, three widths, three text sizes and two engines. Every page finished with its original error assertion. The remaining interface steps passed locally, including code registry mapping, package results, Build ordering, shell restoration and worker starts, row sorting and draft recovery, closing and undoing terminal tabs, the countdown, and terminal controls. Registry, packages, countdown and terminal controls each ran explicitly in both engines.
-
 The public site's next step passed the photographed-window turns in Chromium and WebKit. Reattachment is the final section of the smoke script. The Windows install-line stand-ins are the only later Windows test step. Failure-artifact uploads and main-only publication take place on GitHub.

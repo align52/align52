@@ -52,7 +52,7 @@ pub struct Cx<'a> {
 }
 
 /// The reply to send now, or `None` from a handler that kept `cx.link` and
-/// `cx.id` to send it later (a waiting `question.ask`); until then the call
+/// `cx.id` to send it later (a waiting `session.hook_prompt`); until then the call
 /// counts toward the connection's pending calls.
 pub type Handler = fn(&mut Cx, Value) -> Option<Control>;
 
@@ -92,6 +92,17 @@ fn handler(name: Name) -> Option<Handler> {
         Name::SessionEvent => {
             |cx, args| now::<call::SessionEvent>(cx, args, effects::session_event)
         }
+        Name::SessionFullPermissions => |cx, args| {
+            now::<call::SessionFullPermissions>(cx, args, |cx, _| {
+                crate::shim::full_permissions(cx.core)
+            })
+        },
+        Name::SessionWriteHint => |cx, args| {
+            now::<call::SessionWriteHint>(cx, args, |cx, _| {
+                let session = crate::plan_runs::session(cx)?;
+                Ok(cx.core.plan_runs.hinted.insert(session.id))
+            })
+        },
         Name::SessionAdopt => |cx, args| now::<call::SessionAdopt>(cx, args, crate::shim::adopt),
         Name::RouteHint => |cx, args| now::<call::RouteHint>(cx, args, crate::route::hint),
         Name::RouteGuess
@@ -113,13 +124,10 @@ fn handler(name: Name) -> Option<Handler> {
         Name::OwnModelList => |cx, args| later::<call::OwnModelList>(cx, args, crate::own::list),
         // The core makes this call; it never answers it.
         Name::ShimHold | Name::HostNotify => return None,
-        Name::QuestionAsk => questions::ask,
+        Name::SessionHookPrompt => questions::hook_prompt,
         Name::QuestionAnswer => |cx, args| now::<call::QuestionAnswer>(cx, args, questions::answer),
-        Name::QuestionWithdraw => {
-            |cx, args| now::<call::QuestionWithdraw>(cx, args, questions::withdraw)
-        }
-        Name::QuestionReceived => {
-            |cx, args| now::<call::QuestionReceived>(cx, args, questions::received)
+        Name::SessionHookReceipt => {
+            |cx, args| now::<call::SessionHookReceipt>(cx, args, questions::received)
         }
         Name::QuestionFocus => |cx, args| now::<call::QuestionFocus>(cx, args, questions::focus),
         Name::Input => |cx, args| now::<call::Input>(cx, args, questions::input),
@@ -143,138 +151,36 @@ fn handler(name: Name) -> Option<Handler> {
         Name::ProjectClose => {
             |cx, args| now::<call::ProjectClose>(cx, args, terminal::close_project)
         }
-        Name::PlanWrite => {
-            |cx, args| later::<call::PlanWrite>(cx, args, crate::plan::write_element)
-        }
-        Name::PlanSeen => |cx, args| now::<call::PlanSeen>(cx, args, crate::plan::watch::seen),
-        Name::PlanTakeBack => {
-            |cx, args| later::<call::PlanTakeBack>(cx, args, crate::plan::take_back)
-        }
-        Name::PlanMarkAgreement => {
-            |cx, args| later::<call::PlanMarkAgreement>(cx, args, crate::plan::mark)
-        }
-        Name::PlanWriteDraft => {
-            |cx, args| later::<call::PlanWriteDraft>(cx, args, crate::plan::write_draft)
-        }
-        Name::PlanFacts => {
-            |cx, args| now::<call::PlanFacts>(cx, args, crate::plan::stages::written)
-        }
-        Name::PictureWrite => {
-            |cx, args| later::<call::PictureWrite>(cx, args, crate::plan::write_picture_call)
-        }
-        Name::PicturePresent => {
-            |cx, args| now::<call::PicturePresent>(cx, args, crate::plan::present)
-        }
-        Name::RegistryWrite => {
-            |cx, args| later::<call::RegistryWrite>(cx, args, crate::registry::reconcile)
-        }
-        Name::ChallengeChange => {
-            |cx, args| later::<call::ChallengeChange>(cx, args, crate::plan::challenge::change)
-        }
-        Name::PackageLaunch => {
-            |cx, args| now::<call::PackageLaunch>(cx, args, crate::packages::launch_package)
-        }
-        Name::PlanProve => |cx, args| now::<call::PlanProve>(cx, args, crate::plan::prove::prove),
-        Name::PackageRevertTurn => {
-            |cx, args| now::<call::PackageRevertTurn>(cx, args, crate::packages::revert_turn)
+        Name::PagesTakeBack => {
+            |cx, args| now::<call::PagesTakeBack>(cx, args, crate::plan::take_back)
         }
         Name::AgentsUsage => |cx, args| now::<call::AgentsUsage>(cx, args, crate::usage::usage),
         Name::UsageRead => |cx, args| now::<call::UsageRead>(cx, args, crate::usage::view),
-        Name::BoardWrite => {
-            |cx, args| later::<call::BoardWrite>(cx, args, crate::plan::write_board)
-        }
-        Name::PackageReadResult => {
-            |cx, args| now::<call::PackageReadResult>(cx, args, crate::packages::read_result)
-        }
         Name::ProjectStartup => |cx, args| now::<call::ProjectStartup>(cx, args, startup_project),
-        Name::SettingsSentences => {
-            |cx, args| now::<call::SettingsSentences>(cx, args, crate::behaviour::sentences)
+        Name::PagesList => {
+            |cx, args| later::<call::PagesList>(cx, args, crate::plan::pages::service::list)
         }
-        Name::ProjectLive => |cx, args| later::<call::ProjectLive>(cx, args, crate::live::watch),
-        Name::ProjectSignal => |cx, args| now::<call::ProjectSignal>(cx, args, crate::live::signal),
-        Name::ProjectViewSet => |cx, args| now::<call::ProjectViewSet>(cx, args, crate::live::view),
-        Name::ProjectWhere => |cx, args| now::<call::ProjectWhere>(cx, args, crate::live::location),
-        Name::PlanSaid => |cx, args| now::<call::PlanSaid>(cx, args, crate::plan::said_call),
-        Name::PlanFolder => |cx, args| now::<call::PlanFolder>(cx, args, crate::plan::folder),
-        Name::BoardHistory => {
-            |cx, args| later::<call::BoardHistory>(cx, args, crate::plan::board_history)
+        Name::PagesGive => |cx, args| later::<call::PagesGive>(cx, args, crate::shim::give_page),
+        Name::PagesCell => {
+            |cx, args| later::<call::PagesCell>(cx, args, crate::plan::pages::run::cell)
         }
-        Name::BoardJoin => |cx, args| later::<call::BoardJoin>(cx, args, crate::plan::join),
-        Name::BoardPinAt => |cx, args| later::<call::BoardPinAt>(cx, args, crate::plan::pin_at),
-        Name::BoardReadFile => {
-            |cx, args| now::<call::BoardReadFile>(cx, args, crate::plan::read_board_file)
-        }
-        Name::BoardUploadFile => {
-            |cx, args| now::<call::BoardUploadFile>(cx, args, crate::plan::upload_board_file)
-        }
-        Name::ChallengeRead => {
-            |cx, args| now::<call::ChallengeRead>(cx, args, crate::plan::challenge::read)
-        }
-        Name::ChallengeReport => {
-            |cx, args| now::<call::ChallengeReport>(cx, args, crate::plan::challenge::report)
-        }
-        Name::PlanRecord => {
-            |cx, args| later::<call::PlanRecord>(cx, args, crate::plan::record::read)
-        }
-        Name::PlanRead => |cx, args| later::<call::PlanRead>(cx, args, crate::plan::read),
-        Name::PlanRestore => |cx, args| later::<call::PlanRestore>(cx, args, crate::plan::restore),
-        Name::ProjectPoint => |cx, args| now::<call::ProjectPoint>(cx, args, crate::plan::point),
-        Name::ProjectFollow => |cx, args| now::<call::ProjectFollow>(cx, args, crate::plan::follow),
-        Name::PictureReview => |cx, args| {
-            now::<call::PictureReview>(cx, args, |cx, a| {
-                effects::read(cx.core, |tx| tx.picture_placement(a.id))
-            })
+        Name::PagesAnchorNotes => |cx, args| {
+            now::<call::PagesAnchorNotes>(cx, args, crate::plan::pages::service::anchor_notes)
         },
-        Name::PicturePad => |cx, args| now::<call::PicturePad>(cx, args, crate::plan::pad),
-        Name::PictureDraw => |cx, args| later::<call::PictureDraw>(cx, args, crate::plan::draw),
-        Name::SessionPlanChanges => {
-            |cx, args| now::<call::SessionPlanChanges>(cx, args, crate::plan_runs::changes)
+        Name::PagesContent => {
+            |cx, args| now::<call::PagesContent>(cx, args, crate::plan::pages::service::content)
         }
-        Name::SessionPlanHook => {
-            |cx, args| now::<call::SessionPlanHook>(cx, args, crate::plan_runs::answer)
+        Name::PagesEdit => {
+            |cx, args| now::<call::PagesEdit>(cx, args, crate::plan::pages::service::edit)
         }
-        Name::PlanStart => {
-            |cx, args| later::<call::PlanStart>(cx, args, crate::helper::folder_start)
+        Name::PagesUpload => {
+            |cx, args| now::<call::PagesUpload>(cx, args, crate::plan::pages::service::upload)
         }
-        Name::PackageReview => {
-            |cx, args| later::<call::PackageReview>(cx, args, crate::helper::manual_review)
+        Name::PagesRecord => {
+            |cx, args| later::<call::PagesRecord>(cx, args, crate::plan::record::read)
         }
-        Name::PackageActivity => {
-            |cx, args| now::<call::PackageActivity>(cx, args, crate::packages::activity)
-        }
-        Name::PackageSummary => {
-            |cx, args| now::<call::PackageSummary>(cx, args, crate::packages::summary)
-        }
-        Name::PackageMessages => {
-            |cx, args| now::<call::PackageMessages>(cx, args, crate::packages::messages)
-        }
-        Name::PackageReport => {
-            |cx, args| now::<call::PackageReport>(cx, args, crate::packages::report)
-        }
-        Name::PackagePost => |cx, args| now::<call::PackagePost>(cx, args, crate::packages::post),
-        Name::RegistryRead => {
-            |cx, args| later::<call::RegistryRead>(cx, args, crate::registry::read)
-        }
-        Name::RegistryMap => |cx, args| later::<call::RegistryMap>(cx, args, crate::registry::map),
-        Name::RegistryShow => {
-            |cx, args| later::<call::RegistryShow>(cx, args, crate::registry::show)
-        }
-        Name::RegistryWatch => {
-            |cx, args| later::<call::RegistryWatch>(cx, args, crate::registry::watch)
-        }
-        Name::RegistrySuggest => {
-            |cx, args| later::<call::RegistrySuggest>(cx, args, crate::registry::suggest)
-        }
-        Name::HelperDraft => |cx, args| later::<call::HelperDraft>(cx, args, crate::helper::draft),
-        Name::HelperPart => |cx, args| later::<call::HelperPart>(cx, args, crate::helper::part),
-        Name::HelperPicture => {
-            |cx, args| later::<call::HelperPicture>(cx, args, crate::helper::picture)
-        }
-        Name::HelperReview => {
-            |cx, args| later::<call::HelperReview>(cx, args, crate::helper::review)
-        }
-        Name::HelperResult => {
-            |cx, args| later::<call::HelperResult>(cx, args, crate::helper::result)
+        Name::SessionPageHook => {
+            |cx, args| now::<call::SessionPageHook>(cx, args, crate::plan_runs::answer)
         }
         Name::SessionUsage => |cx, args| now::<call::SessionUsage>(cx, args, crate::usage::report),
         Name::SessionTurnUsage => {
@@ -476,32 +382,7 @@ pub fn aside<T: Send + 'static>(
 /// A preference naming an agent this build lacks is passed over. A
 /// dictation's transcript is captured here too (design §8).
 pub fn capture(core: &mut Core, capture: align52_proto::Capture) -> Result<(), Error> {
-    if let Some(result) = crate::packages::spoken(core, &capture) {
-        return result;
-    }
-    capture_job(core, capture, None)
-}
-
-pub(crate) fn capture_job(
-    core: &mut Core,
-    capture: align52_proto::Capture,
-    job: Option<&crate::packages::Job>,
-) -> Result<(), Error> {
-    capture_with(core, capture, job, None)
-}
-
-pub(crate) fn capture_with(
-    core: &mut Core,
-    mut capture: align52_proto::Capture,
-    job: Option<&crate::packages::Job>,
-    challenge: Option<&crate::plan::challenge::Job>,
-) -> Result<(), Error> {
     check(core, &capture)?;
-    // “Same page”: a follow-up carries the person's words and one line for each entry it is about, and nothing
-    // of the board's selection brief.
-    if let Some(session) = capture.session_id {
-        capture.board_context = crate::plan::about(core, session, &capture.about)?;
-    }
     if let Some(address) = &capture.local_server {
         let agent = capture.agent.as_deref().unwrap_or("");
         let selected = effects::read(core, |tx| {
@@ -541,28 +422,7 @@ pub(crate) fn capture_with(
     if capture.local_server.is_none() {
         look(core, &agent);
     }
-    let id = capture.id;
-    if let Some(at) = &capture.work_at {
-        core.live.assignments.insert(id, at.clone());
-    }
-    let result = effects::call_with(
-        core,
-        "thought.capture",
-        Event::Capture { capture, agent },
-        |tx| {
-            if let Some(c) = challenge {
-                tx.put_challenge_job(c)?;
-            }
-            if let Some(job) = job {
-                tx.put_package_job(id, job)?;
-            }
-            Ok(())
-        },
-    );
-    if result.is_err() {
-        core.live.assignments.remove(&id);
-    }
-    result
+    effects::call(core, "thought.capture", Event::Capture { capture, agent })
 }
 
 /// Whether a capture names an agent this core has, which is neither
@@ -950,34 +810,27 @@ fn open_preview(cx: &mut Cx, args: align52_proto::OpenPreview) -> Option<Control
         Ok(roots) => roots,
         Err(e) => return Some(call::PreviewOpen::reply(cx.id, Err(e))),
     };
-    let shown_by = if by == PreviewBy::Agent {
-        match effects::read(cx.core, |tx| tx.terminal_session(terminal)) {
-            Ok(session) => session.map(|s| (s.project_id, s.id, s.turn)),
-            Err(error) => return Some(call::PreviewOpen::reply(cx.id, Err(error))),
-        }
-    } else {
-        None
-    };
-    let look = move || {
-        let path = crate::files::resolve(&target, Some(&cwd), &roots)?;
-        let fingerprint = shown_by.and_then(|_| crate::plan::file_digest(&path).ok());
-        Ok::<_, Error>((path, fingerprint))
-    };
-    off_thread::<call::PreviewOpen, _>(cx, look, move |core, found| {
-        let (path, fingerprint) = found?;
-        let text = |path: &std::ffi::OsStr| path.to_str().map(str::to_owned);
-        let named = text(path.as_os_str()).zip(path.file_name().and_then(text));
-        let (target, title) =
-            named.ok_or_else(|| Error::new(Code::Invalid, "the file's path is not text"))?;
-        let result = opened(core, terminal, (PreviewKind::File, target, title), by)?;
-        if let (Some((project, id, turn)), Some(hash)) = (shown_by, fingerprint)
-            && effects::read(core, |tx| tx.terminal_session(terminal))?
-                .is_some_and(|s| s.id == id && s.turn == turn)
-        {
-            crate::plan_runs::shown(core, project, id, None, &path, hash)?;
-        }
-        Ok(result)
-    })
+    off_thread::<call::PreviewOpen, _>(
+        cx,
+        move || crate::files::resolve(&target, Some(&cwd), &roots),
+        move |core, found| {
+            let path = found?;
+            let title = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or_else(|| Error::new(Code::Invalid, "The file name is not text."))?;
+            opened(
+                core,
+                terminal,
+                (
+                    PreviewKind::File,
+                    path.to_string_lossy().into_owned(),
+                    title.into(),
+                ),
+                by,
+            )
+        },
+    )
 }
 
 /// Writes the preview once its target is one that may be shown.

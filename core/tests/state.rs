@@ -73,9 +73,6 @@ fn project(folder: &str) -> Project {
 
 fn capture(id: ThoughtId, text: &str) -> Capture {
     Capture {
-        about: vec![],
-        work_at: None,
-        board_context: None,
         local_server: None,
         card_id: None,
         id,
@@ -1145,7 +1142,6 @@ fn row_exited_fails_a_working_thought_or_finishes_a_silent_one() {
 /// A shell terminal of the project, running, as an agent is adopted in.
 fn shell(tx: &mut Tx, project: ProjectId) -> TerminalId {
     let t = Terminal {
-        worker: None,
         agent: None,
         id: TerminalId::mint(),
         rev: Rev::ZERO,
@@ -1446,7 +1442,7 @@ fn session_in(
         cwd: FOLDER.into(),
         exit: Some(0),
         error: None,
-        pointer: None,
+
         activity: Vec::new(),
     };
     tx.insert_session(&s).unwrap();
@@ -2138,7 +2134,6 @@ fn run(tx: &mut Tx, now: Time, step: &Step) -> Result<Vec<Effect>, Error> {
         Step::Launched(attempt) => {
             let terminal = tx.session(own(*attempt)).unwrap().map(|s| {
                 let t = Terminal {
-                    worker: None,
                     agent: None,
                     id: TerminalId::try_from(attempt.uuid()).unwrap(),
                     rev: Rev::ZERO,
@@ -2969,9 +2964,6 @@ mod dictations {
 
     fn thought() -> DictationTarget {
         DictationTarget::Thought(Box::new(Capture {
-            about: vec![],
-            work_at: None,
-            board_context: None,
             local_server: None,
             card_id: None,
             id: ThoughtId::mint(),

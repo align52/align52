@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="color-scheme" content="dark"><title>Align52 kit</title>
+</head>
+<body>
+<script>
+// ScratchCanvas shares modules with the host workspace. This fixture has no host connection.
+if (!window.__TAURI_INTERNALS__) window.__TAURI_INTERNALS__ = {
+  transformCallback: () => 1,
+  invoke: async command => { if (command !== 'bridge_open') throw Error('Unexpected gallery host call: ' + command); }
+};
+</script>
+<script type="module" src="./src/kit/gallery/gallery.tsx"></script>
+</body>
+</html>

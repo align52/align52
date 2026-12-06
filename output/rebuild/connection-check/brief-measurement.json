@@ -1,9 +1,0 @@
-{
-  "tokenizer": "Local Llama tokenizer used in packages 17 and 19, no special tokens",
-  "baseline": "5585001",
-  "before": 351,
-  "after": 375,
-  "source": "take-8-brief.txt",
-  "before_command": "Read with align52 project read. Change plans only through align52 project; text is required. Propose a missing purpose only if the project has none. Propose a part for code you touch only if no existing part covers it. For visible changes, create ./mock.html in the project, align52 project show ./mock.html --at <element> --says <sentence>, then align52 project wait <placed-file> --at <element>; keep the placed copy and build after Agreed. Use align52 project point <place> --says <sentence> to direct attention to your result before finishing, or to pad when a sketch answers faster than words. Draw board dependencies directly with align52 project join after reading the parts. See align52 project --help. Send ready work with align52 package build <package-key> <agent>.",
-  "after_command": "Read with align52 project read. Change plans only through align52 project; text is required. Propose a missing purpose only if the project has none. Propose a part for code you touch only if no existing part covers it. For visible changes, create ./mock.html in the project, align52 project show ./mock.html --at <element> --says <sentence>, then align52 project wait <placed-file> --at <element>; keep the placed copy and build after Agreed. Use align52 project point <place> --says <sentence> to direct attention to your result before finishing, or to pad when a sketch answers faster than words. For dependencies, read the parts and draw with align52 project join. The endpoints and kind already form the sentence. Give --says just the verb: reads, starts, shows, inherits. See align52 project --help. Send ready work with align52 package build <package-key> <agent>."
-}

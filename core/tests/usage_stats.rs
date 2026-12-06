@@ -4,10 +4,10 @@
 mod common;
 
 use align52_proto::{
-    AnswerQuestion, EditPlan, ElementBody, FixtureCommit, FixtureFile, FixtureUsage, FixtureWait,
-    FixtureWrite, Joined, Known, LinesFrom, LiveWord, NowState, PlanEdit, PlanElement, PrefPatch,
-    Put, PutTarget, ReadUsage, Response, Secret, SignalWork, Time, Tokens, UsageNow, UsageSession,
-    UsageTurn, UsageView, WaitSource, call,
+    AnswerQuestion, EditPage, FixtureCommit, FixtureFile, FixtureUsage, FixtureWait, FixtureWrite,
+    Joined, Known, LinesFrom, NowState, Offset, PageEdit, PrefPatch, Put, PutTarget, ReadUsage,
+    Response, Secret, ShowPage, Time, Tokens, UploadPage, UsageNow, UsageSession, UsageTurn,
+    UsageView, WaitSource, call,
 };
 use common::{EXE, Scene};
 use serde_json::{Value, json};
@@ -93,27 +93,35 @@ fn claude(s: &mut Scene) {
     });
 }
 
-fn part(project: align52_proto::ProjectId, key: &str, name: &str) -> EditPlan {
-    EditPlan {
-        project_id: Some(project),
-        if_rev: None,
-        edit: PlanEdit::Write {
-            element: PlanElement {
-                author: None,
-                key: key.into(),
-                name: name.into(),
-                text: format!("{name} shows the plan."),
-                body: ElementBody::Part,
-                pictures: vec![],
-            },
-            after: None,
-        },
-    }
+fn show_window(agent: &mut common::Agent) {
+    agent
+        .c
+        .call::<call::PagesUpload>(&UploadPage {
+            name: "layout.md".into(),
+            offset: Offset::ZERO,
+            bytes: b"# Layout".to_vec(),
+        })
+        .unwrap()
+        .unwrap();
+    agent
+        .c
+        .call::<call::PagesEdit>(&EditPage {
+            project_id: None,
+            edit: PageEdit::Show(ShowPage {
+                files: vec!["layout.md".into()],
+                area: Some("window".into()),
+                name: Some("layout".into()),
+                title: Some("Layout".into()),
+                pieces: vec![],
+                threads: vec![],
+                anchors: vec!["src/a.rs".into()],
+                source_path: None,
+                fresh_name: None,
+            }),
+        })
+        .unwrap()
+        .unwrap();
 }
-
-/// A Claude Code turn of session `s7` in the test's home: its prompt at
-/// `start`, an answer half a second later and one at `end`, and a
-/// sub-agent's answer under the same prompt.
 fn turn(s: &Scene, root: &Path, start: u64, end: u64) -> std::path::PathBuf {
     let answer = |id: &str, ms: u64, input: u64| json!({"type":"assistant","timestamp":iso(ms),"cwd":root,"message":{"id":id,"model":"claude-o","usage":{"input_tokens":input,"output_tokens":1,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}});
     let prompt = |ms: u64| json!({"type":"user","promptId":"p1","timestamp":iso(ms),"message":{"role":"user","content":"words"}});
@@ -161,15 +169,11 @@ fn a_turn_is_named_by_the_part_it_wrote_and_a_wait_by_when_it_began_and_ended() 
         .token;
     // The record keeps the system's time, as the agent's file does.
     let start = common::wall_ms() - 2_000;
-    agent
-        .c
-        .call::<call::PlanWrite>(&part(s.project, "part/window", "Window"))
-        .unwrap()
-        .unwrap();
+    show_window(&mut agent);
     let wrote = (fs::read_dir(root.join(".align52/project/record")).unwrap())
         .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
         .map(|t| serde_json::from_str::<Value>(t.lines().next().unwrap()).unwrap())
-        .find(|v| v["place"] == "part/window")
+        .find(|v| v["place"] == "window/layout")
         .unwrap()["when"]
         .as_u64()
         .unwrap();
@@ -177,50 +181,20 @@ fn a_turn_is_named_by_the_part_it_wrote_and_a_wait_by_when_it_began_and_ended() 
     s.w.ok::<call::UsageRead>(&read_project(&s));
     s.w.sync();
     let notice = s.w.model.glance().usage;
-    agent
-        .c
-        .call::<call::ProjectSignal>(&SignalWork {
-            folder: None,
-            agent: None,
-            places: vec!["part/window".into()],
-            word: LiveWord::Writing,
-            refusal: None,
-        })
-        .unwrap()
-        .unwrap();
-
     // The agent asks; the session waits on the person until the answer.
     s.tick(1_000);
     let asked = s.now;
-    s.w.until("the live mark is a notice", |m| m.glance().usage > notice);
-    let notice = s.w.model.glance().usage;
     agent.ask("r1", "Keep the window?");
     let question = s.shown();
     s.w.until("the wait is a notice", |m| m.glance().usage > notice);
     let args = read_project(&s);
     let view = view_when(&mut s, &args, |v| {
-        v.now
-            .iter()
-            .any(|n| n.state == NowState::Waiting && n.doing.iter().any(|d| d.name.is_some()))
+        v.now.iter().any(|n| n.state == NowState::Waiting)
     });
     let now = view.now.iter().find(|n| n.session == sid).unwrap();
     assert_eq!(now.state, NowState::Waiting);
     assert_eq!(now.since, Some(Time::new(asked).unwrap()));
     assert_eq!((now.agent.as_str(), now.project), ("claude", s.project));
-    // Its live mark says what it does, in the plan's words.
-    assert!(now.terminal.is_some());
-    let doing: Vec<_> = (now.doing.iter())
-        .map(|d| (d.word, d.at.as_str(), d.part.as_deref(), d.name.as_deref()))
-        .collect();
-    assert_eq!(
-        doing,
-        [(
-            LiveWord::Writing,
-            "part/window",
-            Some("part/window"),
-            Some("Window")
-        )]
-    );
     s.tick(4_000);
     let answered = s.now;
     s.w.ok::<call::QuestionAnswer>(&AnswerQuestion {
@@ -254,7 +228,7 @@ fn a_turn_is_named_by_the_part_it_wrote_and_a_wait_by_when_it_began_and_ended() 
     assert_eq!(main_turn.tokens.total, 300);
     assert_eq!(main_turn.writes.len(), 1);
     assert_eq!(main_turn.writes[0].time, Time::new(wrote).unwrap());
-    assert_eq!(main_turn.writes[0].part.as_deref(), Some("part/window"));
+    assert_eq!(main_turn.writes[0].part.as_deref(), Some("window"));
     assert_eq!(main_turn.writes[0].joined, Joined::Session);
     let sub_turn = session.turns.iter().find(|t| t.sub_agent).unwrap();
     assert!(sub_turn.writes.is_empty());
@@ -277,7 +251,7 @@ fn a_turn_is_named_by_the_part_it_wrote_and_a_wait_by_when_it_began_and_ended() 
     let window = p
         .parts
         .iter()
-        .find(|x| x.part.as_deref() == Some("part/window"))
+        .find(|x| x.part.as_deref() == Some("window"))
         .unwrap();
     // The sub-agent's tokens go with the turn whose prompt it answers.
     assert_eq!(
@@ -288,7 +262,7 @@ fn a_turn_is_named_by_the_part_it_wrote_and_a_wait_by_when_it_began_and_ended() 
             window.writes,
             window.turns
         ),
-        (Some("Window"), 350, 0, 1, 1)
+        (Some("window"), 350, 0, 1, 1)
     );
     let none = p.parts.last().unwrap();
     assert_eq!((none.part.as_deref(), none.tokens), (None, 0));
@@ -348,7 +322,7 @@ fn git(root: &Path, args: &[&str], at: u64) {
 }
 
 #[test]
-fn lines_per_part_come_from_git_through_the_registry_and_a_commit_names_its_session() {
+fn lines_per_area_come_from_git_through_page_anchors_and_a_commit_names_its_session() {
     let mut s = Scene::new("tt-st2");
     noon(&mut s);
     claude(&mut s);
@@ -358,22 +332,13 @@ fn lines_per_part_come_from_git_through_the_registry_and_a_commit_names_its_sess
         .find(|r| r.session == sid)
         .unwrap()
         .token;
-    agent
-        .c
-        .call::<call::PlanWrite>(&part(s.project, "part/window", "Window"))
-        .unwrap()
-        .unwrap();
-    let start = s.now;
-    s.tick(5_000);
-    fs::write(
-        root.join(".align52/project/code.json"),
-        r#"{"bindings":[{"code":{"kind":"folder","path":"src/"},"at":"part/window","samples":{}}]}"#,
-    )
-    .unwrap();
     fs::create_dir_all(root.join("src")).unwrap();
     fs::create_dir_all(root.join("docs")).unwrap();
     fs::write(root.join("src/a.rs"), "one\ntwo\nthree\n").unwrap();
     fs::write(root.join("docs/b.md"), "four\nfive\n").unwrap();
+    let start = s.now;
+    s.tick(5_000);
+    show_window(&mut agent);
     git(&root, &["init", "-q"], s.now);
     git(&root, &["add", "src", "docs"], s.now);
     let by_agent = "The window.\n\nCo-Authored-By: Claude Opus <noreply@anthropic.com>";
@@ -436,7 +401,7 @@ fn lines_per_part_come_from_git_through_the_registry_and_a_commit_names_its_sess
             ),
             // By hand, an hour before the turn: no session.
             (
-                Some("part/window"),
+                Some("window"),
                 LinesFrom::Commits,
                 None,
                 None,
@@ -447,7 +412,7 @@ fn lines_per_part_come_from_git_through_the_registry_and_a_commit_names_its_sess
                 1
             ),
             (
-                Some("part/window"),
+                Some("window"),
                 LinesFrom::Commits,
                 Some("claude"),
                 Some("s7"),
@@ -466,6 +431,25 @@ fn a_page_check_gives_the_service_turns_waits_writes_lines_and_live_sessions() {
     let mut s = Scene::new("tt-st3");
     noon(&mut s);
     let p = s.project;
+    s.w.ok::<call::PagesUpload>(&UploadPage {
+        name: "board.md".into(),
+        offset: Offset::ZERO,
+        bytes: b"# Board".to_vec(),
+    });
+    s.w.ok::<call::PagesEdit>(&EditPage {
+        project_id: Some(p),
+        edit: PageEdit::Show(ShowPage {
+            name: Some("board".into()),
+            files: vec!["board.md".into()],
+            area: Some("interface".into()),
+            title: None,
+            anchors: vec![],
+            pieces: vec![],
+            threads: vec![],
+            source_path: None,
+            fresh_name: None,
+        }),
+    });
     let base = s.now - 3_600_000;
     let at = |min: u64| Time::new(base + min * 60_000).unwrap();
     let tokens = |total: u64| Tokens {
@@ -515,7 +499,7 @@ fn a_page_check_gives_the_service_turns_waits_writes_lines_and_live_sessions() {
         project: p,
         terminal: None,
         state: NowState::Working,
-        doing: vec![],
+
         since: Some(at(30)),
         tokens: Some(9),
         tokens_at: Some(at(30)),
@@ -554,7 +538,7 @@ fn a_page_check_gives_the_service_turns_waits_writes_lines_and_live_sessions() {
             agent: "claude".into(),
             session: Some("f1".into()),
             time: at(5),
-            place: "part/board".into(),
+            place: "interface/board".into(),
         }],
         commits: vec![FixtureCommit {
             project: p,
@@ -562,7 +546,7 @@ fn a_page_check_gives_the_service_turns_waits_writes_lines_and_live_sessions() {
             agent: Some("claude".into()),
             files: vec![FixtureFile {
                 path: "ui/board.ts".into(),
-                part: Some("part/board".into()),
+                part: Some("interface".into()),
                 added: Some(10),
                 removed: Some(2),
             }],
@@ -577,7 +561,58 @@ fn a_page_check_gives_the_service_turns_waits_writes_lines_and_live_sessions() {
         from: None,
         to: None,
     };
-    let view = s.w.ok::<call::UsageRead>(&args);
+    let view = view_when(&mut s, &args, |v| {
+        v.project.as_ref().is_some_and(|p| {
+            p.parts
+                .iter()
+                .any(|a| a.part.as_deref() == Some("interface") && a.writes > 0)
+        })
+    });
+    let instrument = view.instrument.as_ref().unwrap();
+    assert_eq!(instrument.hours["claude"].iter().sum::<u64>(), 2065);
+    assert_eq!(instrument.page_writes, 1);
+    let date = time::OffsetDateTime::from_unix_timestamp((base / 1000) as i64)
+        .unwrap()
+        .date();
+    let first = date.replace_day(1).unwrap();
+    let last = date.replace_day(date.month().length(date.year())).unwrap();
+    let month_args = ReadUsage {
+        from: Some(first.to_string()),
+        to: Some(last.to_string()),
+        ..args.clone()
+    };
+    let month = s.w.ok::<call::UsageRead>(&month_args);
+    let m = month.instrument.unwrap();
+    assert!(m.hours.is_empty());
+    assert_eq!(
+        month.projects.iter().map(|p| p.tokens.total).sum::<u64>(),
+        2265
+    );
+    let area = m
+        .areas
+        .iter()
+        .find(|a| a.name.as_deref() == Some("interface"))
+        .unwrap();
+    assert_eq!(
+        (
+            area.by_agent["claude"],
+            area.added,
+            area.removed,
+            area.commits
+        ),
+        (1500., 10, 2, 1)
+    );
+    let next = last.next_day().unwrap();
+    let next_last = next.replace_day(next.month().length(next.year())).unwrap();
+    s.tick(32 * 86_400_000);
+    let historical = s.w.ok::<call::UsageRead>(&month_args);
+    assert_eq!(historical.instrument.unwrap().areas, m.areas);
+    let following = s.w.ok::<call::UsageRead>(&ReadUsage {
+        from: Some(next.to_string()),
+        to: Some(next_last.to_string()),
+        ..args.clone()
+    });
+    assert_eq!(following.instrument.unwrap().previous, 2065);
     assert_eq!(view.sessions.len(), 2, "narrowed to the project");
     let f1 = view.sessions.iter().find(|x| x.session == "f1").unwrap();
     assert!(
@@ -594,7 +629,7 @@ fn a_page_check_gives_the_service_turns_waits_writes_lines_and_live_sessions() {
     );
     let main = f1.turns.iter().find(|t| !t.sub_agent).unwrap();
     assert_eq!(main.writes.len(), 1);
-    assert_eq!(main.writes[0].part.as_deref(), Some("part/board"));
+    assert_eq!(main.writes[0].part.as_deref(), Some("interface"));
     assert_eq!(f1.waits.len(), 1);
     assert_eq!(f1.waits[0].source, WaitSource::Permission);
     assert_eq!((f1.waits[0].start, f1.waits[0].end), (at(15), Some(at(18))));
@@ -602,7 +637,7 @@ fn a_page_check_gives_the_service_turns_waits_writes_lines_and_live_sessions() {
     let board = proj
         .parts
         .iter()
-        .find(|x| x.part.as_deref() == Some("part/board"))
+        .find(|x| x.part.as_deref() == Some("interface"))
         .unwrap();
     // A sub-agent tied to its turn by time is an estimate.
     assert_eq!(
@@ -637,6 +672,32 @@ fn a_page_check_gives_the_service_turns_waits_writes_lines_and_live_sessions() {
         .map(|x| (x.project, x.tokens.total, x.sessions))
         .collect();
     assert_eq!(shares, [(Some(p), 2065, 2), (None, 200, 1)]);
+    // An hourly bucket and its day/month total include turns beyond the session detail cap.
+    s.w.ok::<call::FixtureUsage>(&FixtureUsage {
+        sessions: vec![session(
+            "busy",
+            Some(p),
+            (0..145).map(|_| turn(4, 5, 13, false)).collect(),
+        )],
+        ..Default::default()
+    });
+    let selected = s.w.ok::<call::UsageRead>(&ReadUsage {
+        from: Some(day(base)),
+        to: Some(day(base)),
+        ..args.clone()
+    });
+    let busy = selected
+        .sessions
+        .iter()
+        .find(|s| s.session == "busy")
+        .unwrap();
+    assert_eq!((busy.turns.len(), busy.more_turns), (120, 25));
+    assert_eq!(
+        selected.instrument.unwrap().hours["claude"]
+            .iter()
+            .sum::<u64>(),
+        2065 + 145 * 13
+    );
 }
 
 #[test]
@@ -652,7 +713,7 @@ fn the_service_states_which_sources_report_sub_agents_and_whose_count_can_run_sh
         to: None,
     });
     let of = |agent: &str| view.sources.iter().find(|x| x.agent == agent).unwrap();
-    let words: Vec<_> = ["claude", "codex", "agy", "copilot", "opencode"]
+    let words: Vec<_> = ["claude", "codex", "agy", "pi", "opencode"]
         .map(|a| (a, of(a).sub_agents, of(a).short))
         .into();
     assert_eq!(
@@ -661,7 +722,7 @@ fn the_service_states_which_sources_report_sub_agents_and_whose_count_can_run_sh
             ("claude", Known::Measured, false),
             ("codex", Known::Measured, false),
             ("agy", Known::Unknown, true),
-            ("copilot", Known::Unknown, true),
+            ("pi", Known::Unknown, false),
             ("opencode", Known::Unknown, false),
         ]
     );

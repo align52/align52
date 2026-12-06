@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type {Thought} from '../../core/proto/protocol.ts';
-import {agentState,listed,ownAgentLacks,letters,lettersOf,briefOf,ring,clock,into,middle} from './way.ts';
+import {agentState,listed,letters,lettersOf,briefOf,ring,clock,into,middle} from './way.ts';
 
 test('an agent\'s row says what its own commands said, and when, and never more', () => {
   const row = (o: object = {}) => ({ supported: true, installed: true, checks: true, signed_in: null as boolean | null, stale: false, checked: 0, ...o });
@@ -24,39 +24,30 @@ test('an agent\'s row says what its own commands said, and when, and never more'
 test('the Composer\'s list offers every agent that is here and runs on this system, in the core\'s order, and narrows by what is typed', () => {
   const a = (id: string, name: string, o: object = {}) => ({ id, name, installed: true, supported: true, signed_in: true as boolean | null, ...o });
   const ids = (x: { id: string }[]) => x.map((r) => r.id).join(' ');
-  const all = [a('claude', 'Claude Code'), a('codex', 'Codex', { signed_in: false }), a('agy', 'Antigravity', { installed: false }), a('pi', 'Pi', { supported: false }), a('aider', 'Aider', { signed_in: null }),
-    a('opencode', 'OpenCode'), a('qwen', 'Qwen Code'), a('goose', 'Goose')];
+  const all = [a('claude', 'Claude Code'), a('codex', 'Codex', { signed_in: false }), a('agy', 'Antigravity', { installed: false }), a('pi', 'Pi', { supported: false }),
+    a('opencode', 'OpenCode')];
   // Signed out is listed (its row leads to where it is signed in); not here, or not for this system, is not.
-  assert.equal(ids(listed(all, (x) => x.name)), 'claude codex aider opencode qwen goose');
+  assert.equal(ids(listed(all, (x) => x.name)), 'claude codex opencode');
   // Typing narrows by name or id, whatever the case: a name that begins with it first, then one with a word that does,
   // then the rest that hold it (the review: "co" chose Claude Code over Codex).
-  assert.equal(ids(listed(all, (x) => x.name, 'CODE')), 'codex claude qwen opencode');
-  assert.equal(ids(listed(all, (x) => x.name, 'co')), 'codex claude qwen opencode');
-  assert.equal(ids(listed(all, (x) => x.name, 'goo')), 'goose');
+  assert.equal(ids(listed(all, (x) => x.name, 'CODE')), 'codex claude opencode');
+  assert.equal(ids(listed(all, (x) => x.name, 'co')), 'codex claude opencode');
+  assert.equal(ids(listed(all, (x) => x.name, 'missing')), '');
   assert.equal(ids(listed(all, (x) => x.name, 'nothing')), '');
   assert.equal(ids(listed([], (x: { id: string; name: string; installed: boolean; supported: boolean }) => x.name)), '');
 });
 
-test('the form for an agent of the person\'s own says what its command lacks, in the core\'s words', () => {
-  assert.equal(ownAgentLacks('Goose', 'goose run -t {prompt}'), '');
-  assert.equal(ownAgentLacks('Goose', '"/Applications/My Tool/run" \'do: {prompt}\''), '');
-  assert.equal(ownAgentLacks(' ', 'goose {prompt}'), 'Give the agent a name of up to 40 characters');
-  assert.equal(ownAgentLacks('x'.repeat(41), 'goose {prompt}'), 'Give the agent a name of up to 40 characters');
-  assert.equal(ownAgentLacks('Goose', '  '), 'Goose needs a command');
-  assert.equal(ownAgentLacks('Goose', '{prompt}'), 'The command of Goose needs a program before {prompt}');
-  assert.equal(ownAgentLacks('Goose', 'goose run'), 'The command of Goose needs {prompt} where the task goes');
-});
 
 test('the two letters of a ring are no two agents alike', () => {
-  assert.deepEqual(['agy', 'pi', 'opencode', 'cursor-agent', 'x'].map(letters), ['Ag', 'Pi', 'Op', 'CA', 'X']);
+  assert.deepEqual(['agy', 'pi', 'opencode', 'two-words', 'x'].map(letters), ['Ag', 'Pi', 'Op', 'TW', 'X']);
   // Alone, each shows its own.
   assert.deepEqual([...lettersOf(['agy', 'pi', 'opencode']).values()], ['Ag', 'Pi', 'Op']);
   // Where a later one's are taken, it keeps its first letter and takes its next letter that is free.
-  assert.deepEqual([...lettersOf(['copilot', 'codex', 'cody', 'co']).entries()], [['copilot', 'Co'], ['codex', 'Cd'], ['cody', 'Cy'], ['co', 'Co']]);
-  assert.deepEqual([...lettersOf(['crush', 'cline', 'crow']).values()], ['Cr', 'Cl', 'Co']);
+  assert.deepEqual([...lettersOf(['comet', 'codex', 'cody', 'co']).entries()], [['comet', 'Co'], ['codex', 'Cd'], ['cody', 'Cy'], ['co', 'Co']]);
+  assert.deepEqual([...lettersOf(['crest', 'cline', 'crow']).values()], ['Cr', 'Cl', 'Co']);
   // A ring too small for two letters shows one, and still no two agents the same.
   assert.deepEqual([...lettersOf(['agy', 'pi', 'opencode'], true).values()], ['A', 'P', 'O']);
-  assert.deepEqual([...lettersOf(['agy', 'aider', 'amp'], true).values()], ['A', 'I', 'M']);
+  assert.deepEqual([...lettersOf(['agy', 'aisle', 'amp'], true).values()], ['A', 'I', 'M']);
 });
 
 test('the brief shows only when it says the words differently', () => {

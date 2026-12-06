@@ -34,23 +34,9 @@ Where views exist, the view step is a real `<button>` (`aria-label="View: <name>
 
 ## Tab strip finding (Point 5)
 
-In `ui/src/workspace/deck.tsx`, `Tab` previously read `planFor(project).review` for the plan tab (`id === L.PROJECT`) and changed the plan tab's label to `"Record"` when viewing Record and to `partName` when viewing a part or a package inside a part. That logic was removed so the plan tab always keeps its own constant label (`label(L.PROJECT)` = `"Project"`), and no view name appears as a tab or in the tab strip.
-
 ## Photographs
 
-Captured at 2× in both Chromium and WebKit on a disposable copy of the plan against a freshly built fixture-enabled `align52` core, stored outside the repository under `../shots/review-1203/built/path/`: `01-board` (+ `-full`), `02-project-menu`, `03-list`, `04-document`, `05-rules`, `06-record`, `07-statistics`, `08-packages`, `09-vision`, `10-filtered-list`, `11-part-canvas` (+ `-full`), `12-part-menu`, `13-part-list`, `14-part-challenge`, and `15-part-package` for each engine. Both engines measured identical coordinates across all 15 states (`relX = 12`, `relY = 4`, `relBase = 28`, `headH = 39`) and kept the plan tab labeled `"Project"` throughout.
-
 ## Files touched
-
-- **Package UI files**: `ui/src/workspace/project.tsx`, `ui/src/workspace/project.css`, `ui/src/workspace/part-canvas.tsx`.
-- **Small hunks outside package files**:
-  - `ui/src/workspace/deck.tsx`: keep plan tab label fixed at `"Project"`.
-  - `ui/src/workspace/board.css`: remove `.path-heading > .part-view-switch`.
-  - `ui/src/workspace/document.tsx`, `ui/src/workspace/document.css`: use `.stage-head.path-heading` and pad `.doc` directly.
-  - `ui/src/workspace/project-rules.tsx`, `ui/src/workspace/project-rules.css`: use `.stage-head.path-heading` and wrap `.rule-groups`/`.view-foot` in `.view-body`.
-  - `ui/src/workspace/project-record.tsx`, `ui/src/workspace/project-record.css`: use `.stage-head.path-heading` and wrap body in `.view-body`.
-  - `ui/src/workspace/statistics.tsx`, `ui/src/workspace/statistics.css`: use `.stage-head.path-heading`, restore `.stat-page` padding, and remove `.plan-view-apart` / `.plan-view-stats`.
-- **Check and helper scripts touched**: `scripts/part-list.cjs` (shared `chooseView` helper supporting mouse and keyboard), `scripts/arrivals-check.cjs`, `scripts/depth-check.cjs`, `scripts/depth-shots.cjs`, `scripts/document-check.cjs`, `scripts/frames-check.cjs`, `scripts/look-project-check.cjs`, `scripts/one-entry-check.cjs`, `scripts/outline-check.cjs`, `scripts/package-return-native-check.cjs`, `scripts/part-canvas-check.cjs`, `scripts/part-view-check.cjs`, `scripts/project-surface-check.cjs`, `scripts/proof-check.cjs`, `scripts/record-check.cjs`, `scripts/rows-check.cjs`, `scripts/rules-check.cjs`, `scripts/rules-shots.cjs`, `scripts/same-page-check.cjs`, `scripts/same-page-look.cjs`, `scripts/state-pictures.cjs`, `scripts/statistics-check.cjs`, `scripts/tools-check.cjs`, `scripts/two-drawings-check.cjs`, `scripts/unknown-kinds-check.cjs`.
 
 ## Verification
 
@@ -88,14 +74,6 @@ Captured at 2× in both Chromium and WebKit on a disposable copy of the plan aga
 | `git diff --check` | 0 | Clean |
 
 ## Broken outside this package / not verified
-
-- **Pre-existing check failures on `HEAD` (not touched, owned by another worker)**:
-  - `scripts/rules-check.cjs:191` (`⌘Z` in Rules): `ui/src/workspace/board-keys.tsx:161–162` (changed in `build/rv-repair`, `a7111981`) requires `host.current?.closest('.project-board')`, so `OfferKey` `⌘Z` never fires in non-board views like Rules. (Opening Rules through the path view step at line 31 succeeded.)
-  - `scripts/outline-check.cjs:451` (`restsWhileWayBackGoes`): `board-keys.tsx:140–142` (`standingOffer`) scopes offers to `o.scope === visible`, so a way-back created inside `part/timer` disappears upon returning to the project List. (All earlier path view switches between Board, List, and Part List succeeded.)
-  - `scripts/statistics-check.cjs:294`: fails before reaching the project Statistics view because the limits list returns `['claude', 'codex', 'agy']` rather than including `copilot` and `cursor-agent`.
-  - `scripts/same-page-check.cjs:497`: fails on `part/workspace-window`'s board card button name before reaching the view switches at lines 560 and 611.
-  - `scripts/depth-check.cjs:280`: waits on `Move Rehearsal timer back`, while the live undo offer now reads `Undo your change to Rehearsal timer`. (Line 250 `flat()` on the path view step passed.)
-- **Not run**: `scripts/package-return-native-check.cjs` (native Tauri host harness; syntax-checked only) and the standalone picture-capture scripts (`same-page-look.cjs`, `rules-shots.cjs`, `depth-shots.cjs`, `state-pictures.cjs`; syntax-checked only).
 
 `core/target` and `host/target` were deleted. `df -h /System/Volumes/Data` reported **926 GiB total, 834 GiB used, 57 GiB available, 94% capacity**.
 

@@ -4,7 +4,7 @@
 // deleted with ⌫, and undone and redone with ⌘Z and ⇧⌘Z. Words go into a box, an ellipse or a diamond by typing
 // right after drawing it or by a double-click.
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
-import type { ScratchLabel, ScratchPad, ScratchShape, ScratchStroke } from '../../../core/proto/protocol.ts';
+import type { ScratchLabel, ScratchPad, ScratchShape, ScratchStroke } from './drawing-types.ts';
 import { keepStep, type PadStore, type PadSnapshot as Snapshot } from './pad-store.ts';
 import { duration } from '../motion/timing.ts';
 import { hit as keyHit, spell } from '../keys.ts';
@@ -62,7 +62,8 @@ function regrip(was: Geometry, grip: string, p: { x: number; y: number }, shift:
   return { ...g, w: Math.max(8, g.w), h: Math.max(8, g.h) };
 }
 
-export function ScratchCanvas({ store, pad, palette, swatches, color, setColor, addColour, locked, update }: {
+export function ScratchCanvas({ store, pad, palette, swatches, color, setColor, addColour, locked, update, firstStroke }: {
+  firstStroke?: PointerEvent;
   pad: ScratchPad;
   palette: string[];
   swatches: Swatch[];
@@ -86,7 +87,6 @@ export function ScratchCanvas({ store, pad, palette, swatches, color, setColor, 
   const [sketch, setSketch] = useState<{ kind: Exclude<PenTool, 'free'>; g: Geometry }>();
   const input = useRef<HTMLInputElement>(null);
   const history = store.stepsFor(pad.drawing);
-  const pinStore = store.pin ? store : undefined;
   const [offer, setOffer] = useState<{ label: 'Undo' | 'Redo'; until: number }>();
   useLayoutEffect(() => { if (editing || wording) input.current?.focus(); }, [!!editing, wording?.index]);
   useLayoutEffect(() => {
@@ -98,22 +98,15 @@ export function ScratchCanvas({ store, pad, palette, swatches, color, setColor, 
   const offerBack = (label: 'Undo' | 'Redo') => setOffer({ label, until: performance.now() + duration('--t-offer') });
   /** An edit that can be taken back: the pad as it was goes on the history, and Undo stands for a moment. */
   const commit = (change: Partial<Snapshot>, before: Snapshot = now.current) => {
-    if (!pinStore) {
+    {
       keepStep(history.past, before);
       history.future = [];
     }
     now.current = { ...now.current, ...change };
     update(change);
-    pinStore?.checkpoint();
     offerBack('Undo');
   };
   const travel = (back: boolean) => {
-    if (pinStore) {
-      pinStore.reversePin(back);
-      select(undefined);
-      offerBack(back ? 'Redo' : 'Undo');
-      return;
-    }
     const h = history, from = back ? h.past : h.future, to = back ? h.future : h.past;
     const snap = from.pop();
     if (!snap) return;
@@ -167,6 +160,49 @@ export function ScratchCanvas({ store, pad, palette, swatches, color, setColor, 
     setSketch(undefined);
   };
   const pick = (next: PenTool) => { setTool(next); select(undefined); };
+  const begin = (e: PointerEvent, at: Element) => {
+    if (locked || editing || wording || e.button !== 0 || pointer.current) return;
+    const p = position(e);
+    canvas.current!.focus({ preventScroll: true });
+    const transform = canvas.current!.getScreenCTM()!.inverse();
+    const grip = at.closest('[data-pad-grip]')?.getAttribute('data-pad-grip') ?? undefined;
+    const shapeHit = at.closest('[data-pad-shape]');
+    const labelHit = at.closest('[data-label]');
+    const base = { id: e.pointerId, transform, start: { x: p.x, y: p.y }, before: now.current, moved: false };
+    canvas.current!.setPointerCapture(e.pointerId);
+    if (grip && chosenShape) {
+      pointer.current = { ...base, mode: 'grip', grip, index: selected!.index, was: { x: chosenShape.x, y: chosenShape.y, w: chosenShape.w, h: chosenShape.h } };
+    } else if (shapeHit) {
+      const index = Number(shapeHit.getAttribute('data-pad-shape'));
+      const s = shapes[index]!;
+      select({ kind: 'shape', index });
+      pointer.current = { ...base, mode: 'move', index, was: { x: s.x, y: s.y, w: s.w, h: s.h } };
+    } else if (labelHit) {
+      const index = Number(labelHit.getAttribute('data-label'));
+      const l = labels[index]!;
+      select({ kind: 'label', index });
+      pointer.current = { ...base, mode: 'label', index, was: { x: l.x, y: l.y, w: 0, h: 0 } };
+    } else if (tool === 'free') {
+      select(undefined);
+      pointer.current = { ...base, mode: 'stroke' };
+      const stroke: ScratchStroke = { color, points: [[clamp(p.x, 640), clamp(p.y, 400)]], ...(weight !== 2 ? { weight } : {}) };
+      lastDots.current = [...lastDots.current.slice(-1), stroke];
+      replaceStrokes([...strokes, stroke]);
+    } else if (tool === 'text') {
+      select(undefined);
+      pointer.current = undefined;
+      canvas.current!.releasePointerCapture(e.pointerId);
+      e.preventDefault();
+      place(clamp(p.x, 620), clamp(p.y, 390));
+    } else {
+      select(undefined);
+      pointer.current = { ...base, mode: 'new' };
+      setSketch({ kind: tool, g: clickShape(tool, p) });
+    }
+  };
+  useLayoutEffect(() => {
+    if (firstStroke && canvas.current) begin(firstStroke, canvas.current);
+  }, []);
   return <div class="scratch-paper" onKeyDown={e => {
     if (locked || pointer.current || (e.target as Element).closest('input,textarea,[contenteditable]')) return;
     if (keyHit('⌘Z', e) || keyHit('⇧⌘Z', e)) {
@@ -211,10 +247,7 @@ export function ScratchCanvas({ store, pad, palette, swatches, color, setColor, 
         const dots = lastDots.current;
         const all = strokes;
         if (dots.length === 2 && dots.every((s, i) => s === all[all.length - 2 + i])) {
-          if (pinStore) {
-            pinStore.reversePin(true);
-            pinStore.reversePin(true);
-          } else {
+          {
             replaceStrokes(all.slice(0, -2));
             history.past.splice(-2);
           }
@@ -222,48 +255,7 @@ export function ScratchCanvas({ store, pad, palette, swatches, color, setColor, 
         lastDots.current = [];
         place(clamp(p.x, 620), clamp(p.y, 390));
       }}
-      onPointerDown={e => {
-        if (locked || pinStore?.reversingPin || editing || wording || e.button !== 0 || pointer.current) return;
-        pinStore?.checkpoint();
-        const p = position(e);
-        e.currentTarget.focus({ preventScroll: true });
-        const transform = canvas.current!.getScreenCTM()!.inverse();
-        const at = e.target as Element;
-        const grip = at.closest('[data-pad-grip]')?.getAttribute('data-pad-grip') ?? undefined;
-        const shapeHit = at.closest('[data-pad-shape]');
-        const labelHit = at.closest('[data-label]');
-        const base = { id: e.pointerId, transform, start: { x: p.x, y: p.y }, before: now.current, moved: false };
-        e.currentTarget.setPointerCapture(e.pointerId);
-        if (grip && chosenShape) {
-          pointer.current = { ...base, mode: 'grip', grip, index: selected!.index, was: { x: chosenShape.x, y: chosenShape.y, w: chosenShape.w, h: chosenShape.h } };
-        } else if (shapeHit) {
-          const index = Number(shapeHit.getAttribute('data-pad-shape'));
-          const s = shapes[index]!;
-          select({ kind: 'shape', index });
-          pointer.current = { ...base, mode: 'move', index, was: { x: s.x, y: s.y, w: s.w, h: s.h } };
-        } else if (labelHit) {
-          const index = Number(labelHit.getAttribute('data-label'));
-          const l = labels[index]!;
-          select({ kind: 'label', index });
-          pointer.current = { ...base, mode: 'label', index, was: { x: l.x, y: l.y, w: 0, h: 0 } };
-        } else if (tool === 'free') {
-          select(undefined);
-          pointer.current = { ...base, mode: 'stroke' };
-          const stroke: ScratchStroke = { color, points: [[clamp(p.x, 640), clamp(p.y, 400)]], ...(weight !== 2 ? { weight } : {}) };
-          lastDots.current = [...lastDots.current.slice(-1), stroke];
-          replaceStrokes([...strokes, stroke]);
-        } else if (tool === 'text') {
-          select(undefined);
-          pointer.current = undefined;
-          e.currentTarget.releasePointerCapture(e.pointerId);
-          e.preventDefault();
-          place(clamp(p.x, 620), clamp(p.y, 390));
-        } else {
-          select(undefined);
-          pointer.current = { ...base, mode: 'new' };
-          setSketch({ kind: tool, g: clickShape(tool, p) });
-        }
-      }}
+      onPointerDown={e => begin(e,e.target as Element)}
       onPointerMove={e => {
         const drag = pointer.current;
         if (drag?.id !== e.pointerId) return;
@@ -303,8 +295,7 @@ export function ScratchCanvas({ store, pad, palette, swatches, color, setColor, 
           if (holdsWords(tool)) word({ index, text: '' });
         } else if (drag.moved || drag.mode === 'stroke') {
           // A stroke, a move or a resize: one step of the history.
-          if (pinStore) pinStore.checkpoint();
-          else {
+          {
             keepStep(history.past, drag.before);
             history.future = [];
           }
@@ -357,7 +348,7 @@ export function ScratchCanvas({ store, pad, palette, swatches, color, setColor, 
         </foreignObject>;
       })()}
     </svg>
-    {offer && !locked && (pinStore ? pinStore.canReverse(offer.label === 'Undo') : history[offer.label === 'Undo' ? 'past' : 'future'].length > 0) &&
+    {offer && !locked && (history[offer.label === 'Undo' ? 'past' : 'future'].length > 0) &&
       <button type="button" class="btn board-offer scratch-offer" onPointerEnter={() => setOffer({ ...offer, until: Infinity })}
         onPointerLeave={() => setOffer({ ...offer, until: performance.now() + duration('--t-linger') })}
         onClick={() => travel(offer.label === 'Undo')}>

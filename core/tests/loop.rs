@@ -325,7 +325,7 @@ fn a_restart_mid_turn_fails_the_thought_and_starts_nothing() {
     retry.ready_and_begin();
     retry.finish("Updated");
     s.w.until("the retry returned", |m| m.status(t) == Done);
-    let page = s.w.ok::<call::PlanRecord>(&align52_proto::ReadRecord {
+    let page = s.w.ok::<call::PagesRecord>(&align52_proto::ReadRecord {
         project_id: Some(s.project),
         before: None,
         decisions: false,

@@ -136,11 +136,10 @@ pub fn change() -> Change {
         cwd: "/Users/someone/align52".into(),
         exit: None,
         error: None,
-        pointer: None,
+
         activity: vec!["Reading src/login.ts".into()],
     };
     let terminal = Terminal {
-        worker: None,
         agent: None,
         id: id(4),
         rev: rev(4),
@@ -213,95 +212,39 @@ fn rows<R, I>(put: Vec<R>) -> Rows<R, I> {
 pub fn samples() -> Vec<(&'static str, Frame)> {
     let control = Frame::Control;
     let secret = Secret(std::array::from_fn(|i| i as u8));
-    let mut worker = change();
-    worker.snap = false;
-    worker.sets.retain_mut(|set| {
-        if let Set::Terminals(rows) = set {
-            let t = &mut rows.put[0];
-            t.rev = worker.rev;
-            t.worker = Some(WorkerKind::Reviewer);
-            t.offset = Offset::ZERO;
-            return true;
-        }
-        false
-    });
     let mut conflict = thought();
     conflict.workdir.as_mut().unwrap().conflict_files = Some(vec!["src/login.ts".into()]);
-    let at = "part/timer";
-    let author = PlanAuthor::Agent {
-        agent: "codex".into(),
-    };
-    let record = "0001794873600000-01930000-0000-7000-8000-000000000001";
-    let entry = PlanElement {
-        author: Some(author.clone()),
-        key: at.into(),
-        name: "Timer".into(),
-        text: "The timer rings once.".into(),
-        body: ElementBody::Part,
-        pictures: vec![],
-    };
-    let written = PlanPage {
-        puts: vec![],
-        working: Default::default(),
-        canvases: vec![],
-        document: vec![],
-        activity: None,
-        project_id: id(2),
-        rev: rev(9),
-        record_version: None,
-        next: None,
-        items: vec![PlanItem {
-            element: entry,
-            agreement: Agreement::Unagreed,
-            last_run: None,
-        }],
-        board: vec![],
-        unseen: Some(vec![SeenWrite {
-            at: at.into(),
-            record: record.into(),
-            session: None,
-            added: false,
-        }]),
-        challenges: vec![ChallengePoint {
-            id: id(8),
-            run: id(1),
-            part: at.into(),
-            at: at.into(),
-            kind: ChallengeKind::Assumption,
-            words: "Will a paused timer ring?".into(),
-            agent: "claude".into(),
-            detail: None,
-            resolution: ChallengeState::Answered {
-                words: "Only a running timer rings.".into(),
-            },
-            resolved_by: Some(author),
-        }],
-    };
-    let line = ProjectRecord {
-        id: record.into(),
-        who: "codex".into(),
-        when: time(0),
-        action: "wrote".into(),
-        tool: "Part".into(),
-        thing: "Timer".into(),
-        place: at.into(),
-        decision: false,
-        replaces: None,
-        session: None,
-        terminal: None,
-        proof: None,
-        blocks: Some(vec![RecordedBlock {
-            at: at.into(),
-            file: "parts.md".into(),
-            previous: None,
-            previous_after: None,
-            written_digest: Some(
-                "8a2e69c74be307af15143f1041369d89d76046103f2168c162f3164afcee638b".into(),
-            ),
-        }]),
-    };
     vec![
-        ("change-worker.json", control(Control::Change(worker))),
+        (
+            "call-session.page_hook-shell-begin.json",
+            control(call::SessionPageHook::request(
+                CallId(1),
+                &PageHook::PageShellBegin {
+                    call: "shell-1".into(),
+                },
+            )),
+        ),
+        (
+            "call-session.page_hook-shell-end.json",
+            control(call::SessionPageHook::request(
+                CallId(2),
+                &PageHook::PageShellEnd {
+                    call: "shell-1".into(),
+                },
+            )),
+        ),
+        (
+            "reply-settings.project-remind.json",
+            control(call::SettingsProject::reply(
+                CallId(1),
+                Ok(ProjectSettings {
+                    agents_md: true,
+                    board_level: Some(BoardLevel::Remind),
+                    dev_command: None,
+                    preview_address: None,
+                }),
+            )),
+        ),
         (
             "change-keep-conflict.json",
             control(Control::Change(Change {
@@ -310,20 +253,6 @@ pub fn samples() -> Vec<(&'static str, Frame)> {
                 more: false,
                 sets: vec![Set::Thoughts(rows(vec![conflict]))],
             })),
-        ),
-        (
-            "reply-plan.read-written.json",
-            control(call::PlanRead::reply(CallId(1), Ok(written))),
-        ),
-        (
-            "reply-plan.record-write.json",
-            control(call::PlanRecord::reply(
-                CallId(1),
-                Ok(RecordPage {
-                    lines: vec![line],
-                    next: None,
-                }),
-            )),
         ),
         (
             "reply-host.open.json",
@@ -479,9 +408,6 @@ pub fn samples() -> Vec<(&'static str, Frame)> {
             control(call::ThoughtCapture::request(
                 CallId(3),
                 &Capture {
-                    about: vec![],
-                    work_at: None,
-                    board_context: None,
                     local_server: None,
                     id: id(1),
                     text: "Fix the login redirect".into(),
@@ -511,23 +437,15 @@ pub fn samples() -> Vec<(&'static str, Frame)> {
             )),
         ),
         (
-            "call-question.ask.json",
-            control(call::QuestionAsk::request(
+            "call-session.hook_prompt.json",
+            control(call::SessionHookPrompt::request(
                 CallId(5),
-                &Ask {
-                    request: "redirect-storage".into(),
-                    kind: QuestionKind::Choice {
-                        choices: vec!["Keep the cookie".into(), "Use a header".into()],
-                    },
-                    prompt: "How should the redirect be remembered?".into(),
-                    detail: None,
-                    source: None,
-                },
+                &serde_json::json!({"hook_event_name":"PermissionRequest","tool_name":"Read","tool_input":{"file_path":"notes.md"}}).to_string(),
             )),
         ),
         (
-            "reply-question.ask.json",
-            control(call::QuestionAsk::reply(CallId(5), Ok(answer()))),
+            "reply-session.hook_prompt.json",
+            control(call::SessionHookPrompt::reply(CallId(5), Ok(answer()))),
         ),
         (
             "call-question.answer.json",

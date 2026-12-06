@@ -65,7 +65,7 @@ const FILE: &str = "align52.mjs";
 /// The extension. `EXE` is this program, as a JSON string.
 const EXTENSION: &str = r#"// Align52's extension for Pi: it tells Align52 what this run does, by running
 // Align52's hook once for each thing that happens, one after the other. It
-// answers only the plan checks for this run. Align52 writes this file.
+// supplies board context when a turn starts. Align52 writes this file.
 import { spawn } from "node:child_process";
 
 const BORN = Date.now().toString(36);
@@ -103,17 +103,13 @@ export default function (pi) {
   });
   pi.on("before_agent_start", async (event, ctx) => {
     const reply = await tell("before_agent_start", ctx, { prompt: event.prompt });
-    if (reply.context) return { message: { customType: "align52-plan", content: reply.context, display: false } };
+    if (reply.context) return { message: { customType: "align52-board", content: reply.context, display: false } };
   });
   pi.on("tool_call", async (event, ctx) => {
-    const reply = await tell("tool_call", ctx, { tool: event.toolName, input: event.input, cwd: ctx.cwd });
-    if (reply.context) pi.sendMessage({ customType: "align52-plan", content: reply.context, display: false }, { deliverAs: "steer" });
-    if (reply.refuse) return { block: true, reason: reply.refuse };
+    await tell("tool_call", ctx, { tool: event.toolName, input: event.input, cwd: ctx.cwd });
   });
-  pi.on("tool_result", async (event, ctx) => {
-    const reply = await tell("tool_result", ctx, { tool: event.toolName, input: event.input, isError: event.isError, cwd: ctx.cwd });
-    if (reply.context) pi.sendMessage({ customType: "align52-plan", content: reply.context, display: false }, { deliverAs: "steer" });
-  });
+  pi.on("tool_result", (event, ctx) =>
+    tell("tool_result", ctx, { tool: event.toolName, input: event.input, isError: event.isError, cwd: ctx.cwd }));
   pi.on("ui_prompt_start", (event, ctx) => tell("ui_prompt_start", ctx, { kind: event.kind, title: event.title }));
   pi.on("ui_prompt_end", (_event, ctx) => tell("ui_prompt_end", ctx));
   // The last thing it said in this run, and how that ended.
@@ -124,9 +120,6 @@ export default function (pi) {
     const sessionTokens = requests.length && requests.every(entry => Number.isSafeInteger(entry.message.usage?.totalTokens))
       ? requests.reduce((n, entry) => n + entry.message.usage.totalTokens, 0) : undefined;
     said = { sessionTokens, totalTokens: last.usage?.totalTokens, stop: last.stopReason, error: last.errorMessage, text: text.join("\n") };
-    if (last.stopReason !== "aborted" && last.stopReason !== "error") {
-      await tell("plan.stop", ctx);
-    }
   });
   // Only now is the run over: after `agent_end` Pi may still try again.
   pi.on("agent_settled", (event, ctx) => tell("agent_settled", ctx, { aborted: event.aborted, ...said }));
@@ -214,21 +207,22 @@ impl Agent for Pi {
         );
         let attached = self.attach(run.hook, run.home).into_iter();
         argv.extend(attached.map(|a| a.to_string_lossy().into_owned()));
-        // What a project's own `.pi` holds is code of that project's, which
-        // would run as the person: it is read for this run only when they
-        // said so (`options`), and otherwise passed over without a question.
+        // Leave the project trust prompt to Pi unless the person opted in.
         let project = run.allows(self, PROJECT);
-        argv.push(if project { "--approve" } else { "--no-approve" }.into());
+        if project {
+            argv.push("--approve".into());
+        }
         if let Some(handle) = run.resume {
             argv.extend(["--session".into(), handle.into()]);
         }
-        // Pi reads a message that starts with `@` as the name of a file.
+        // Pi 0.73 rejects a standalone "--". Protect messages that Pi
+        // would parse as a filename or option, including on resume.
         let told = run.told(self);
-        let told = match told.starts_with('@') {
+        let told = match told.starts_with(['@', '-']) {
             true => format!(" {told}"),
             false => told,
         };
-        argv.extend(["--".into(), told]);
+        argv.push(told);
         argv
     }
 

@@ -1,8 +1,4 @@
-// “The drawing bar”: one bar for the board's Pen and the Draw pane, the same keys in the same place at the top left
-// of its canvas (the owner, 2026-11-28: "showing the colors with color or a color picker"). Shapes as small drawn keys
-// with their shortcuts, three line weights, the colours as 24 px colour keys with the chosen one marked, Add colour
-// opening the app's own colour field (a hue bar like Settings › Appearance and a hex field), and on the board Done
-// drawing with its esc. One flat ground: no box inside the bar.
+// The board pen and the sketch editor share the shape tools, line weights and colour picker.
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { I } from '../ui.tsx';
 import { PenGlyph, WeightGlyph, penTools, weights, type PenTool } from './shapes.tsx';

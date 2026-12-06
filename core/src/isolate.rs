@@ -246,13 +246,6 @@ impl Git {
         Ok(self.mine(name))
     }
 
-    pub(crate) fn plan_receipt(&self, w: &Workdir) -> Result<String, String> {
-        let own = self.own(w)?;
-        kept_result(&own.path.with_extension("kept-result"))?
-            .record
-            .ok_or_else(|| "This result has no plan edits.".into())
-    }
-
     /// The worktree of the name `name`, one the core gives, once it is this
     /// job's turn on it.
     fn mine(&self, name: &str) -> Own {
@@ -400,23 +393,7 @@ impl Git {
     /// folder and the branch are both gone.
     pub fn survey(&self, repo: &Path, w: &Workdir) -> Result<Found, String> {
         let own = self.own(w)?;
-        self.recover_plan(repo, &own)?;
         self.look(repo, w, &own)
-    }
-
-    fn journal(&self, own: &Own) -> PathBuf {
-        own.path.with_extension("package-keep")
-    }
-
-    fn recover_plan(&self, repo: &Path, own: &Own) -> Result<(), String> {
-        crate::plan::recover_package(repo, &self.journal(own), |dst, target| {
-            if self.line(repo, &["symbolic-ref", "HEAD"])? != dst {
-                return Err(format!(
-                    "Switch the project to {dst} to finish its pending Keep."
-                ));
-            }
-            self.contains(repo, dst, target)
-        })
     }
 
     fn look(&self, repo: &Path, w: &Workdir, own: &Own) -> Result<Found, String> {
@@ -492,8 +469,8 @@ impl Git {
                 status.on = on.to_owned();
             } else if let Some(at) = entry.strip_prefix("# branch.oid ") {
                 status.at = at.to_owned();
-            } else if entry.starts_with("! ") {
-                status.ignored = true;
+            } else if let Some(path) = entry.strip_prefix("! ") {
+                status.ignored |= !crate::project_guide::generated(dir, path);
             } else if !entry.starts_with("# ") {
                 status.changed = true;
             }
@@ -626,15 +603,13 @@ impl Git {
     /// else than was asked, because the folder changed at that moment, the
     /// reply says what is where, and the next Keep or Discard goes on from
     /// there.
-    pub(crate) fn keep_with_plan(
+    pub(crate) fn keep(
         &self,
         repo: &Path,
         w: &Workdir,
         title: &str,
-        plan: Option<&crate::packages::PlanChangeset>,
     ) -> Result<KeepOutcome, align52_proto::Error> {
         let own = self.own(w)?;
-        self.recover_plan(repo, &own)?;
         if !repo.is_dir() {
             return Err(format!(
                 "the folder {} is not there, so nothing can be kept into it",
@@ -659,6 +634,16 @@ impl Git {
                     own.path.display(),
                     own.branch
                 ).into());
+            };
+            let status = if crate::board_permissions::finish_worker(
+                self.root.parent().expect("worktrees has a data folder"),
+                &own.path,
+            )? {
+                self.on_branch(&own).ok_or_else(|| {
+                    "The worktree changed while its launch settings were being removed.".to_owned()
+                })?
+            } else {
+                status
             };
             pause("commit");
             if status.changed {
@@ -693,11 +678,9 @@ impl Git {
             record: None,
             reverted: None,
         };
-        let mut already_applied = false;
         if receipt.is_file() {
             let prior = kept_result(&receipt)?;
             if self.contains(repo, &destination, &prior.after)? {
-                already_applied = prior.record.is_some() && target == head;
                 saved = prior;
             }
         }
@@ -715,42 +698,7 @@ impl Git {
                 self.advance(repo, to, &head, &target, &by_hand)
             }
         };
-        if let Some(changes) = plan.filter(|_| !already_applied) {
-            // The changing plan belongs to the checked-out project branch.
-            if self.line(repo, &["symbolic-ref", "HEAD"])? != destination {
-                return Err(format!(
-                    "Switch the project back to {to} to keep its plan and code together."
-                )
-                .into());
-            }
-            if target != head {
-                let diff = self.run(
-                    repo,
-                    &["diff", "--quiet", &head, &target, "--", ".align52/project"],
-                    LOOK,
-                    &[],
-                    ERRORS,
-                )?;
-                if diff.code != Some(0) {
-                    return Err("The worker changed plan files directly. Submit the edits in the package report before keeping this build.".to_owned().into());
-                }
-            }
-            crate::plan::keep_package(
-                repo,
-                &own.path,
-                changes,
-                &self.journal(&own),
-                &destination,
-                &target,
-                |record| {
-                    advance(record)?;
-                    pause("package-plan");
-                    Ok(())
-                },
-            )?;
-        } else {
-            advance(None)?;
-        }
+        advance(None)?;
         // Kept. The worktree goes only as git lets it: with something new
         // in it, or a process working there, it stays and is said to.
         let removed = self.free(&own, true).map_err(|e| e.message);
@@ -964,7 +912,6 @@ impl Git {
     /// its destination already, which is then a Keep that only tidied up.
     pub fn discard(&self, repo: &Path, w: &Workdir) -> Result<bool, align52_proto::Error> {
         let own = self.own(w)?;
-        self.recover_plan(repo, &own)?;
         if w.changes == Changes::Kept {
             self.reverse_kept(repo, w, &own)?;
             return Ok(false);
@@ -1059,7 +1006,6 @@ impl Git {
                 self.merged(repo, &head, &inverse, "Discard Align52 result")?
             }
         };
-        let plan_record = kept.record.clone();
         let mut advance = || {
             kept.reverted = Some(target.clone());
             crate::plan::files::atomic(
@@ -1078,18 +1024,7 @@ impl Git {
                 )
             }
         };
-        if let Some(record) = &plan_record {
-            crate::plan::discard_package(
-                repo,
-                record,
-                &self.journal(own),
-                &format!("refs/heads/{to}"),
-                &target,
-                advance,
-            )?;
-        } else {
-            advance()?;
-        }
+        advance()?;
         Ok(())
     }
 

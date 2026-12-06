@@ -1,7 +1,0 @@
-part/tea-picker — Sketched true, Drawn false, Tested false, Building false, Built false, Agreed false
-part/tea-picker — Choose a tea to brew.
-By: helper
-Tea picker refers to Tea list: reads
-Tea picker leads to Steep timer: starts
-Green tea card is a kind of Tea picker: inherits
-Tea card joins Tea picker: shares the selection

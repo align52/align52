@@ -467,9 +467,6 @@ pub struct Session {
     pub cwd: String,
     pub exit: Option<u32>,
     pub error: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
-    pub pointer: Option<crate::ProjectPointer>,
     /// The last 40 activity lines, oldest first; kept in memory only.
     pub activity: Vec<String>,
 }
@@ -483,10 +480,6 @@ words! {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Terminal {
-    /// “The workspace”. Present in the first terminal row of a core-started worker.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
-    pub worker: Option<crate::WorkerKind>,
     /// The agent started in this terminal, while it runs; cleared when the
     /// terminal becomes a plain shell again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -602,7 +595,7 @@ pub struct Answer {
     pub response: Response,
     pub device_id: Option<DeviceId>,
     pub created: Time,
-    /// When the waiter confirmed it with `question.received`.
+    /// When the waiter confirmed it with `session.hook_receipt`.
     pub delivered: Option<Time>,
 }
 
@@ -783,6 +776,8 @@ pub enum PrefValue {
     /// What the person lets an agent do beyond its default, each as
     /// `<agent>.<option>`, an option its row of the `agents` collection
     /// lists (`options`). One that is not here is off.
+    AgentFullPermissions(bool),
+    AgentBoardPermissions(bool),
     AgentOptions(Vec<String>),
     /// The agents the person added themselves, in their order: each a name
     /// and a command line. They follow the core's own in the `agents`
@@ -792,7 +787,6 @@ pub enum PrefValue {
     /// own way: a command line each, which stands where the agent's program
     /// would. An agent that is not here is started as Align52 starts it.
     AgentCommands(Vec<AgentCommand>),
-    AgentRoles(crate::AgentRoles),
     /// The person put Setup away on Home (design/ui-directions/NOTES.md §13):
     /// its one-time offers stay in Settings, and Home shows it no more.
     /// False: Home shows it while one of its steps is not done.
@@ -1185,8 +1179,8 @@ words! {
         TerminalFont, TerminalSize, TerminalLineHeight, SpeechBy, SpeechLanguages, Keys,
         ReturnSends, CaptureKey, TalkKey, KeepDays, TerminalBoldBright, TerminalContrast, TextSize,
         SessionRows,
-        AgentOptions, OwnAgents, SetupHidden, UpdateChecks, QuestionKey, YesKey, NoKey,
-        AgentCommands, Chatgpt, OwnModel, ModelChoices, AgentRoles,
+        AgentFullPermissions, AgentBoardPermissions, AgentOptions, OwnAgents, SetupHidden, UpdateChecks, QuestionKey, YesKey, NoKey,
+        AgentCommands, Chatgpt, OwnModel, ModelChoices,
     }
 }
 
@@ -1240,6 +1234,8 @@ impl PrefKey {
             PrefKey::TerminalContrast => PrefValue::TerminalContrast(true),
             PrefKey::TextSize => PrefValue::TextSize(TextSize::Default),
             PrefKey::SessionRows => PrefValue::SessionRows(SessionRows::TwoLines),
+            PrefKey::AgentFullPermissions => PrefValue::AgentFullPermissions(false),
+            PrefKey::AgentBoardPermissions => PrefValue::AgentBoardPermissions(true),
             PrefKey::AgentOptions => PrefValue::AgentOptions(Vec::new()),
             PrefKey::OwnAgents => PrefValue::OwnAgents(Vec::new()),
             PrefKey::SetupHidden => PrefValue::SetupHidden(false),
@@ -1248,7 +1244,6 @@ impl PrefKey {
             PrefKey::YesKey => PrefValue::YesKey(None),
             PrefKey::NoKey => PrefValue::NoKey(None),
             PrefKey::AgentCommands => PrefValue::AgentCommands(Vec::new()),
-            PrefKey::AgentRoles => PrefValue::AgentRoles(Default::default()),
             PrefKey::Chatgpt => PrefValue::Chatgpt(None),
             PrefKey::ModelChoices => PrefValue::ModelChoices(None),
             PrefKey::OwnModel => PrefValue::OwnModel(None),
@@ -1276,6 +1271,8 @@ impl PrefValue {
             PrefValue::TerminalContrast(_) => PrefKey::TerminalContrast,
             PrefValue::TextSize(_) => PrefKey::TextSize,
             PrefValue::SessionRows(_) => PrefKey::SessionRows,
+            PrefValue::AgentFullPermissions(_) => PrefKey::AgentFullPermissions,
+            PrefValue::AgentBoardPermissions(_) => PrefKey::AgentBoardPermissions,
             PrefValue::AgentOptions(_) => PrefKey::AgentOptions,
             PrefValue::OwnAgents(_) => PrefKey::OwnAgents,
             PrefValue::SetupHidden(_) => PrefKey::SetupHidden,
@@ -1284,7 +1281,6 @@ impl PrefValue {
             PrefValue::YesKey(_) => PrefKey::YesKey,
             PrefValue::NoKey(_) => PrefKey::NoKey,
             PrefValue::AgentCommands(_) => PrefKey::AgentCommands,
-            PrefValue::AgentRoles(_) => PrefKey::AgentRoles,
             PrefValue::Chatgpt(_) => PrefKey::Chatgpt,
             PrefValue::ModelChoices(_) => PrefKey::ModelChoices,
             PrefValue::OwnModel(_) => PrefKey::OwnModel,

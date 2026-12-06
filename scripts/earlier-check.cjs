@@ -5,7 +5,7 @@ const { serve, open, scene } = require('./motion-pages.cjs');
 
 const failures = [];
 const expect = (ok, what) => (console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`), ok || failures.push(what));
-const NEWER = ['plan.read', 'settings.project', 'settings.sentences', 'settings.models','models.agents','route.guess', 'route.preview', 'placings.count', 'placings.clear', 'chatgpt.sign_in', 'chatgpt.sign_out', 'own_model.set', 'own_model.remove', 'own_model.list'];
+const NEWER = ['pages.list', 'settings.project', 'settings.models','models.agents','route.guess', 'route.preview', 'placings.count', 'placings.clear', 'chatgpt.sign_in', 'chatgpt.sign_out', 'own_model.set', 'own_model.remove', 'own_model.list'];
 
 /** Opens the workspace on the normal scene, on a core of 2.0.0 (`earlier`) or of this build. */
 async function at(browser, url, earlier) {
@@ -30,15 +30,11 @@ async function run(browser, url, earlier) {
   await page.locator('#capture-input').fill('fix the flaky export');
   await page.waitForTimeout(350);
   expect(!(await asked(page)).includes('route.preview'), `${of}: typing never requests model placing`);
-  await settings(page, 'behaviour');
-  const behaviour = await page.getByRole('tab', { name: /Behaviour/ }).count();
-  const loaded = (await asked(page)).includes('settings.sentences');
-  expect(earlier ? !behaviour && !loaded : behaviour && loaded, `${of}: Behaviour follows the calls the core offers`);
   await settings(page, 'projects');
   expect((await asked(page)).includes('settings.project') === !earlier, `${of}: per-project options follow the core's capabilities`);
   await settings(page, 'models');
   expect(await page.locator('#set-tab-placing').count() === 0, `${of}: Placing is gone`);
-  expect((await text(page)).includes('The helper runs on') === !earlier, `${of}: models match the core's capabilities`);
+  expect((await asked(page)).includes('settings.models') === !earlier, `${of}: models match the core's capabilities`);
   // Settings › Agents: Claude Code's inline start command field appears only where the core names its program.
   await settings(page, 'agents');
   const start = (await page.locator('.line.ag[data-agent="claude"] input.ag-cmd').count()) > 0;
@@ -56,18 +52,6 @@ async function main(dist) {
   try {
     await run(browser, server.url, true);
     await run(browser, server.url, false);
-    const records = scene('normal');
-    records.wholeBehaviour = true;
-    const page = await open(browser, {label:'workspace',records,url:server.url,dpr:1});
-    await settings(page,'behaviour');
-    const toggle = page.getByRole('switch').first();
-    await toggle.waitFor();
-    const enabled = await toggle.getAttribute('aria-checked') === 'true';
-    await toggle.click();
-    await page.waitForFunction(before => window.__fake.records.behaviour?.sentences[0].enabled === !before, enabled);
-    expect(await page.evaluate(() => window.__fake.calls.includes('settings.sentences')),
-      'A sentence toggle uses the sentence-only call');
-    await page.context().close();
   } finally {
     await browser.close();
     await server.close();

@@ -1,1 +1,0 @@
-{"t":"call","id":5,"name":"question.ask","args":{"choices":["Keep the cookie","Use a header"],"detail":null,"kind":"choice","prompt":"How should the redirect be remembered?","request":"redirect-storage"}}

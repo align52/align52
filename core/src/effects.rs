@@ -124,8 +124,6 @@ pub struct Seams {
     /// Git work running on its own threads (`isolate.rs`).
     git: usize,
     /// The `thought.settle` calls waiting for their attempt's git work.
-    pub(crate) package_summaries: crate::packages::SummaryCache,
-    return_routes: HashMap<TerminalId, PathBuf>,
     settling: HashMap<AttemptId, Vec<(Rc<Link>, CallId)>>,
     /// The projects whose folder `project.add` made for a task, while this
     /// core runs: Undo of that task takes an empty one back.
@@ -178,6 +176,11 @@ impl Seams {
         None
     }
 
+    #[cfg(feature = "fixtures")]
+    pub(crate) fn simulated_launcher(&self) -> bool {
+        self.fixture.as_ref().is_some_and(|f| f.agent.is_none())
+    }
+
     /// The fixture launcher, where it stands in for the real one.
     #[cfg(feature = "fixtures")]
     fn launcher(&mut self) -> Option<&mut dyn Launcher> {
@@ -225,7 +228,7 @@ pub(crate) fn call_with(
 
 /// `session.event`: the session is the one running in the caller's
 /// terminal, never one the arguments name.
-pub fn session_event(cx: &mut Cx, mut args: SessionEvent) -> Result<(), Error> {
+pub fn session_event(cx: &mut Cx, args: SessionEvent) -> Result<(), Error> {
     let Caller::Session(terminal) = cx.who else {
         return Err(Error::new(
             Code::Denied,
@@ -236,24 +239,6 @@ pub fn session_event(cx: &mut Cx, mut args: SessionEvent) -> Result<(), Error> {
     // Ready, the agent shows nothing more to wait on before it is.
     if args.event == align52_proto::Event::Ready {
         crate::terminal::unwatch(cx.core, terminal);
-    }
-    let starts = matches!(args.event, align52_proto::Event::TurnStarted { .. }) && !args.subagent;
-    let opencode_prompt = starts
-        && session.agent == "opencode"
-        && matches!(
-            args.event,
-            align52_proto::Event::TurnStarted { prompt: Some(_) }
-        );
-    let finishes =
-        !args.subagent && matches!(args.event, align52_proto::Event::TurnFinished { .. });
-    if finishes
-        && let align52_proto::Event::TurnFinished { answer } = &mut args.event
-        && let Some(reason) = crate::plan_runs::result_note(cx.core, session.id)
-    {
-        *answer = Some(match answer.take() {
-            Some(text) => format!("{text}\n\n{reason}"),
-            None => reason,
-        });
     }
     let report = Report {
         session: session.id,
@@ -266,15 +251,7 @@ pub fn session_event(cx: &mut Cx, mut args: SessionEvent) -> Result<(), Error> {
     };
     match run(cx.core, Event::Report(report)) {
         // What the guards drop is dropped; the agent can do nothing about it.
-        Ok(_) => {
-            if opencode_prompt {
-                cx.core.plan_runs.prompted.insert(session.id);
-            }
-            if starts {
-                crate::plan_runs::deliver_line(cx.core, session.id, true);
-            }
-            Ok(())
-        }
+        Ok(_) => Ok(()),
         Err(Refusal::State(state::Error::Ignored(_))) => Ok(()),
         Err(r) => refusal("session.event", r).map_or(Ok(()), Err),
     }
@@ -318,7 +295,6 @@ pub fn published(core: &mut Core, change: Option<Change>) {
     let Some(change) = change else {
         return;
     };
-    crate::plan::challenge::finished(core, &change);
     if change.sets.iter().any(|set| {
         matches!(
             set,
@@ -327,7 +303,6 @@ pub fn published(core: &mut Core, change: Option<Change>) {
     }) {
         crate::plan::record::flush_runs(core);
     }
-    crate::packages::review_return(core, &change);
     crate::usage::stats::observe(core, &change);
     let withdrawn = questions::absorb(core, &change);
     core.publish(Some(change));
@@ -430,6 +405,16 @@ pub(crate) fn stop(why: impl std::fmt::Display) -> ! {
 fn launch(core: &mut Core, launch: Launch) -> Option<Outcome> {
     let token = Secret::mint();
     let attempt = launch.attempt;
+    if let Ok(Some(thought)) = read(core, |tx| tx.thought(launch.thought))
+        && thought.source != align52_proto::Source::Generated
+        && matches!(
+            thought.placed,
+            Some(align52_proto::Placed::Picked | align52_proto::Placed::Answer)
+        )
+        && launch.worktree.is_none()
+    {
+        core.plan_runs.person_started.insert(launch.session);
+    }
     if let Some(launcher) = core.seams.launcher() {
         let started = launcher.launch(&launch, &token);
         return Some(launched(core, attempt, started, &token));
@@ -493,35 +478,31 @@ fn begin(core: &mut Core, launch: Launch, token: Secret) -> Option<Outcome> {
         },
         _ => Vec::new(),
     };
-    let task = match read(core, |tx| tx.thought(launch.thought)) {
-        Ok(Some(thought)) => thought.text,
-        Ok(None) => launch.prompt.clone(),
-        Err(error) => return Some(failed(core, attempt, error.message)),
-    };
-    // “Challenge and roles”. A second reading receives only the frozen delta.
-    let review = match read(core, |tx| tx.challenge_job(launch.thought)) {
-        Ok(job) => job,
+    let permission_note = crate::board_permissions::start(
+        core,
+        launch.project,
+        std::path::Path::new(&launch.cwd),
+        &launch.agent,
+    )
+    .err();
+    let brief = crate::plan_runs::start_text(
+        core,
+        launch.project,
+        std::path::Path::new(&launch.cwd),
+        &launch.agent,
+    );
+    let full_permissions = match crate::shim::full_permissions(core) {
+        Ok(value) => value,
         Err(e) => return Some(failed(core, attempt, e.message)),
     };
-    let brief = match crate::plan_runs::brief(core, launch.project, &task, review.is_some()) {
-        Ok(brief) => brief,
-        Err(e) => return Some(failed(core, attempt, e.message)),
-    };
-    let mut prepared = match crate::launch::prepare(&launch, &data, &allowed, &brief) {
-        Ok(prepared) => prepared,
-        Err(error) => return Some(failed(core, attempt, error)),
-    };
-    if let Some(job) = review
-        && job.trial.is_none()
-    {
-        prepared.env.push((
-            "ALIGN52_CHALLENGE_READING",
-            std::path::Path::new(&job.cwd)
-                .join("reading.txt")
-                .to_string_lossy()
-                .into_owned(),
-        ));
+    if launch.agent == "crush" && !full_permissions {
+        return Some(failed(core, attempt, "Crush runs a supplied task with all tools approved. Choose another agent or allow every permission in Settings › Agents.".into()));
     }
+    let mut prepared =
+        match crate::launch::prepare(&launch, &data, &allowed, brief, full_permissions) {
+            Ok(prepared) => prepared,
+            Err(error) => return Some(failed(core, attempt, error)),
+        };
     if let Some(address) = &launch.local_server {
         let connection = read(core, crate::own::connection)
             .ok()
@@ -537,19 +518,18 @@ fn begin(core: &mut Core, launch: Launch, token: Secret) -> Option<Outcome> {
         connection.model = launch.model.clone().unwrap_or(connection.model);
         prepared.local = Some((core.own.clone(), connection));
     }
-    let route = prepared
-        .env
-        .iter()
-        .find(|(name, _)| *name == crate::roles::returns::ROUTE)
-        .map(|(_, path)| PathBuf::from(path));
     let look = prepared.look(&launch);
     crate::calls::aside(core, look, move |core, found| {
         let lost = || "the check before the start ended without an answer".to_owned();
         let found = found.ok_or_else(lost).flatten();
         let started =
             found.and_then(|argv| crate::launch::start(core, &launch, prepared, argv, &token));
-        if let (Ok(terminal), Some(dir)) = (&started, route) {
-            core.seams.return_routes.insert(terminal.id, dir);
+        if let (Ok(terminal), Some(error)) = (&started, permission_note) {
+            crate::terminal::run_note(
+                core,
+                terminal.id,
+                &format!("{} The agent’s own permissions apply.\r\n", error.message),
+            );
         }
         launched(core, attempt, started, &token);
     });
@@ -564,51 +544,13 @@ fn launched(
     token: &Secret,
 ) -> Outcome {
     match started {
-        Ok(mut terminal) => {
+        Ok(terminal) => {
             let hash = crate::handshake::hash(token);
             let event = Event::Launched {
                 attempt,
                 terminal: Some(terminal.id),
             };
-            report(core, event, |tx| {
-                // “A run and its pane”. The first published row names the role.
-                if let Some(crate::store::Attempt {
-                    kind: crate::store::AttemptKind::Launch(id),
-                    ..
-                }) = tx.attempt(attempt)?
-                {
-                    use align52_proto::WorkerKind;
-                    terminal.worker = if tx.package_job(id)?.is_some() {
-                        Some(WorkerKind::Package)
-                    } else if let Some(job) = tx.challenge_job(id)? {
-                        Some(if job.trial.is_some() {
-                            WorkerKind::Trial
-                        } else {
-                            WorkerKind::Challenge
-                        })
-                    } else {
-                        tx.thought(id)?
-                            .filter(|t| t.source == align52_proto::Source::Generated)
-                            .map(|t| {
-                                let words = t.text.to_ascii_lowercase();
-                                if words.starts_with("read back") || words.starts_with("draw back")
-                                {
-                                    WorkerKind::ReadBack
-                                } else {
-                                    WorkerKind::Draft
-                                }
-                            })
-                    };
-                    if terminal.worker.is_some()
-                        && let Some(task) = tx.thought(id)?
-                        && let Some(title) =
-                            task.text.lines().next().filter(|s| !s.trim().is_empty())
-                    {
-                        terminal.title = title.trim().into();
-                    }
-                }
-                tx.insert_terminal(&terminal, Some(&hash))
-            });
+            report(core, event, |tx| tx.insert_terminal(&terminal, Some(&hash)));
             Outcome::Ok(Value::Null)
         }
         Err(error) => failed(core, attempt, error),
@@ -722,9 +664,6 @@ fn kill(core: &mut Core, terminal: TerminalId) {
 /// A terminal ended: its row records it, with the offset its output ended
 /// at when known.
 pub(crate) fn ended(core: &mut Core, terminal: TerminalId, code: Option<u32>, end: Option<Offset>) {
-    if let Some(route) = core.seams.return_routes.remove(&terminal) {
-        crate::roles::returns::close(&route);
-    }
     let written = write(core, |tx| {
         if let Some(mut t) = tx.terminal(terminal).map_err(stored)? {
             t.state = TerminalState::Exited;
@@ -766,22 +705,6 @@ pub(crate) fn exited(core: &mut Core, terminal: TerminalId, code: Option<u32>) {
             git(core, move |git| git.clean_kept(&repo, &workdir), |_, _| {});
         }
         let quiet = agents::find(&s.agent).is_some_and(|agent| !agent.caps().events);
-        if quiet
-            && !s.adopted
-            && code == Some(0)
-            && let Some(note) = crate::plan_runs::result_note(core, s.id)
-        {
-            let finished = Report {
-                session: s.id,
-                terminal,
-                id: "align52-plan-result".into(),
-                turn: Some(s.turn),
-                subagent: false,
-                resume: None,
-                event: align52_proto::Event::TurnFinished { answer: Some(note) },
-            };
-            report(core, Event::Report(finished), |_| Ok(()));
-        }
         let event = Event::Exited {
             session: s.id,
             code,
@@ -835,18 +758,10 @@ fn settle(core: &mut Core, attempt: AttemptId, thought: ThoughtId, keep: bool) -
         let gone = "the task's copy is gone".to_owned();
         return Some(settled(core, attempt, Err(gone)));
     };
-    let plan = if keep {
-        match read(core, |tx| crate::packages::settlement(tx, thought)) {
-            Ok(changes) => changes,
-            Err(e) => return Some(settled(core, attempt, Err(e.message))),
-        }
-    } else {
-        None
-    };
     // A discard that finds all of it kept already reports it kept.
     let work = move |git: &Git| {
         let result = if keep {
-            git.keep_with_plan(&repo, &workdir, &title, plan.as_ref())
+            git.keep(&repo, &workdir, &title)
                 .map(|outcome| match outcome {
                     crate::isolate::KeepOutcome::Removed => true,
                     crate::isolate::KeepOutcome::CopyRemains => true,
@@ -931,9 +846,7 @@ fn tell_conflict(core: &mut Core, id: ThoughtId, error: &Error) {
                 current: None,
                 view: None,
                 auto: false,
-                work_at: None,
-                board_context: None,
-                about: vec![],
+
                 taken: None,
             },
         );

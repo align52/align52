@@ -1,6 +1,4 @@
-//! “Settings › Models”: ChatGPT authorizes Align52's helper using the person's grant.
-//! OAuth tokens stay in the credential store. An expiring grant is renewed once when a job
-//! needs it. The model receives that job's filtered input via the Responses API.
+//! Settings for the local ChatGPT sign-in. Credentials stay in the credential store.
 
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
@@ -14,12 +12,12 @@ use std::time::{Duration, Instant};
 use align52_proto::call::{self, Call, Code, Error};
 use align52_proto::{ChatGpt as Seen, Control, Empty, PrefKey, PrefValue, Secret, SignIn};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(test)]
+use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use crate::agents::checks::Failed;
 use crate::calls::Cx;
-use crate::command::Wait;
 use crate::effects;
 use crate::http::{self, Body, Request};
 use crate::secrets::{self, Vault};
@@ -31,12 +29,6 @@ pub const ID: &str = "chatgpt";
 /// The model placing asks for (the owner's decision of 2026-11-21: the
 /// newest, 14 of 14 right), and no other.
 pub const MODEL: &str = "gpt-6.2-sol";
-/// The reasoning effort it is asked with, as Codex is.
-const EFFORT: &str = "low";
-/// Least time worth a call to OpenAI: with less left, a placing passes on.
-const LEAST: Duration = Duration::from_millis(500);
-/// Why a placing passed the thought on, as an agent's says it.
-const LATE: &str = "no time was left to ask it";
 /// What the person sees Align52 called while approving it, and in ChatGPT's
 /// settings after.
 const NAME: &str = "Align52";
@@ -55,8 +47,6 @@ const WAIT: u32 = 5 * 60;
 const ONE: Duration = Duration::from_secs(2);
 /// Longest one call of the sign-in takes, a renewal's among them.
 const CALL: Duration = Duration::from_secs(15);
-/// Milliseconds an access token has left when a placing renews it first.
-const RENEW: u64 = 10 * 60 * 1000;
 /// Characters of the kept sign-in in one entry of the credential store: a
 /// name holds at most 512 (`secrets::plain`), and Windows 2560 bytes.
 const PART: usize = 500;
@@ -91,9 +81,6 @@ pub struct ChatGpt {
     /// The sign-in as last read from or kept in the credential store. Its
     /// lock keeps one renewal at a time: a refresh token is good once.
     held: Arc<Mutex<Held>>,
-    /// OpenAI did not take the sign-in for a question: the next placing
-    /// renews it first.
-    stale: Arc<AtomicBool>,
     waiting: Option<Waiting>,
     attempts: u64,
     /// How long a second of the wait for the browser lasts: shorter only in
@@ -118,7 +105,6 @@ impl ChatGpt {
         ChatGpt {
             vault: secrets::vault(),
             held: Default::default(),
-            stale: Default::default(),
             waiting: None,
             attempts: 0,
             second,
@@ -130,13 +116,6 @@ impl ChatGpt {
     /// A sign-in waits for the browser, which would be lost with the core.
     pub fn busy(&self) -> bool {
         self.waiting.is_some()
-    }
-
-    /// What a placing asks ChatGPT with, off the core's thread.
-    pub fn asking(&self) -> Asking {
-        Asking {
-            stale: self.stale.clone(),
-        }
     }
 }
 
@@ -394,120 +373,6 @@ pub fn start(core: &mut Core) -> Result<(), String> {
         put(core, None);
     }
     Ok(())
-}
-
-/// What a placing finds of the sign-in, renewed first where it has to be.
-enum Renewal {
-    /// The access token to ask with.
-    Fresh(String),
-    /// Renewed, but the credential store did not keep it, for this reason:
-    /// this placing asks with it, and it is not signed in after.
-    NotKept(String, String),
-    /// No sign-in is kept: signed out meanwhile, or one that did not read
-    /// whole, or ended with no way to renew it.
-    None,
-    /// OpenAI refused to renew the sign-in that was kept: it is deleted.
-    Refused,
-    /// Why there is no access token now, as the thought says it.
-    Failed(String),
-}
-
-/// The sign-in, renewed when its access token has under ten minutes left,
-/// or with `force`, in a call of its own time ([`CALL`]); the refresh token
-/// that replaces the old one is kept at once.
-fn renewal(vault: &dyn Vault, held: &Mutex<Held>, openai: &OpenAi, force: bool) -> Renewal {
-    let mut held = held.lock().unwrap_or_else(PoisonError::into_inner);
-    let kept = match held.get(vault) {
-        Ok(Some(kept)) => kept,
-        Ok(None) => return Renewal::None,
-        Err(why) => return Renewal::Failed(format!("the sign-in could not be read ({why})")),
-    };
-    let now = effects::wall().get();
-    if !force && kept.until > now + RENEW {
-        return Renewal::Fresh(kept.access);
-    }
-    let Some(refresh) = kept.refresh.clone() else {
-        return match kept.until > now {
-            true => Renewal::Fresh(kept.access),
-            false => {
-                forget(vault, &mut held, openai).map_or_else(Renewal::Failed, |()| Renewal::None)
-            }
-        };
-    };
-    let fields = [
-        ("grant_type", "refresh_token"),
-        ("client_id", &kept.client),
-        ("refresh_token", &refresh),
-        ("resource", RESOURCE),
-    ];
-    match token(openai, &fields, CALL) {
-        Ok(tokens) => {
-            let renewed = Kept {
-                access: tokens["access_token"].as_str().unwrap_or_default().into(),
-                refresh: tokens["refresh_token"]
-                    .as_str()
-                    .map(Into::into)
-                    .or(kept.refresh),
-                until: until(&tokens),
-                client: kept.client,
-            };
-            match keep(vault, &renewed) {
-                Ok(()) => {
-                    held.set(Some(renewed.clone()));
-                    Renewal::Fresh(renewed.access)
-                }
-                // The old refresh token is used up: what is kept of it goes.
-                Err(why) => {
-                    held.set(None);
-                    let _ = remove(vault);
-                    Renewal::NotKept(renewed.access, why)
-                }
-            }
-        }
-        Err(Refused(_)) => {
-            held.set(None);
-            let _ = remove(vault);
-            Renewal::Refused
-        }
-        Err(Unanswered(why)) => Renewal::Failed(format!(
-            "the sign-in with ChatGPT could not be renewed ({why})"
-        )),
-    }
-}
-
-/// Starts what a placing needs first, off the core's thread: the sign-in,
-/// renewed where it has to be. It runs to its end whatever the placing's
-/// time, and tells the placing on `gave`, if it still waits, the access
-/// token or why there is none. What the person should see of it goes into
-/// the preference, never over what a sign-out left there.
-pub fn renew(core: &mut Core, gave: mpsc::Sender<Result<String, String>>) {
-    let (vault, held) = (core.chatgpt.vault.clone(), core.chatgpt.held.clone());
-    let stale = core.chatgpt.stale.clone();
-    let work = move || {
-        let force = stale.swap(false, Ordering::Relaxed);
-        let renewal = renewal(&*vault, &held, &openai(), force);
-        let _ = gave.send(match &renewal {
-            Renewal::Fresh(access) | Renewal::NotKept(access, _) => Ok(access.clone()),
-            Renewal::None => Err("ChatGPT is not signed in".into()),
-            Renewal::Refused => Err("ChatGPT signed Align52 out".into()),
-            Renewal::Failed(why) => Err(why.clone()),
-        });
-        renewal
-    };
-    crate::calls::aside(core, work, |core, renewal| {
-        if effects::read(core, model).ok().flatten().is_none() {
-            return;
-        }
-        match renewal {
-            Some(Renewal::Refused) => put(core, Some(state(SignIn::SignedOut))),
-            Some(Renewal::NotKept(_, why)) => {
-                let why = format!("the system's credential store did not keep it ({why})");
-                put(core, Some(failed_with(why)));
-            }
-            Some(Renewal::None) => put(core, None),
-            _ => {}
-        }
-    });
 }
 
 /// One sign-in's values: what Align52 is registered as, PKCE's verifier
@@ -1014,81 +879,6 @@ fn offered(openai: &OpenAi, access: &str) -> Result<Option<String>, String> {
     }))
 }
 
-/// What a placing asks ChatGPT with.
-pub struct Asking {
-    stale: Arc<AtomicBool>,
-}
-
-impl Asking {
-    /// Asks ChatGPT one placing question on the person's plan, within
-    /// `limit`: the instructions in a field of their own, `request`
-    /// (route.rs `asked`) as the one message, and the answer held to
-    /// route.rs `SCHEMA`. The access token comes on `renewed`, from
-    /// [`renew`]; when it does not come in time, or no time is left for the
-    /// call, the thought is passed on. The answer's JSON text. A `Stop` on
-    /// `wait` ends the call.
-    pub fn ask(
-        &self,
-        model: &str,
-        request: &crate::helper::Prompt,
-        limit: Duration,
-        renewed: mpsc::Receiver<Result<String, String>>,
-        wait: Wait,
-    ) -> Result<String, Failed> {
-        let began = Instant::now();
-        let access = match renewed.recv_timeout(limit) {
-            Ok(Ok(access)) => access,
-            Ok(Err(why)) => return Err(Failed::Why(why)),
-            Err(_) => return Err(Failed::Why(LATE.into())),
-        };
-        let left = limit.saturating_sub(began.elapsed());
-        if left < LEAST {
-            return Err(Failed::Why(LATE.into()));
-        }
-
-        let body = json!({
-            "model": model,
-            "instructions": request.instruction,
-            "text":{"format":{"type":"json_schema","name":"helper","strict":true,"schema":request.schema}},
-            "input": [{ "role": "user", "content": request.responses() }],
-            "reasoning": { "effort": EFFORT },
-            "store": false,
-            "stream": true,
-        });
-        let body = http::plain_json(&body.to_string());
-        let url = format!("{}/responses", openai().api);
-        let request = Request {
-            url: &url,
-            key: Some(&access),
-            body: Body::Json(&body),
-            limit: left,
-        };
-        let answer = http::send(&request, wait).map_err(|e| unanswered(e, OPENAI, limit))?;
-        let text = String::from_utf8_lossy(&answer.body);
-        let words = || {
-            said(
-                &serde_json::from_str(&text).unwrap_or_default(),
-                answer.status,
-                Some(&access),
-            )
-        };
-        let why = match answer.status {
-            200 => return stream(&text),
-            401 => {
-                self.stale.store(true, Ordering::Relaxed);
-                "ChatGPT did not take the sign-in, which is renewed for the next task".into()
-            }
-            429 => format!(
-                "your ChatGPT plan has reached its limit for now ({})",
-                words()
-            ),
-            403 => format!("ChatGPT does not let Align52 use your plan ({})", words()),
-            _ => format!("ChatGPT did not take the question ({})", words()),
-        };
-        Err(Failed::Why(why))
-    }
-}
-
 /// Why a token request gave no tokens: OpenAI refused it (the sign-in or
 /// the code is no good), or did not answer it.
 enum Token {
@@ -1164,18 +954,6 @@ pub fn failed(e: http::Failed, who: &str) -> String {
     }
 }
 
-/// Why a placing call has no answer: as [`failed`] says, and for how long it
-/// was waited for where that is what ended it.
-pub fn unanswered(e: http::Failed, who: &str, limit: Duration) -> String {
-    match e {
-        http::Failed::Slow => format!(
-            "it did not answer within {} s",
-            limit.as_millis().div_ceil(1000)
-        ),
-        e => failed(e, who),
-    }
-}
-
 /// What a server said of a refusal, in its words: its code and its message,
 /// in one line of at most 200 characters.
 pub fn said(body: &Value, status: u16, key: Option<&str>) -> String {
@@ -1210,69 +988,6 @@ pub fn cut(text: &str, chars: usize) -> String {
     text.chars().take(chars).collect()
 }
 
-/// The answer in a Responses stream of server-sent events: the text of
-/// `response.completed`, or its deltas where it holds none. Why there is
-/// none: `response.failed` (a limit reached in the middle of an answer
-/// among them), `response.incomplete`, an `error`, or a stream that ended
-/// first. An event the stream ended in the middle of is not read.
-fn stream(text: &str) -> Result<String, Failed> {
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    let mut events: Vec<_> = text.split("\n\n").collect();
-    events.pop();
-    let mut deltas = String::new();
-    for event in events {
-        let data: Vec<_> = (event.lines())
-            .filter_map(|line| line.strip_prefix("data:"))
-            .map(|data| data.strip_prefix(' ').unwrap_or(data))
-            .collect();
-        let Ok(event) = serde_json::from_str::<Value>(&data.join("\n")) else {
-            continue;
-        };
-        let response = &event["response"];
-        let stopped = |e: &Value| {
-            let code = e["code"].as_str().or(e["error"]["code"].as_str());
-            let words = e["message"].as_str().or(e["error"]["message"].as_str());
-            let said = [code, words]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(": ");
-            Err(format!("ChatGPT stopped its answer ({})", cut(&said, 200)).into())
-        };
-        match event["type"].as_str().unwrap_or_default() {
-            "response.output_text.delta" => {
-                deltas.push_str(event["delta"].as_str().unwrap_or_default())
-            }
-            "response.completed" => return Ok(output(response).unwrap_or(deltas)),
-            "response.failed" => return stopped(&response["error"]),
-            "response.incomplete" => {
-                let why = response["incomplete_details"]["reason"].as_str();
-                return Err(format!(
-                    "its answer is incomplete ({})",
-                    why.unwrap_or("no reason given")
-                )
-                .into());
-            }
-            "error" => return stopped(&event),
-            _ => {}
-        }
-    }
-    Err("its answer ended before it was whole".to_owned().into())
-}
-
-/// The text of a finished response's messages.
-fn output(response: &Value) -> Option<String> {
-    let messages = response["output"]
-        .as_array()?
-        .iter()
-        .filter(|o| o["type"] == "message");
-    let texts: Vec<_> = (messages.flat_map(|m| m["content"].as_array().into_iter().flatten()))
-        .filter(|c| c["type"] == "output_text")
-        .filter_map(|c| c["text"].as_str())
-        .collect();
-    (!texts.is_empty()).then(|| texts.concat())
-}
-
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 /// Base64 for addresses (RFC 4648 §5), without padding.
@@ -1284,14 +999,6 @@ fn b64(bytes: &[u8]) -> String {
         for i in 0..=chunk.len() {
             out.push(char::from(B64[(n >> (18 - 6 * i) & 63) as usize]));
         }
-    }
-    out
-}
-
-pub(crate) fn base64(bytes: &[u8]) -> String {
-    let mut out = b64(bytes).replace('-', "+").replace('_', "/");
-    while !out.len().is_multiple_of(4) {
-        out.push('=');
     }
     out
 }

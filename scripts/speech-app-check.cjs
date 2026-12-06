@@ -22,7 +22,7 @@
 //
 // With --model (Whisper large-v3 turbo q5_0 in whisper.cpp's format, fetched once into a folder of your own: see
 // host/src/speech.rs for its address and checksum) the app downloads that file the same way and writes down a German,
-// an English and a mixed sentence, said by the Mac's voices into files (trials/speech/recordings.py): each ends as a
+// an English and a mixed sentence, said by the Mac's voices into files (scripts/fixtures/speech/recordings.py): each ends as a
 // thought with the right words, one as words in a field, and after each the page hears nothing and the helper's
 // process is gone. It prints how long each took from the end of the recording, and the helper's memory.
 const { temporaryFolder } = require('./test-folder.cjs');
@@ -49,19 +49,18 @@ function page(app) {
   const row = () => ask(`[...document.querySelectorAll('.settings .set')].find((r) => r.querySelector('.t')?.textContent === 'Where your speech becomes text')?.innerText.replace(/\\s+/g, ' ') ?? ''`);
   const press = (label) => ask(`([...document.querySelectorAll('.settings .set button')].find((b) => b.textContent === ${JSON.stringify(label)})?.click(), 1)`);
   const settings = async () => (await ask(`(__ws.open({ kind: 'settings', at: 'voice' }), 1)`), sleep(400));
-  const later = async () => (await ask(`(__ws.dismiss(), document.querySelector('.welcome .wc')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })), __ws.show('later'), 1)`), sleep(300));
+  const later = async () => (await ask(`(__ws.dismiss(), document.querySelector('.welcome .wc')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })), __ws.show('statistics'), 1)`), sleep(300));
   // Never the real microphone: a press is refused unless a tone or a recording stands in for it.
   // While the check holds the control (`__holding`), the page losing the window counts (`watch`), whatever the
   // recorder has made of it by then.
-  const down = () => ask(`(__speech.talk.source === 'microphone' ? Promise.reject('the check would have opened the microphone') : (window.__holding = true, document.querySelector('.project-composer .mic').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerId: 1 })), 1))`);
+  const down = () => ask(`(__speech.talk.source === 'microphone' ? Promise.reject('the check would have opened the microphone') : (window.__holding = true, document.querySelector('.sheet .mic').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerId: 1 })), 1))`);
   const up = () => ask(`(window.__holding = false, document.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })), 1)`);
   const type = async (text) => {
     await require('./app-driver.cjs').openProjectComposer(app);
-    await ask("(__speech.cap.dest='later', __motion.redraw(), true)");
-    await app.until('workspace', "!!document.querySelector('.project-composer #capture-input')", 'true');
-    return ask(`(document.querySelector('.project-composer #capture-input').focus(), document.execCommand('selectAll'), document.execCommand('delete'), ${text ? `document.execCommand('insertText', false, ${JSON.stringify(text)}), ` : ''}1)`);
+    await app.until('workspace', "!!document.querySelector('.sheet #capture-input')", 'true');
+    return ask(`(document.querySelector('.sheet #capture-input').focus(), document.execCommand('selectAll'), document.execCommand('delete'), ${text ? `document.execCommand('insertText', false, ${JSON.stringify(text)}), ` : ''}1)`);
   };
-  const field = () => ask(`document.querySelector('.project-composer #capture-input').value`);
+  const field = () => ask(`document.querySelector('.sheet #capture-input').value`);
   const spoken = () => ask(`[...__ws.records.thoughts.values()].filter((t) => t.source === 'voice').map((t) => t.text)`);
   const quiet = () => app.until('workspace', `String(__speech.live()) + ' ' + __ws.records.dictations.size + ' ' + __speech.talk.id`, 'false 0 ', 8);
   /** Counts how often the page loses the window while it records, from now on: covered, or another window given the
@@ -116,7 +115,7 @@ async function withFixture(shots) {
     // The composer opens Voice settings when no speech service is configured.
     await p.type('');
     // A short pointer press ends in a click. A hold leaves the draft open until release.
-    await p.ask(`(()=>{const b=document.querySelector('.project-composer .mic');
+    await p.ask(`(()=>{const b=document.querySelector('.sheet .mic');
       for(const type of ['pointerdown','pointerup','click']) b.dispatchEvent(new PointerEvent(type,{bubbles:true,cancelable:true,button:0,pointerId:1,detail:1}));
     })()`);
     check(await app.until('workspace', `document.querySelector('.sheet .settings')?.innerText ?? ''`, 'Where your speech becomes text', 3) && !fs.existsSync(file),
@@ -142,8 +141,8 @@ async function withFixture(shots) {
       // And the recorder, with no stand-in named, says the refusal in words and hears nothing.
       await p.ask(`(__speech.talk.source = 'microphone')`);
       await p.type('');
-      await p.ask(`(document.querySelector('.project-composer .mic').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerId: 1 })), document.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })), 1)`);
-      const refused = await app.until('workspace', `document.querySelector('.project-composer .capture [role=alert]')?.innerText ?? ''`, 'The microphone was not allowed. Align52 can be allowed in System Settings, Privacy & Security, Microphone.', 5);
+      await p.ask(`(document.querySelector('.sheet .mic').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerId: 1 })), document.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })), 1)`);
+      const refused = await app.until('workspace', `document.querySelector('.sheet .capture [role=alert]')?.innerText ?? ''`, 'The microphone was not allowed. Align52 can be allowed in System Settings, Privacy & Security, Microphone.', 5);
       check(refused && (await p.quiet()) && running(helper).length === 0, 'a passive run is refused the microphone: asking for it fails in the page, the recorder says so in words, and nothing listens');
     } else note('the screen is locked or asleep, so the page was not asked for the microphone: a page that is not seen is not asked, and is given nothing; the host\'s rule is held by its own test (cargo test, granted)');
     p.back();
@@ -202,7 +201,7 @@ async function withFixture(shots) {
     await p.trace();
     const startThought = async () => {
       await p.down();
-      return app.until('workspace', `document.querySelector('.project-composer .hear b')?.textContent ?? ''`, 'Listening', 5);
+      return app.until('workspace', `document.querySelector('.sheet textarea')?.placeholder ?? ''`, 'Listening', 5);
     };
     let listening = await startThought();
     // Measure audio pace against a second of wall time. On a virtual Mac with no sound device CoreAudio may run slower
@@ -223,7 +222,7 @@ async function withFixture(shots) {
       restart: async () => { listening = await startThought(); },
     });
     const level = sample1.ok && await app.until('workspace', `String([...__ws.records.dictations.values()][0]?.level > 20 && __speech.live())`, 'true', 5);
-    const words = realtime ? await app.until('workspace', `document.querySelector('.project-composer .hear .hear-t')?.textContent ?? ''`, 'Make the header', 5) : 'not held';
+    const words = realtime ? await app.until('workspace', `document.querySelector('.sheet .hear .hear-t')?.textContent ?? ''`, 'Make the header', 5) : 'not held';
     const saw = async () => `the page saw: ${await p.traced()}; the app said: ${app.events.slice(since).filter((e) => e.event !== 'report').map((e) => JSON.stringify(e).slice(0, 160)).join(' ') || 'nothing'}`;
     check(listening && sample1.ok && level && words, 'while the tone sounds the row says Listening, the level the page reports moves the wave, and the helper\'s words so far show',
       listening && sample1.ok && level && words ? '' : `${!sample1.ok ? 'runner CoreAudio/WebAudio clock stalled below Loud\'s 0.10 s floor (' + audioSummary(sample1) + '); ' : ''}Listening: ${!!listening}, the level: ${!!level}, the words: ${!!words}; the audio's pace ${pace.toFixed(2)}, its samples' ${fill.toFixed(2)}; ${await saw()}`);
@@ -248,12 +247,12 @@ async function withFixture(shots) {
     const startField = async () => {
       await p.type('First this, then');
       await p.down();
-      await app.until('workspace', `document.querySelector('.project-composer .hear')?.innerText ?? ''`, 'Let go to add it', 5);
+      await app.until('workspace', `document.querySelector('.sheet .hear')?.innerText ?? ''`, 'Release to insert words', 5);
     };
     await startField();
     const sample2 = await waitAudioSamples({ minSec: 0.18, minWallMs: realtime ? 1200 : 0, label: 'dictate into field', restart: startField });
     await p.up();
-    const fieldOk = sample2.ok && await app.until('workspace', `document.querySelector('.project-composer #capture-input').value + ' ' + __ws.records.thoughts.size`, `First this, then the header on one line ${before}`, 10) && (await p.quiet());
+    const fieldOk = sample2.ok && await app.until('workspace', `document.querySelector('.sheet #capture-input').value + ' ' + __ws.records.thoughts.size`, `First this, then the header on one line ${before}`, 10) && (await p.quiet());
     check(fieldOk,
       'spoken into a field that holds text, the words go to its caret and nothing is sent',
       fieldOk ? '' : `${!sample2.ok ? 'runner CoreAudio/WebAudio clock stalled below Loud\'s 0.10 s floor; ' : ''}${audioSummary(sample2)}; field=${JSON.stringify(await p.field())}`);
@@ -309,7 +308,7 @@ async function withModel(model, shots) {
   const bytes = fs.statSync(model).size;
   const rec = temporaryFolder(path.join(os.tmpdir(), 'align52-speech-rec-'));
   // Sentences the trial found each engine could be held to; `say` writes them to files, nothing is played.
-  execFileSync('python3', [path.join(root, 'trials/speech/recordings.py'), rec, 'de-5', 'en-5', 'mixs-1', 'de-8'], { stdio: 'ignore' });
+  execFileSync('python3', [path.join(root, 'scripts/fixtures/speech/recordings.py'), rec, 'de-5', 'en-5', 'mixs-1', 'de-8'], { stdio: 'ignore' });
   const clip = (name) => fs.readFileSync(path.join(rec, name + '.wav')).subarray(44);
   const app = await launch({ exe: DEBUG, fixture: true, env: { ALIGN52_SPEECH_SOURCE: `file://${model} ${SHA} ${bytes}` } });
   const helper = path.join(app.tmp, 'data/models', NAME);
@@ -367,7 +366,7 @@ async function withModel(model, shots) {
       await app.until('workspace', `String(__speech.live())`, 'true', 5);
       await sleep(3600);
       await p.ask(`(document.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyE', key: 'e', bubbles: true, cancelable: true })), 1)`);
-      const words = await app.until('workspace', `document.querySelector('.project-composer #capture-input').value`, 'Das Mikrofon darf nur laufen', 15);
+      const words = await app.until('workspace', `document.querySelector('.sheet #capture-input').value`, 'Das Mikrofon darf nur laufen', 15);
       check(words && (await p.quiet()) && (await p.spoken()).length === before && running(helper).length === 0, 'a thought spoken on this Mac and ended with E arrives in the field as its words, nothing is sent, and the helper is gone', await p.field());
       await p.type('');
     }

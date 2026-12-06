@@ -55,25 +55,3 @@ fn open_projects_start_once_unassigned_words_wait_and_only_sidebar_names_switch(
         assert!(!calls.iter().any(|c| c == retired));
     }
 }
-
-#[test]
-fn disabled_jobs_stop_before_reading_files_or_looking_up_credentials() {
-    let mut s = Scene::new("models-off");
-    s.w.ok::<call::OwnModelSet>(&SetOwnModel {
-        address: "http://127.0.0.1:1/v1".into(),
-        model: "test".into(),
-        key: None,
-    });
-    let mut choices =
-        s.w.ok::<call::SettingsModels>(&SettingsValues { set: None })
-            .choices;
-    assert!(choices.jobs.first_draft);
-    choices.jobs.first_draft = false;
-    s.w.ok::<call::SettingsModels>(&SettingsValues { set: Some(choices) });
-    assert!(
-        s.w.ok::<call::HelperDraft>(&Ref {
-            id: ProjectId::mint()
-        })
-        .is_none()
-    );
-}

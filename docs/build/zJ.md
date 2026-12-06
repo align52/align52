@@ -36,14 +36,14 @@ An early surface check found an installed CLI and launched it with an empty temp
 | Requirement | Result and evidence |
 | --- | --- |
 | Join and remove compatibility | Holds. Both branch tips are ancestors of this branch. The manual matches registered command help. The retired surface and command calls are gone. Opening an old proposal folder still migrates it. |
-| Open the owner’s plan copy | Holds. Twelve historical writes appeared with their author and new signs. Five questions remained on the plan. The fixture opened straight into the project. [Film](../../output/rebuild/motion/zJ-open.webm) |
-| Write, see and take back | Holds. Nova wrote a part, a decision and a shape. The Mac window showed the signed shape in the part. Selecting the card cleared its new sign. The window and command each reversed a write. [Film](../../output/rebuild/motion/zJ-write-and-take-back.webm) |
-| Agents validate agents | Holds. An independent agent challenged the drawing. Its author answered both points and the part became Tested without a person acting. [Film](../../output/rebuild/motion/zJ-challenge.webm) |
-| Build and keep | Holds. Both dependent packages ran in terminals and were kept. Discard removed the first file and preserved the second. The ordinary-task keep and Discard also passed. [Film](../../output/rebuild/motion/zJ-build-and-discard.webm) |
-| Terminal attention | Holds. The agent’s own prompt lit its sidebar and notch signs. The film includes both native views. [Film](../../output/rebuild/motion/zJ-waiting-terminal.webm) |
-| Quit and reattach | Holds. The reopened host attached the same terminal ID and its worker answered fresh input. The smoke script exercises this path. [Before quit](../../output/rebuild/motion/zJ-worker-before-quit.webm) and [after reopen](../../output/rebuild/motion/zJ-worker-reattached.webm) |
+| Open the owner’s plan copy | Holds. Twelve historical writes appeared with their author and new signs. Five questions remained on the plan. The fixture opened straight into the project. Film |
+| Write, see and take back | Holds. Nova wrote a part, a decision and a shape. The Mac window showed the signed shape in the part. Selecting the card cleared its new sign. The window and command each reversed a write. Film |
+| Agents validate agents | Holds. An independent agent challenged the drawing. Its author answered both points and the part became Tested without a person acting. Film |
+| Build and keep | Holds. Both dependent packages ran in terminals and were kept. Discard removed the first file and preserved the second. The ordinary-task keep and Discard also passed. Film |
+| Terminal attention | Holds. The agent’s own prompt lit its sidebar and notch signs. The film includes both native views. Film |
+| Quit and reattach | Holds. The reopened host attached the same terminal ID and its worker answered fresh input. The smoke script exercises this path. Before quit and after reopen |
 | Verify all nine inventory headings | All 194 rows have a check or source inspection. Native Windows confirmation remains open for the edge tab and display preference. [Row-by-row audit](zJ-inventory.md) |
-| Inspect the films and screens | Holds. Seven native films have frame sheets. The eighth sheet pairs the 44 screens in Chromium and WebKit. [Open](../../output/rebuild/zJ-sheet-1.jpg), [write](../../output/rebuild/zJ-sheet-2.jpg), [challenge](../../output/rebuild/zJ-sheet-3.jpg), [build](../../output/rebuild/zJ-sheet-4.jpg), [wait](../../output/rebuild/zJ-sheet-5.jpg), [quit](../../output/rebuild/zJ-sheet-6.jpg), [reopen](../../output/rebuild/zJ-sheet-7.jpg), [both engines](../../output/rebuild/zJ-sheet-8.jpg) |
+| Inspect the films and screens | Holds. Seven native films have frame sheets. The eighth sheet pairs the 44 screens in Chromium and WebKit. Open, write, challenge, build, wait, quit, reopen, both engines |
 | Run every check | Partially holds. Platform and registration limits are recorded above. |
 
 ### Checks

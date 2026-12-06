@@ -1,6 +1,0 @@
-{"role": "user", "message": {"content": [{"type": "text", "text": "Earlier: say hello."}]}}
-{"role": "assistant", "message": {"content": [{"type": "text", "text": "Hello."}]}}
-{"type": "turn_ended", "status": "success"}
-{"role": "user", "message": {"content": [{"type": "text", "text": "Align52 test: run git status and say what it shows."}]}}
-{"role": "assistant", "message": {"content": [{"type": "text", "text": "I'll look."}, {"type": "tool_use", "name": "Shell", "input": {"command": "git status", "cwd": "/tmp/project"}}]}}
-{"role": "assistant", "message": {"content": [{"type": "text", "text": "The tree is clean.\nNothing to commit."}]}}

@@ -15,13 +15,6 @@ All checks in the table below ran on `build/same-page` commit `49cdfd594f9e2e77b
 
 ### 2. Mac pages (workspace-pages) (`144711582409`)
 
-- **`rules` → `window-join-check` → `popup-check:48` (Chromium)**:
-  - **Proven cause**: At `788abd23`, `popup-check.cjs:48` checked `el.getAnimations()` for the New Task modal's 220 ms entrance animation after `menu.waitFor()`, which raced out to `[]` on a loaded runner; package `session` (`07c5cbd6`) replaced the New Task modal with the New Session menu and rewrote `popup-check.cjs`.
-  - **Repair**: Confirmed resolved on the joined state; `window-join-check.cjs` passes in both Chromium and WebKit.
-- **`workspace` → `outline-check:154` (Chromium)**:
-  - **Proven cause**: Package `repair` (item C) scoped standing way-back/Undo offers to the surface that produced the edit (`standingOffer` checks `o.scope === visible`), while `outline-check.cjs:445-450` still closed a challenge inside `part/timer` and navigated back to the project List expecting the List to display that part's offer.
-  - **Repair**: Updated `scripts/outline-check.cjs` so the List layout assertion produces its own way-back offer on the List (`decided/timer/source` take-back) before entering `part/timer` for the part-view way-back assertion.
-
 ### 3. Align52 checks (`144718000281`)
 
 - **Proven cause**: `ruby scripts/ci-scope.rb verify` exited 1 solely because the `board` and `workspace_pages` jobs failed (`board was failure, expected success`); every other job in run `47233781330` succeeded. (A later compile error on `core/tests/agents.rs:1210` missing `AgentHealth.shell_observer` from package `session` was already repaired upstream in `d76228ea` on `build/same-page`.)

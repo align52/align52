@@ -1,3 +1,4 @@
+import { RowSurface } from '../kit/rows.tsx';
 import { dragWords } from './board-drag.ts';
 import { Failed } from '../signs/index.tsx';
 // A session's details, to read: what it is at a glance (its agent and state, the folder or the copy it runs in, with
@@ -34,7 +35,7 @@ function Turn({ t, s, questions, results }: { t: Thought; s: Session; questions:
   const events = [...questions.map((q) => ({ at: madeAt(q.id), q })), ...results.map((r) => ({ at: madeAt(r.id), r }))].sort((a, b) => a.at - b.at);
   const runs = s.thought_id === t.id && t.status === 'working';
   return (
-    <section class="tn" data-thought={t.id}>
+    <RowSurface as="section" class="tn" data-thought={t.id}>
       <time title={new Date(t.created).toLocaleString()}>{when(t.created)}</time>{t.source === 'voice' ? <I n="mic" /> : <span />}
       <p class="tn-t">{t.text}</p>
       {brief && <p class="way-b"><span>Brief{t.route?.title && <b>{t.route.title}</b>}</span>{brief}</p>}
@@ -52,7 +53,7 @@ function Turn({ t, s, questions, results }: { t: Thought; s: Session; questions:
       ))}
       {runs && <><time /><Mark s="working" label="" /><p class="tn-r">{s.activity.at(-1) ?? 'Working'}</p></>}
       {!runs && t.status === 'failed' && !results.some((r) => r.kind === 'failure') && <><time>{when(t.updated)}</time><Mark s="failed" label="" /><Failed class="tn-r" hasMark>{why(t)}</Failed></>}
-    </section>
+    </RowSurface>
   );
 }
 
@@ -95,25 +96,25 @@ export function SessionSheet({ id }: { id: string }) {
     <Frame size="md" title={term ? label(term) : s.name || agentName(s.agent)} acts={acts}>
       <div class="sx">
         <div class="list">
-        <div class="line">
+        <RowSurface class="line">
           <Glyph agent={s.agent} />
           <span class="t">{agentName(s.agent)}</span>
           <span class="x"><span class="sx-s" title={c.words}><Mark s={c.s} label="" />{c.words}</span>{c.activity && c.s === 'working' && <span class="sx-m">{c.activity}</span>}</span>
           <span class="x sx-turns">{plural(s.turn, 'turn', 'turns')}</span>
-        </div>
+        </RowSurface>
         {s.model && (
-          <div class="line">
+          <RowSurface class="line">
             <Glyph agent="own" size={16} tone="quiet" />
             <span class="t">Model</span>
             <span class="x" title={s.model}>{s.model}</span>
-          </div>
+          </RowSurface>
         )}
-        <div class="line">
+        <RowSurface class="line">
           <I n={w ? 'bg' : 'folder'} />
           <span class="t" title={folder}>{folder}</span>
           <span class="x mono" title={w ? branch + " — " + plain(w.path) : plain(s.cwd || project?.folder || '')}>{branch}</span>
           <span class="x sx-d">{copy && w && <Status t={{ ...copy, workdir: w }} />}</span>
-        </div>
+        </RowSurface>
         </div>
         {changes && <Told t={changes} />}
         {turns.map((t) => <Turn key={t.id} t={t} s={s} questions={all(t)} results={[...records.results.values()].filter((r) => r.thought_id === t.id)} />)}

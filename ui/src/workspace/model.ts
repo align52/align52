@@ -1,21 +1,13 @@
+import { cap } from '../capture.tsx';
 // The workspace page: what it holds while it runs, and what the person does in it. Every record
 // is the core's. Each workspace's arrangement is its project's `layouts` record: kept here as a
 // copy that changes at once and is written back a moment later, never as the page's own data.
 import { discardChanges } from '../changes.tsx';
 import { past } from './past.ts';
-import { roleAgent } from './role-agents.ts';
-import type { Runs, Session, SessionPuts, StartTerminal, Thought } from '../../../core/proto/protocol.ts';
-import { cap, type DrawIntent } from '../capture.tsx';
+import type { Runs, Session, StartTerminal, Thought } from '../../../core/proto/protocol.ts';
 import { CallError, uuid7 } from '../client.ts';
 import { agentName, call, endedSays, fail, focus, openQuestions, page, pref, records, redraw, sentence, serves, title, unheard, why } from '../page.ts';
 import type { State } from '../ui.tsx';
-import { blankPad, closePad, closeProjectPads, flushProjectPads, padFor } from './pad-store.ts';
-import { answersPad, drawRoute, rememberRoute } from './draw-route.ts';
-import { placedFile } from './picture-data.ts';
-import { planFor } from './plan-reader.ts';
-import { showOnBoard } from './board-view.ts';
-import { scopeOfKey } from './part-canvas.ts';
-import { selectBoard } from './board-selection.ts';
 import { snap } from './appearance.ts';
 import * as L from './layout.ts';
 import { currentLook, engine, engines } from './terminal.ts';
@@ -29,7 +21,7 @@ export type Sheet =
   | { kind: 'move'; project: string; id: string }
   | { kind: 'capture'; session: string }
   | { kind: 'reply'; question: string }
-  | { kind: 'settings'; at?: 'thoughts' | 'behaviour' | 'models' | 'projects' | 'voice' | 'agents' | 'appearance' | 'terminal' | 'about' }
+  | { kind: 'settings'; at?: 'thoughts' | 'models' | 'projects' | 'voice' | 'agents' | 'appearance' | 'terminal' | 'about' }
   | { kind: 'speech' }
   | { kind: 'settle'; thought: string }
   | { kind: 'session'; id: string };
@@ -38,9 +30,8 @@ export type Sheet =
  *  that workspace on its own. */
 const ONLY = new URLSearchParams(location.search).get('project');
 /** The host's name for this window. */
-export const drawWindow = !!ONLY && new URLSearchParams(location.search).get('tab') === 'draw';
-export const planWindow = !!ONLY && new URLSearchParams(location.search).get('tab') === 'project';
-export const windowLabel = ONLY ? `ws-${planWindow ? 'plan-' : drawWindow ? 'draw-' : ''}${ONLY}` : 'workspace';
+export const projectWindow = !!ONLY && new URLSearchParams(location.search).get('tab') === 'project';
+export const windowLabel = ONLY ? `ws-${projectWindow ? 'plan-' : ''}${ONLY}` : 'workspace';
 const lastTerminal = new Map<string, string>();
 
 export const ui = {
@@ -50,7 +41,6 @@ export const ui = {
   /** The workspaces that are out, each in a window of its own: this page lets them go, and a click on their rows brings
    *  their windows forward. */
   out: new Set<string>(),
-  drawsOut: new Set<string>(),
   plansOut: new Set<string>(),
   sidebar: !ONLY,
   /** The sidebar is sliding in or out: it is shown until it has. */
@@ -89,9 +79,9 @@ let opener: Element | null = null;
 // “Frames”. Setup opened from a draft returns to that draft and its opening key.
 let draftBehindSettings: {sheet:Extract<Sheet,{kind:'capture'}>; key:import('../page.ts').FocusTarget; agentMenu:boolean} | null = null;
 export const reportViews = new Map<string, boolean>();
-type PaneCommand = { kind: 'find'; id: string } | { kind: 'open-workspace'; drawing?: DrawIntent };
+type PaneCommand = { kind: 'find'; id: string } | { kind: 'open-workspace' };
 export const open = (d: Sheet | PaneCommand | { kind:'review'; thought:string; report?:boolean }) => {
-  if (d.kind === 'open-workspace') return void pickFolder(d.drawing);
+  if (d.kind === 'open-workspace') return void pickFolder();
   if (d.kind === 'find') {
     if (!records.terminals.has(d.id)) return;
     ui.find = d.id;
@@ -104,7 +94,7 @@ export const open = (d: Sheet | PaneCommand | { kind:'review'; thought:string; r
     const thought = records.thoughts.get(d.thought) ?? past.thoughts.find(t => t.id === d.thought);
     const owner = thought?.project_id ?? records.sessions.get(thought?.session_id ?? '')?.project_id;
     const project = owner && records.projects.get(owner)?.open ? owner : LOOSE;
-    if (ui.out.has(project) || planWindow || drawWindow) {
+    if (ui.out.has(project) || projectWindow) {
       const at=(d.report?'report:':'result:')+d.thought;
       return void (ui.out.has(project) ? call('host.window',{do:'front',project,at}) : call('host.show',{surface:'workspace',at})).catch(fail);
     }
@@ -161,10 +151,9 @@ export function closeSettings() {
 
 const layouts = new Map<string, L.Layout>();
 const seen = new Map<string, number>();
-/** Writes waiting for their moment, writes the core has not answered, and the revision of this
+/** Writes the core has not answered and the revision of this
  *  page's last write: a record at or below it, or one that arrives while this page writes, is
  *  this page's own echo, never a reason to go back to an older arrangement. */
-const writes = new Map<string, number>();
 const inflight = new Map<string, number>();
 const ours = new Map<string, number>();
 
@@ -176,29 +165,27 @@ export function layout(project: string): L.Layout {
 
 /** A workspace's previews, each with its terminal: they have their places in its layout as its terminals do. */
 const previewsOf = (project: string): L.Beside[] =>
-  [...records.previews.values()].filter((p) => projectOf(p.terminal_id) === project && !((ui.drawsOut.has(project) || L.paneOf(layout(project),L.DRAW)) && answersPad(project,p))).map((p) => ({ id: p.id, of: p.terminal_id, tab: ui.narrow }));
+  [...records.previews.values()].filter((p) => projectOf(p.terminal_id) === project).map((p) => ({ id: p.id, of: p.terminal_id, tab: ui.narrow }));
 
-const hasProjectTab = (project: string) => serves('plan.read') && records.projects.get(project)?.kind === 'folder';
+const hasProjectTab = (project: string) => serves('pages.list') && records.projects.get(project)?.kind === 'folder';
 
 export function setLayout(project: string, l: L.Layout, store = true) {
-  if (planWindow || drawWindow) return;
+  if (projectWindow) return;
   l = L.beside(l, previewsOf(project));
   l = L.withProject(l, hasProjectTab(project) && !ui.plansOut.has(project));
   const active = L.selectedPane(l)?.active;
-  if (active && active !== L.PROJECT && active !== L.DRAW && !active.startsWith('result:') && !records.previews.has(active)) lastTerminal.set(project, active);
+  if (active && active !== L.PROJECT && !active.startsWith('result:') && !records.previews.has(active)) lastTerminal.set(project, active);
   if (l === layouts.get(project)) return;
   layouts.set(project, l);
   pairing(project);
   redraw();
   if (!store || project === LOOSE) return;
-  clearTimeout(writes.get(project));
-  writes.set(project, window.setTimeout(() => {
-    writes.delete(project);
-    inflight.set(project, (inflight.get(project) ?? 0) + 1);
-    void call('put', { c: 'layouts', id: project, patch: { tree: layouts.get(project) } })
-      .then((r) => ours.set(project, Math.max(ours.get(project) ?? 0, r.rev)), fail)
-      .finally(() => inflight.set(project, (inflight.get(project) ?? 1) - 1));
-  }, 250));
+  // Send committed changes before the window can quit. Split drags already
+  // keep their intermediate ratios local until the person releases the seam.
+  inflight.set(project, (inflight.get(project) ?? 0) + 1);
+  void call('put', { c: 'layouts', id: project, patch: { tree: l } })
+    .then((r) => ours.set(project, Math.max(ours.get(project) ?? 0, r.rev)), fail)
+    .finally(() => inflight.set(project, (inflight.get(project) ?? 1) - 1));
 }
 /** Writes what a drag left once it ends. */
 export const store = (project: string) => setLayout(project, { ...layout(project) });
@@ -229,20 +216,18 @@ export function awaitAgentTab(request: string, project: string, pane?: string) {
   return () => agentTabs.delete(request);
 }
 
-let receivedSnapshot = false;
-const pictureRevisions = new Map<string, number>();
 
 /** Brings every open workspace's layout in step with the core's terminals (layout.reconcile),
  *  and follows a layout another device wrote. */
 export function reconcile(widening?: boolean) {
-  if (!ui.ready || planWindow || drawWindow) return;
+  if (!ui.ready || projectWindow) return;
   for (const [id, {request}] of countdowns) {
     if (request.project !== LOOSE && !records.projects.get(request.project)?.open) cancelEnding(id);
   }
   for (const [id, row] of records.layouts) {
     if (seen.get(id) === row.rev) continue;
     seen.set(id, row.rev);
-    if (writes.has(id) || inflight.get(id) || row.rev <= (ours.get(id) ?? 0)) continue;
+    if (inflight.get(id) || row.rev <= (ours.get(id) ?? 0)) continue;
     layouts.set(id, L.normalize(row.tree));
   }
   // A page keeps the arrangement of the workspaces it shows, and never of one that is out in another window.
@@ -270,33 +255,10 @@ export function reconcile(widening?: boolean) {
         fail(why(thought));
       }
     }
-    if (!ui.drawsOut.has(project)) known.add(L.DRAW);
     for (const tab of L.tabs(l)) if (tab.startsWith('result:') && (records.thoughts.has(tab.slice(7)) || past.thoughts.some(t => t.id === tab.slice(7)))) known.add(tab);
     const incoming = running(project).map(t=>t.id);
-    const workers = incoming.filter(id => records.terminals.get(id)?.worker);
-    const width = (project === ui.view && document.querySelector<HTMLElement>('.deck')?.clientWidth) || window.innerWidth;
-    const placed = L.placeWorkers(l, workers, ui.narrow, undefined, width);
-    const arrived = placed !== l;
-    const route = drawRoute(project);
-    const source = route.terminal ?? [...records.sessions.values()].find(s=>s.thought_id===route.request)?.terminal_id;
-    const fitted = widening === undefined ? placed : L.fitDraw(placed,source ?? undefined,ui.narrow);
-    let next = L.beside(L.reconcile(fitted, incoming, known), beside, undefined, widening);
-    // “The picture panel”: two terminals can share one pane of preview tabs.
-    // A later post reveals its own tab without selecting the pane or taking input.
-    for (const p of beside) {
-      if (!placedFile(project, records.previews.get(p.id)!)) continue;
-      const revision = records.previews.get(p.id)!.rev, old = pictureRevisions.get(p.id);
-      pictureRevisions.set(p.id, revision);
-      const pane = L.paneOf(next, p.id);
-      if (old !== undefined && old !== revision && !ui.narrow && pane && pane.active !== p.id && pane.id !== next.selected && pane.id !== L.paneOf(next,p.of)?.id) {
-        next = { ...L.select(next,pane.id,p.id), selected:next.selected };
-      }
-    }
-    setLayout(project, next);
-    if (arrived && receivedSnapshot && project !== ui.view) show(project);
+    setLayout(project, L.beside(L.reconcile(l, incoming, known), beside, undefined, widening));
   }
-  receivedSnapshot = true;
-  for (const id of pictureRevisions.keys()) if (!records.previews.has(id)) pictureRevisions.delete(id);
   for (const [id, e] of engines) {
     if (records.terminals.has(id) || ui.starting.has(id)) continue;
     e.dispose();
@@ -348,11 +310,8 @@ export function cue(id: string): Cue {
 
 /** A tab's name: its session's thought or name, else the terminal's title. */
 export function label(id: string): string {
-  if (id === L.DRAW) return 'Draw';
   if (id.startsWith('result:')) return 'Result';
   if (id === L.PROJECT) return 'Project';
-  const worker = records.terminals.get(id);
-  if (worker?.worker && worker.title) return worker.title;
   const preview = records.previews.get(id);
   if (preview) return preview.title;
   const s = sessionOf(id);
@@ -369,11 +328,10 @@ export const textSize = (id: string) => layout(projectOf(id)).sizes[id] ?? curre
 export function current() {
   const project = ui.view;
   if (project === 'empty' || project === 'statistics') return undefined;
-  if (drawWindow) return { project, surface:L.DRAW };
-  if (planWindow) return { project, projectTab: true, pane: undefined, id: undefined, preview: undefined };
+  if (projectWindow) return { project, projectTab: true, pane: undefined, id: undefined, preview: undefined };
   const pane = L.selectedPane(layout(project)), at = pane?.active ?? undefined;
   const preview = at !== undefined && records.previews.has(at);
-  if (at === L.DRAW || at?.startsWith('result:')) return {project, pane:pane?.id, surface:at};
+  if (at?.startsWith('result:')) return {project, pane:pane?.id, surface:at};
   return { project, pane: pane?.id, projectTab: at === L.PROJECT, id: preview || at === L.PROJECT ? undefined : at, preview: preview ? at : undefined };
 }
 
@@ -401,77 +359,7 @@ function terminalTab(project: string) {
   const l = layout(project);
   const active = L.selectedPane(l)?.active;
   const candidates = [active, active && records.previews.get(active)?.terminal_id, lastTerminal.get(project), ...L.tabs(l)];
-  return candidates.find((id): id is string => !!id && id !== L.PROJECT && id !== L.DRAW && !id.startsWith('result:') && !records.previews.has(id) && !!L.paneOf(l, id));
-}
-export function openPad(target?: string, provided: DrawIntent = cap) {
-  const { draft, agent, local, current: from } = provided;
-  const folder = (id?: string | null) => id && records.projects.get(id)?.kind === 'folder' && records.projects.get(id)?.open ? id : undefined;
-  const project = (provided.face || provided.question ? folder(target) : undefined) ?? folder(ui.view) ?? folder(target) ?? folder(localStorage.getItem('align52.lastProject')) ?? workspaces().find(p=>p.kind==='folder')?.id;
-  if (!project) return open({kind:'open-workspace', drawing:{draft,agent,local,current:from}});
-  if (ui.sheet) dismiss();
-  const intent = { draft, agent, local, current: from, face: provided.face, challengePoint:provided.challengePoint, boardPin: provided.boardPin, question: provided.question };
-  const out = ui.drawsOut.has(project);
-  if (!drawWindow && (out || ui.out.has(project) || planWindow)) {
-    const key = 'align52.draw.' + uuid7();
-    localStorage.setItem(key, JSON.stringify({project, intent}));
-    const at = 'draw:' + key;
-    return void (out || ui.out.has(project) ? call('host.window',{do:'front', project, ...(out ? {tab:'draw'} : {}), at}) :
-      call('host.show',{surface:'workspace',at})).catch(fail);
-  }
-  const route = drawRoute(project);
-  const terminal = (from && records.sessions.get(from)?.project_id === project && records.sessions.get(from)?.terminal_id) ||
-    (drawWindow ? route.terminal : terminalTab(project));
-  if (!route.request || intent.face || intent.question || intent.boardPin) {
-    if (provided !== cap) Object.assign(cap, { agent, local });
-    if (route.intent.boardPin !== intent.boardPin) void closePad(project, route.intent.boardPin);
-    rememberRoute(project, { terminal, intent });
-    // The pad takes the sentence when it has none, also when it is open already and reads no more on its own.
-    if (draft) void padFor(project, intent.boardPin).load(draft);
-  }
-  if (!drawWindow) {
-    setLayout(project,L.openDraw(layout(project),intent.boardPin ? L.PROJECT : terminal,ui.narrow));
-    show(project);
-  }
-  const face = intent.face;
-  if (face?.brief) void sendDrawing(project, face.part, face.brief).catch(fail);
-  else if (face) {
-    const store = padFor(project);
-    void store.load().then(() => {
-      if (!store.value || store.error) throw Error(store.error || 'The scratch could not be read.');
-      store.change({ ...(route.request && !route.intent.face?.brief ? blankPad('', store.value.version) : store.value), part: face.part });
-    }).catch(fail);
-  }
-  redraw();
-}
-
-export function drawingTarget(project: string) {
-  const route = drawRoute(project);
-  const terminal = drawWindow || route.request || route.intent.question ? route.terminal :
-    L.drawNeighbor(layout(project), route.terminal, new Set(records.terminals.keys()));
-  const current = terminal ? sessionOf(terminal) : undefined;
-  const role = roleAgent('draw');
-  const session = current && current.state !== 'ended' && current.agent === role.agent && (current.local_server ?? undefined) === role.local?.local_server ? current : undefined;
-  const choice = {agent:role.agent, local:role.local, available:role.available};
-  return { terminal, session, choice };
-}
-
-export async function sendDrawing(project: string, part: string | undefined, text: string, request = uuid7()) {
-  const route = drawRoute(project);
-  const { terminal, session, choice } = drawingTarget(project);
-  if (!choice.available) throw Error('The drawing agent needs its local model in Settings.');
-  rememberRoute(project, { ...route, savedAnswer:undefined, terminal, part, request,
-    intent: { ...route.intent, agent: choice.agent, local: choice.local, current: session?.id ?? null },
-    before: Object.fromEntries([...records.previews.values()].map(p => [p.id, p.rev])),
-  });
-  redraw();
-  try {
-    await call('thought.capture', { id: request, work_at:part ? {at:part,word: 'drawing'} : undefined, text, source: 'generated', strokes: [], project_id: project,
-      ...(session ? {session_id: session.id} : {agent: choice.agent, ...choice.local}) });
-  } catch (error) {
-    if (drawRoute(project).request === request) rememberRoute(project, route);
-    redraw();
-    throw error;
-  }
+  return candidates.find((id): id is string => !!id && id !== L.PROJECT && !id.startsWith('result:') && !records.previews.has(id) && !!L.paneOf(l, id));
 }
 export function showTerminals(project: string) {
   if (ui.out.has(project)) return void call('host.window', { do: 'front', project, at: project }).catch(fail);
@@ -488,7 +376,7 @@ export function showTerminals(project: string) {
 export function switchProject(project: string) {
   if (!hasProjectTab(project)) return;
   // The window with the terminals knows which one the person used last.
-  if (planWindow || drawWindow) return void call('host.show', { surface: 'workspace', at: project }).catch(fail);
+  if (projectWindow) return void call('host.show', { surface: 'workspace', at: project }).catch(fail);
   if (ui.plansOut.has(project)) return void call('host.window', { do: 'front', project, tab: 'project' }).catch(fail);
   const terminal = terminalTab(project);
   if (current()?.projectTab && terminal) {
@@ -527,67 +415,16 @@ export function besideOf(project: string): { terminal: string; session: string }
 /** The session of the terminal the Project pane is paired with, or nothing. */
 export const besideSession = (project: string) => besideOf(project)?.session;
 
-/** The part each session last wrote to, as this window saw it on a page. */
-const wroteLast = new Map<string, string | null>();
-/** What the session in `terminal` put into the plan that this device has not seen, newest part first. */
-export function putsOf(project: string, terminal: string): SessionPuts | undefined {
-  const s = sessionOf(terminal);
-  const puts = planFor(project).page?.puts?.find((p) => p.terminal === terminal || (!!s && p.session === s.id));
-  if (!puts?.parts.length) return;
-  wroteLast.set(puts.session, puts.parts[0]!.part);
-  return puts.parts.some((p) => p.things + p.rules + p.assumptions > 0) ? puts : undefined;
-}
-/** The part a session last wrote to: the newest of its unseen entries, the part it works in now, or the last one
- *  this window saw it write to. */
-function lastPart(project: string, session: string): string | null | undefined {
-  const working = Object.entries(planFor(project).page?.working ?? {}).find(([, agents]) => agents?.some((a) => a.session === session))?.[0];
-  return working ?? wroteLast.get(session);
-}
-/** “Craft”: where a terminal's agent is in the plan: the part it writes in now (its session working, its latest write
- *  in that part), else the part it last wrote to, as this window saw it; a part only, never the whole project. */
-export function partOf(project: string, terminal: string): { part: string; now: boolean } | undefined {
-  const s = agentIn(terminal);
-  if (!s) return;
-  const now = s.state === 'working' ? Object.entries(planFor(project).page?.working ?? {}).find(([, agents]) => agents?.some((a) => a.session === s.id))?.[0] : undefined;
-  if (now) return { part: now, now: true };
-  const last = putsOf(project, terminal)?.parts.find((p) => p.part)?.part ?? wroteLast.get(s.id);
-  return last ? { part: last, now: false } : undefined;
-}
-/** Project at what a terminal's agent put there: the newest of its unseen entries, else the part it last wrote to, else
- *  the board. `key` names an entry; `part` the part to open. */
-export type BesideAt = { key?: string; part?: string | null };
-export function besideAt(project: string, terminal: string | undefined): BesideAt {
-  if (!terminal) return {};
-  const first = putsOf(project, terminal)?.parts[0];
-  // The newest entry in the part, past the part's own key, which a picture shown on the part writes too.
-  if (first) return { key: first.keys.find((k) => k !== first.part) ?? first.keys[0], part: first.part };
-  const s = agentIn(terminal);
-  return { part: s ? lastPart(project, s.id) : undefined };
-}
-/** Shows `at` in the Project of this page: the part opens, and the camera comes to the entry at reading size. */
-export function showBeside(project: string, at: BesideAt) {
-  const reader = planFor(project);
-  // Going into a part starts with nothing selected there.
-  selectBoard(project, []);
-  reader.review = at.part ?? undefined;
-  reader.boardPoint = undefined;
-  // The part opens as its canvas, framed on the entry at reading size (board-view.ts); an entry no canvas draws leaves
-  // the part to open as it would, and an entry of the whole project frames it on the project board.
-  if (at.key && (scopeOfKey(reader.page, at.key) === (at.part ?? '') || !at.part)) showOnBoard(project, at.key, { reading: true });
-  redraw();
-}
-
 /** “Open beside” (`open-beside`): the project's one Project tab moves into a pane at the right of the terminal, taking
  *  60 % of its width, and is paired with it while both stand there; if it already stands paired with this terminal,
  *  that pane shows. Project opens at what the terminal's agent put there (`besideAt`). With the plan in its own window,
  *  that window comes forward and shows it. The keyboard stays where the person was. Nothing waits for it. */
 export function openBeside(project: string, from?: string) {
-  if (!hasProjectTab(project) || planWindow || drawWindow) return;
+  if (!hasProjectTab(project) || projectWindow) return;
   const l = layout(project), held = pairing(project);
   const terminal = from ?? held?.terminal ?? terminalTab(project);
-  const at = besideAt(project, terminal);
   if (ui.plansOut.has(project))
-    return void call('host.window', { do: 'front', project, tab: 'project', at: 'beside:' + JSON.stringify({ project, ...at }), focus: false }).catch(fail);
+    return void call('host.window', { do: 'front', project, tab: 'project', focus: false }).catch(fail);
   if (!terminal || !L.paneOf(l, terminal)) return;
   const inProject = current()?.projectTab;
   if (held?.terminal === terminal) setLayout(project, { ...L.select(l, held.plan, L.PROJECT), selected: inProject ? held.plan : held.home });
@@ -597,7 +434,6 @@ export function openBeside(project: string, from?: string) {
     const now = layout(project), home = L.paneOf(now, terminal), plan = L.paneOf(now, L.PROJECT);
     if (agentIn(terminal) && home && plan) pairings.set(project, { terminal, home: home.id, plan: plan.id });
   }
-  showBeside(project, at);
   if (!inProject) focusTerminal(terminal);
 }
 
@@ -660,8 +496,7 @@ export async function attach(id: string, again = false) {
 /** Closing a tab: a terminal closes as `closeTerminal` says. A preview is closed for good: its record goes, and the
  *  keyboard is its terminal's again. */
 export function closeTab(project: string, id: string) {
-  if (id === L.DRAW || id.startsWith('result:')) {
-    if (id === L.DRAW) void closePad(project, drawRoute(project).intent.boardPin);
+  if (id.startsWith('result:')) {
     setLayout(project,L.close(layout(project),id));
     const next = L.selectedPane(layout(project))?.active;
     if (next) focusTerminal(next);
@@ -884,10 +719,7 @@ export async function closeWorkspace(project: string) {
 }
 
 async function finishClose(project: string, stopAll: boolean) {
-  await flushProjectPads(project);
   await call('project.close', { id: project, stop: stopAll });
-  closeProjectPads(project);
-  planFor(project).boardHistories.clear();
   for (const id of [...L.tabs(layout(project)), ...layout(project).background]) {
     ui.starting.delete(id);
     ui.openErrors.delete(id);
@@ -900,14 +732,12 @@ async function finishClose(project: string, stopAll: boolean) {
 }
 
 /** “The workspace”: an empty folder opens on its plan. Only New terminal starts a shell. */
-export async function openWorkspace(folder: string, create = false, drawing?: DrawIntent) {
+export async function openWorkspace(folder: string, create = false) {
   try {
     const id = await call('project.add', { id: uuid7(), folder, create });
-    if (serves('plan.read')) planFor(id).folderOpened();
     dismiss();
     showTerminals(id);
-    if (drawing) openPad(id,drawing);
-    if (!serves('plan.read') && !running(id).length) await newTerminal(id);
+    if (!serves('pages.list') && !running(id).length) await newTerminal(id);
     return true;
   } catch (e) {
     fail(e);
@@ -915,10 +745,10 @@ export async function openWorkspace(folder: string, create = false, drawing?: Dr
   }
 }
 
-export async function pickFolder(drawing?: DrawIntent) {
+export async function pickFolder() {
   if (ui.sheet) dismiss();
   const folder = await call('host.pick', { folder: true }).catch(fail);
-  return folder ? openWorkspace(folder,false,drawing) : false;
+  return folder ? openWorkspace(folder,false) : false;
 }
 
 export function textSizeBy(id: string, change: 1 | -1 | 0) {
@@ -955,17 +785,9 @@ export function readSoon(t: Thought | undefined) {
 
 /** A workspace goes out into a window of its own, which stands where the content area is, so that its terminals keep
  *  their size (host/src/workspace.rs `pop`). */
-export async function popOut(project: string, tab?: 'project' | 'draw') {
-  if (planWindow || drawWindow || (ui.only && !tab) || project === LOOSE) return;
+export async function popOut(project: string, tab?: 'project') {
+  if (projectWindow || (ui.only && !tab) || project === LOOSE) return;
   const side = document.querySelector('.side')?.getBoundingClientRect().width ?? 0;
-  if (tab==='draw') {
-    const route=drawRoute(project);
-    if (!route.request) {
-      const terminal=L.drawNeighbor(layout(project),route.terminal,new Set(records.terminals.keys()));
-      rememberRoute(project, { ...route, terminal, intent: { ...route.intent, agent: cap.agent, local: cap.local } });
-    }
-    try { await padFor(project,route.intent.boardPin).flush(); } catch (e) { return fail(e); }
-  }
   void call('host.window', { do: 'pop', project, tab, w: Math.round(innerWidth - side), h: Math.round(innerHeight) }).catch(fail);
 }
 
@@ -974,18 +796,8 @@ export async function popOut(project: string, tab?: 'project' | 'draw') {
  *  came back is shown again, and its terminals resume where they were. */
 export function applyOut(out: string[], back?: string | null) {
   const before = ui.out;
-  if (planWindow || drawWindow) return;
+  if (projectWindow) return;
   ui.plansOut = new Set(out.filter((id) => id.startsWith('plan-')).map((id) => id.slice(5)));
-  const wasOut = ui.drawsOut;
-  ui.drawsOut = new Set(out.filter(id => id.startsWith('draw-')).map(id => id.slice(5)));
-  for (const project of wasOut) if (!ui.drawsOut.has(project) && back === 'draw-'+project) {
-    const l = layout(project), previous = L.selectedPane(l);
-    const returned = L.openDraw(l,drawRoute(project).terminal,ui.narrow);
-    const terminal = drawRoute(project).terminal;
-    const pane = terminal && L.paneOf(returned,terminal);
-    setLayout(project,pane && terminal ? L.open(returned,terminal) : previous && !ui.narrow ? {...returned, selected:previous.id} : returned);
-    if (pane && terminal) focusTerminal(terminal);
-  }
   out = out.filter((id) => !id.startsWith('plan-') && !id.startsWith('draw-'));
   ui.out = new Set(out.filter((p) => p !== ui.only));
   reconcile();

@@ -7,7 +7,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{sync::mpsc, time::Duration};
-pub const AGENTS: &[&str] = &["codex", "claude", "opencode", "copilot", "pi", "aider"];
+pub const AGENTS: &[&str] = &["codex", "claude", "opencode", "pi"];
 
 pub fn local(address: &str) -> bool {
     speech::server(address).is_ok_and(|s| s.here || s.near)
@@ -90,10 +90,7 @@ pub fn eligible(to: &Connection, service: &Own) -> Result<Vec<String>, String> {
     for (path, ids) in [
         ("responses", &["codex"][..]),
         ("messages", &["claude"][..]),
-        (
-            "chat/completions",
-            &["opencode", "copilot", "pi", "aider"][..],
-        ),
+        ("chat/completions", &["opencode", "pi"][..]),
     ] {
         if speaks(to, path, key.as_deref()) {
             agents.extend(ids.iter().map(|s| s.to_string()))
@@ -115,7 +112,7 @@ pub fn configure(
     let path = match id {
         "codex" => "responses",
         "claude" => "messages",
-        "copilot" | "opencode" | "pi" | "aider" => "chat/completions",
+        "opencode" | "pi" => "chat/completions",
         _ => return Err("This agent cannot use the local server.".into()),
     };
     if !speaks(to, path, key.as_deref()) {
@@ -125,11 +122,6 @@ pub fn configure(
     let mut args = vec![];
     match id {
         "codex" => {
-            // “Auto is the only mode”. Local runs keep the configured sandbox.
-            // The hosted auto-review preset also selects a different sandbox.
-            if let Some(index) = argv.iter().position(|word| word == "--approve-for-me") {
-                argv.splice(index..=index, ["--ask-for-approval".into(), "never".into()]);
-            }
             for setting in [
                 "model_provider=\"align52\"".into(),
                 "model_providers.align52.name=\"Local\"".into(),
@@ -143,14 +135,6 @@ pub fn configure(
             env.push(("ALIGN52_MODEL_KEY", key));
         }
         "claude" => {
-            // “Agents on a local model”: Claude's auto classifier needs its hosted service.
-            // The local unattended policy still respects a custom start command.
-            if let Some(index) = argv
-                .windows(2)
-                .position(|args| args == ["--permission-mode", "auto"])
-            {
-                argv[index + 1] = "bypassPermissions".into();
-            }
             env.extend([
                 (
                     "ANTHROPIC_BASE_URL",
@@ -183,24 +167,6 @@ pub fn configure(
                 ("ALIGN52_MODEL_KEY", key),
             ]);
         }
-        "aider" => {
-            args.extend(["--model".into(), format!("openai/{}", to.model)]);
-            env.extend([
-                ("OPENAI_API_BASE", to.address.clone()),
-                ("OPENAI_API_KEY", key),
-                ("LITELLM_LOCAL_MODEL_COST_MAP", "True".into()),
-            ]);
-        }
-        "copilot" => env.extend([
-            ("COPILOT_PROVIDER_BASE_URL", to.address.clone()),
-            ("COPILOT_PROVIDER_TYPE", "openai".into()),
-            ("COPILOT_PROVIDER_API_KEY", key),
-            ("COPILOT_PROVIDER_WIRE_API", "completions".into()),
-            ("COPILOT_PROVIDER_MODEL_ID", to.model.clone()),
-            ("COPILOT_PROVIDER_WIRE_MODEL", to.model.clone()),
-            ("COPILOT_MODEL", to.model.clone()),
-            ("COPILOT_OFFLINE", "true".into()),
-        ]),
         _ => unreachable!(),
     }
     argv.splice(1..1, args);

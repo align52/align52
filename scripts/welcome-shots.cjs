@@ -97,7 +97,7 @@ async function main() {
 
     // ——— Settings › Agents with the agents' own marks ———
     const r = scene('busy'), base = r.agents[0];
-    for (const [id, name] of [['cursor-agent', 'Cursor'], ['agy', 'Antigravity'], ['pi', 'Pi'], ['opencode', 'OpenCode'], ['qwen', 'Qwen Code'], ['goose', 'Goose'], ['crush', 'Crush'], ['droid', 'Droid'], ['copilot', 'Copilot'], ['aider', 'Aider']]) r.agents.push({ ...base, id, name, program: id, version: '1.0.0', identity: null, rev: 6 });
+    for (const [id, name] of [['agy', 'Antigravity'], ['pi', 'Pi'], ['opencode', 'OpenCode']]) r.agents.push({ ...base, id, name, program: id, version: '1.0.0', identity: null, rev: 6 });
     page = await open(browser, { label: 'workspace', records: r, url: server.url, dpr: 2 });
     await ready(page);
     await page.evaluate(() => ((window.__ws.ui.sheet = { kind: 'settings', at: 'agents' }), window.__motion.redraw()));

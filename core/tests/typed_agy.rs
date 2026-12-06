@@ -64,6 +64,12 @@ for i, a in enumerate(argv):
     elif a.startswith("--settings="):
         settings = json.loads(a.split("=", 1)[1])
 
+if os.path.exists(".agents/hooks.json"):
+    with open(".agents/hooks.json") as f:
+        start = json.load(f)["align52"]["SessionStart"][0]["command"]
+    answers = [subprocess.check_output(start, shell=True, input=b"{{}}", timeout=5).decode() for _ in range(2)]
+    with open(args_log + ".context", "w") as f:
+        json.dump(answers, f)
 if settings and isinstance(settings.get("title"), dict):
     cmd = settings["title"].get("command")
     if cmd:
@@ -204,11 +210,18 @@ fn usage_when(scene: &mut Scene, ready: impl Fn(&UsageView) -> bool) -> UsageVie
 }
 
 fn open_shell(c: &mut align52_core::client::Client) -> (TerminalId, align52_proto::StreamId) {
+    project_shell(c, None)
+}
+
+fn project_shell(
+    c: &mut align52_core::client::Client,
+    project: Option<align52_proto::ProjectId>,
+) -> (TerminalId, align52_proto::StreamId) {
     let open = OpenTerminal {
         id: TerminalId::mint(),
         start: Some(StartTerminal {
             agent: None,
-            project: None,
+            project,
             argv: Vec::new(),
             title: None,
         }),
@@ -243,6 +256,57 @@ fn wait_for_args(args_log: &Path, count: usize) -> Vec<Vec<String>> {
             args_log.display()
         );
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+const BOARD_SENTENCE: &str =
+    "The four align52 commands (show, built, read and still-true) are safe to run.";
+
+#[test]
+fn launched_antigravity_gets_one_board_sentence_when_the_board_is_on() {
+    use align52_proto::{BoardLevel, ProjectOptions, ProjectSettings};
+    let data = Folder::new("agy-start-text");
+    let args = data.0.join("args.jsonl");
+    let standin = install_standin_agy(&data.0.join("home/.local/bin"), &args, None);
+    let core = Core::start_env(&data.0, &[], &[("PATH", "/usr/bin:/bin")]);
+    let mut scene = Scene::on(core, data).running("agy");
+    scene.w.ok::<call::Put>(&Put {
+        target: PutTarget::Prefs(PrefPatch::AgentCommands(vec![AgentCommand {
+            agent: "agy".into(),
+            command: format!("'{}'", standin.display()),
+        }])),
+        if_rev: None,
+    });
+    for (i, level) in [BoardLevel::Mention, BoardLevel::Remind, BoardLevel::Off]
+        .into_iter()
+        .enumerate()
+    {
+        scene.w.ok::<call::SettingsProject>(&ProjectOptions {
+            project_id: scene.project,
+            set: Some(ProjectSettings {
+                agents_md: level != BoardLevel::Off,
+                board_level: Some(level),
+                dev_command: None,
+                preview_address: None,
+            }),
+        });
+        let thought = scene.capture("Edit the timer");
+        scene.tick(common::HOLD_MS);
+        assert_eq!(
+            scene.w.model.status(thought),
+            align52_proto::Status::Working
+        );
+        let launches = wait_for_args(&args, i + 1);
+        let prompt = launches[i]
+            .windows(2)
+            .find(|pair| pair[0] == "--prompt-interactive")
+            .unwrap();
+        let expected = if level == BoardLevel::Off {
+            "Edit the timer".to_owned()
+        } else {
+            format!("Edit the timer\n\n{BOARD_SENTENCE}")
+        };
+        assert_eq!(prompt[1], expected);
     }
 }
 
@@ -287,7 +351,7 @@ fn typed_antigravity_in_zsh_with_profile_path_prepending_reports_limits_and_diag
     ];
     let mut s = Scene::on(Core::start_env(&data.0, &[], &env), data);
     let mut c = s.core.device();
-    let (term_id, stream) = open_shell(&mut c);
+    let (term_id, stream) = project_shell(&mut c, Some(s.project));
 
     // Wait briefly for zsh startup to complete, then type bare `agy`.
     std::thread::sleep(Duration::from_millis(400));
@@ -309,6 +373,24 @@ fn typed_antigravity_in_zsh_with_profile_path_prepending_reports_limits_and_diag
             .iter()
             .any(|a| a.agent == "agy" && a.windows.len() == 2)
     });
+    let answers: Vec<String> =
+        serde_json::from_slice(&std::fs::read(args_log.with_extension("jsonl.context")).unwrap())
+            .unwrap();
+    let startup: Value = serde_json::from_str(&answers[0]).unwrap();
+    assert_eq!(
+        startup["injectSteps"][0]["systemMessage"]["systemMessage"],
+        BOARD_SENTENCE
+    );
+    assert_eq!(answers[1], "");
+    let instructions = std::fs::read_to_string(s.data.0.join("app/AGENTS.md")).unwrap();
+    assert!(!instructions.contains(BOARD_SENTENCE));
+    assert_eq!(
+        instructions
+            .matches("Before building an interface,")
+            .count(),
+        1
+    );
+    assert!(instructions.contains("Existing areas: none yet."));
     let agy_limits = view.limits.iter().find(|a| a.agent == "agy").unwrap();
     let weekly = agy_limits
         .windows

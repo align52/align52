@@ -12,7 +12,6 @@ async function check() {
   try {
     const records = scene('normal');
     const project = records.projects.find(p => p.kind === 'folder');
-    records.projectPlan = {...require('./craft-scenes.cjs').fixture('many','board').plan,project_id:project.id};
     const model = process.env.ALIGN52_TEST_MODEL || 'qwen3:4b';
     const address = process.env.ALIGN52_TEST_OLLAMA || 'http://127.0.0.1:11434/v1';
     records.prefs = [...records.prefs.filter(p => p.id !== 'own_model'), {id:'own_model',value:{model,address},rev:1}];

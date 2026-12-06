@@ -6,9 +6,9 @@
 //! answers a call never writes the name as text.
 
 use crate::args::{
-    AddProject, Adopt, Agents, AnswerQuestion, Ask, AskKey, Capture, CloseProject, DetectAgents,
-    Diff, Empty, FixtureLog, Hint, HistoryPage, OpenTerminal, ReadChanges, Ref, ResizeTerminal,
-    Revision, Route, Settle, Start, Subscribe,
+    AddProject, Adopt, Agents, AnswerQuestion, AskKey, Capture, CloseProject, DetectAgents, Diff,
+    Empty, FixtureLog, Hint, HistoryPage, OpenTerminal, ReadChanges, Ref, ResizeTerminal, Revision,
+    Route, Settle, Start, Subscribe,
 };
 use crate::bootstrap::{Identity, Retire};
 use crate::frame::{Control, Outcome, Reply, Request};
@@ -79,13 +79,14 @@ table! {
     ThoughtRead "thought.read" Device (Ref<ThoughtId>) -> ();
     ThoughtChanges "thought.changes" Device (ReadChanges) -> Diff;
     // Questions
-    QuestionAsk "question.ask" Session (Ask) -> Answer;
+    SessionHookPrompt "session.hook_prompt" Session (String) -> Answer;
     QuestionAnswer "question.answer" Device (AnswerQuestion) -> ();
-    QuestionWithdraw "question.withdraw" Session (AskKey) -> ();
-    QuestionReceived "question.received" Session (AskKey) -> ();
+    SessionHookReceipt "session.hook_receipt" Session (AskKey) -> ();
     QuestionFocus "question.focus" Device (Ref<QuestionId>) -> ();
     // Sessions
     SessionEvent "session.event" Session (crate::args::SessionEvent) -> ();
+    SessionFullPermissions "session.full_permissions" Session (Empty) -> bool;
+    SessionWriteHint "session.write_hint" Session (Empty) -> bool;
     SessionAdopt "session.adopt" Session (Adopt) -> SessionId;
     // Routing and agents
     RouteHint "route.hint" Device (Hint) -> Route;
@@ -110,70 +111,24 @@ table! {
     ProjectScan "project.scan" Device (Empty) -> ();
     ProjectClose "project.close" Device (CloseProject) -> ();
     // Rebuild plan 2, “The contract”. The device alone takes a proposal or seals an element.
-    PlanStart "plan.start" Device (Ref<ProjectId>) -> FolderStart;
-    ProjectLive "project.live" Device (WatchCode) -> LivePage;
-    ProjectSignal "project.signal" Anyone (SignalWork) -> ();
-    ProjectViewSet "project.view" Device (ShowProjectView) -> ();
-    ProjectWhere "project.where" Anyone (LiveFolder) -> Option<ProjectView>;
-    PlanSaid "plan.said" Anyone (SaidQuote) -> RuleGround;
-    PlanFolder "plan.folder" Session (Empty) -> String;
-    SessionPlanHook "session.plan_hook" Session (PlanHook) -> PlanHookAnswer;
-    ChallengeRead "challenge.read" Device (ChallengePart) -> ChallengeView;
-    ChallengeReport "challenge.report" Session (crate::ChallengeReport) -> Empty;
-    PlanRecord "plan.record" Either (ReadRecord) -> RecordPage;
-    PlanRead "plan.read" Either (ReadPlan) -> PlanPage;
-    BoardHistory "plan.board_history" Device (crate::BoardHistory) -> BoardRevision;
-    BoardJoin "plan.join" Session (JoinBoard) -> String;
-    BoardPinAt "plan.pin" Session (PinAt) -> String;
-    BoardReadFile "plan.board_file" Device (ReadBoardFile) -> BoardFileBytes;
-    BoardUploadFile "plan.board_upload" Device (BoardUpload) -> String;
-    PlanRestore "plan.restore" Device (RestoreLine) -> Revision;
-    ProjectPoint "project.point" Session (ProjectPointer) -> Empty;
-    ProjectFollow "project.follow" Device (FollowPointer) -> Empty;
-    PictureReview "picture.review" Device (Ref<crate::PreviewId>) -> Option<PicturePanel>;
-    PicturePad "picture.pad" Device (EditPad) -> Option<ScratchPad>;
-    PictureDraw "picture.draw" Device (DrawPicture) -> PlanPicture;
-    SessionPlanChanges "session.plan_changes" Session (Empty) -> PlanChanges;
-    PackageActivity "package.activity" Either (Option<ProjectId>) -> crate::PackageActivity;
-    PackageSummary "package.summary" Device (ReadPackageSummary) -> PackageSummaryPage;
-    PackageMessages "package.messages" Either (ReadPackageMessages) -> PackageMessagePage;
-    PackageReport "package.report" Session (BuildReport) -> ();
-    PackagePost "package.post" Session (PostMessage) -> ();
-    PackageReview "package.review" Device (ReviewPackage) -> PackageCheck;
-    RegistryRead "registry.read" Device (ReadRegistry) -> RegistryPage;
-    RegistryMap "registry.map" Either (MapCode) -> ();
-    RegistryShow "registry.show" Device (ShowCode) -> CodeExcerpt;
-    RegistryWatch "registry.watch" Device (WatchCode) -> String;
-    RegistrySuggest "registry.suggest" Session (Empty) -> Option<Vec<LikelyPart>>;
-    HelperDraft "helper.draft" Device (Ref<ProjectId>) -> Option<DraftProject>;
-    HelperPart "helper.part" Device (LooseCode) -> Option<Vec<LikelyPart>>;
-    HelperPicture "helper.picture" Device (CheckPicture) -> Option<PlanMark>;
-    HelperReview "helper.review" Device (FreshEyes) -> Option<Vec<PlanMark>>;
-    HelperResult "helper.result" Device (Ref<crate::ResultId>) -> Option<String>;
+    PagesList "pages.list" Either (crate::ListPages) -> crate::PageIndex;
+    PagesUpload "pages.upload" Either (crate::UploadPage) -> ();
+    PagesEdit "pages.edit" Either (crate::EditPage) -> String;
+    PagesAnchorNotes "pages.anchor_notes" Either (crate::PageAnchorNotes) -> Vec<String>;
+    PagesContent "pages.content" Either (crate::FetchPage) -> crate::PageContent;
+    PagesGive "pages.give" Device (crate::GivePage) -> ();
+    PagesCell "pages.cell" Device (crate::PageCell) -> Option<crate::CellOutput>;
+    SessionPageHook "session.page_hook" Session (PageHook) -> PageHookAnswer;
+    PagesRecord "pages.record" Device (ReadRecord) -> RecordPage;
     SessionUsage "session.usage" Session (crate::PlanUsage) -> ();
     SessionTurnUsage "session.turn_usage" Session (crate::TurnUsage) -> ();
     SettingsModels "settings.models" Device (SettingsValues<ModelChoices>) -> ModelSettings;
     LocalAgents "models.agents" Device (Empty) -> Vec<String>;
     SettingsProject "settings.project" Device (ProjectOptions) -> ProjectSettings;
-    PlanWrite "plan.write" Either (EditPlan) -> WriteReceipt;
-    PlanSeen "plan.seen" Device (SeeWrites) -> Empty;
-    PlanTakeBack "plan.take_back" Either (TakeBackWrite) -> WriteReceipt;
-    PlanMarkAgreement "plan.mark" Either (MarkAgreement) -> Revision;
-    PlanWriteDraft "plan.write_draft" Device (WriteDraft) -> Revision;
-    PlanFacts "plan.facts" Either (ReadStages) -> StageFacts;
-    PictureWrite "picture.write" Either (PlacePicture) -> WrittenPicture;
-    PicturePresent "picture.present" Session (PictureReference) -> ();
-    RegistryWrite "registry.write_review" Device (ReconcileCode) -> Option<Revision>;
-    ChallengeChange "challenge.change" Either (ChangeChallenge) -> Empty;
-    PackageLaunch "package.launch" Either (LaunchPackage) -> ThoughtId;
-    PlanProve "plan.prove" Either (crate::ProveProof) -> crate::TerminalId;
-    PackageRevertTurn "package.revert_turn" Either (RevertTurn) -> ();
+    PagesTakeBack "pages.take_back" Device (TakeBackWrite) -> WriteReceipt;
     AgentsUsage "agents.usage" Device (Empty) -> Vec<crate::PlanUsage>;
     UsageRead "usage.read" Device (crate::ReadUsage) -> crate::UsageView;
-    BoardWrite "plan.board_write" Either (EditBoard) -> WriteReceipt;
-    PackageReadResult "package.read_result" Either (Ref<crate::ResultId>) -> crate::PackageResult;
     ProjectStartup "project.startup" Device (StartupProject) -> Option<ProjectId>;
-    SettingsSentences "settings.sentences" Device (SettingsValues<SetSentences>) -> Vec<BriefSentence>;
     // What Align52 knows of the person's projects (docs/projects-design.md)
     LookAdd "look.add" Device (crate::args::AddLook) -> crate::ids::LookId;
     ProjectsOffer "projects.offer" Device (Empty) -> crate::args::Offer;
@@ -332,12 +287,11 @@ impl Error {
         let legacy = self.message.contains("(os error ");
         let detail = self.details.as_deref().unwrap_or(&self.message);
         if detail.contains("(os error ")
-            && (legacy || matches!(name, Name::BoardWrite | Name::BoardHistory | Name::PlanRead))
+            && (legacy || matches!(name, Name::PagesEdit | Name::PagesList))
         {
             let action = match name {
-                Name::BoardWrite | Name::BoardHistory => "save the board change".into(),
-                Name::PlanRead => "read the project plan".into(),
-                Name::RegistryRead => "read Map code".into(),
+                Name::PagesEdit => "save the board change".into(),
+                Name::PagesList => "read the page index".into(),
                 Name::TerminalOpen => "open the terminal".into(),
                 Name::ProjectAdd => "open the project folder".into(),
                 other => {
@@ -423,7 +377,7 @@ mod failure_tests {
         let number = if cfg!(windows) { 4 } else { 24 };
         let cause = std::io::Error::from_raw_os_error(number).to_string();
         let error =
-            Error::diagnostic("Could not open the plan.", &cause).for_action(Name::BoardWrite);
+            Error::diagnostic("Could not save the page.", &cause).for_action(Name::PagesEdit);
         assert_eq!(
             error.message,
             "Align52 could not save the board change. Close an unused terminal and try again."
@@ -434,7 +388,7 @@ mod failure_tests {
             Code::Failed,
             std::io::Error::from_raw_os_error(unrelated).to_string(),
         )
-        .for_action(Name::BoardWrite);
+        .for_action(Name::PagesEdit);
         assert_eq!(
             error.message,
             "Align52 could not save the board change. Try again."

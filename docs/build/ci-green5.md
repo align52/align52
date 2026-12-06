@@ -1,6 +1,6 @@
 # Every size observer that resizes what it observes
 
-A hosted Mac failed the third time in the Board job with `AssertionError ... 'ResizeObserver loop completed with undelivered notifications.'` at `scripts/part-delivery-shots.cjs:268`, in WebKit at 1180 px after the 360 and 720 px passes (hosted job 46543684239). The two earlier repairs each found one observer by reproducing a timing: the Composer and the flow grid in [ci-green.md](ci-green.md), the Board card in [ci-green3.md](ci-green3.md). This record covers all 14 observers in the window at once.
+A hosted Mac failed the third time in the Board job with `AssertionError ... 'ResizeObserver loop completed with undelivered notifications.'` at `scripts/part-delivery-shots.cjs:268`, in WebKit at 1180 px after the 360 and 720 px passes (hosted job 46543684239). The two earlier repairs each found one observer by reproducing a timing: the Composer and the flow grid in [ci-green.md](ci-green.md), the Board card in ci-green3.md. This record covers all 14 observers in the window at once.
 
 ## What the error means
 

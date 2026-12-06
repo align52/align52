@@ -2,7 +2,7 @@
 
 ## Built
 
-Settings is joined in merge commit `b5db4344`. A choice can change from side-by-side buttons to a menu as the pane narrows. The checked mark, keyboard focus, colours and opening motion carry through to List. The speech-service Key field has the same width as Model and shows an ellipsis when its placeholder needs more room. [Settings at rest](../../output/rebuild/x-join2-sheet-1.jpg) / [Open Settings menus](../../output/rebuild/x-join2-sheet-2.jpg) / [Focus, failures, Key and List](../../output/rebuild/x-join2-sheet-3.jpg)
+Settings is joined in merge commit `b5db4344`. A choice can change from side-by-side buttons to a menu as the pane narrows. The checked mark, keyboard focus, colours and opening motion carry through to List. The speech-service Key field has the same width as Model and shows an ellipsis when its placeholder needs more room. Settings at rest / Open Settings menus / Focus, failures, Key and List
 
 | Conflict or duplicate | Joined behaviour |
 | --- | --- |
@@ -13,24 +13,22 @@ Settings is joined in merge commit `b5db4344`. A choice can change from side-by-
 | `challenges.css` | Removed the second narrow role layout. Role choices show their agent mark and chevron at 360 px. Challenge shows the reviewer who did the work. Role assignment stays in Settings. |
 | Failure, focus and fieldset styles that merged cleanly | One shared failed-read row aligns retry actions. Local Settings failures use a red sign and neutral text. Recorder refusals appear in the foot. Removed the duplicate model-options fieldset reset and the second Settings Tab handler. |
 
-[Challenge, agent picker, New task and core update](../../output/rebuild/x-join2-sheet-4.jpg) were photographed alongside every Settings section, menu, failed read and keyboard state available in the fixture. In a half-width project pane at 360 px, Board, List and Record now wrap below Vision, Plan and Build before the stage names overlap. The new regression failed on the previous build. After Download model the ring moved to Stop. After Check again it moved to the Check for new versions switch. The two engines each produced 151 meeting-place photographs at 360, 720 and 1180 px.
-
 ## Learned
 
 | Leftover | Result |
 | --- | --- |
-| B1. Read usage again | During a 2.8-second retry the key stayed in place and a loading sign appeared beside it. The sign cleared when the usage arrived. A repeated press cannot start a second read. [Home photographs](../../output/rebuild/x-join2-sheet-5.jpg) |
+| B1. Read usage again | During a 2.8-second retry the key stayed in place and a loading sign appeared beside it. The sign cleared when the usage arrived. A repeated press cannot start a second read. Home photographs |
 | B2. Home startup | With `SLOW_CORE=1200`, a document observer saw zero empty-project invitations before the existing project appeared, on both a fresh visit and a reload in each engine. |
-| B3. Menu and notch | The host’s actual Accessibility menu matched all 18 flagged command names and shortcuts, including Back to Home, Session details and ⌘=. A debug expansion painted both outstanding task names. Folding returned to the count. [Mac fixture](../../output/rebuild/x-join2-sheet-7.jpg) |
+| B3. Menu and notch | The host’s actual Accessibility menu matched all 18 flagged command names and shortcuts, including Back to Home, Session details and ⌘=. A debug expansion painted both outstanding task names. Folding returned to the count. Mac fixture |
 | B4. Native board | A 640 × 400 window had retained a pane height of 1,136 px. The deck now measures on native resize and when its container changes size. Challenge receives the press after scrolling and the stage row stays at y = 68. The detached Draw window passed edge hit tests on all four ink keys and the new-colour field. |
-| B5. Composer | At 360 px the agent and action keys fit above a full-width typing line at small, default and large text. Each button received a hit at its centre. The long selection has an ellipsis and its full name in the title. [Six Composer photographs](../../output/rebuild/x-join2-sheet-6.jpg) |
+| B5. Composer | At 360 px the agent and action keys fit above a full-width typing line at small, default and large text. Each button received a hit at its centre. The long selection has an ellipsis and its full name in the title. Six Composer photographs |
 
 ## Turned
 
 - The debug host can request an expanded notch to inspect its records. Normal pointer behaviour follows the plan’s count shortcut. The Mac sheet labels the menu readings as Accessibility evidence.
 - The native smoke test now drives the visible form of a Settings choice, reads recorder refusals from the foot, measures draft growth against the field’s initial height, and follows the destination popup back to its opener. The Copy check selects and copies in one page action. The countdown check waits for a completed shell command and an idle core reading before testing an idle tab or project close. The project-start check waits for Take draft to become enabled before pressing Return. Proposals can arrive while the worker is still finishing. The speech fixture completes a short pointer click and explicitly visits the project whose name it expects the notch to remember.
 - Project panes up to 300 px let the stage and view controls wrap as two groups when their natural widths require it. Every stage keeps its full name.
-- The 705 default-text Chromium PNGs are the committed inventory. Five additional engine and text-size matrices supplied the comparison. The [close-up map](close-up-map.md) includes the new checks and the route to the compact List sort in a wide window.
+- The 705 default-text Chromium PNGs are the committed inventory. Five additional engine and text-size matrices supplied the comparison. The close-up map includes the new checks and the route to the compact List sort in a wide window.
 
 ## Waits
 
@@ -74,7 +72,7 @@ Each name in the table denotes `scripts/<name>-check.cjs` unless an extension is
 | render-site.cjs, verify-pages.cjs, story | C/W | Regenerated the embed, passed the fresh stamp, checked the product page and guide at 6 sizes per engine, and passed all 34 story checks after assembling the site |
 | host/scripts/smoke.sh, host/scripts/takeover-check.sh | Mac | 212 smoke PASS lines, zero failures and 13 takeover checks. Smoke used the workflow’s `ALIGNED=elsewhere` setting after the full alignment sweeps passed independently. |
 
-**The control inventory holds.** All 47 `close-up-parts.cjs` runs completed at `many`, 720 px, WebKit. Earlier search, New task and Reply now have 24 px minimum press heights, including Reply in Find, Terminal and Result. Of 1,302 controls, 44 retained a requested flag. The overlapping counts comprise 4 text-overflow readings without CSS ellipsis, 3 ancestor readings, 37 overlap readings and 6 narrow targets. The numbers below are the tool’s control indices. [Control crops](../../output/rebuild/x-join2-sheet-8.jpg)
+**The control inventory holds.** All 47 `close-up-parts.cjs` runs completed at `many`, 720 px, WebKit. Earlier search, New task and Reply now have 24 px minimum press heights, including Reply in Find, Terminal and Result. Of 1,302 controls, 44 retained a requested flag. The overlapping counts comprise 4 text-overflow readings without CSS ellipsis, 3 ancestor readings, 37 overlap readings and 6 narrow targets. The numbers below are the tool’s control indices. Control crops
 
 | Screen and controls | Why the flag remains |
 | --- | --- |

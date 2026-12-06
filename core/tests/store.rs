@@ -124,7 +124,6 @@ fn finished(project: ProjectId) -> Thought {
 
 fn terminal(project: Option<ProjectId>, state: TerminalState) -> Terminal {
     Terminal {
-        worker: None,
         agent: None,
         id: TerminalId::mint(),
         rev: Rev::ZERO,
@@ -165,7 +164,7 @@ fn session(
         cwd: "/work".into(),
         exit: None,
         error: None,
-        pointer: None,
+
         activity: Vec::new(),
     }
 }
@@ -1336,7 +1335,6 @@ fn documents_read_across_builds_without_a_migration() {
     let p = project("/work/documents");
     let t = thought(Some(p.id), Phase::Captured);
     let s = Session {
-        pointer: None,
         activity: vec!["memory only".into()],
         ..session(p.id, None, None, SessionState::Idle)
     };
@@ -1631,39 +1629,6 @@ fn an_old_scratch_default_is_renamed_once_and_a_persons_name_survives() {
             "Scratchpad"
         );
     }
-}
-
-#[test]
-fn deleting_a_run_releases_its_challenge_and_upgrading_cleans_older_orphans() {
-    let dir = Dir::new("challenge-orphans");
-    let (mut store, _) = Store::open_with(&dir.db(), &MIGRATIONS[..13], at(OPENED)).unwrap();
-    let p = project("/work/clock");
-    let t = thought(Some(p.id), Phase::Captured);
-    let mut tx = store.begin().unwrap();
-    tx.insert_project(&p).unwrap();
-    tx.insert_thought(&t).unwrap();
-    tx.commit().unwrap();
-    drop(store);
-    let db = rusqlite::Connection::open(dir.db()).unwrap();
-    for id in [ThoughtId::mint(), t.id] {
-        db.execute("INSERT INTO challenge_jobs VALUES (?1,?2,'part/clock',?3)", rusqlite::params![id.uuid().to_string(), p.id.uuid().to_string(),
-            json!({"id":id,"project":p.id,"part":"part/clock","cwd":"/work/clock","agent":"codex","snapshot":{},"trial":null}).to_string()]).unwrap();
-    }
-    drop(db);
-    let (mut store, _) = open(&dir.db());
-    let count = || {
-        rusqlite::Connection::open(dir.db())
-            .unwrap()
-            .query_row("SELECT count(*) FROM challenge_jobs", [], |r| {
-                r.get::<_, i64>(0)
-            })
-            .unwrap()
-    };
-    assert_eq!(count(), 1);
-    let mut tx = store.begin().unwrap();
-    assert!(tx.delete_thought(t.id).unwrap());
-    tx.commit().unwrap();
-    assert_eq!(count(), 0);
 }
 
 #[test]

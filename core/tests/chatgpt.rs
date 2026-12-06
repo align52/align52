@@ -17,32 +17,18 @@
 mod common;
 
 use align52_proto::{
-    AddProject, ChatGpt, Code, Empty, FixtureClock, PrefKey, PrefValue, ProjectId, SignIn,
-    ThoughtId, call,
+    ChatGpt, Code, Empty, FixtureClock, PrefKey, PrefValue, SignIn, ThoughtId, call,
 };
 use common::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// What the stand-in answers a placing call with.
-#[derive(Clone)]
-enum Reply {
-    /// A whole stream with this text.
-    Answer(String),
-    /// A refusal before any stream, with OpenAI's code.
-    Refuse(u16, &'static str),
-    /// A stream that fails in the middle: a limit reached.
-    Limit,
-    /// A stream that ends before it is complete.
-    Cut,
-}
-
-/// One authorisation code the stand-in gave out.
 struct Grant {
     challenge: String,
     redirect: String,
@@ -66,8 +52,6 @@ struct State {
     seen: Vec<String>,
     /// What it found wrong in a request.
     problems: Vec<String>,
-    /// Each placing call's body.
-    bodies: Vec<Value>,
     /// Each refresh token it was asked to end.
     revoked: Vec<String>,
     /// Each authorisation address it was opened at, as its fields.
@@ -88,7 +72,6 @@ struct State {
     /// Milliseconds it takes to answer a renewal, and a code's exchange.
     renew_delay: u64,
     code_delay: u64,
-    replies: VecDeque<Reply>,
 }
 
 struct StandIn {
@@ -116,10 +99,6 @@ impl StandIn {
 
     fn with<T>(&self, f: impl FnOnce(&mut State) -> T) -> T {
         f(&mut self.st.lock().unwrap())
-    }
-
-    fn answers(&self, reply: Reply) {
-        self.with(|s| s.replies.push_back(reply));
     }
 
     fn no_problems(&self) {
@@ -487,76 +466,6 @@ fn serve(mut conn: TcpStream, base: &str, st: &Mutex<State>) {
             }
             json("200 OK", json!({ "models": models }))
         }
-        ("POST", "/v1/responses") => {
-            let body: Value = serde_json::from_str(&text).unwrap_or_default();
-            if body["store"] != false || body["stream"] != true {
-                found.push("responses: store and stream".into());
-            }
-            for f in [
-                "max_output_tokens",
-                "temperature",
-                "top_p",
-                "previous_response_id",
-                "user",
-                "metadata",
-            ] {
-                if body.get(f).is_some() {
-                    found.push(format!("responses: {f}"));
-                }
-            }
-            if !header("content-type")
-                .unwrap_or_default()
-                .contains("application/json")
-            {
-                found.push("responses: not JSON".into());
-            }
-            s.bodies.push(body);
-            let event = |e: Value| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap());
-            match s.replies.pop_front().unwrap_or(Reply::Cut) {
-                Reply::Refuse(code, error) => {
-                    let status = match code {
-                        429 => "429 Too Many Requests",
-                        403 => "403 Forbidden",
-                        _ => "400 Bad Request",
-                    };
-                    json(
-                        status,
-                        json!({ "error": { "code": error, "message": "Not now." } }),
-                    )
-                }
-                reply => {
-                    let mut out = event(
-                        json!({ "type": "response.created", "response": { "id": "resp_1", "status": "in_progress" } }),
-                    );
-                    match reply {
-                        Reply::Limit => {
-                            out += &event(
-                                json!({ "type": "response.failed", "response": { "id": "resp_1", "status": "failed",
-                            "error": { "code": "subscription_sharing_usage_limit_exceeded", "message": "Usage limit reached." } } }),
-                            )
-                        }
-                        Reply::Answer(text) => {
-                            let half = text.len() / 2;
-                            for piece in [&text[..half], &text[half..]] {
-                                out += &event(
-                                    json!({ "type": "response.output_text.delta", "delta": piece }),
-                                );
-                            }
-                            out += &event(
-                                json!({ "type": "response.completed", "response": { "id": "resp_1", "status": "completed",
-                                "output": [{ "type": "message", "role": "assistant", "content": [{ "type": "output_text", "text": text }] }] } }),
-                            );
-                        }
-                        _ => {
-                            out += &event(
-                                json!({ "type": "response.output_text.delta", "delta": "{\"quote\":" }),
-                            )
-                        }
-                    }
-                    ("200 OK".into(), "text/event-stream", out, None)
-                }
-            }
-        }
         _ => json("404 Not Found", json!({ "error": "not here" })),
     };
     s.problems.extend(found);
@@ -627,7 +536,6 @@ struct Placing {
     w: Watch,
     data: Folder,
     openai: StandIn,
-    app: ProjectId,
 }
 
 impl Placing {
@@ -637,30 +545,10 @@ impl Placing {
 
     /// The same, the core started with `extra`.
     fn with(prefix: &str, extra: &[&str]) -> Placing {
-        Placing::built(prefix, extra, true)
-    }
-
-    fn built(prefix: &str, extra: &[&str], projects: bool) -> Placing {
         let data = Folder::new(prefix);
         let openai = StandIn::start();
         let core = Placing::core(&data, &openai, extra);
         let mut w = core.watch();
-        let mut add = |name: &str| {
-            let folder = data.0.join(name);
-            std::fs::create_dir_all(&folder).unwrap();
-            let add = AddProject {
-                id: ProjectId::mint(),
-                folder: folder.to_str().unwrap().into(),
-                name: None,
-                create: false,
-            };
-            w.ok::<call::ProjectAdd>(&add)
-        };
-        let app = match projects {
-            true => (add("app"), add("folio")).0,
-            false => ProjectId::mint(),
-        };
-        std::fs::create_dir_all(data.0.join("route")).unwrap();
         w.ok::<call::FixtureClock>(&FixtureClock {
             now: time(wall_ms()),
         });
@@ -669,7 +557,6 @@ impl Placing {
             w,
             data,
             openai,
-            app,
         }
     }
 
@@ -954,69 +841,4 @@ fn a_client_id_openai_no_longer_knows_is_forgotten_when_the_browser_never_comes_
         p.sign_out();
     }
     p.openai.no_problems();
-}
-#[path = "common/helper_jobs.rs"]
-mod helper_jobs;
-
-#[test]
-fn five_helper_jobs_use_the_chatgpt_grant_and_off_makes_no_request() {
-    let mut p = Placing::new("helper-chatgpt");
-    p.sign_in();
-    let server = &p.openai;
-    helper_jobs::exercise(
-        &p._core,
-        &mut p.w,
-        p.app,
-        &p.data.0.join("app"),
-        |v| server.answers(Reply::Answer(v.to_string())),
-        true,
-    );
-    assert_eq!(server.with(|s| s.bodies.len()), 5);
-    assert!(server.with(|s| s.bodies[3].to_string().contains("fn second_clock")));
-    assert!(server.with(|s| s.bodies[3].to_string().contains("Read the harbour scale.")));
-    assert!(!server.with(|s| s.bodies[3].to_string().contains("examplefixturebasename")));
-    p.kept_nowhere();
-}
-
-#[test]
-fn a_helper_provider_refusal_or_a_failed_stream_returns_no_suggestion() {
-    let mut p = Placing::new("helper-refusal");
-    std::fs::write(p.data.0.join("app/README.md"), "Read tide times.").unwrap();
-    p.sign_in();
-    for reply in [Reply::Refuse(403, "forbidden"), Reply::Limit] {
-        p.openai.answers(reply);
-        assert!(!matches!(
-            p.w.raw("helper.draft", json!({"id":p.app})),
-            align52_proto::Outcome::Ok(_)
-        ));
-    }
-}
-
-/// “The helper”: the same five acceptance inputs on the public service with a fresh
-/// browser grant. The fixture core keeps credentials in memory and its home is temporary.
-#[cfg(unix)]
-#[test]
-#[ignore = "requires a person to approve a disposable ChatGPT account in a browser"]
-fn signed_in_chatgpt_answers_each_helper_job() {
-    let data = Folder::new("helper-signed-in");
-    let core = Core::start_patient(&data.0, &[], &[], Duration::from_secs(600));
-    let mut s = Scene::on(core, data);
-    s.w.c
-        .stream()
-        .set_read_timeout(Some(Duration::from_secs(480)))
-        .unwrap();
-    let address = s.w.ok::<call::ChatgptSignIn>(&Empty {});
-    eprintln!("Open this sign-in address in the test account's browser: {address}");
-    s.w.until("the test account signed in", |m| {
-        matches!(m.prefs.get(&PrefKey::Chatgpt),Some(PrefValue::Chatgpt(Some(c))) if c.state == SignIn::SignedIn)
-    });
-    helper_jobs::exercise(
-        &s.core,
-        &mut s.w,
-        s.project,
-        &s.data.0.join("app"),
-        |_| {},
-        false,
-    );
-    s.w.ok::<call::ChatgptSignOut>(&Empty {});
 }

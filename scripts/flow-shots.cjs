@@ -17,7 +17,6 @@ const type = (text) => `(() => { const a = document.querySelector('#capture-inpu
 // name, page, scene, flow kind, its options, what to run in the page, what to cut out (a selector's box, padded).
 const SHOTS = [
   ['settings-models', 'workspace', 'normal', 'off', {}, sheet({ kind: 'settings', at: 'models' }), '.sheet'],
-  ['settings-behaviour', 'workspace', 'normal', 'off', {}, sheet({ kind: 'settings', at: 'behaviour' }), '.sheet'],
   ['settings-models-on', 'workspace', 'normal', 'plain', {}, sheet({ kind: 'settings', at: 'models' }), '.sheet'],
   ['offer-first', 'workspace', 'first-folder', 'off', {}, '', '.capture'],
   ['settings-off', 'workspace', 'normal', 'no-service', { voice: false }, `(__fake.records.prefs.length = 0, ${sheet({ kind: 'settings', at: 'voice' })})`, '.sheet'],
@@ -71,14 +70,10 @@ async function main(out, only = '') {
         // A folder is open, an agent signed in, and nothing was ever captured: the moment placing is offered unasked.
         if (sc === 'first-folder') Object.assign(base, { thoughts: [], sessions: [], terminals: [], questions: [], results: [], layouts: [] });
         const records = flow(base, kind, opts);
-        if (cut === '.capture') {
-          records.projectPlan = {...require('./craft-scenes.cjs').fixture('many','board').plan,
-            project_id: records.projects.find(p => p.kind === 'folder' && p.open).id};
-        }
         const page = await open(browser, { label, records, url: server.url, dpr, viewport: { width: 1180, height: 820 } });
         if (label === 'workspace') await page.waitForFunction(() => window.__ws?.ui.ready);
         if (cut === '.capture') {
-          await require('./motion-pages.cjs').projectComposer(page,records.projectPlan.project_id);
+          await require('./motion-pages.cjs').projectComposer(page,records.projects.find(p => p.kind === 'folder' && p.open).id);
         }
         if (act) {
           await page.evaluate(`${act}; window.__motion.redraw()`);

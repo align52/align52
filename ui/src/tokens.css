@@ -4,36 +4,33 @@
   /* surfaces */
   --bg:#0a0a0b;        /* window, sidebar, surface, rail: one black */
   --tab-bar:#000;      /* recessed tab bar behind inactive tabs */
-  --raised:#111113;    /* nothing floats in the window; kept for host-drawn panels */
+  --raised:#111114;    /* nothing floats in the window; kept for host-drawn panels */
   --sheet:#000;        /* sheets */
-  --hover:#141416;     /* a row or control under the pointer */
-  --sel:#1a1a1d;       /* selected row, pressed row */
-  --fill:#17171a;      /* quiet button, answer under the pointer */
-  --fill-hover:#222226;
+  --hover:rgb(255 255 255/.065);     /* a row or control under the pointer */
+  --sel:rgb(255 255 255/.1);       /* selected row, pressed row */
+  --fill:#1d1d22;      /* quiet button, answer under the pointer */
+  --fill-hover:#2c2c32;
   --seam:#000;         /* the one-pixel divider between terminals */
   --scrim:rgb(0 0 0/.5);
+  --hint:#76777f;
+  --f-reading:400 round(15px*var(--ts),1px)/round(22px*var(--ts),1px) var(--ui);
+  --dialog-radius:14px;
+  --dialog-scrim:rgb(0 0 0/.56);
+  --dialog-depth:var(--ring-surface),var(--top-light-surface),0 0 0 1px rgb(0 0 0/.55),0 32px 70px -12px rgb(0 0 0/.8);
   /* text */
-  --fg:#f2f2f3;        /* 17.7 : 1 on --bg */
-  --fg2:#a3a4aa;       /*  8.0 : 1 */
-  --fg3:#7c7d84;       /*  4.8 : 1; times, hints, disabled */
-  --fg-field:#c4c5cb;  /* secondary words on the Composer's surface: 10 : 1 on it with the keyboard */
+  --fg:#f5f5f7;        /* 17.7 : 1 on --bg */
+  --fg2:#afb0b8;       /*  8.0 : 1 */
+  --fg3:var(--fg2);       /*  4.8 : 1; times, hints, disabled */
+  --fg-field:#d4d5db;  /* secondary words on the Composer's surface: 10 : 1 on it with the keyboard */
   --ink:#0d0d0e;       /* text on metal */
   /* The product whose mark is drawn, including marks shipped as artwork. */
   --agent-claude:#d97757;
   --agent-agy:#3186ff;
-  --agent-qwen:#082dff;
-  --agent-crush:#6b50ff;
-  --agent-aider:#01ffac;
   --agent-codex:#ffffff;
   --agent-chatgpt:#ffffff;
-  --agent-cursor:#edecec;
-  --agent-cursor-agent:var(--agent-cursor);
   --agent-opencode:#eeeeee;
-  --agent-copilot:var(--fg);
   --agent-pi:#4d9abf;
   --agent-ollama:var(--fg);
-  --agent-droid:#fafafa;
-  --agent-goose:var(--fg);
   --agent-own:var(--fg);
   --agent-you:var(--lit-ice);
   --writer-new:#b9c3f6;
@@ -46,29 +43,26 @@
   --flow-fill:rgb(255 255 255/.03);
   --flow-edge:rgb(255 255 255/.09);
   /* lines */
-  --line:#1f2024; --line2:#33343a;
+  --line:#222328; --line2:#37383f;
   /* meaning */
   --accent:#dfe4ec;    /* keyboard focus ring only */
-  --asks:#eab676;      /* needs you */
-  --fail:#f0716e;      /* failure, or the key that ends running work or discards work */
+  --asks:#f7b65c;      /* needs you */
+  --fail:#f2706c;      /* failure, or the key that ends running work or discards work */
   --plus:var(--fg2); --minus:var(--fg3);              /* a diffstat's counts */
   --add:rgb(155 203 167/.09); --del:rgb(240 113 110/.09);  /* a diff's lines, under the sign that marks them */
   /* Materials (NOTES §5): every control is one of four, on the ground above.
      Surface: the Composer: opaque graphite of the ground's own family with a hairline round it, brighter along its
        top. The room's light stands around it and never shows through it, so it has no colour of its own.
      Metal: the key, the one primary action in view, and the caps that show a key. A flat, evenly lit face its label
-       always reads on (--ink on it is 15 : 1); the metal is at its edges: a bright top edge, the chromatic glint along
-       its lower edge, a soft shadow beneath. Never a band behind the words.
+       always reads on (--ink on it is 15 : 1); the metal is at its edges: a bright top edge and a soft shadow beneath. Never a band behind the words.
      Quiet: every other control: text, a fill only under the pointer (--hover, --sel), a hairline round a button.
-     Edge: --lit, the chromatic lit edge, for what has the keyboard and what is live. Never text, never decoration. */
+     Focused writing fields use the quiet field edge. */
   --surface:var(--fill);
   --surface-lit:var(--sel);
   --surface-edge:inset 0 1px 0 var(--line2),inset 0 0 0 1px var(--line),0 30px 60px -28px rgb(0 0 0/.85);
   --key:linear-gradient(180deg,#eceef1,#dde0e5);
   --key-edge:inset 0 1px 0 #fff,0 1px 0 #000,0 3px 7px -2px rgb(0 0 0/.75);
   --key-down:inset 0 1px 2px rgb(0 0 0/.28);
-  --lit:linear-gradient(90deg,#b98a5e,#edcda6 18%,#f7f8fa 40%,#a9c0df 62%,#7b92c4 82%,#a58aa6);
-  --lit-v:linear-gradient(180deg,#f7f8fa,#a9c0df 55%,#b98a5e);
   --bloom:#c46f3c,#dc9a52 16%,#dfe4ec 33%,#8fb2d8 50%,#5f7fc0 66%,#a7789a 83%,#c46f3c;
   --sheet-shadow:0 0 0 1px var(--line),0 30px 70px rgb(0 0 0/.7);
   /* Depth by rank (docs/build/same-page.md, “Depth by rank”). Every stroke is a shadow, so it stays crisp and never
@@ -86,26 +80,26 @@
      (cards, panels, the opened entry), and inside a board's zoomable plane --depth-plane (the ring and one tight
      shadow, never blur layered on blur, and no shadow at the far zoom level). Rows, quiet keys and chips are flat: a
      wash under the pointer (--hover), deeper while pressed (--sel). */
-  --tray-depth:0 0 0 .5px rgb(255 255 255/.12),inset 0 .5px 0 rgb(255 255 255/.06),0 16px 32px -10px rgb(0 0 0/.8);
-  --tray-key-light:inset 0 .5px 0 rgb(255 255 255/.1);
+  --tray-depth:0 0 0 .5px rgb(255 255 255/.18),inset 0 .5px 0 rgb(255 255 255/.11),0 1px 2px rgb(0 0 0/.6),0 18px 36px -12px rgb(0 0 0/.92);
+  --tray-key-light:inset 0 .5px 0 rgb(255 255 255/.14);
   --tray-hint-fill:#1d1d21;
   --tray-hint-depth:0 0 0 .5px rgb(255 255 255/.12),0 10px 20px -8px rgb(0 0 0/.8);
   --tray-ease:cubic-bezier(.22,1,.36,1);
-  --ring-key:0 0 0 .5px rgb(255 255 255/.1);
-  --ring-key-hover:0 0 0 .5px rgb(255 255 255/.16);
+  --ring-key:0 0 0 .5px rgb(255 255 255/.17);
+  --ring-key-hover:0 0 0 .5px rgb(255 255 255/.26);
   --ring-main:0 0 0 .5px rgb(0 0 0/.5);
-  --ring-surface:0 0 0 .5px rgb(255 255 255/.1);
-  --ring-plane:0 0 0 1px rgb(255 255 255/.08);
-  --top-light-key:inset 0 .5px 0 rgb(255 255 255/.08);
+  --ring-surface:0 0 0 .5px rgb(255 255 255/.15);
+  --ring-plane:0 0 0 1px rgb(255 255 255/.11);
+  --top-light-key:inset 0 .5px 0 rgb(255 255 255/.16);
   --top-light-main:inset 0 1px 0 rgb(255 255 255/.95);
-  --top-light-surface:inset 0 .5px 0 rgb(255 255 255/.05);
+  --top-light-surface:inset 0 .5px 0 rgb(255 255 255/.09);
   --bottom-shade-main:inset 0 -1px 0 rgb(13 13 14/.12);
-  --contact-key:0 1px 1px rgb(0 0 0/.55);
+  --contact-key:0 1px 1px rgb(0 0 0/.6),0 2px 5px -2px rgb(0 0 0/.55);
   --contact-main:0 1px 1px rgb(0 0 0/.6);
   --soft-main:0 4px 10px -3px rgb(0 0 0/.6);
-  --soft-surface:0 12px 28px -10px rgb(0 0 0/.65);
-  --shadow-plane:0 2px 4px -1px rgb(0 0 0/.55);
-  --halo-main:0 0 10px -1px rgb(223 228 236/.14);
+  --soft-surface:0 1px 2px rgb(0 0 0/.5),0 16px 32px -12px rgb(0 0 0/.85);
+  --shadow-plane:0 2px 5px -1px rgb(0 0 0/.6);
+  --halo-main:0 0 12px -1px rgb(223 228 236/.22);
   --sheen-main:linear-gradient(180deg,#f2f4f6,#e9ebef 45%,#dcdfe4);
   --sheen-main-hover:linear-gradient(180deg,#f7f8f9,#eff1f3 45%,#e3e6ea);
   --sheen-main-down:linear-gradient(180deg,#d9dce1,#e2e5e9);
@@ -119,21 +113,10 @@
   --depth-key-down:var(--ring-key),var(--press-shade);
   --depth-surface:var(--ring-surface),var(--top-light-surface),var(--soft-surface);
   --depth-plane:var(--ring-plane),var(--shadow-plane);
-  /* Prism, the picked hand (plan, “Package 30”; docs/design/prism-hand.md). White light draws what is there, and one
-     of six colours draws what a plan tool makes. The stops --lit and --bloom already contain, by name, and the one
-     green the chromatic lacked. The warm stops stay inside --lit and --bloom only: beside --asks they read as
-     "needs you". No tool colour is amber or red. */
-  --lit-white:#f7f8fa; --bloom-white:#dfe4ec; --lit-ice:#a9c0df; --bloom-ice:#8fb2d8;
+  /* Light and bloom colours for workspace feedback. */
+  --lit-white:#f7f8fa; --bloom-white:#dfe4ec; --lit-ice:#9cc4f8; --bloom-ice:#8fb2d8;
   --lit-steel:#7b92c4; --bloom-steel:#5f7fc0; --lit-mauve:#a58aa6; --bloom-mauve:#a7789a;
-  --patina:#9bcba7;    /* the green --add carries at 9 % */
-  --tool-flow:var(--patina);
-  --tool-states:color-mix(in oklch,var(--patina),var(--bloom-ice));
-  --tool-look:var(--bloom-ice);
-  --tool-decision:var(--bloom-steel);
-  --tool-package:color-mix(in oklch,var(--bloom-steel),var(--bloom-mauve));
-  --tool-challenge:var(--bloom-mauve);
-  --ramp:linear-gradient(90deg,var(--tool-flow),var(--tool-states),var(--tool-look),var(--tool-decision),var(--tool-package),var(--tool-challenge));  /* the stage mark and the stage line: further along shows more */
-  --tool-line:var(--fg-field);   /* the line that draws what is there */
+  --patina:#7fd69c;    /* the green --add carries at 9 % */
   --arrived:var(--lit-ice);      /* the mark and the light where something arrived that the person did not do */
   /* type. One family at its normal width for everything said in words; the monospace face for figures, keys, counts
      and code only. Hierarchy is size, weight and colour. Each role is one size, weight, line height and letter
@@ -198,6 +181,7 @@
   --t-cheer:700ms;     /* the light after an action that worked */
   --t-play:1200ms;     /* a tool's drawing, once */
   --t-rise:1100ms;     /* a statistics bar or meter rising to its new figure */
+  --t-raster-step:20ms; /* between successive groups of arriving statistics cells */
   --t-step:70ms;       /* between two things that arrive together */
   --t-line:50ms;       /* between the lines of a fold as it opens (Depth by rank) */
   --t-part:80ms;       /* between the parts of an opened entry as they arrive (Depth by rank) */

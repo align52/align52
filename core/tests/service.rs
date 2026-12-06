@@ -299,7 +299,11 @@ fn each_caller_reaches_only_its_own_calls() {
     );
 
     let mut host = core.device_as(DeviceId::mint(), 1, Some("host")).unwrap();
-    for token_call in ["question.ask", "session.event", "question.received"] {
+    for token_call in [
+        "session.hook_prompt",
+        "session.event",
+        "session.hook_receipt",
+    ] {
         assert_eq!(code(raw(&mut host, token_call, json!({}))), Code::Denied);
     }
 

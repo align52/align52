@@ -11,12 +11,6 @@ Wave two is joined locally on `build/join2` in the plan’s first-parent order. 
 
 ## Repaired
 
-- A sent-off worker inherits its package’s part from the saved job. Keep records new source ownership, the worker’s identity and the returned plan change with the accepted code. If Keep finds a conflicting edit, it preserves that edit and the worker’s copy for a retry. Discard leaves the main project’s files and registry as they were.
-- Home reads the package results of open projects. A match requires an agreed picture, a positive worker report and no recorded picture difference. Keep and Discard count the recorded settlement independently. Closing a project removes its contribution.
-- Results render the picture saved at Build, including sealed HTML. The native viewers can read frozen media, PDFs and Quick Look inputs from the snapshot directory. The part, Home and notch use the same package activity and helper summary. The package editor and result share the brief fields. The part and Composer share the registry paging implementation.
-- Publishing a newly pinned question now takes precedence over an older snapshot from the plan watcher. Draw carries the notch caption into the workspace even when WebKit delivers the window event first. The Composer reserves space for Draw during startup so the microphone and Start key stay in place.
-- An expanded result under Needs you shows the core’s full reason for refusing Keep and the action for a leftover worktree. Earlier shows where the accepted changes landed. The native smoke test now opens results and invokes their named actions through the joined Home.
-
 ## Stand-ins gone, and stand-ins that stay
 
 | File | Disposition and owner |

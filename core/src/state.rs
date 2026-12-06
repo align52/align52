@@ -419,7 +419,6 @@ impl Launcher for FixtureLauncher {
             return Err(why.clone());
         }
         Ok(Terminal {
-            worker: None,
             agent: Some(launch.agent.clone()),
             id: TerminalId::try_from(launch.session.uuid()).map_err(|e| e.to_string())?,
             rev: Rev::ZERO,
@@ -930,16 +929,6 @@ impl Machine<'_, '_> {
             project.map(Destination::New)
         };
         let mode = if to.is_none() { Mode::Note } else { Mode::Ask };
-        // “Same page”: a follow-up's brief is the person's words and the lines of what it is about (see
-        // `calls::capture_with`); a new task's is the board's selection.
-        let brief = match (c.session_id, c.board_context) {
-            (Some(_), Some(about)) => Some(format!("{}\n\n{about}", c.text)),
-            (None, Some(details)) => Some(format!(
-                "{}\n\nSelected on the board\n{details}\n\nRead selected pin files first, then after building run align52 project map <built-file> --at <part>, align52 project pin <built-file> --at <part> --says <caption> and align52 project point <returned-pin-key> --says <sentence>.",
-                c.text
-            )),
-            (_, None) => None,
-        };
         let t = Thought {
             id: c.id,
             rev: Rev::ZERO,
@@ -954,7 +943,7 @@ impl Machine<'_, '_> {
             project_id: c.project_id,
             card_id: None,
             session_id: None,
-            brief,
+            brief: None,
             route: None,
             // Saved for later by the person: nobody is asked about a note.
             placed: (mode == Mode::Note).then_some(Placed::Kept),
@@ -1137,8 +1126,7 @@ impl Machine<'_, '_> {
             let model = kept.or_else(|| t.model.clone());
             // A new run is named by the title a model gave the work.
             let title = t.route.as_ref().and_then(|r| r.title.clone());
-            let package = self.tx.package_job(t.id)?.is_some();
-            let generated = (package || t.source == Source::Generated)
+            let generated = (t.source == Source::Generated)
                 .then(|| t.text.lines().next().map(str::to_owned))
                 .flatten();
             let title = generated.clone().or(title).filter(|_| target.is_none());
@@ -1160,7 +1148,7 @@ impl Machine<'_, '_> {
                 cwd,
                 exit: None,
                 error: None,
-                pointer: None,
+
                 activity: Vec::new(),
             };
             self.tx.insert_session(&session)?;
@@ -1386,7 +1374,7 @@ impl Machine<'_, '_> {
             cwd,
             exit: None,
             error: None,
-            pointer: None,
+
             activity: Vec::new(),
         };
         Ok(self.tx.insert_session(&session)?)
@@ -1394,7 +1382,7 @@ impl Machine<'_, '_> {
 
     fn ready(&mut self, mut s: Session) -> Result<()> {
         self.went_on(&s)?;
-        s.pointer = None;
+
         s.state = S::Idle;
         Ok(self.tx.update_session(&s)?)
     }
@@ -1636,7 +1624,7 @@ impl Machine<'_, '_> {
             |q| q.session_id == Some(id) && q.turn == Some(turn),
             Q::Withdrawn,
         )?;
-        s.pointer = None;
+
         s.state = S::Idle;
         let mut t = thought.filter(|t| t.phase == P::Working && t.session_id == Some(id));
         if s.thought_id.is_none() && turn > 0 {
@@ -1652,12 +1640,6 @@ impl Machine<'_, '_> {
         }
         match ending {
             Ending::Finished(answer) => {
-                let answer = match (&t, answer) {
-                    (Some(t), None) if self.tx.package_job(t.id)?.is_some() => {
-                        Some("## Open\nThe worker returned without a build summary.".to_owned())
-                    }
-                    (_, answer) => answer,
-                };
                 if let (Some(t), Some(body)) = (&mut t, answer) {
                     let result = TurnResult {
                         id: self.mint(&[
@@ -1797,9 +1779,6 @@ impl Machine<'_, '_> {
         resumed: Option<&Session>,
         attempt: AttemptId,
     ) -> Result<(String, Option<Worktree>)> {
-        if let Some(job) = self.tx.challenge_job(t.id)? {
-            return Ok((job.cwd, None));
-        }
         let again = |owner: ThoughtId, w: &Workdir| {
             let workdir = Box::new(w.clone());
             (w.path.clone(), Some(Worktree::Again { owner, workdir }))
@@ -1817,15 +1796,13 @@ impl Machine<'_, '_> {
         {
             return Ok(again(owner.id, w));
         }
-        let package = self.tx.package_job(t.id)?.is_some();
-        let isolated = package
-            || p.git
-                && p.kind == ProjectKind::Folder
-                && match p.isolate {
-                    Isolate::Never => false,
-                    Isolate::Always => true,
-                    Isolate::Busy => self.tx.busy(p.id)?,
-                };
+        let isolated = p.git
+            && p.kind == ProjectKind::Folder
+            && match p.isolate {
+                Isolate::Never => false,
+                Isolate::Always => true,
+                Isolate::Busy => self.tx.busy(p.id)?,
+            };
         let hex = attempt.uuid().simple().to_string();
         let name = hex[hex.len() - NAME..].to_owned();
         Ok((p.folder.clone(), isolated.then_some(Worktree::New { name })))
@@ -1883,7 +1860,6 @@ impl Machine<'_, '_> {
         w.changes = match () {
             () if keep && found.gone => Changes::Kept,
             () if discard && found.gone => Changes::Discarded,
-            () if !found.gone && self.tx.package_job(t.id)?.is_some() => Changes::Pending,
             () if found.gone || found.spare => Changes::Clean,
             () => Changes::Pending,
         };
@@ -1964,7 +1940,7 @@ impl Machine<'_, '_> {
         {
             self.record_run(&s, None, "ended")?;
         }
-        s.pointer = None;
+
         s.state = S::Ended;
         s.exit = exit.or(s.exit);
         s.error = error.or(s.error);
@@ -2025,21 +2001,11 @@ impl Machine<'_, '_> {
         {
             return Ok(());
         }
-        let job = thought
-            .map(|t| self.tx.package_job(t.id))
-            .transpose()?
-            .flatten();
         let run = thought.map_or_else(
             || format!("{}/{}", s.id.uuid(), s.turn),
             |t| t.id.uuid().to_string(),
         );
-        let (tool, place, thing) = if let Some(job) = &job {
-            (
-                "Package",
-                job.element.key.clone(),
-                job.element.name.as_str(),
-            )
-        } else if let Some(t) = thought {
+        let (tool, place, thing) = if let Some(t) = thought {
             (
                 "Run",
                 format!("thought/{}", t.id.uuid()),
@@ -2086,23 +2052,6 @@ impl Machine<'_, '_> {
                     "failed to finish"
                 },
             )?;
-        }
-        // A silent exit still returns the submitted report or a Wait on its package.
-        if matches!(t.phase, P::Failed | P::Done)
-            && self.tx.package_job(t.id)?.is_some()
-            && self.tx.package_result_id(t.id)?.is_none()
-        {
-            let body = "## Waits\nThe worker ended without a build summary.";
-            let result = TurnResult {
-                id: self.mint(&[b"package-return", t.id.uuid().as_bytes()])?,
-                rev: Rev::ZERO,
-                thought_id: t.id,
-                session_id: t.session_id,
-                turn: None,
-                kind: ResultKind::Answer,
-                summary: summary(body),
-            };
-            self.tx.insert_result(&result, body)?;
         }
         t.status = self.status(&t)?;
         t.updated = self.now;
@@ -2379,7 +2328,7 @@ fn fits(q: &Question, response: &Response) -> Result<()> {
 }
 
 /// The key of a question a session's agent asks through the core with
-/// `question.ask`: its `request`, kept per session (design §6).
+/// `session.hook_prompt`: its `request`, kept per session (design §6).
 pub fn ask_key(session: SessionId, request: &str) -> String {
     format!("ask {} {request}", session.uuid())
 }

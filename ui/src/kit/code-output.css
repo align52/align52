@@ -1,0 +1,52 @@
+html,
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: var(--f-text);
+}
+body {
+  display: flow-root;
+  padding: var(--sp3) var(--sp4);
+  overflow-wrap: anywhere;
+}
+.kit-code-output pre {
+  margin: 0;
+  font: var(--f-code);
+  white-space: pre-wrap;
+  tab-size: 4;
+}
+.kit-code-output section {
+  margin-top: var(--sp3);
+  padding-top: var(--sp2);
+  border-top: var(--hairline) solid var(--line);
+}
+.kit-code-output h3 {
+  font: var(--f-section);
+  color: var(--fg2);
+  margin: 0 0 var(--sp1);
+}
+p,
+figure {
+  margin: 0;
+}
+img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+.kit-code-output table {
+  border-collapse: collapse;
+  font: var(--f-code);
+  max-width: 100%;
+}
+.kit-code-output th,
+.kit-code-output td {
+  text-align: start;
+  padding: var(--sp1) var(--sp3) var(--sp1) 0;
+  border-bottom: var(--hairline) solid var(--line);
+}
+
+.kit-code-output .kit-code-error {
+  color: var(--error, var(--fg2));
+}

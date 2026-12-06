@@ -8,7 +8,7 @@
 //! of their own. The service follows each file from where its last reading
 //! stopped ([`read`]): when a session's turn ends (`session.turn_usage`,
 //! from the hooks Align52 already gives them), and in a background pass
-//! over the last 30 days of each agent's folder at start and every few
+//! over retained session files in each agent's folder at start and every few
 //! minutes after, which finds the sessions run outside Align52's terminals
 //! too. Reading happens on threads of its own, in batches, so neither a
 //! start nor a turn waits for it. Only numbers, ids, model names, folders
@@ -25,8 +25,8 @@ use crate::serve::Core;
 use crate::{effects, questions};
 use align52_proto::{
     AgentLimits, Code, Empty, Error, Known, LimitKind, LimitSource, LimitState, PlanUsage, Project,
-    ProjectId, ProviderReading, ReadUsage, SessionId, TerminalId, ThoughtId, Time, Tokens,
-    TurnUsage, UsageDay, UsageLimit, UsagePeriod, UsageSession, UsageSource, UsageTurn, UsageView,
+    ProjectId, ProviderReading, ReadUsage, TerminalId, Time, Tokens, TurnUsage, UsageDay,
+    UsageInstrument, UsageLimit, UsagePeriod, UsageSession, UsageSource, UsageTurn, UsageView,
     UsageWait,
 };
 use read::{Count, FileRead, Follow, Kind};
@@ -36,8 +36,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const DAY: u64 = 86_400_000;
-/// How far back the background pass reads.
-const DAYS: u64 = 30;
+/// Covers twelve previous full calendar months, their comparison month and the current month.
+const DAYS: u64 = 14 * 31;
 /// How often the background pass looks again.
 const KEEP_UP: Duration = Duration::from_secs(300);
 /// Bytes read in one batch before its findings are written.
@@ -72,8 +72,6 @@ pub struct State {
 struct Asker {
     terminal: Option<TerminalId>,
     project: ProjectId,
-    session: SessionId,
-    thought: Option<ThoughtId>,
 }
 
 #[derive(Clone, Debug)]
@@ -114,10 +112,6 @@ fn roots(kind: Kind) -> Vec<PathBuf> {
             vec![base.join("sessions"), base.join("archived_sessions")]
         }
         Kind::Agy => vec![home.join(".gemini/antigravity-cli/brain")],
-        Kind::Copilot => {
-            let base = var("COPILOT_HOME").unwrap_or_else(|| home.join(".copilot"));
-            vec![base.join("session-state")]
-        }
     }
 }
 
@@ -158,7 +152,10 @@ fn jsonl(dir: &Path) -> Vec<PathBuf> {
 /// Every session file of the agents, in the shapes each keeps them in.
 fn scan() -> Vec<(Kind, PathBuf)> {
     let mut out = vec![];
-    for kind in Kind::ALL {
+    for kind in Kind::ALL
+        .into_iter()
+        .filter(|k| crate::agents::find(k.id()).is_some())
+    {
         for root in roots(kind) {
             let found: Vec<PathBuf> = match kind {
                 Kind::Claude => dirs(&root)
@@ -178,10 +175,6 @@ fn scan() -> Vec<(Kind, PathBuf)> {
                 Kind::Agy => dirs(&root)
                     .into_iter()
                     .map(|c| c.join(".system_generated/logs/transcript.jsonl"))
-                    .collect(),
-                Kind::Copilot => dirs(&root)
-                    .into_iter()
-                    .map(|s| s.join("events.jsonl"))
                     .collect(),
             };
             out.extend(found.into_iter().map(|p| (kind, p)));
@@ -208,7 +201,7 @@ fn expand(wanted: Vec<Wanted>) -> Vec<(Kind, PathBuf, Option<Asker>)> {
                     out.extend(others.map(|p| (w.kind, p, None)));
                 }
             }
-            Kind::Agy | Kind::Copilot => {}
+            Kind::Agy => {}
         }
         out.push((w.kind, w.path, w.from));
     }
@@ -278,7 +271,7 @@ pub(crate) fn start(core: &mut Core) {
     });
 }
 
-/// Reads the agents' files: all that changed in the last 30 days, or the
+/// Reads the agents' files: all that changed in the retention window, or the
 /// ones `wanted` names. One reading runs at a time; what is asked for
 /// meanwhile runs after it.
 fn pass(core: &mut Core, wanted: Option<Vec<Wanted>>) {
@@ -392,7 +385,6 @@ fn note(kind: Kind, unread: u64) -> Option<String> {
         Kind::Agy => {
             Some("Antigravity's transcript can miss a generation, so these figures can be short.")
         }
-        Kind::Copilot => Some("Copilot records its counts only when a session ends."),
         _ => None,
     };
     let unread = (unread > 0).then(|| {
@@ -521,22 +513,6 @@ fn store(
         tx.usage_put_session(&s)?;
         changed = true;
     }
-    // “Vision and Build”: a worker's run counts its whole session, sub-agents included.
-    if let Some(from) = job.from
-        && let Some(thought) = from.thought
-        && s.tokens.total > 0
-    {
-        let run = align52_proto::RunUsage {
-            reading: "session".into(),
-            tokens: s.tokens.total,
-        };
-        // The subscribed pages refresh their numbers on this session's revision.
-        if tx.package_usage(thought, from.session, &run)?
-            && let Some(session) = tx.session(from.session)?
-        {
-            tx.update_session(&session)?;
-        }
-    }
     Ok(changed)
 }
 
@@ -613,7 +589,7 @@ pub(crate) fn turn(cx: &mut Cx, args: TurnUsage) -> Result<(), Error> {
     let source = match kind {
         Kind::Claude => Some(LimitSource::StatusLine),
         Kind::Agy => Some(LimitSource::StatusPayload),
-        Kind::Codex | Kind::Copilot => None,
+        Kind::Codex => None,
     };
     let invalid = || {
         Error::new(
@@ -642,22 +618,11 @@ pub(crate) fn turn(cx: &mut Cx, args: TurnUsage) -> Result<(), Error> {
             self::changed(cx.core);
         }
     }
-    let path = match (kind, args.transcript, args.session) {
-        (_, Some(named), _) => accepted(kind, &named),
-        (Kind::Copilot, None, Some(id))
-            if !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') =>
-        {
-            let root = roots(kind).into_iter().next();
-            root.and_then(|r| accepted(kind, &r.join(&id).join("events.jsonl").to_string_lossy()))
-        }
-        _ => None,
-    };
+    let path = args.transcript.and_then(|named| accepted(kind, &named));
     if let Some(path) = path {
         let from = Asker {
             terminal: session.terminal_id,
             project: session.project_id,
-            session: session.id,
-            thought: session.thought_id,
         };
         pass(
             cx.core,
@@ -823,6 +788,18 @@ fn day_name(index: i64) -> String {
         .unwrap_or_default()
 }
 
+fn month_start(day: i64, offset: i32) -> i64 {
+    let date = time::Date::from_julian_day((day + 2_440_588) as i32).expect("parsed day");
+    let month = date.year() * 12 + date.month() as i32 - 1 + offset;
+    let first = time::Date::from_calendar_date(
+        month.div_euclid(12),
+        time::Month::try_from((month.rem_euclid(12) + 1) as u8).unwrap(),
+        1,
+    )
+    .unwrap();
+    i64::from(first.to_julian_day()) - 2_440_588
+}
+
 fn day_parse(text: &str) -> Option<i64> {
     let mut parts = text.split('-');
     let (y, m, d) = (parts.next()?, parts.next()?, parts.next()?);
@@ -844,7 +821,7 @@ fn sources() -> Vec<UsageSource> {
             "claude" | "codex" => Known::Measured,
             _ => Known::Unknown,
         },
-        short: matches!(agent, "agy" | "copilot"),
+        short: agent == "agy",
     };
     vec![
         s(
@@ -869,13 +846,6 @@ fn sources() -> Vec<UsageSource> {
             note(Kind::Agy, 0).as_deref(),
         ),
         s(
-            "copilot",
-            Known::Measured,
-            false,
-            Known::Unknown,
-            note(Kind::Copilot, 0).as_deref(),
-        ),
-        s(
             "opencode",
             Known::Unknown,
             false,
@@ -883,25 +853,11 @@ fn sources() -> Vec<UsageSource> {
             Some("OpenCode keeps its counts in a database; only its hook's last step is read."),
         ),
         s(
-            "cursor-agent",
-            Known::Unknown,
-            false,
-            Known::Unknown,
-            Some("Only its hook's last generation is read."),
-        ),
-        s(
             "pi",
             Known::Unknown,
             false,
             Known::Unknown,
             Some("Only its hook's figures are read."),
-        ),
-        s(
-            "qwen",
-            Known::Unknown,
-            false,
-            Known::Unknown,
-            Some("Only its hook's last input is read."),
         ),
     ]
 }
@@ -927,7 +883,7 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
         pass(cx.core, None);
         stats::gather(cx.core);
     }
-    let first = today - DAYS as i64 + 1;
+    let earliest = month_start(today, -12);
     let named = |text: &Option<String>, or: i64| match text {
         Some(text) => {
             day_parse(text).ok_or_else(|| Error::new(Code::Invalid, "The day is not a date."))
@@ -935,16 +891,41 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
         None => Ok(or),
     };
     let (period_from, period_to) = (named(&args.from, today - 6)?, named(&args.to, today)?);
-    if !(first <= period_from && period_from <= period_to && period_to <= today) {
+    let month = (earliest..=today).contains(&period_from)
+        && period_from == month_start(period_from, 0)
+        && period_to + 1 == month_start(period_from, 1);
+    if period_from < earliest
+        || period_from > today
+        || period_to < period_from
+        || period_to - period_from > 30
+        || (!month && period_to > today)
+    {
         return Err(Error::new(
             Code::Invalid,
-            "The period is not within the last 30 days.",
+            "Choose up to 31 days within the retained months.",
         ));
     }
-    let (from, to) = (day_start(first, args.zone), day_start(today + 1, args.zone));
+    let previous = if month {
+        month_start(period_from, -1)
+    } else {
+        period_from - (period_to - period_from + 1)
+    };
+    // Existing reads within the recent window still return its full 30 days.
+    // Older calendar reads fetch only the requested month and its comparison.
+    let recent = period_from >= today - 29;
+    let first = if recent { today - 29 } else { period_from };
+    let last = if recent {
+        today.max(period_to)
+    } else {
+        period_to
+    };
+    let (from, to) = (
+        day_start(first.min(previous), args.zone),
+        day_start(last + 1, args.zone),
+    );
     let (day_from, day_to) = (day_start(day, args.zone), day_start(day + 1, args.zone));
     let since = from.min(day_from);
-    let (sessions, turns, day_turns, mut limits, projects) = effects::read(cx.core, |tx| {
+    let (sessions, mut turns, day_turns, mut limits, projects) = effects::read(cx.core, |tx| {
         Ok((
             tx.usage_sessions_since(since)?,
             tx.usage_turns(from, to)?,
@@ -964,11 +945,32 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
         .collect();
     let mut days: BTreeMap<(i64, String, Option<String>, Option<ProjectId>), UsageDay> =
         BTreeMap::new();
+    let mut instrument = UsageInstrument {
+        earliest_month: day_name(earliest),
+        ..Default::default()
+    };
+    let hours = (period_to - period_from + 1) as usize * 24;
+    let range_start = day_start(period_from, args.zone);
     for (agent, session, _, t) in &turns {
         let project = sessions
             .get(&(agent.clone(), session.clone()))
             .and_then(|s| s.project);
         let index = day_index(t.time.get(), args.zone);
+        if args.project.is_none() || project == args.project {
+            if (previous..period_from).contains(&index) {
+                instrument.previous += t.tokens.total;
+            }
+            if hours <= 168 && (period_from..=period_to).contains(&index) {
+                let bucket = ((t.time.get() - range_start) / 3_600_000) as usize;
+                instrument
+                    .hours
+                    .entry(agent.clone())
+                    .or_insert_with(|| vec![0; hours])[bucket] += t.tokens.total;
+            }
+        }
+        if index < first {
+            continue;
+        }
         let row = days
             .entry((index, agent.clone(), t.model.clone(), project))
             .or_insert_with(|| UsageDay {
@@ -984,6 +986,12 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
         if t.sub_agent {
             row.sub_agents.add(&t.tokens);
         }
+    }
+    // Keep write identities from the surrounding days for turns crossing a boundary.
+    // Historical reads may also request today's session details independently.
+    if day_to <= from || day_from >= to {
+        turns.extend(day_turns.iter().cloned());
+        turns.sort_by_key(|(_, _, _, t)| t.time);
     }
     // A turn's parts on the day are one turn.
     let mut of_day: BTreeMap<(String, String), Vec<(String, UsageTurn)>> = BTreeMap::new();
@@ -1006,7 +1014,6 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
         cx.core,
         stats::Read {
             now,
-            zone: args.zone,
             period: (
                 day_start(period_from, args.zone),
                 day_start(period_to + 1, args.zone),
@@ -1016,6 +1023,7 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
             turns: &turns,
             sessions: &sessions,
         },
+        &mut instrument,
     )?;
     let mut given = 0;
     let mut day_sessions = vec![];
@@ -1074,6 +1082,7 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
         }
     }
     Ok(UsageView {
+        instrument: Some(instrument),
         read: cx.core.usage.read,
         reading: cx.core.usage.running,
         sources: sources(),
@@ -1097,7 +1106,10 @@ pub(crate) fn usage(cx: &mut Cx, _: Empty) -> Result<Vec<PlanUsage>, Error> {
     let now = cx.core.seams.now();
     effects::read(cx.core, |tx| {
         let mut rows = tx.usage(now)?;
-        for kind in Kind::ALL {
+        for kind in Kind::ALL
+            .into_iter()
+            .filter(|k| crate::agents::find(k.id()).is_some())
+        {
             if let Some(s) = tx.usage_latest(kind.id())? {
                 rows.push(PlanUsage {
                     run: None,
@@ -1129,6 +1141,7 @@ pub(crate) fn usage(cx: &mut Cx, _: Empty) -> Result<Vec<PlanUsage>, Error> {
                 });
             }
         }
+        rows.retain(|row| crate::agents::find(&row.agent).is_some());
         rows.sort_by(|a, b| (&a.agent, &a.plan).cmp(&(&b.agent, &b.plan)));
         Ok(rows)
     })
@@ -1190,12 +1203,7 @@ pub(crate) fn report(cx: &mut Cx, mut row: PlanUsage) -> Result<(), Error> {
         return Ok(());
     }
     effects::write(cx.core, |tx| {
-        let mut changed = tx.put_usage(&row).map_err(effects::stored)?;
-        if let (Some(id), Some(run)) = (session.thought_id, run) {
-            changed |= tx
-                .package_usage(id, session.id, &run)
-                .map_err(effects::stored)?;
-        }
+        let changed = tx.put_usage(&row).map_err(effects::stored)?;
         if changed {
             // The subscribed pages refresh their numbers on this session's revision.
             tx.update_session(&session).map_err(effects::stored)?;
@@ -1219,8 +1227,8 @@ fn tokens(agent: &str, plan: &str, used: Option<u64>) -> Option<PlanUsage> {
 /// What a hook tells the service at a turn's end: the session file to read
 /// on, and limits its payload carries. Claude Code and Codex name their
 /// transcript at `Stop`, Antigravity reports quota through its title command
-/// and names its transcript when idle, Copilot names its session at `agentStop`.
-pub(crate) fn turn_from_hook(agent: &str, args: &[String], payload: &[u8]) -> Option<TurnUsage> {
+/// and names its transcript when idle.
+pub(crate) fn turn_from_hook(agent: &str, _args: &[String], payload: &[u8]) -> Option<TurnUsage> {
     let p: Value = serde_json::from_slice(payload).ok()?;
     let transcript = p["transcript_path"].as_str().map(str::to_owned);
     match agent {
@@ -1242,10 +1250,6 @@ pub(crate) fn turn_from_hook(agent: &str, args: &[String], payload: &[u8]) -> Op
                 limits,
             })
         }
-        "copilot" if args.first().is_some_and(|a| a == "agentStop") => Some(TurnUsage {
-            session: p["sessionId"].as_str().map(str::to_owned),
-            ..Default::default()
-        }),
         _ => None,
     }
 }
@@ -1444,7 +1448,6 @@ pub(crate) fn from_hook(agent: &str, payload: &[u8]) -> Vec<PlanUsage> {
     };
     let reading = match agent {
         "pi" => p["sessionTokens"].as_u64().map(|n| ("session", n)),
-        "cursor-agent" => p["generation_id"].as_str().map(|id| (id, row.used as u64)),
         "opencode" => p["id"].as_str().map(|id| (id, row.used as u64)),
         _ => None,
     };
@@ -1459,7 +1462,6 @@ fn readings(agent: &str, payload: &[u8]) -> Vec<PlanUsage> {
     let Ok(p) = serde_json::from_slice::<Value>(payload) else {
         return vec![];
     };
-    let event = p["hook_event_name"].as_str().unwrap_or("");
     let row = match agent {
         // `context_window.total_input_tokens` is the conversation's context
         // as it stands (its `used_percentage` is that over the window's
@@ -1470,15 +1472,6 @@ fn readings(agent: &str, payload: &[u8]) -> Vec<PlanUsage> {
             "Context in use",
             p["context_window"]["total_input_tokens"].as_u64(),
         ),
-        "cursor-agent" if event == "stop" => tokens(
-            agent,
-            "Last generation",
-            p["input_tokens"]
-                .as_u64()
-                .zip(p["output_tokens"].as_u64())
-                .and_then(|(i, o)| i.checked_add(o)),
-        ),
-        "qwen" if event == "Stop" => tokens(agent, "Last input", p["input_tokens"].as_u64()),
         "pi" if p["event"] == "agent_settled" => {
             tokens(agent, "Last request", p["totalTokens"].as_u64())
         }
@@ -1568,9 +1561,6 @@ mod tests {
         );
         let sub = br#"{"hook_event_name":"Stop","agent_id":"a","transcript_path":"/t/s.jsonl"}"#;
         assert!(turn_from_hook("claude", &[], sub).is_none());
-        let copilot = br#"{"sessionId":"c9"}"#;
-        let named = turn_from_hook("copilot", &["agentStop".into()], copilot).unwrap();
-        assert_eq!(named.session.as_deref(), Some("c9"));
         let agy = include_bytes!("../tests/fixtures/agents/agy/state-idle.json");
         let named = turn_from_hook("agy", &[], agy).unwrap();
         assert_eq!(named.limits.len(), 1);
@@ -1595,16 +1585,6 @@ mod tests {
             ("Context in use", 13526.)
         );
         assert!(rows[0].run.is_none());
-    }
-
-    #[test]
-    fn cursor_reports_its_generation_without_an_account_limit() {
-        let rows = from_hook(
-            "cursor-agent",
-            include_bytes!("../tests/fixtures/agents/cursor-agent/stop.json"),
-        );
-        assert_eq!(rows.len(), 1);
-        assert_eq!((rows[0].used, rows[0].limit), (5216., None));
     }
 
     #[cfg(unix)]

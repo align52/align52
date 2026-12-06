@@ -33,7 +33,7 @@ export function Loading({
     };
   }, [measured]);
   const loading = phase === 'loading' && (
-    <span role="status" aria-label={label} data-sign="loading" class={local ? 'loading-spinner' : 'plan-skeleton'} />
+    <span role="status" aria-label={label} data-sign="loading" class={local ? 'loading-spinner' : 'loading-skeleton'} />
   );
   if (!transfer) return loading || null;
   // Rule 7. Estimate from bytes observed during this transfer. A stalled

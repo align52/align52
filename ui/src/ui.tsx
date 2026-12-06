@@ -13,6 +13,13 @@ import { letters, lettersOf } from './way.ts';
 
 /** One owned set of icons on a 16 px grid, drawn as strokes. */
 const icons = {
+  play: () => <path d="M4.5 2.75 12.5 8l-8 5.25z"/>,
+  copy: () => <><rect x="5.75" y="5.75" width="7.5" height="7.5" rx="1.75"/><path d="M10 3H3v7"/></>,
+  bin: () => <path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 5.5l.75 7.5h5.5l.75-7.5"/>,
+  board: () => <><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></>,
+  chart: () => <path d="M2 13h12M4 10V7m4 3V3m4 7V5"/>,
+  reload: () => <path d="M13 3v4H9m3.3-.9A4.9 4.9 0 1 0 13 10"/>,
+  external: () => <path d="M9 2.5h4.5V7m0-4.5L7 9m-1-5H3v9h9v-3"/>,
   window: () => <><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.25" /><path d="M1.75 6.25h12.5" /></>,
   sidebar: () => <><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.25" /><path d="M5.75 2.75v10.5" /></>,
   splitr: () => <><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.25" /><path d="M8 2.75v10.5" /></>,
@@ -130,7 +137,6 @@ function productOf(agent: string) {
   const name = agent.trim().toLowerCase();
   if (!name || name === 'external' || name === 'unknown') return '';
   const id = [...records.agents.values()].find(row => row.name.toLowerCase() === name)?.id ?? name;
-  if (id === 'cursor-agent') return 'cursor';
   if (id === 'claude code') return 'claude';
   if (id === 'antigravity') return 'agy';
   return id;

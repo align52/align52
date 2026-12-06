@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Tide window</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 5% 7%;
+        background: #f4efe4;
+        color: #193e42;
+        font:
+          18px Georgia,
+          serif;
+      }
+      article {
+        max-width: 46rem;
+        border-top: 3px solid;
+        padding: 1.1rem 0;
+      }
+      h1 {
+        font-size: 2.5rem;
+        margin: 0.1em 0;
+      }
+      svg,
+      canvas {
+        display: block;
+        width: 100%;
+        height: 72px;
+      }
+      canvas {
+        height: 28px;
+      }
+      label,
+      output {
+        display: block;
+        margin: 0.5em 0;
+      }
+      .track {
+        background: #d9d5c9;
+        height: 12px;
+        margin: 12px 0;
+      }
+      .bar {
+        height: 100%;
+        width: 24%;
+        background: #408788;
+      }
+      input[type='range'] {
+        width: 100%;
+        accent-color: #287577;
+      }
+      small {
+        font: 14px system-ui;
+      }
+      p {
+        margin: 0.65em 0;
+      }
+    </style>
+  </head>
+  <body>
+    <article data-piece="paper">
+      <h1>Tide window</h1>
+      <p>Choose how much of the morning tide to draw.</p>
+      <svg viewBox="0 0 640 72">
+        <path
+          d="M0 49 Q80 6 160 30 T320 39 T480 35 T640 40"
+          stroke="#408788"
+          fill="none"
+          stroke-width="4"
+        />
+      </svg>
+      <label for="span">Timeline span</label
+      ><input id="span" data-module="minutes.js" type="range" min="0" max="100" step="1" value="24" />
+      <div class="track"><div class="bar" id="bar"></div></div>
+      <p id="reading">24 minutes (still)</p>
+      <canvas id="chart" width="640" height="28"></canvas>
+      <p><small id="status"></small></p>
+    </article>
+    <script>
+      globalThis.tideFixture = 'page';
+      globalThis.stage = (stage) => parent.postMessage({ pageFixture: { stage } }, '*');
+      addEventListener('error', (event) => stage(event.message || 'Resource failed'));
+      addEventListener('unhandledrejection', (event) => stage(String(event.reason)));
+      stage('Inline script started');
+    </script>
+    <script src="./palette.js"></script>
+    <script src="./refusals.js"></script>
+    <script type="module" src="./timeline.js"></script>
+  </body>
+</html>

@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync, spawnSync } = require('node:child_process');
-const { launch, screens, sleep, DEBUG, root } = require('./app-driver.cjs');
+const { launch, screens, sleep, DEBUG } = require('./app-driver.cjs');
 const { hand } = require('./native-pointer.cjs');
 const { temporaryFolder, onFixtureExit } = require('./test-folder.cjs');
 
@@ -40,7 +40,22 @@ async function main() {
   fs.mkdirSync(output, { recursive: true });
   const inspector = path.join(temporaryFolder(), 'orb-accessibility');
   execFileSync('swiftc', [path.join(__dirname, 'fixtures/orb-accessibility.swift'), '-o', inspector]);
-  const agents = require('./y-join-scenes.cjs');
+  const agents = {};
+  agents.fixture = {
+  fixturePrograms: {
+    claude: `#!/bin/sh
+case "$1" in
+  --version) echo '2.1.0 (Claude Code)';;
+  auth) touch "$HOME/checking"; while test -f "$HOME/hold"; do sleep 0.1; done; echo '{"loggedIn":true}';;
+  *) exit 1;;
+esac
+`,
+  },
+};
+agents.prefs = {
+  agent: 'fixture',
+};
+
   const app = await launch({ exe, ...agents.fixture, fixture: true, active: true, front: true, prefs: { setup_hidden: true, ...agents.prefs } });
   let keys;
   const observations = [];
@@ -102,7 +117,7 @@ async function main() {
       await sleep(600);
       await keys.type('paper'); // Targeted native events, independent of the keyboard layout.
       if (empty) { await keys.key(0, ['cmd']); await keys.key(51); }
-      if (name === 'composer') await keys.move('.project-composer .cap-agent');
+      if (name === 'composer') await keys.move('.sheet .cap-agent');
       if (empty) {
         const edge = await ask(`(()=>{const r=${field}.getBoundingClientRect();return [r.left-12,r.top+r.height/2]})()`);
         await keys.move(edge);
@@ -150,7 +165,7 @@ async function main() {
 
     app.send('show');
     await until('!!window.__ws && __ws.ui.ready');
-    fs.cpSync(path.join(root, 'core/tests/fixtures/project-plan'), path.join(app.project, '.align52/project'), { recursive: true });
+    fs.mkdirSync(app.project, { recursive: true });
     const project = await ask('__ws.uuid7()');
     await app.rpc('project.add', { id: project, folder: app.project });
     await app.rpc('put', { c: 'prefs', id: 'agent_commands', patch: [
@@ -160,38 +175,21 @@ async function main() {
     const detected = await app.rpc('agents.detect', { agents: ['fixture','claude'], unchecked: false });
     assert.ok(detected.agents.every(a => a.installed), 'The disposable agents are available');
     await click('[data-workspace="' + project + '"] .name');
-    await click('[data-board-key="part/core"] .board-card');
-    await click('.project-composer .cap-agent');
+    await ask("__ws.open({kind:'capture',session:''})");
+    await click('.sheet .cap-agent');
     await click('.agent-list [data-agent=claude]');
     await sleep(1500);
     if (!before) { await policy('workspace'); }
-    await focusByClick('.project-composer textarea');
-    await sample('composer', '.project-composer textarea');
-    await sample('composer-empty', '.project-composer textarea', true);
+    await focusByClick('#capture-input');
+    await sample('composer', '#capture-input');
+    await sample('composer-empty', '#capture-input', true);
+    await ask("__ws.dismiss()");
     await ask("__ws.command('new-task')");
     await until("!!document.activeElement?.closest('#session-menu') && !document.querySelector('#session-menu textarea,#session-menu input')");
     await keys.key(53);
-    await ask("__ws.open({kind:'settings',at:'behaviour'})");
-    await sample('settings', '.settings textarea');
-    // This extra check needs a Mac whose current settings enable spelling.
-    if (process.argv.includes('--spelling')) {
-      await ask("document.querySelector('.settings textarea').select()");
-      const word = 'qzxteazzzypx';
-      await keys.type('The ' + word + ' trial. ');
-      await until(`document.activeElement?.value?.includes('${word}')`);
-      const marked = () => JSON.parse(native('spelling')).includes(word);
-      for (let i = 0; i < 20 && !marked(); i++) await sleep(200);
-      assert.ok(marked(), 'The native spelling service marked the word in Settings');
-      console.log('WebKit marked the misspelling', word);
-    }
-    await ask("__ws.command('close-tab')");
-    await click('[data-tool=note]');
-    await ask(`(()=>{const board=document.querySelector('.project-board'),r=board.getBoundingClientRect();
-      for(const type of ['pointerdown','pointerup'])board.dispatchEvent(new PointerEvent(type,{bubbles:true,button:0,pointerId:1,clientX:r.right-100,clientY:r.top+100}));return true})()`);
-    await sample('board', '.board-writing');
-    await keys.key(36);
-    await click('.bar [title=Draw]');
-    await sample('draw', '[aria-label="What the sketch shows"]');
+    await ask("__ws.open({kind:'capture',session:''})");
+    await sample('task', '#capture-input');
+    await keys.key(53);
     // The same Reply sheet as a waiting question, without spending an agent turn.
     await app.ask('workspace', () => {
       const id = __ws.uuid7();
@@ -207,20 +205,19 @@ async function main() {
     await sample('find', '#find-text');
     await keys.key(53);
     await until("!document.querySelector('#find-text')");
-    await ask("__ws.show('later')");
-    await ask("__ws.command('find')");
-    await focusByClick('#find-thought');
-    await sample('earlier', '#find-thought');
-    await ask("__ws.show('later')");
+    await ask('__ws.show(' + JSON.stringify(project) + ')');
+    await click('.tab[data-id=project]');
+    await click('.pb-workspace button[aria-label="Draw"]');
+    await sample('sketch-name', 'input[aria-label="Sketch name"]', true);
+    await keys.key(53);
+    await until("!document.querySelector('.person-sketch')");
     await require('./app-driver.cjs').openProjectComposer(app);
-    await ask("document.querySelector('.project-composer textarea').dispatchEvent(new KeyboardEvent('keydown',{key:'k',metaKey:true,bubbles:true}))");
+    await ask("document.querySelector('#capture-input').dispatchEvent(new KeyboardEvent('keydown',{key:'k',metaKey:true,bubbles:true}))");
     await sample('projects', '#cap-find');
     await ask("__ws.command('close-tab')");
     if (!before) {
-      const field = '.project-composer textarea';
-      await ask('__ws.show(' + JSON.stringify(project) + ')');
-      await click('.tab[data-id=project]');
-      await until("!!document.querySelector('.project-composer textarea')");
+      const field = '#capture-input';
+      await require('./app-driver.cjs').openProjectComposer(app);
       app.send('show');
       await focusByClick(field);
       await app.ask('workspace', selector => {

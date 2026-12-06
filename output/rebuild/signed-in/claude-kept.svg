@@ -1,7 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" width="640" height="400" data-kind="Screen" data-view="Looks" font-family="-apple-system, Helvetica, Arial, sans-serif" role="img" aria-labelledby="project-key-title project-key-desc">
-  <title id="project-key-title">Two boxes on the Project page</title>
-  <desc id="project-key-desc">Purpose and parts of Align52</desc>
-  <rect x="100" y="66" width="168" height="76" rx="8" fill="none" stroke="#b79cf2" stroke-width="3"/>
-  <text x="184" y="111" text-anchor="middle" font-size="18" fill="currentColor">Purpose</text>
-  <rect x="310" y="70" width="110" height="80" rx="8" fill="none" stroke="#7fd3a0" stroke-width="3"/>
-</svg>

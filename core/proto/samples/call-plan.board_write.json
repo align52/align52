@@ -1,1 +1,0 @@
-{"t":"call","id":1,"name":"plan.board_write","args":{"if_rev":9,"project_id":"01930000-0000-7000-8000-000000000002","put":[{"key":"pin/clock","part":"part/timer","pin":{"agent":"codex","author":{"agent":"codex","kind":"agent"},"body":{"kind":"note","words":"The dial."},"says":"The dial."},"x":12,"y":16}],"remove":[]}}

@@ -31,7 +31,7 @@
 .line.rank .x.says{grid-column:3/-1;padding-bottom:var(--sp2)}
 /* Package 31, Lit edges. A single line marks keyboard focus on the local model. */
 .line.rank.mine{position:relative;cursor:pointer}
-.line.rank.mine::after{content:"";position:absolute;inset:auto var(--sp3) 0;height:var(--hairline);background:var(--edge,var(--lit));opacity:0;transition:opacity var(--t-sheet) var(--ease);pointer-events:none}
+.line.rank.mine::after{content:"";position:absolute;inset:auto var(--sp3) 0;height:var(--hairline);background:var(--field-focus);opacity:0;transition:opacity var(--t-sheet) var(--ease);pointer-events:none}
 .line.rank.mine:focus-within::after{opacity:.9}
 .line.rank.mine:is(:hover,:focus-within){background:var(--hover)}
 .line.rank .x:has(.btn){overflow:visible}

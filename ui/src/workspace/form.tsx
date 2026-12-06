@@ -1,3 +1,4 @@
+import { RowSurface } from '../kit/rows.tsx';
 import { Failed, Refused } from '../signs/index.tsx';
 // The parts of a form, wherever one is: Settings, and the sheets that ask before something leaves this Mac. One row
 // for every setting: its question at the left, the answer at the right (a value to read, a control to change it). What
@@ -72,11 +73,11 @@ export function Row({ name, hint: usual, children, class: extra }: { class?:stri
     foot.all.delete(me);
   }, [me]);
   return (
-    <div class={extra ? 'set '+extra : 'set'} onFocusIn={settings ? () => say('focus') : undefined} onFocusOut={settings ? (e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && lose('focus') : undefined}
+    <RowSurface class={extra ? 'set '+extra : 'set'} onFocusIn={settings ? () => say('focus') : undefined} onFocusOut={settings ? (e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && lose('focus') : undefined}
       onPointerEnter={settings ? () => say('point') : undefined} onPointerLeave={settings ? () => lose('point') : undefined}>
       <span ref={label} class="t" title={wordsOf(name)}>{name}</span>
       <div class="c"><RowSays.Provider value={refuse}>{children}</RowSays.Provider>{hint && !settings && <p class="hint">{hint}</p>}</div>
-    </div>
+    </RowSurface>
   );
 }
 /** A press of a control takes the keyboard to it, as Chromium does by itself and WebKit, the Mac's engine, does not: so
@@ -155,7 +156,7 @@ export const Switch = ({ on, name, set, disabled }: { on: boolean; name: string;
  *  stands for, across both columns from the labels' edge and as tall as a row: the red mark, what failed in a sentence
  *  that names it, and the key for the next step (handbook 2.5). Every section says a failure so. */
 export const FailedRow = ({ children, keys }: { children: ComponentChildren; keys?: ComponentChildren }) => (
-  <div class="set fail"><div class="c"><Failed as="span" class="v">{children}</Failed>{keys}</div></div>
+  <RowSurface class="set fail"><div class="c"><Failed as="span" class="v">{children}</Failed>{keys}</div></RowSurface>
 );
 
 /** A key combination, recorded: the one in use is shown as a key; a click (or Return, or Space) listens, and the next
@@ -228,7 +229,7 @@ export function setPref(p: PrefPatch) {
 // menu in the top layer so a short pane or a scrolling row cannot clip it.
 type ChipChoices = {
   label?:string; checked?:string[]; disabled?:(value:string)=>boolean;
-  name: string; value: string; options: { value: string; label: string; content?: ComponentChildren }[];
+  name: string; value: string; options: { value: string; label: string; group?:string; content?: ComponentChildren }[];
   choose: (value: string) => void; mark?: ComponentChildren;
 };
 
@@ -255,8 +256,8 @@ function ChipMenu({id, anchor, keyboard, close, name, options, value, checked, d
         e.key==='Home' ? 0 : e.key==='End' ? rows.length-1 : -1;
       if(target>=0){e.preventDefault();e.stopPropagation();rows[target]?.focus({focusVisible:true});}
     }}>
-    {options.map(o=><button type="button" role={checked ? "menuitemcheckbox" : "menuitemradio"} disabled={disabled?.(o.value)} key={o.value} aria-checked={checked ? checked.includes(o.value) : o.value===value}
-      title={o.label} onMouseDown={mouseFocus} onClick={()=>{if (!checked) close(true); choose(o.value);}}>{o.content ?? o.label}</button>)}
+    {options.map((o,i)=><>{o.group && options[i-1]?.group !== o.group && <div class="kit-menu-group">{o.group}</div>}<RowSurface as="button" type="button" role={checked ? "menuitemcheckbox" : "menuitemradio"} disabled={disabled?.(o.value)} key={o.value} aria-checked={checked ? checked.includes(o.value) : o.value===value}
+      title={o.label} onMouseDown={mouseFocus} onClick={()=>{if (!checked) close(true); choose(o.value);}}>{o.content ?? o.label}</RowSurface></>)}
   </div>;
 }
 

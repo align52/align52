@@ -49,7 +49,7 @@ async function main() {
     await page.waitForTimeout(2200);
     await hold(page, state(page).then((s) => s.asked === 1 && s.hears && s.live && s.rows === 1), 'holding the microphone control does not record');
     await hold(page, page.evaluate(() => window.__asked).then(askedForVoice), `the microphone was not asked for once, for its sound alone in one channel with no voice processing: ${JSON.stringify(await page.evaluate(() => window.__asked))}`);
-    await hold(page, page.evaluate(() => /Listening/.test(document.querySelector('.capture .hear b')?.textContent ?? '') && Number(document.querySelector('.capture .hear-level i:nth-child(3)')?.style.getPropertyValue('--l')) > 0.3), 'the row does not show the level while recording');
+    await hold(page, page.evaluate(() => /Listening/.test(document.querySelector('.capture textarea')?.placeholder ?? '') && Number(document.querySelector('.capture .lvl')?.style.getPropertyValue('--l')) > 0.3), 'the row does not show the level while recording');
     await page.mouse.up();
     // Let go: the track has ended by the next turn of the page, before the core has said anything.
     await hold(page, state(page).then((s) => !s.hears), 'the microphone still hears after letting go');

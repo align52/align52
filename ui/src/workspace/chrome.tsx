@@ -42,7 +42,7 @@ export function menus(run: Run): Item[] {
     { text: 'Edit', items: [edits('Undo', '⌃Z', 'undo'), edits('Redo', '⌃Y', 'redo'), '-', edits('Cut', '⌃X', 'cut'), edits('Copy', '⌃C', 'copy'), edits('Paste', '⌃V', 'paste'),
       edits('Select all', '⌃A', 'selectAll'), '-', does('Find in terminal', 'find')] },
     { text: 'View', items: [does((ui.narrow ? ui.peek : ui.sidebar) ? 'Hide sidebar' : 'Show sidebar', 'sidebar'), does(layout(ui.view).focus ? 'Show all panes' : 'Focus pane', 'focus'), does('Split right', 'split-right'), does('Split down', 'split-down'), '-',
-      does('Switch between Project and terminal', 'project-tab'), does('Open the plan beside the terminal', 'open-beside'), does('Switch between terminal and preview', 'preview'), does('Reload preview', 'reload-preview'), '-',
+      does('Switch between Project and terminal', 'project-tab'), does('Open the board beside the terminal', 'open-beside'), does('Switch between terminal and preview', 'preview'), does('Reload preview', 'reload-preview'), '-',
       does('Increase terminal text size', 'bigger'), does('Decrease terminal text size', 'smaller'), does('Reset terminal text size', 'reset'), '-', does('Settings', 'settings')] },
     { text: 'Window', items: [{ text: 'Minimize', do: () => windowDoes('minimize') }, { text: caption.max ? 'Restore' : 'Maximize', do: () => windowDoes('maximize') }] },
     '-',
