@@ -38,21 +38,23 @@ const idle = () => {};
 function Tabs({names}: {names:string[]}) {
   return <div class="tabs">{names.map((name,i)=><div key={name} class={'tabw'+(i===0?' on':'')} data-surface="page"><div class="tab"><span class="lbl">{name}</span></div></div>)}<div class="tab-add ib"><I n="plus"/></div></div>;
 }
+const phase = new URLSearchParams(location.search).get('phase');
 function Board() {
+  const built = phase === 'built';
   const narrow = innerWidth < 600;
   const locations = narrow ? [[innerWidth-286,30],[22,306],[innerWidth-286,582]] : [[82,118],[420,44],[756,146]];
   const boxes = locations.map(([x,y])=>({x,y,w:264,h:237}));
   return <div class="pb-workspace">
     <Tabs names={['Tidepool','Claude Code','Codex']}/>
-    <header class="pb-line"><span><b>3</b> pages</span><span><b>1</b> draft</span><BinCount count={0} form="line"/>
+    <header class="pb-line"><span><b>3</b> pages</span><span><b>{built ? 0 : 1}</b> draft</span><BinCount count={0} form="line"/>
       <div class="kit-view-switch"><Key icon={<I n="board"/>}>Board</Key><Key rank="quiet" icon={<I n="chart"/>}>Statistics</Key></div></header>
-    <div class="g-board kit-ground"><Threads width={innerWidth} height={innerHeight}>{[1,2].map(i=><Thread key={i} from={boxes[i]} to={boxes[0]} kind={i===1?'draft':'builds-on'}/>)}</Threads>
-      {pages.map(({Body,...page},i)=><div class="pb-tile" key={page.name} style={{left:boxes[i].x+'px',top:boxes[i].y+'px'}}><Tile {...page} selected={i===1}><Body/></Tile></div>)}
+    <div class="g-board kit-ground"><Threads width={innerWidth} height={innerHeight}>{[1,2].map(i=><Thread key={i} from={boxes[i]} to={boxes[0]} kind={i===1 && !built?'draft':'builds-on'}/>)}</Threads>
+      {pages.map(({Body,...page},i)=><div class="pb-tile" key={page.name} style={{left:boxes[i].x+'px',top:boxes[i].y+'px'}}><Tile {...page} state={built ? 'truth' : page.state} selected={i===1}><Body/></Tile></div>)}
       <div class="kit-corner" data-at="rail"><ToolRail tool="select" onTool={idle}/></div>
     </div></div>;
 }
 function OpenPage() {
-  return <PageFrame {...pages[1]} state="truth" actions={<><Key icon={<I n="play"/>}>Run page</Key><Key rank="quiet" cap="esc">Close page</Key></>}><Poolside/></PageFrame>;
+  return <PageFrame {...pages[1]} state={phase === 'draft' ? 'draft' : 'truth'} changed={phase === 'changed'} fileCount={1} actions={<><Key icon={<I n="play"/>}>Run page</Key><Key rank="quiet" cap="esc">Close page</Key></>}><Poolside/></PageFrame>;
 }
 function Server() {
   return <PreviewPane address="http://localhost:5173/" close={idle} reload={idle} browse={idle}><div class="page-live-surface"><Poolside/></div></PreviewPane>;

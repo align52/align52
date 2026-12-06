@@ -30,7 +30,7 @@ function outputs() {
       for (const child of fs.readdirSync(file).filter(n => n !== '.DS_Store').sort()) add(relative + '/' + child);
     } else hash.update(relative + '\0').update(fs.readFileSync(file)).update('\0');
   }
-  for (const rel of ['site/app/tokens.css', 'site/app/raster-band.svg', 'site/assets/product']) add(rel);
+  for (const rel of ['site/app/tokens.css', 'site/app/raster-band.svg', 'site/app/motion-geometry.js', 'site/assets/product']) add(rel);
   return hash.digest('hex');
 }
 function fresh() {

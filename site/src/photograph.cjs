@@ -50,6 +50,7 @@ async function photograph() {
       ['sketch',592,400,'dialog'], ['sketch',398,466,'dialog'],
       ['stats',1360,1000,'.stat-page'], ['stats',366,1000,'.stat-page'],
     ];
+    const geometry = {};
     for (const [scene,width,height,selector] of sizes) {
       await page.setViewportSize({width,height});
       await page.goto('https://tidepool.test/?scene='+scene);
@@ -71,10 +72,19 @@ async function photograph() {
         if (!inside) throw Error('Send controls fall outside the '+width+'px photograph');
       }
       const name = scene + (width<=400 && scene!=='note' ? '-narrow' : '');
-      const file = path.join(dist, name+'.png');
-      await element.screenshot({path:file, animations:'disabled'});
-      execFileSync('cwebp',['-quiet','-lossless',file,'-o',path.join(assets,name+'.webp')]);
+      async function save(suffix) {
+        const base = suffix ? name + '-' + suffix : name;
+        const file = path.join(dist, base+'.png');
+        await element.screenshot({path:file, animations:'disabled'});
+        execFileSync('cwebp',['-quiet','-lossless',file,'-o',path.join(assets,base+'.webp')]);
+      }
+      await save();
+      const {width:w, height:h} = await element.boundingBox();
+      const layers = await require('./motion-plates.cjs')(page,element,scene,save);
+      if (layers) geometry[name] = {width:w,height:h,...layers};
     }
+    await fs.writeFile(path.join(root,'site/app/motion-geometry.js'),
+      '// Generated from the Tidepool fixtures by scripts/render-site.cjs.\nconst motionGeometry = ' + JSON.stringify(geometry,null,2) + ';\n');
     if (errors.length) throw Error(errors.join('\n'));
     await fs.copyFile(path.join(ui,'src/kit/raster-band.svg'), path.join(root,'site/app/raster-band.svg'));
   } finally { await browser?.close(); await fs.rm(dist,{recursive:true,force:true}); }

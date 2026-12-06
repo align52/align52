@@ -8,10 +8,10 @@ const prefix = '/';
 const screens = [[1440,900], [1024,768], [390,844]];
 const heroTitle = 'You can see what your agents will build.';
 const stopHeadings = [
-  'A draft page becomes truth when an agent builds it.',
-  'Any agent can pick up the same page.',
-  'Your note reaches the agent with the page’s address.',
-  'Tokens, limits and sessions across your agents.',
+  'You catch a wrong turn before an agent builds it.',
+  'Claude Code, Codex and three more agents work from one picture of your project.',
+  'Your agent knows which page you mean, without you explaining it.',
+  'You know what every agent cost you this week.',
 ];
 const supportedAgents = ['Claude Code','Codex','Antigravity','OpenCode','Pi'];
 const release = 'https://github.com/align52/align52/releases/latest/download/';
@@ -97,6 +97,14 @@ async function guide(browser, url, save) {
       // At this height the two adjacent sections can each occupy half of
       // the reading area. Cross the halfway point in both directions.
       await page.setViewportSize({width, height:420});
+      // Resizing intentionally snaps the guide mark. Let intrinsic-size observations
+      // and their scheduled layout update finish before testing scroll-only travel.
+      await page.evaluate(async () => {
+        for (const img of document.images) img.loading = 'eager';
+        await Promise.all([...document.images].map(img => img.decode()));
+        await document.fonts.ready;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      });
       for (const motion of ['no-preference', 'reduce']) {
         await page.emulateMedia({reducedMotion:motion});
         await page.locator('#make-a-page').evaluate(s => s.scrollIntoView());
@@ -145,8 +153,9 @@ async function pages(browser, url, save) {
     assert.equal(await page.locator('#line').textContent(), mac[2]);
     assert.equal(await page.locator('#primary-download').getAttribute('href'),mac[1]);
     assert.equal(await page.locator('#other-download').getAttribute('href'),win[1]);
+    assert.equal(await page.locator('footer .local').innerText(),'Align52 is free, and your pages stay in your project.');
     assert.deepEqual(await page.locator('main h2').allTextContents(),stopHeadings);
-    assert.deepEqual(await page.locator('.agents li').allTextContents(),supportedAgents);
+    assert.deepEqual(await page.locator('.agents:not([aria-hidden]) li').allTextContents(),supportedAgents);
     for (const item of ['#primary-download','.alternates','.copy']) {
       const box = await page.locator(item).boundingBox();
       assert.ok(box && box.y > 0 && box.y + box.height <= height,`${width}: ${item} on first screen`);
@@ -248,9 +257,11 @@ async function pages(browser, url, save) {
         const backgrounds = [];
         for (let node = el; node; node = node.parentElement) backgrounds.unshift(rgba(getComputedStyle(node).backgroundColor));
         const ground = backgrounds.reduce((base, [r, g, b, a = 1]) => [r, g, b].map((value, i) => value * a + base[i] * (1 - a)), [10, 10, 11]);
-        const ink = luminance(rgba(style.color));
+        const inks = style.backgroundClip === 'text' && style.backgroundImage.includes('gradient')
+          ? style.backgroundImage.match(/rgba?\([^)]+\)/g).map(css => luminance(rgba(css)))
+          : [luminance(rgba(style.color))];
         const bg = luminance(el.closest('kbd,.key,#primary-download') ? [221, 224, 229] : ground);
-        return (Math.max(ink, bg) + .05) / (Math.min(ink, bg) + .05) < 4.5;
+        return inks.some(ink => (Math.max(ink, bg) + .05) / (Math.min(ink, bg) + .05) < 4.5);
       }).map(el => el.textContent.trim().slice(0, 50));
     }, suffix === 'docs/');
     assert.deepEqual(lowContrast, [], 'text contrast on ' + (suffix || 'landing page'));

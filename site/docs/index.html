@@ -6,9 +6,9 @@
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0a0a0b">
 <title>Align52 4.0.0 guide</title>
-<meta name="description" content="The Align52 4.0 guide covers project boards, page commands, agent sessions and local previews.">
+<meta name="description" content="You can follow project decisions, give an agent feedback and try a page beside your terminal.">
 <meta property="og:title" content="Align52 4.0.0 guide">
-<meta property="og:description" content="The Align52 4.0 guide covers project boards, page commands, agent sessions and local previews.">
+<meta property="og:description" content="You can follow project decisions, give an agent feedback and try a page beside your terminal.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://align52.com/docs/">
 <meta property="og:image" content="https://align52.com/assets/og.png">
@@ -41,37 +41,37 @@
 <main id="main" class="doc wrap">
   <header class="doc-head">
     <h1>Align52 4.0 guide</h1>
-    <p class="lead">Each project shares a board of pages across its terminal sessions.</p>
+    <p class="lead">You and your agents can refer to the same project page from any terminal.</p>
   </header>
 
   <div class="doc-in">
     <nav class="contents" aria-label="Guide sections">
       <div class="section-links">
         <span class="section-mark" aria-hidden="true" hidden></span>
-        <a href="#terminals-first">The project board</a>
-        <a href="#page-states">Draft, truth and the idea bin</a>
-        <a href="#make-a-page">The four page commands</a>
-        <a href="#agents">Agents and the board</a>
-        <a href="#feedback">Notes and sketches</a>
-        <a href="#run-page">Run page</a>
-        <a href="#dev-server">Dev server preview</a>
-        <a href="#statistics">Statistics</a>
-        <a href="#settings">Settings</a>
-        <a href="#voice">Voice</a>
-        <a href="#windows">Windows</a>
-        <a href="#missing">Installation</a>
+        <a href="#terminals-first">You can see the whole project</a>
+        <a href="#page-states">You can tell which decisions stand</a>
+        <a href="#make-a-page">Your terminal has the latest pages</a>
+        <a href="#agents">Your agents share project context</a>
+        <a href="#feedback">Your feedback names the right page</a>
+        <a href="#run-page">You can try a saved page</a>
+        <a href="#dev-server">You can see your edits live</a>
+        <a href="#statistics">You can compare agent usage</a>
+        <a href="#settings">Your workspace fits how you work</a>
+        <a href="#voice">You can dictate a note</a>
+        <a href="#windows">You can find waiting terminals on Windows</a>
+        <a href="#missing">Align52 runs on your desktop</a>
       </div>
     </nav>
 
     <article>
       <section id="terminals-first" aria-labelledby="terminals-first-h">
-        <h2 id="terminals-first-h">The project board</h2>
+        <h2 id="terminals-first-h">You can see the whole project</h2>
         <p>Each project has one board beside its terminals. A tile shows a page, its maker and its state. Opening the tile shows the saved page. Zooming out shows the areas of the project and the threads between related pages.</p>
         <p>A page address names something a person or agent can refer to in a terminal. In <code>interface/start-button/paper</code>, <code>interface</code> is the area, <code>start-button</code> is the page and <code>paper</code> is one piece of that page. A page can also stand on its own. The project keeps its pages and their source files in <code>.align52/</code>.</p>
       </section>
 
       <section id="page-states" aria-labelledby="page-states-h">
-        <h2 id="page-states-h">Draft, truth and the idea bin</h2>
+        <h2 id="page-states-h">You can tell which decisions stand</h2>
         <dl class="rows">
           <div><dt>Draft</dt><dd>A newly shown page is a draft. Showing a file again at the same address replaces the page with a fresh draft.</dd></div>
           <div><dt>Truth</dt><dd>Truth marks a decision the project has adopted or built. Building one piece makes that piece the visible page and moves the other options to the idea bin.</dd></div>
@@ -80,7 +80,7 @@
       </section>
 
       <section id="make-a-page" aria-labelledby="make-a-page-h">
-        <h2 id="make-a-page-h">The four page commands</h2>
+        <h2 id="make-a-page-h">Your terminal has the latest pages</h2>
         <p>These examples follow a button with two named pieces, <code>paper</code> and <code>glass</code>. Each command runs in the project directory.</p>
         <dl class="rows">
           <div><dt><code>align52 show</code></dt><dd>Shows a file as a draft. The area and page name give the draft a stable address.<samp>align52 show button.html --in interface --as start-button --pieces paper,glass</samp></dd></div>
@@ -91,7 +91,7 @@
       </section>
 
       <section id="agents" aria-labelledby="agents-h">
-        <h2 id="agents-h">Agents and the board</h2>
+        <h2 id="agents-h">Your agents share project context</h2>
         <p>Claude Code, Antigravity (<code>agy</code>), Codex, OpenCode and Pi use the same page addresses and commands. Settings → Projects sets the board level for each project.</p>
         <dl class="rows">
           <div><dt>Mention</dt><dd>The default level adds the board instructions and current areas to the project’s agent instructions.</dd></div>
@@ -101,7 +101,7 @@
       </section>
 
       <section id="feedback" aria-labelledby="feedback-h">
-        <h2 id="feedback-h">Notes, sketches and Send to agent</h2>
+        <h2 id="feedback-h">Your feedback names the right page</h2>
         <p>The board’s tool rail places notes and sketches alongside the agents’ pages.</p>
         <table class="shortcuts" aria-label="Board tools"><thead><tr><th>Key</th><th>Tool</th><th>Outcome</th></tr></thead>
           <tbody>
@@ -115,13 +115,13 @@
       </section>
 
       <section id="run-page" aria-labelledby="run-page-h">
-        <h2 id="run-page-h">Run page</h2>
+        <h2 id="run-page-h">You can try a saved page</h2>
         <p>An HTML page opens as a still. Run page starts the saved HTML and its companion files in an isolated browser view on macOS and Windows. Controls, timers and canvas work inside the page. The view blocks network requests and access to local files and the app.</p>
         <p>Return to still closes the live view and shows the saved page again. Linux displays the still.</p>
       </section>
 
       <section id="dev-server" aria-labelledby="dev-server-h">
-        <h2 id="dev-server-h">Dev server preview</h2>
+        <h2 id="dev-server-h">You can see your edits live</h2>
         <p>A running dev server serves the project as you edit it. Align52 detects local addresses announced in the project’s terminals and lists them on the board.</p>
         <dl class="rows">
           <div><dt>Start dev server</dt><dd>Starts the project’s dev command in a visible terminal. Settings → Projects can supply a custom command or a fixed preview address.</dd></div>
@@ -131,12 +131,12 @@
       </section>
 
       <section id="statistics" aria-labelledby="statistics-h">
-        <h2 id="statistics-h">Statistics</h2>
+        <h2 id="statistics-h">You can compare agent usage</h2>
         <p>The Statistics button beside Board opens the project’s usage view. Token history shows usage by agent for the selected day, week or month. Limits shows the latest subscription readings available from the agents. Sessions today groups the day’s sessions with their recorded usage.</p>
       </section>
 
       <section id="settings" aria-labelledby="settings-h">
-        <h2 id="settings-h">Settings</h2>
+        <h2 id="settings-h">Your workspace fits how you work</h2>
         <dl class="rows">
           <div><dt>Tasks</dt><dd>The Tasks section sets the shortcut for a new session and how long finished tasks stay on the device.</dd></div>
           <div><dt>Agents</dt><dd>The Agents section lists installation and sign-in status and sets the default agent for new tasks.</dd></div>
@@ -150,13 +150,13 @@
       </section>
 
       <section id="voice" aria-labelledby="voice-h">
-        <h2 id="voice-h">Voice</h2>
+        <h2 id="voice-h">You can dictate a note</h2>
         <p>The talk shortcut dictates into the focused Align52 text field. An Apple silicon Mac can transcribe speech locally after downloading the speech model in Settings → Voice. Windows uses a speech service.</p>
         <p>Remote transcription sends the recording to the chosen service when dictation ends. The setup sheet identifies the service and the data it receives before you enable it.</p>
       </section>
 
       <section id="windows" aria-labelledby="windows-h">
-        <h2 id="windows-h">Windows</h2>
+        <h2 id="windows-h">You can find waiting terminals on Windows</h2>
         <p>The Windows x64 app uses WebView2 for the workspace and live pages. Claude Code and Codex are the built-in Windows agents. The tray menu lists waiting terminals and opens the terminal that needs a reply.</p>
         <table class="shortcuts" aria-label="Windows keyboard shortcuts"><thead><tr><th>Key</th><th>Thing</th><th>Outcome</th></tr></thead>
         <tbody>
@@ -172,7 +172,7 @@
       </section>
 
       <section id="missing" aria-labelledby="installation-h">
-        <h2 id="installation-h">Installation</h2>
+        <h2 id="installation-h">Align52 runs on your desktop</h2>
         <p>The <a href="../#install">download page</a> offers the Apple silicon disk image and the Windows x64 installer. The install scripts check the download against the release checksum.</p>
         <dl class="rows">
           <div><dt>Apple silicon</dt><dd>The Mac app requires macOS 13 or later. The <a href="../install.sh.txt">macOS install script</a> runs from a terminal.<samp>curl -fsSL https://align52.com/install.sh | sh</samp></dd></div>
