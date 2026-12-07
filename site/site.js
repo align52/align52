@@ -1,4 +1,4 @@
-// All product exhibits are still. Only scrolling the desktop identity requests a shader frame.
+// All product exhibits are still. Scrolling the desktop identity requests a shader frame; the install bar's dither is dither.js.
 (function () {
   'use strict';
   const get = id => document.getElementById(id);
@@ -15,7 +15,6 @@
     line.textContent = 'irm https://align52.com/install.ps1 | iex';
   }
   const copy = document.querySelector('.copy');
-  copy.hidden = false;
   let reset;
   copy.addEventListener('click', async () => {
     let label = 'Copied';
@@ -46,6 +45,6 @@
   document.querySelector('.top .key').addEventListener('click', event => {
     event.preventDefault();
     scrollTo({top:0, behavior:'instant'});
-    main.focus({preventScroll:true});
+    (main.offsetParent ? main : get('send-link')).focus({preventScroll:true});
   });
 })();

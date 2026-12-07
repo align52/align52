@@ -23,9 +23,10 @@
 <link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png">
 <link rel="stylesheet" href="app/tokens.css">
 <link rel="stylesheet" href="site.css">
-<script>document.documentElement.className=document.documentElement.className.replace('no-js','js')+(/Windows/i.test(navigator.userAgent)?' windows':'')</script>
+<script>document.documentElement.className=document.documentElement.className.replace('no-js','js')+(/Windows/i.test(navigator.userAgent)?' windows':'')+(matchMedia('(hover: none) and (pointer: coarse)').matches?' phone':'')</script>
 <link rel="preload" as="image" href="assets/hero-still.webp">
 <script src="site.js" defer></script>
+<script src="dither.js" defer></script>
 <script src="app/motion-geometry.js" defer></script>
 <script src="scenes.js" defer></script>
 <script src="letters.js" defer></script>
@@ -49,9 +50,8 @@
     <div class="intro"><a class="release" href="docs/#release-4">Version 4.0.1</a>
       <h1 id="hero-title">You can see what your agents will build.</h1>
       <div id="install" aria-label="Install Align52">
-        <p class="platform"><a id="primary-download" href="https://github.com/align52/align52/releases/latest/download/Align52_aarch64.dmg">Download for macOS</a><span id="platform-detail">Apple silicon, macOS 13+</span></p>
-        <div class="cmd"><code id="line">curl -fsSL https://align52.com/install.sh | sh</code><button type="button" class="copy" hidden aria-label="Copy the install command"><span>Copy</span></button></div>
-        <div class="alternates"><a id="other-download" href="https://github.com/align52/align52/releases/latest/download/Align52_x64-setup.exe">Windows x64</a><a href="https://github.com/align52/align52#readme">Linux source</a></div>
+        <div class="dbar" id="dbar"><canvas aria-hidden="true"></canvas><a class="dkey" id="primary-download" href="https://github.com/align52/align52/releases/latest/download/Align52_aarch64.dmg">Download for macOS</a><button type="button" class="dkey dshare" id="send-link">Send the link to your computer</button><span class="dhint" id="send-hint">For macOS and Windows</span><button type="button" class="copy" aria-label="Copy the install command"><span class="sr">Copy</span><code id="line">curl -fsSL https://align52.com/install.sh | sh</code><svg class="cp" aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 3.5v-1h-8v8h1"/></svg><svg class="ok" aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg></button></div>
+        <div class="alternates"><span id="platform-detail">Apple silicon, macOS 13+</span><span><a id="other-download" href="https://github.com/align52/align52/releases/latest/download/Align52_x64-setup.exe">Windows x64</a><a href="https://github.com/align52/align52#readme">Linux source</a></span></div>
       </div>
     </div>
   </div>
