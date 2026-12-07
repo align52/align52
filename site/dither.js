@@ -54,11 +54,13 @@
   new ResizeObserver(() => { size(); paint(); }).observe(bar);
   size(); paint(); bar.classList.add('lit');
 
-  let seen = true, last = 0;
-  new IntersectionObserver(es => { seen = es[0].isIntersecting; }).observe(bar);
-  requestAnimationFrame(function tick(now) {
-    requestAnimationFrame(tick);
-    if (still.matches || document.hidden || !seen || now - last < 42) return;
-    last = now; paint();
-  });
+  // The loop sleeps while the bar is out of view, the tab is hidden or motion is reduced, and wakes when that ends.
+  let seen = true, last = 0, raf = 0;
+  const awake = () => seen && !document.hidden && !still.matches;
+  function tick(now) { raf = 0; if (!awake()) return; if (now - last >= 42) { last = now; paint(); } raf = requestAnimationFrame(tick); }
+  function wake() { if (!raf && awake()) raf = requestAnimationFrame(tick); }
+  new IntersectionObserver(es => { seen = es[es.length - 1].isIntersecting; wake(); }).observe(bar);
+  document.addEventListener('visibilitychange', wake);
+  still.addEventListener('change', () => { paint(); wake(); });
+  wake();
 })();
