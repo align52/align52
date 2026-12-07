@@ -15,6 +15,8 @@ pub const SHOW: &str = "align52 show <file> [--in <area>] [--as <name>] [--title
 pub const BUILT: &str = "align52 built <name>";
 pub const READ: &str = "align52 read [<name>]";
 pub const STILL: &str = "align52 still-true <name>";
+pub const VISUAL: &str = "Show a picture where one exists: a screen as HTML, states and flows as a diagram, data as a schema, options side by side with the chosen one marked, examples drawn. Words only for the reason. `.align52/kit.css` gives HTML the board's look.";
+pub const HELP_NOTE: &str = "Show a picture where one exists: a screen as HTML, states and flows as a diagram, data as a schema, options side by side with the chosen one marked, examples drawn. Words only for the reason. `.align52/kit.css` gives HTML the board's look (examples in `.align52/guide.md`).";
 
 #[derive(Debug, PartialEq)]
 enum Command {

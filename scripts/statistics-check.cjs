@@ -131,6 +131,143 @@ function figures(T, P, Q, L, terminal) {
   return { day, h, ago, fixture: { sessions, limits, waits, writes, commits, now } };
 }
 
+/** Decode an 8-bit non-interlaced PNG buffer into { width, height, channels, data }. */
+function decodePng(buf) {
+  let pos = 8, width = 0, height = 0, colorType = 0;
+  const parts = [];
+  while (pos < buf.length) {
+    const len = buf.readUInt32BE(pos);
+    const type = buf.toString('ascii', pos + 4, pos + 8);
+    const body = buf.subarray(pos + 8, pos + 8 + len);
+    if (type === 'IHDR') {
+      width = body.readUInt32BE(0);
+      height = body.readUInt32BE(4);
+      assert.equal(body[8], 8, 'expected 8-bit PNG');
+      colorType = body[9];
+      assert.equal(body[12], 0, 'expected non-interlaced PNG');
+    } else if (type === 'IDAT') parts.push(body);
+    else if (type === 'IEND') break;
+    pos += 12 + len;
+  }
+  const channels = colorType === 6 ? 4 : colorType === 2 ? 3 : 0;
+  assert.ok(channels > 0, 'unsupported PNG color type ' + colorType);
+  const raw = zlib.inflateSync(Buffer.concat(parts));
+  const stride = width * channels;
+  const data = Buffer.alloc(height * stride);
+  const paeth = (a, b, c) => {
+    const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+    return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+  };
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)];
+    const src = y * (stride + 1) + 1;
+    const dst = y * stride;
+    for (let i = 0; i < stride; i++) {
+      const x = raw[src + i];
+      const a = i >= channels ? data[dst + i - channels] : 0;
+      const b = y > 0 ? data[dst - stride + i] : 0;
+      const c = y > 0 && i >= channels ? data[dst - stride + i - channels] : 0;
+      data[dst + i] = (x + (filter === 1 ? a : filter === 2 ? b : filter === 3 ? ((a + b) >> 1) : filter === 4 ? paeth(a, b, c) : 0)) & 255;
+    }
+  }
+  return { width, height, channels, data };
+}
+
+async function assertHistoryHover(browser, url) {
+  const configs = [
+    { width: 1580, dpr: 2, ranges: ['month', 'day', 'week'] },
+    { width: 1320, dpr: 2, ranges: ['month', 'day', 'week'] },
+    { width: 1005, dpr: 1.5, ranges: ['month', 'day', 'week'] },
+    { width: 720, dpr: 1, ranges: ['month', 'day', 'week'] },
+  ];
+  for (const { width, dpr, ranges } of configs) {
+    const page = await browser.newPage({ viewport: { width, height: 900 }, deviceScaleFactor: dpr, reducedMotion: 'reduce' });
+    try {
+      for (const range of ranges) {
+        await page.goto(url + '?case=' + range);
+        const slider = page.locator('.stat-history [role=slider]');
+        await slider.waitFor();
+        for (const sub of range === 'month' ? ['current', 'prev'] : ['current']) {
+          if (sub === 'prev') {
+            await page.getByRole('button', { name: 'Previous month', exact: true }).click();
+            await page.locator('.stat-history [data-buckets="29"]').waitFor();
+          }
+          const raster = slider.locator('.stat-raster');
+          await raster.scrollIntoViewIfNeeded();
+          const meta = await slider.evaluate((el) => {
+            const svg = el.querySelector('.stat-raster > svg');
+            const [,, vw, vh] = svg.getAttribute('viewBox').split(/\s+/).map(Number);
+            const box = svg.getBoundingClientRect();
+            const bg = getComputedStyle(el.closest('.stat-panel')).backgroundColor.match(/\d+/g).map(Number);
+            return { count: Number(el.dataset.buckets), cols: vw / 4, rows: vh / 4, bg, box: { x: box.x, y: box.y, width: box.width, height: box.height } };
+          });
+          const span = (i) => {
+            const x = Math.floor((i * meta.cols) / meta.count);
+            const end = Math.floor(((i + 1) * meta.cols) / meta.count);
+            return { x, width: Math.max(1, end - x - (range === 'week' ? 0 : 1)), end };
+          };
+          const base = decodePng(await raster.screenshot());
+          const sampleY = Math.min(base.height - 1, Math.round(((48 * 4 + 1.5) / (meta.rows * 4)) * base.height));
+          const isLit = (img, col) => {
+            const px = Math.min(img.width - 1, Math.max(0, Math.round(((col * 4 + 1.5) / (meta.cols * 4)) * img.width)));
+            const off = (sampleY * img.width + px) * img.channels;
+            const contrast =
+              Math.abs(base.data[off] - meta.bg[0]) +
+              Math.abs(base.data[off + 1] - meta.bg[1]) +
+              Math.abs(base.data[off + 2] - meta.bg[2]);
+            const diff =
+              Math.abs(img.data[off] - base.data[off]) +
+              Math.abs(img.data[off + 1] - base.data[off + 1]) +
+              Math.abs(img.data[off + 2] - base.data[off + 2]);
+            return diff <= Math.max(1, contrast * 0.25);
+          };
+          const picks = [0, Math.floor(meta.count / 2), meta.count - 1];
+          for (const i of picks) {
+            const s = span(i);
+            for (const col of [s.x, s.x + s.width - 1]) {
+              const clientX = meta.box.x + ((col + 0.5) / meta.cols) * meta.box.width;
+              await page.mouse.move(clientX, meta.box.y + meta.box.height / 2);
+              assert.equal(
+                await slider.getAttribute('data-inspecting'),
+                String(i),
+                `${range}/${sub} w=${width} dpr=${dpr} col=${col} should select stack ${i}`,
+              );
+            }
+            const lit = decodePng(await raster.screenshot());
+            const highlighted = [];
+            const expected = [];
+            for (let b = 0; b < meta.count; b++) {
+              const bs = span(b);
+              for (let col = bs.x; col < bs.x + bs.width; col++) {
+                if (b === i) expected.push(col);
+                if (isLit(lit, col)) highlighted.push(col);
+              }
+            }
+            assert.deepEqual(
+              highlighted,
+              expected,
+              `${range}/${sub} w=${width} dpr=${dpr} cols=${meta.cols} stack=${i} highlighted columns mismatch`,
+            );
+            if (i + 1 < meta.count) {
+              const nextCol = span(i + 1).x;
+              const nextX = meta.box.x + ((nextCol + 0.5) / meta.cols) * meta.box.width;
+              await page.mouse.move(nextX, meta.box.y + meta.box.height / 2);
+              assert.equal(
+                await slider.getAttribute('data-inspecting'),
+                String(i + 1),
+                `${range}/${sub} w=${width} dpr=${dpr} neighbor col=${nextCol} should select stack ${i + 1}`,
+              );
+            }
+          }
+          await page.mouse.move(0, 0);
+        }
+      }
+    } finally {
+      await page.close();
+    }
+  }
+}
+
 async function gallery(browser,temp) {
   const ui = path.resolve(__dirname,'../ui'), dir=path.join(temp,'gallery');
   const { build }=await import(require('node:url').pathToFileURL(path.join(ui,'node_modules/vite/dist/node/index.js')).href);
@@ -190,6 +327,7 @@ async function gallery(browser,temp) {
       }
       await p.close();
     }
+    await assertHistoryHover(browser, url);
   } finally {await server.close();}
 }
 

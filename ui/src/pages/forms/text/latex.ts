@@ -46,16 +46,17 @@ export const LATEX_SIGNS: readonly ContentSign[] = [
 ];
 
 const LATEX_CSS = [
-  '.ft-latex{display:grid;gap:0;align-content:start}',
+  '.ft-latex{display:grid;gap:0;align-content:start;width:100%;max-width:calc(var(--sheet-l) + 2 * var(--sp6));margin-inline:auto}',
+  '@media (max-width:760px){.ft-latex{max-width:none}}',
   '.ft-math-row{padding:var(--sp5) var(--sp4);border-top:var(--hairline) solid var(--line);overflow-x:auto;scrollbar-width:thin;scrollbar-color:var(--line2) transparent}',
   '.ft-math-row:last-child{border-bottom:var(--hairline) solid var(--line)}',
   '.ft-math-row-single{padding:var(--sp6) var(--sp4);border-top:var(--hairline) solid var(--line);border-bottom:var(--hairline) solid var(--line);overflow-x:auto;scrollbar-width:thin;scrollbar-color:var(--line2) transparent}',
   '.ft-math-display{display:flex;justify-content:center;min-width:max-content;font:var(--f-thought);line-height:1;color:var(--fg)}',
   '.ft-math-display svg{display:block;flex:none;color:var(--fg)}',
-  '.ft-math-heading{margin:var(--sp5) 0 var(--sp2);font:var(--f-question);letter-spacing:var(--ls-question);color:var(--fg)}',
-  '.ft-math-heading.ft-math-sub{font:var(--f-title);margin-top:var(--sp4)}',
+  '.ft-math-heading{margin:var(--sp6) 0 var(--sp2);font:var(--f-title);color:var(--fg);overflow-wrap:break-word;text-wrap:pretty}',
+  '.ft-math-heading.ft-math-sub{font:var(--f-label);margin-top:var(--sp5)}',
   '.ft-math-heading:first-child{margin-top:0}',
-  '.ft-math-prose{margin:0;padding:var(--sp3) 0;max-width:68ch;font:var(--f-text);line-height:1.7;color:var(--fg2);overflow-wrap:anywhere}',
+  '.ft-math-prose{margin:0;padding:var(--sp3) 0;font:var(--f-text);line-height:1.58;color:var(--fg2);overflow-wrap:break-word;text-wrap:pretty}',
   '.ft-math-inline{display:inline;font-size:1.08em;color:var(--fg)}',
   '.ft-math-inline svg{display:inline-block;color:var(--fg)}',
   '@media (max-width:560px){.ft-math-display{font:var(--f-question);line-height:1}.ft-math-row{padding:var(--sp4) var(--sp2)}.ft-math-row-single{padding:var(--sp5) var(--sp2)}}',

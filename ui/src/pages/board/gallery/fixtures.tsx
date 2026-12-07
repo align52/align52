@@ -6,6 +6,7 @@ import { Built, Button, Screen, States, Ways } from '../../../kit/gallery/sample
 import tokens from '../../../tokens.css?raw';
 import draw from '../../../draw/draw.css?raw';
 import gallery from '../../../kit/gallery/gallery.css?raw';
+import { STREAK_FIXTURE } from '../../forms/text/gallery/fixtures.ts';
 import { pageAddress } from '../model.ts';
 
 const examples = [
@@ -63,6 +64,59 @@ export function galleryWire(client: Client, variant: string | null) {
       name:sample.piece,state:'truth',source:{file,form:sample.form,selector:sample.selector},
     }] : []}];
     content.set(pageAddress(pages[0]!), new TextEncoder().encode(sample.text));
+  }
+  if (variant === 'streaks') {
+    const file = {name: STREAK_FIXTURE.file, digest: '2'.repeat(64)};
+    const secondFile = {name: 'habits-and-check-ins.md', digest: '3'.repeat(64)};
+    const secondText = '# Data model: habits and check-ins\n\n## Decision: separate check-in map keyed by habit ID\n\nKeep each check-in keyed by habit ID and local calendar date.\n';
+    const previewFile = {name: 'main-screen-preview.html', digest: '4'.repeat(64)};
+    const previewHtml = `<!doctype html><html lang="en"><body style="margin:0;padding:24px 32px;background:#0a0a0b;color:#f5f5f7;font:14px/1.5 system-ui">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:16px">
+        <div><div style="font-size:11px;letter-spacing:.08em;color:#afb0b8">TODAY</div><h1 style="margin:4px 0 0;font-size:28px">Monday, December 7</h1></div>
+        <span id="count" style="color:#afb0b8">No habits yet</span>
+      </div>
+      <div style="display:flex;gap:8px;margin-bottom:20px">
+        <input id="habit" placeholder="Add a daily habit..." style="flex:1;padding:10px 14px;border-radius:10px;border:1px solid #37383f;background:#111114;color:#f5f5f7;font:inherit">
+        <button id="add" type="button" style="padding:10px 18px;border-radius:10px;border:0;background:#37383f;color:#f5f5f7;font:inherit">Add</button>
+      </div>
+      <div id="empty" style="padding:48px 24px;border:1px dashed #37383f;border-radius:12px;text-align:center;color:#afb0b8">
+        <strong style="display:block;color:#f5f5f7;font-size:16px;margin-bottom:6px">No habits yet</strong>
+        Add your first daily habit to check it off today and build a streak.
+      </div>
+      <script>document.getElementById('count').textContent='No habits yet (live)';</script>
+    </body></html>`;
+    pages = [
+      {
+        area: 'data-model', name: 'streaks', title: 'Streak counting rules', form: 'markdown',
+        files: [file], maker: {agent: 'agy', session: null}, time: Date.UTC(2026, 11, 6),
+        version: 'shown-streaks', state: 'draft',
+        pieces: [
+          {name: 'streak-counting-rules', state: 'draft'},
+          {name: 'decision-derive-streaks-from-history-never-store-a-counter', state: 'draft'},
+          {name: 'decision-today-in-progress-keeps-the-streak-alive', state: 'draft'},
+          {name: 'state-transitions-across-a-week', state: 'draft'},
+          {name: 'stored-identifiers-and-digests', state: 'draft'},
+        ],
+        threads: [], anchors: [], described_files_changed: false,
+      },
+      {
+        area: 'data-model', name: 'habits-and-check-ins', title: 'Data model: habits and check-ins', form: 'markdown',
+        files: [secondFile], maker: {agent: 'agy', session: null}, time: Date.UTC(2026, 11, 6),
+        version: 'shown-habits', state: 'truth',
+        pieces: [{name: 'data-model-habits-and-check-ins', state: 'truth'}],
+        threads: [], anchors: [], described_files_changed: false,
+      },
+      {
+        area: 'main-screen', name: 'main-screen-preview', title: 'Main screen: built preview (with demo data)', form: 'html',
+        files: [previewFile], maker: {agent: 'claude', session: null}, time: Date.UTC(2026, 11, 7),
+        version: 'shown-preview', state: 'draft',
+        pieces: [],
+        threads: [], anchors: [], described_files_changed: false,
+      },
+    ];
+    content.set('data-model/streaks', new TextEncoder().encode(STREAK_FIXTURE.source));
+    content.set('data-model/habits-and-check-ins', new TextEncoder().encode(secondText));
+    content.set('main-screen/main-screen-preview', new TextEncoder().encode(previewHtml));
   }
   if (variant === 'empty') pages = [];
   if (variant === 'one') pages = [{...pages[0]!, area:null}];

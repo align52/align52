@@ -6,7 +6,7 @@
 import Papa from 'papaparse';
 import { renderFormEmpty, renderFormError } from './sanitize.ts';
 import { decodeUtf8, escapeHtml } from './slug.ts';
-import { wrapPage } from './tokens.ts';
+import { SHARED_TABLE_CSS, wrapPage } from './tokens.ts';
 import type { FormOutput } from './types.ts';
 
 export const CSV_EXTENSIONS = ['csv', 'tsv'] as const;
@@ -14,17 +14,14 @@ export const CSV_EXTENSIONS = ['csv', 'tsv'] as const;
 
 const TABLE_CSS = [
   '.ft-table-page{display:grid;gap:var(--sp3);align-content:start}',
-  '.ft-table-box{min-width:0;max-width:100%;overflow-x:auto;border-top:var(--hairline) solid var(--line);border-bottom:var(--hairline) solid var(--line);scrollbar-width:thin;scrollbar-color:var(--line2) transparent}',
-  '.ft-data-table{width:100%;min-width:max-content;border-collapse:collapse;font:var(--f-text);color:var(--fg)}',
-  '.ft-data-table th{position:sticky;top:0;background:var(--bg);padding:var(--sp2) var(--sp3);border-bottom:var(--hairline) solid var(--line2);font:var(--f-section);color:var(--fg2);text-align:left;white-space:nowrap;vertical-align:bottom}',
-  '.ft-data-table td{padding:var(--sp2) var(--sp3);border-top:var(--hairline) solid var(--line);vertical-align:top;max-width:38ch;overflow-wrap:anywhere}',
-  '.ft-data-table tbody tr:first-child td{border-top:0}',
-  '.ft-data-table th.ft-num,.ft-data-table td.ft-num{text-align:right;font:var(--f-num);font-variant-numeric:tabular-nums;white-space:nowrap;max-width:none}',
-  '.ft-data-table th.ft-num{font:var(--f-section)}',
+  SHARED_TABLE_CSS,
+  '.ft-data-table th{position:sticky;top:0;background:var(--bg)}',
+  '.ft-data-table th.ft-num,.ft-data-table td.ft-num{text-align:right;font:var(--f-num);font-variant-numeric:tabular-nums;white-space:nowrap}',
+  '.ft-data-table th.ft-num{font:var(--f-section);white-space:normal}',
   '.ft-data-table td.ft-bool{font:var(--f-num);color:var(--fg2);white-space:nowrap}',
   '.ft-data-table td.ft-null{color:var(--fg3);white-space:nowrap}',
-  '.ft-data-table td.ft-json{font:var(--f-code);color:var(--fg2);max-width:44ch}',
-  '.ft-data-table td.ft-short{white-space:nowrap}',
+  '.ft-data-table td.ft-json{font:var(--f-code);color:var(--fg2)}',
+  '.ft-data-table[data-stacked] td:is(.ft-num,.ft-bool,.ft-null){text-align:left;white-space:normal}',
 ].join('\n');
 
 /**

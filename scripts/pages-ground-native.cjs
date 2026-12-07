@@ -36,7 +36,7 @@ const { timelineFixture, verifyReport } = require('./fixtures/timeline.cjs');
     ALIGN52_PASSIVE: '1',
     ALIGN52_DATA: data,
     ALIGN52_CORE_EXE: exe,
-    ALIGN52_CORE_BUILD: '4.0.0+pages-fixture',
+    ALIGN52_CORE_BUILD: '4.0.1+pages-fixture',
   };
   fs.mkdirSync(path.join(root, '.align52/project'), { recursive: true });
   const core = await pageService(temp, undefined, env, exe);

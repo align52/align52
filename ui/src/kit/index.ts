@@ -13,7 +13,7 @@ export { Key, type KeyRank } from './key.tsx';
 export { RowSurface, ListRow, Row, RowList, type GiveSession, type RowProps } from './rows.tsx';
 export { DitherField, Field } from './field.tsx';
 export { Cells, Dither, fillOf, useDissolve, useRaster, type Fill } from './fill.tsx';
-export { PageFrame, PageHeader, Thumb, type PageFacts } from './page.tsx';
+export { PageFrame, PageHeader, PageTabFrame, PageTabHead, Thumb, type PageFacts, type PageSection, type PageTabFacts } from './page.tsx';
 export { NotePaper } from './note-paper.tsx';
 export { Tile, type TileProps } from './tile.tsx';
 export { Thread, Threads, type ThreadKind } from './threads.tsx';

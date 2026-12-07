@@ -447,6 +447,7 @@ fn only_the_project_record_and_core_data_change_in_the_persons_home() {
                         | ".align52"
                         | ".align52/.gitignore"
                         | ".align52/guide.md"
+                        | ".align52/kit.css"
                         | ".gitignore"
                         | ".claude"
                         | ".claude/settings.local.json"

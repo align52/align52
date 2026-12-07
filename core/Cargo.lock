@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "align52-core"
-version = "4.0.0"
+version = "4.0.1"
 dependencies = [
  "align52-core",
  "align52-proto",
@@ -41,7 +41,7 @@ dependencies = [
 
 [[package]]
 name = "align52-proto"
-version = "4.0.0"
+version = "4.0.1"
 dependencies = [
  "align52-test-folder",
  "serde",
@@ -52,7 +52,7 @@ dependencies = [
 
 [[package]]
 name = "align52-test-folder"
-version = "4.0.0"
+version = "4.0.1"
 dependencies = [
  "ctrlc",
  "tempfile",

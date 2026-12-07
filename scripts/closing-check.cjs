@@ -12,11 +12,10 @@
 //   nothing running in them are left, which then close with it.
 // And dragging a tab (README, Arrange your workspace), with a real pointer in Chromium and in WebKit, the Mac's engine
 // (where CI is set a missing WebKit fails; at a desk it says so in a NOTE). It fails when
-// - a tab dropped anywhere on a pane's content does not share that pane: the half it takes (the top or bottom half
-//   within reach of those edges, else the left or right half the pointer is in) is not the one lit while dragging, or
-//   is not where it lands, for its own pane and another's alike, save that on its own pane there is no top half (a
-//   short pull down from the tabs would put it there); or it joins the other pane's tabs instead; or the terminal
-//   moved does not have the keyboard;
+// - a tab dropped onto another pane's five content zones (left, right, top, bottom 28 % edges split beside/above/below;
+//   middle joins as a tab) does not preview the matching half or pane, does not produce the matching layout tree node
+//   with no dummy pane, or does not give the moved terminal keyboard focus;
+// - a tab dropped on its own pane's four edges does not split it, or its middle does not cancel cleanly;
 // - a tab dropped on a pane's tab strip does not join its tabs there;
 // - a pane's only tab dragged over its own content offers anything, or changes anything when dropped there.
 // With --pictures DIR it also writes the rows at rest, under the pointer and with focus, and both questions, at 1x
@@ -100,7 +99,7 @@ async function dragging(browser, url, engine, failures) {
       const m = document.querySelector('.drop');
       if (!m || m.hidden) return null;
       const b = m.getBoundingClientRect();
-      return { left: b.left, top: b.top, width: b.width, height: b.height };
+      return { left: b.left, top: b.top, width: b.width, height: b.height, zone: m.dataset.zone ?? null };
     });
     if (picture && pictures) await page.screenshot({ path: path.join(pictures, `drag-${picture}-${engine}.png`) });
     await page.mouse.up();
@@ -116,60 +115,96 @@ async function dragging(browser, url, engine, failures) {
     ? { left: c.left + (side === 'right' ? c.width / 2 : 0), top: c.top, width: c.width / 2, height: c.height }
     : { left: c.left, top: c.top + (side === 'bottom' ? c.height / 2 : 0), width: c.width, height: c.height / 2 });
 
-  // 1 and 2. Its own pane, a little right and a little left of the middle: that half, the pane shared side by side.
-  for (const [n, side, dx] of [[1, 'right', 40], [2, 'left', -40]]) {
-    await attempt(`${n}. bash dragged a little ${side} of the middle of its own pane`, { tab: 'b', over: 'b', at: (c) => ({ x: c.left + c.width / 2 + dx, y: c.top + c.height / 2 }), picture: n === 1 && 'own-pane-right' },
-      ({ name, c, lit, after, pane, ids }) => {
-        check(near(lit, half(c, side)), `${name}: the ${side} half is lit (${say(lit)}; the half is ${say(half(c, side))})`);
-        const a = pane('a'), b = pane('b');
-        check(a && b && a !== b && b.tabs.length === 1 && Math.abs(a.top - b.top) < 2 && (side === 'right' ? b.left > a.left : b.left < a.left),
-          `${name}: on release zsh and bash share the space side by side, bash on the ${side} (${JSON.stringify(after.panes.map((p) => [p.tabs.length, Math.round(p.left), Math.round(p.top)]))})`);
-        check(after.keys === ids.b, `${name}: bash has the keyboard (${after.keys === ids.a ? 'zsh' : after.keys === ids.c ? 'sh' : after.keys})`);
+  const shape = (raw, ids) => {
+    const label = (t) => (t === ids.a ? 'a' : t === ids.b ? 'b' : t === ids.c ? 'c' : t);
+    const walk = (n) => {
+      if (!n) return null;
+      if (Array.isArray(n.tabs)) return n.tabs.filter((t) => t !== 'project').map(label).join(',');
+      return [n.axis, walk(n.first), walk(n.second)];
+    };
+    return JSON.stringify(walk(JSON.parse(raw)));
+  };
+  const zoneAt = (c, zone) => (
+    zone === 'left' ? { x: c.left + c.width * 0.14, y: c.top + c.height * 0.5 }
+    : zone === 'right' ? { x: c.left + c.width * 0.86, y: c.top + c.height * 0.5 }
+    : zone === 'top' ? { x: c.left + c.width * 0.5, y: c.top + c.height * 0.18 }
+    : zone === 'bottom' ? { x: c.left + c.width * 0.5, y: c.top + c.height * 0.82 }
+    : { x: c.left + c.width * 0.5, y: c.top + c.height * 0.5 }
+  );
+
+  // 1-5. Dragging a tab onto another pane's five zones: left, right, top, bottom (well beyond 72 px!) and middle.
+  const otherCases = [
+    ['left', '["x","a",["x","b","c"]]', half],
+    ['right', '["x","a",["x","c","b"]]', half],
+    ['top', '["x","a",["y","b","c"]]', half],
+    ['bottom', '["x","a",["y","c","b"]]', half],
+    ['center', '["x","a","c,b"]', (c) => ({ left: c.left, top: c.top, width: c.width, height: c.height })],
+  ];
+  for (const [idx, [zone, expected, preview]] of otherCases.entries()) {
+    await attempt(`${idx + 1}. bash dragged to ${zone} of the other pane`, { tab: 'b', over: 'c', at: (c) => zoneAt(c, zone), picture: `other-${zone}` },
+      ({ name, c, lit, after, ids }) => {
+        const want = preview(c, zone);
+        check(lit?.zone === zone && near(lit, want), `${name}: preview lights ${zone} (${lit?.zone} ${say(lit)}; want ${say(want)})`);
+        const got = shape(after.layout, ids);
+        check(got === expected, `${name}: layout tree is ${expected} (got ${got})`);
+        check(after.keys === ids.b, `${name}: bash has the keyboard`);
       });
   }
-  // 3. Another pane's content, a little right of its middle: that pane shared, not joined as a tab.
-  await attempt('3. bash dragged to the middle of the other pane', { tab: 'b', over: 'c', at: (c) => ({ x: c.left + c.width / 2 + 40, y: c.top + c.height / 2 }) },
-    ({ name, c, lit, after, pane, ids }) => {
-      check(near(lit, half(c, 'right')), `${name}: the right half of that pane is lit (${say(lit)}; the half is ${say(half(c, 'right'))})`);
-      const s = pane('c'), b = pane('b');
-      check(s && b && s !== b && s.tabs.length === 1 && b.tabs.length === 1 && b.left > s.left && Math.abs(b.top - s.top) < 2 && pane('a')?.tabs.length === 1,
-        `${name}: on release sh and bash share that space, bash on the right, not joined as a tab (${JSON.stringify(after.panes.map((p) => [p.tabs.length, Math.round(p.left), Math.round(p.top)]))})`);
-      check(after.keys === ids.b, `${name}: bash has the keyboard`);
-    });
-  // 4. The other pane's tab strip, after its tab: it joins those tabs there.
-  await attempt('4. bash dropped on the other pane\'s tabs', { tab: 'b', over: 'c', at: (c) => ({ x: c.end + 30, y: c.strip.top + c.strip.height / 2 }) },
-    ({ name, lit, after, pane, ids }) => {
-      check(!!lit && lit.width <= 3, `${name}: a place between tabs is lit (${say(lit)})`);
-      check(after.panes.length === 2 && JSON.stringify(pane('c')?.tabs) === JSON.stringify([ids.c, ids.b]) && JSON.stringify(pane('a')?.tabs) === JSON.stringify([ids.a]),
-        `${name}: on release bash is a tab after sh (${JSON.stringify(after.panes.map((p) => p.tabs.length))})`);
-    });
-  // 5. Within reach of its own pane's bottom edge: the bottom half.
-  await attempt('5. bash dragged near the bottom of its own pane', { tab: 'b', over: 'b', at: (c) => ({ x: c.left + c.width / 2, y: c.top + c.height - 24 }), picture: 'own-pane-bottom' },
-    ({ name, c, lit, after, pane }) => {
-      check(near(lit, half(c, 'bottom')), `${name}: the bottom half is lit (${say(lit)}; the half is ${say(half(c, 'bottom'))})`);
-      const a = pane('a'), b = pane('b');
-      check(a && b && a !== b && Math.abs(a.left - b.left) < 2 && b.top > a.top, `${name}: on release bash is under zsh`);
-    });
-  // 6. A pane's only tab over its own content: nothing offered, nothing changed.
-  await attempt('6. sh, the only tab of its pane, dragged over its own content', { tab: 'c', over: 'c', at: (c) => ({ x: c.left + c.width / 2 + 40, y: c.top + c.height / 2 }) },
+
+  // 6-10. Dragging a single-tab pane (sh) onto the other pane's five zones collapses its source pane with no dummy pane.
+  const paneCases = [
+    ['left', '["x","c","a,b"]'],
+    ['right', '["x","a,b","c"]'],
+    ['top', '["y","c","a,b"]'],
+    ['bottom', '["y","a,b","c"]'],
+    ['center', '"a,b,c"'],
+  ];
+  for (const [idx, [zone, expected]] of paneCases.entries()) {
+    await attempt(`${idx + 6}. sh pane dragged to ${zone} of the other pane`, { tab: 'c', over: 'a', at: (c) => zoneAt(c, zone) },
+      ({ name, after, ids }) => {
+        const got = shape(after.layout, ids);
+        check(got === expected, `${name}: layout tree is ${expected} (got ${got})`);
+        check(after.keys === ids.c, `${name}: sh has the keyboard`);
+      });
+  }
+
+  // 11-14. Dragging a tab to the four edges of its own multi-tab pane splits in both directions.
+  const ownCases = [
+    ['left', '["x",["x","b","a"],"c"]'],
+    ['right', '["x",["x","a","b"],"c"]'],
+    ['top', '["x",["y","b","a"],"c"]'],
+    ['bottom', '["x",["y","a","b"],"c"]'],
+  ];
+  for (const [idx, [zone, expected]] of ownCases.entries()) {
+    await attempt(`${idx + 11}. bash dragged to ${zone} of its own pane`, { tab: 'b', over: 'b', at: (c) => zoneAt(c, zone) },
+      ({ name, c, lit, after, ids }) => {
+        check(lit?.zone === zone && near(lit, half(c, zone)), `${name}: the ${zone} half is lit (${lit?.zone} ${say(lit)})`);
+        const got = shape(after.layout, ids);
+        check(got === expected, `${name}: layout tree is ${expected} (got ${got})`);
+        check(after.keys === ids.b, `${name}: bash has the keyboard`);
+      });
+  }
+
+  // 15. Middle of its own pane: nothing offered, nothing changed.
+  await attempt('15. bash dragged to the middle of its own pane', { tab: 'b', over: 'b', at: (c) => zoneAt(c, 'center') },
     ({ name, lit, before, after }) => {
       check(!lit, `${name}: nothing is lit (${say(lit)})`);
       check(after.layout === before.layout, `${name}: on release nothing changed`);
     });
-  // 7. Just under its own pane's tabs, right of the middle: no top half there (a short pull down from the tabs never
-  //    puts the tab on top), the right half as anywhere else on its own pane.
-  await attempt('7. bash dragged just under its own pane\'s tabs, right of the middle', { tab: 'b', over: 'b', at: (c) => ({ x: c.left + c.width / 2 + 40, y: c.top + 20 }) },
-    ({ name, c, lit, after, pane }) => {
-      check(near(lit, half(c, 'right')), `${name}: the right half is lit (${say(lit)}; the half is ${say(half(c, 'right'))})`);
-      const a = pane('a'), b = pane('b');
-      check(a && b && a !== b && Math.abs(a.top - b.top) < 2 && b.left > a.left, `${name}: on release bash is on the right of zsh`);
+
+  // 16. The other pane's tab strip, after its tab: it joins those tabs there.
+  await attempt('16. bash dropped on the other pane\'s tabs', { tab: 'b', over: 'c', at: (c) => ({ x: c.end + 30, y: c.strip.top + c.strip.height / 2 }) },
+    ({ name, lit, after, pane, ids }) => {
+      check(lit?.zone === 'tab' && lit.width <= 3, `${name}: a place between tabs is lit (${lit?.zone} ${say(lit)})`);
+      check(after.panes.length === 2 && JSON.stringify(pane('c')?.tabs) === JSON.stringify([ids.c, ids.b]) && JSON.stringify(pane('a')?.tabs) === JSON.stringify([ids.a]),
+        `${name}: on release bash is a tab after sh (${JSON.stringify(after.panes.map((p) => p.tabs.length))})`);
     });
-  // 8. Just under the other pane's tabs: its top half.
-  await attempt('8. bash dragged just under the other pane\'s tabs', { tab: 'b', over: 'c', at: (c) => ({ x: c.left + c.width / 2 + 40, y: c.top + 20 }) },
-    ({ name, c, lit, after, pane }) => {
-      check(near(lit, half(c, 'top')), `${name}: the top half of that pane is lit (${say(lit)}; the half is ${say(half(c, 'top'))})`);
-      const s = pane('c'), b = pane('b');
-      check(s && b && s !== b && s.tabs.length === 1 && Math.abs(s.left - b.left) < 2 && b.top < s.top, `${name}: on release bash is above sh, not joined as a tab`);
+
+  // 17. A pane's only tab over its own content: nothing offered, nothing changed.
+  await attempt('17. sh, the only tab of its pane, dragged over its own content', { tab: 'c', over: 'c', at: (c) => zoneAt(c, 'right') },
+    ({ name, lit, before, after }) => {
+      check(!lit, `${name}: nothing is lit (${say(lit)})`);
+      check(after.layout === before.layout, `${name}: on release nothing changed`);
     });
 }
 

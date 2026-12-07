@@ -77,20 +77,19 @@ pub(crate) fn settings(cx: &mut Cx, args: ProjectOptions) -> Result<ProjectSetti
         .collect::<std::collections::BTreeSet<_>>();
     let data = cx.core.terminals.data().to_owned();
     let apply = |options: &ProjectSettings| {
-        let standing = with_lock(root, |r| {
-            // The offline CLI also recognizes a newly enrolled, empty project.
-            if !r.join(".align52/guide.md").exists() {
-                crate::project_guide::install(r)?;
-            }
+        let areas = with_lock(root, |r| {
+            // The offline CLI also recognizes a newly enrolled, empty project,
+            // and installs or refreshes managed guide and kit files on upgrade.
+            crate::project_guide::install(r)?;
             Ok(if options.agents_md {
-                Some(crate::plan_runs::standing(&pages::index(r)?.areas))
+                Some(pages::index(r)?.areas)
             } else {
                 None
             })
         })?;
         for dir in std::iter::once(root).chain(workers.iter().map(PathBuf::as_path)) {
             with_lock(dir, |dir| {
-                Plan::write_block(dir, standing.clone())?;
+                Plan::write_block(dir, areas.as_deref())?;
                 for agent in ["claude", "codex", "agy", "opencode", "pi"] {
                     crate::board_permissions::configure(&data, dir, agent, options.level(), allow)?;
                 }

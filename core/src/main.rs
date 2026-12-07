@@ -37,6 +37,7 @@ fn main() -> ExitCode {
         for (_, help) in COMMAND_HELP {
             println!("{help}");
         }
+        println!("{}", roles::pages::HELP_NOTE);
         return ExitCode::SUCCESS;
     }
     if args.len() == 1

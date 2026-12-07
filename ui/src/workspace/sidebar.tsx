@@ -138,7 +138,7 @@ function Workspace({ id, name, folder, waits, loose = false }: { id: string; nam
   const folded = ui.folded.has(id);
   const rows = (loose ? [id, LOOSE] : [id]).flatMap((project) => {
     const l = layout(project);
-    return [...L.tabs(l).filter((t) => t !== L.PROJECT && !t.startsWith('result:') && !records.previews.has(t)).map((t) => ({ t, project, bg: false })),
+    return [...L.tabs(l).filter((t) => t !== L.PROJECT && !t.startsWith('result:') && !L.isPageTab(t) && !records.previews.has(t)).map((t) => ({ t, project, bg: false })),
       ...l.background.map((t) => ({ t, project, bg: true }))];
   })
     .sort((a, b) => (ORDER[cue(a.t).s] ?? 9) - (ORDER[cue(b.t).s] ?? 9) || Number(a.bg) - Number(b.bg));

@@ -1,4 +1,4 @@
-import { weave } from '../kit/dither.ts';
+import { CELL, weave } from '../kit/dither.ts';
 import { useState, useCallback } from 'preact/hooks';
 import type { ComponentChildren } from 'preact';
 import type { UsageView } from '../../../core/proto/protocol.ts';
@@ -18,7 +18,16 @@ import {
   share,
   tokens,
 } from './statistics-read.ts';
-import { clock, monthName, rangeData, sum, type Range } from './statistics-data.ts';
+import {
+  clock,
+  historyBucketAt,
+  historyMask,
+  historySpan,
+  monthName,
+  rangeData,
+  sum,
+  type Range,
+} from './statistics-data.ts';
 
 type Data = ReturnType<typeof rangeData>;
 const name = (id: string) => makerName(id) ?? id;
@@ -217,13 +226,12 @@ export function Limits({
 export function History({ data, range, at, zone }: { data: Data; range: Range; at: number; zone: number }) {
   const [index, select] = useState<number | null>(null);
   const { series, agents, days } = data,
+    [cols, setCols] = useState(series.length),
     max = Math.max(1, ...series.map((s) => s.total)) * 1.04;
   const draw = useCallback(
     (p: Print) =>
       series.forEach((s, i) => {
-        const x = Math.floor((i * p.cols) / series.length),
-          end = Math.floor(((i + 1) * p.cols) / series.length);
-        const width = Math.max(1, end - x - (range === 'week' ? 0 : 1));
+        const { x, width } = historySpan(i, series.length, p.cols, range);
         p.stack(x, 0, width, 48, s.bands, max, true);
         for (let dx = 0; dx < width; dx++) p.dot(x + dx, 48, s.at > at ? 'well' : 'floor');
       }),
@@ -281,13 +289,14 @@ export function History({ data, range, at, zone }: { data: Data; range: Range; a
         style={
           index === null
             ? undefined
-            : { '--from': (100 * index) / series.length + '%', '--to': (100 * (index + 1)) / series.length + '%' }
+            : (() => {
+                const mask = historyMask(index, series.length, cols, range, CELL);
+                return { '--from': mask.from, '--to': mask.to };
+              })()
         }
         onPointerMove={(e) => {
           const r = e.currentTarget.getBoundingClientRect();
-          select(
-            Math.min(series.length - 1, Math.max(0, Math.floor(((e.clientX - r.left) / r.width) * series.length))),
-          );
+          select(historyBucketAt((e.clientX - r.left) / r.width, series.length, cols));
         }}
         onPointerLeave={() => select(null)}
         onBlur={() => select(null)}
@@ -301,7 +310,7 @@ export function History({ data, range, at, zone }: { data: Data; range: Range; a
           e.preventDefault();
         }}
       >
-        <Raster rows={49} minCols={series.length} draw={draw}>
+        <Raster rows={49} minCols={series.length} onCols={setCols} draw={draw}>
           {range === 'day' && (
             <i
               class="stat-tick"
@@ -312,7 +321,10 @@ export function History({ data, range, at, zone }: { data: Data; range: Range; a
       </div>
       <div class="stat-axis">
         {labels.map((l) => (
-          <span key={l.i} style={{ left: (l.i / series.length) * 100 + '%' }}>
+          <span
+            key={l.i}
+            style={{ left: (historySpan(l.i, series.length, cols, range).x / cols) * 100 + '%' }}
+          >
             {l.label}
             {l.value && <b>{l.value}</b>}
           </span>

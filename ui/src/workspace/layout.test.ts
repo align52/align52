@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  type Layout, background, beside, close, empty, geometry, move, normalize, open, paneOf, panes, ratioAt, reconcile, resize, select,
+  type Layout, background, beside, close, empty, geometry, isPageTab, move, normalize, open, openPage, pageTab, pageTabAddress, paneOf, panes, ratioAt, reconcile, resize, select,
   selectedPane, PROJECT, withProject, split, tabs, textSize, toggleFocus, besideTerminal, BESIDE_RATIO,
 } from './layout.ts';
 
@@ -243,4 +243,29 @@ test('Open beside puts Project in a pane at the terminal\'s right, at 60 % of it
   const focused = besideTerminal(toggleFocus(l), 'claude', id);
   assert.equal(focused.focus, false);
   assert.equal(besideTerminal(l, 'gone', id), l);
+});
+
+test('page tabs open right after Project, focus without duplicating, split beside, and survive restart normalization', () => {
+  const id = ids();
+  let l = open(withProject(empty(), true), 'claude', undefined, id);
+  l = openPage(l, 'data-model/streaks', id);
+  assert.equal(isPageTab(pageTab('data-model/streaks')), true);
+  assert.equal(pageTabAddress(pageTab('data-model/streaks')), 'data-model/streaks');
+  assert.deepEqual(selectedPane(l)?.tabs, [PROJECT, 'page:data-model/streaks', 'claude']);
+  assert.equal(selectedPane(l)?.active, 'page:data-model/streaks');
+
+  // A second page opens right after Project; reopening the first focuses it without duplicating.
+  l = openPage(l, 'main-screen/main-screen-preview', id);
+  assert.deepEqual(selectedPane(l)?.tabs, [PROJECT, 'page:main-screen/main-screen-preview', 'page:data-model/streaks', 'claude']);
+  l = openPage(l, 'data-model/streaks', id);
+  assert.equal(tabs(l).filter((t) => t === 'page:data-model/streaks').length, 1);
+  assert.equal(selectedPane(l)?.active, 'page:data-model/streaks');
+
+  // Splitting a page tab places it in its own pane beside the board and preserves normalization across restart.
+  l = split(l, paneOf(l, PROJECT)!.id, 'x', 'page:data-model/streaks', false, id);
+  assert.equal(panes(l).length, 2);
+  assert.equal(paneOf(l, 'page:data-model/streaks')?.active, 'page:data-model/streaks');
+  const restored = normalize(JSON.parse(JSON.stringify(l)));
+  const known = new Set([PROJECT, 'claude', ...tabs(restored).filter(isPageTab)]);
+  assert.deepEqual(tabs(reconcile(restored, ['claude'], known, id)), tabs(l));
 });

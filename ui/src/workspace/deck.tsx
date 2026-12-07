@@ -19,14 +19,17 @@ import { shownPath } from '../system.ts';
 import * as L from './layout.ts';
 import { type Item, popup } from './menu.ts';
 import {
-  LOOSE, agentName, attach, call, closeTerminal, closeTab, projectName, copy, cue, details, fail, focusTerminal, keepInBackground, label, layout, newTerminal, popOut, open, paste, questionOf,
-  endedSays, openBeside, readSoon, records, redraw, resultOf, runs, sessionOf, setLayout, show, store, pref, awaitAgentTab, textSize, textSizeBy, thoughtOf, ui, unheard,
+  LOOSE, agentName, attach, call, closeTerminal, closeTab, projectName, copy, cue, details, fail, focusBoardArea, focusTerminal, keepInBackground, knownPageMeta, label, layout, newTerminal, openPageTab, popOut, open, paste, questionOf,
+  endedSays, openBeside, readSoon, records, redraw, rememberProjectPages, resultOf, runs, sessionOf, setLayout, show, store, pref, awaitAgentTab, textSize, textSizeBy, thoughtOf, ui, unheard,
 } from './model.ts';
 import { EndingRows } from './countdown.tsx';
 import { TerminalFind } from './terminal-find.tsx';
 import { ResultPane } from './sheets.tsx';
+import { Mark, StateSign } from '../kit/index.ts';
+import { PageTabView } from '../pages/pane.tsx';
 import { subscribeBoard, offersPageBoard } from '../pages/board/wire.ts';
-import { pageAddress } from '../pages/board/model.ts';
+import { findBoardPage, pageAddress, toKitState } from '../pages/board/model.ts';
+import { createWorkspacePromptBridge } from '../pages/person/index.ts';
 import type { BoardPage } from '../../../core/proto/protocol.ts';
 import { ProjectPage } from './project.tsx';
 import { Preview, focusPreview, openedBy, previewMenu } from './preview.tsx';
@@ -69,6 +72,25 @@ function tabMenu(project: string, id: string): Item[] {
   const several = L.panes(layout(project)).length > 1;
   const move: Item[] = several ? [{ text:'Move tab to…', do:()=>open({kind:'move',project,id}) }] : [];
   if (id.startsWith('result:')) return [...move, {text:'Close result tab',key:'⌘W',do:()=>closeTab(project,id)}];
+  if (L.isPageTab(id)) {
+    const address = L.pageTabAddress(id);
+    const l = layout(project);
+    const home = L.paneOf(l, id);
+    const canSplitTab = Boolean(home && home.tabs.length > 1);
+    const area = address.includes('/') ? address.slice(0, address.indexOf('/')) : undefined;
+    return [
+      { text: 'Copy page name', do: () => void createWorkspacePromptBridge(project).writeClipboard(address).catch(fail) },
+      ...(area ? [{ text: `Show ${area} on board`, do: () => focusBoardArea(project, area) }] : [{ text: 'Show on board', do: () => setLayout(project, L.open(layout(project), L.PROJECT)) }]),
+      ...(canSplitTab ? [
+        '-' as const,
+        { text: 'Split right', key: '⌘D', do: () => setLayout(project, L.split(layout(project), home!.id, 'x', id)) },
+        { text: 'Split down', key: '⇧⌘D', do: () => setLayout(project, L.split(layout(project), home!.id, 'y', id)) },
+      ] : []),
+      ...(move.length ? ['-' as const, ...move] : []),
+      '-',
+      { text: 'Close tab', key: '⌘W', do: () => closeTab(project, id) },
+    ];
+  }
   if (id === L.PROJECT) return [
     { text: 'Open Project tab in new window', do: () => popOut(project, 'project') },
     ...move,
@@ -121,19 +143,31 @@ export function Deck({ project }: { project: string }) {
   const g = L.geometry(l, size?.w ?? 0, size?.h ?? 0);
   const all = size ? L.panes(l) : [];
   const boardVisible = all.some(p => p.active === L.PROJECT && g.panes.has(p.id));
+  const hasPageTabs = L.tabs(l).some(L.isPageTab);
+  const [boardPages, setBoardPages] = useState<BoardPage[]>();
   const [bySession, setBySession] = useState(new Map<string, BoardPage>());
   const watchTerminal = !!size && !boardVisible && offersPageBoard() && all.some(pane => pane.active && sessionOf(pane.active));
+  const watchPages = !!size && offersPageBoard() && (hasPageTabs || watchTerminal);
   useEffect(() => {
-    if (!watchTerminal) return;
+    if (!watchPages) return;
     return subscribeBoard(project, {onSnapshot: index => {
+      rememberProjectPages(project, index.pages);
+      setBoardPages(index.pages);
       const latest = new Map<string, BoardPage>();
       for (const page of index.pages) {
         const session = page.maker.session;
         if (session && page.state !== 'idea_bin' && (!latest.has(session) || latest.get(session)!.time <= page.time)) latest.set(session,page);
       }
       setBySession(latest);
+      const currentLayout = layout(project);
+      const missing = L.tabs(currentLayout).filter(t => L.isPageTab(t) && !findBoardPage(index.pages, L.pageTabAddress(t)));
+      if (missing.length) {
+        let next = currentLayout;
+        for (const t of missing) next = L.close(next, t);
+        setLayout(project, next);
+      }
     }, onError: fail});
-  }, [project,watchTerminal]);
+  }, [project, watchPages]);
   return (
     <>
       <EndingRows sizes={g.panes} />
@@ -143,14 +177,14 @@ export function Deck({ project }: { project: string }) {
             <span data-keys="window"><Answer k="⌘T" label="New terminal" onClick={() => newTerminal(project)} /></span>
           </div>
         )}
-        {all.map((pane, i) => <Pane key={pane.id} project={project} pane={pane} bySession={boardVisible ? undefined : bySession} index={i} sizes={g.panes} focused={pane.id === l.selected || all.length === 1} />)}
+        {all.map((pane, i) => <Pane key={pane.id} project={project} pane={pane} boardPages={boardPages} bySession={boardVisible ? undefined : bySession} index={i} sizes={g.panes} focused={pane.id === l.selected || all.length === 1} />)}
         {g.dividers.map((d) => <Divider key={d.id} project={project} d={d} />)}
       </div></PreviewWorkspace>
     </>
   );
 }
 
-function Pane({ project, pane, index, sizes, focused, bySession }: { bySession?: Map<string,BoardPage>; project: string; pane: L.Pane; index: number; sizes: ReadonlyMap<string,L.Rect>; focused: boolean }) {
+function Pane({ project, pane, index, sizes, focused, bySession, boardPages }: { boardPages?: BoardPage[]; bySession?: Map<string,BoardPage>; project: string; pane: L.Pane; index: number; sizes: ReadonlyMap<string,L.Rect>; focused: boolean }) {
   const rect = sizes.get(pane.id);
   const surface = useRef<HTMLDivElement>(null);
   const id = pane.active;
@@ -165,7 +199,7 @@ function Pane({ project, pane, index, sizes, focused, bySession }: { bySession?:
       if (owner && !pane.tabs.includes(owner)) el.remove();
     }
     for (const tab of pane.tabs) {
-      if (tab === L.PROJECT || tab.startsWith('result:') || records.previews.has(tab)) continue;
+      if (tab === L.PROJECT || tab.startsWith('result:') || L.isPageTab(tab) || records.previews.has(tab)) continue;
       const size = textSize(tab);
       const e = engine(tab, size);
       if (e.element.parentElement !== surface.current) surface.current!.append(e.element);
@@ -206,18 +240,31 @@ function Pane({ project, pane, index, sizes, focused, bySession }: { bySession?:
         select(e);
       }} onFocusIn={select}>
       <div class="tabs" role="tablist" aria-label={`Pane ${index + 1}`}>
-        {pane.tabs.map((tab) => <Tab key={tab} project={project} pane={pane} id={tab} />)}
+        {pane.tabs.map((tab) => <Tab key={tab} project={project} pane={pane} id={tab} boardPages={boardPages} />)}
         <button type="button" class="tab-add ib" title={tip('New terminal', '⌘T')} aria-label="New terminal"
           onClick={() => newTerminal(project, { into: pane.id })} onContextMenu={(e) => popup(e, starts(project, pane.id))}>
           <I n="plus" />
         </button>
       </div>
       <EndingRows pane={pane.id} sizes={sizes} />
-      <div class="surface" ref={surface} role="tabpanel" hidden={!!shows || id === L.PROJECT || id?.startsWith('result:')} />
+      <div class="surface" ref={surface} role="tabpanel" hidden={!!shows || id === L.PROJECT || id?.startsWith('result:') || (!!id && L.isPageTab(id))} />
       {id && <ServerRows terminal={id}/>}
       {id && ui.find === id && <TerminalFind key={id} id={id} />}
       {id?.startsWith('result:') && <ResultPane key={id} id={id.slice(7)}/>}
       {id === L.PROJECT && <ProjectPage project={project} visible={!!rect} />}
+      {id && L.isPageTab(id) && (
+        <PageTabView
+          key={id}
+          project={project}
+          projectName={projectName(project)}
+          address={L.pageTabAddress(id)}
+          page={boardPages ? findBoardPage(boardPages, L.pageTabAddress(id)) : undefined}
+          focused={focused && !!rect}
+          onOpenPage={(address) => openPageTab(project, address)}
+          onArea={(area) => focusBoardArea(project, area)}
+          onClose={() => closeTab(project, id)}
+        />
+      )}
       {shows && <Preview key={shows.id} p={shows} project={project} select={select} />}
       {id && ui.openErrors.has(id) ? <div class="strip" data-open-error={id}>
         <Failed>Align52 could not open a terminal in {projectName(project)}.</Failed>
@@ -304,23 +351,29 @@ function firstWords(text: string, room = 26) {
   return kept;
 }
 
-function Tab({ project, pane, id }: { project: string; pane: L.Pane; id: string }) {
+function Tab({ project, pane, id, boardPages }: { project: string; pane: L.Pane; id: string; boardPages?: BoardPage[] }) {
   const active = pane.active === id;
   // A preview's tab says what it shows, and by its mark who opened it: the agent's own mark when the agent did.
   const shows = records.previews.get(id);
   const projectTab = id === L.PROJECT;
+  const pageTab = L.isPageTab(id);
+  const pageAddr = pageTab ? L.pageTabAddress(id) : '';
+  const boardPage = pageTab && boardPages ? findBoardPage(boardPages, pageAddr) : undefined;
+  const cachedPage = pageTab ? knownPageMeta(project, pageAddr) : undefined;
+  const pageMaker = boardPage?.maker.agent ?? cachedPage?.maker;
+  const pageState = boardPage?.state ?? cachedPage?.state;
   const result = id.startsWith('result:');
-  const terminal = !shows && !projectTab && !result;
-  const c = result ? {s:'ready' as const,words:'Result'} : projectTab ? { s: 'shell' as const, words: tip('Switch between Project and terminal', '⌘U') } : shows ? { s: 'shell' as const, words: [shows.kind === 'web' ? shows.target : shownPath(shows.target), openedBy(shows)].filter(Boolean).join('\n') } : cue(id);
+  const terminal = !shows && !projectTab && !result && !pageTab;
+  const c = result ? {s:'ready' as const,words:'Result'} : pageTab ? { s: 'shell' as const, words: '' } : projectTab ? { s: 'shell' as const, words: tip('Switch between Project and terminal', '⌘U') } : shows ? { s: 'shell' as const, words: [shows.kind === 'web' ? shows.target : shownPath(shows.target), openedBy(shows)].filter(Boolean).join('\n') } : cue(id);
   // “Craft”: an agent's tab names the agent and the part it works in or last wrote to, never a cut sentence; where no
   // Agent tabs use the first words of the session name.
-  const agent = !projectTab && !result && !shows && c.s !== 'shell' ? sessionOf(id) : undefined;
-  const name = shows?.title ?? label(id);
+  const agent = !projectTab && !result && !shows && !pageTab && c.s !== 'shell' ? sessionOf(id) : undefined;
+  const name = pageTab ? (boardPage?.title ?? cachedPage?.title ?? pageAddr) : (shows?.title ?? label(id));
   const words = agent && !active ? firstWords(name) : name;
   return (
-    <div class={`tabw${active ? ' on' : ''}${result ? ' result-tab' : ''}${projectTab ? ' project-tab' : c.s === 'shell' && !shows ? ' shl' : ''}`} data-surface={terminal ? 'terminal' : 'page'}>
+    <div class={`tabw${active ? ' on' : ''}${result ? ' result-tab' : ''}${pageTab ? ' page-tab' : ''}${projectTab ? ' project-tab' : c.s === 'shell' && !shows && !pageTab ? ' shl' : ''}`} data-surface={terminal ? 'terminal' : 'page'}>
       <button type="button" role="tab" class="tab" aria-label={projectTab ? name : undefined} data-id={id} aria-selected={active} tabIndex={active ? 0 : -1}
-        title={[name, c.words].filter(Boolean).join('\n')} aria-description="Drag onto a terminal to share its space, onto tabs to join them. Right-click for its commands"
+        title={pageTab ? undefined : [name, c.words].filter(Boolean).join('\n')} aria-description="Drag onto a terminal to share its space, onto tabs to join them. Right-click for its commands"
         onPointerDown={(e) => grab(e, project, pane.id, id)}
         onClick={e => {
           if (dragged) return;
@@ -328,7 +381,7 @@ function Tab({ project, pane, id }: { project: string; pane: L.Pane; id: string 
           e.currentTarget.focus({preventScroll:true});
           setLayout(project, L.select(layout(project), pane.id, id));
           if (shows) focusPreview(id);
-          else focusTerminal(id);
+          else if (!pageTab) focusTerminal(id);
         }}
         onContextMenu={(e) => popup(e, tabMenu(project, id))}
         onKeyDown={(e) => {
@@ -338,10 +391,13 @@ function Tab({ project, pane, id }: { project: string; pane: L.Pane; id: string 
           e.preventDefault();
           const next = pane.tabs[(pane.tabs.indexOf(id) + step + pane.tabs.length) % pane.tabs.length]!;
           setLayout(project, L.select(layout(project), pane.id, next));
-          requestAnimationFrame(() => document.querySelector<HTMLElement>(`.tab[data-id="${next}"]`)?.focus());
+          requestAnimationFrame(() => document.querySelector<HTMLElement>(`.tab[data-id="${CSS.escape(next)}"]`)?.focus());
         }}>
-        {result ? <i class="st" aria-hidden="true"><I n="ret" /></i> : projectTab ? <i class="st project-tab-icon" aria-hidden="true"><BrandMark size={14} class="projectTab-mark" /></i> : shows ? <i class="st by" data-by={shows.by} role="img" aria-label={openedBy(shows) || 'Preview'}>{shows.by !== 'agent' ? <I n="view" /> : sessionOf(shows.terminal_id) ? <Glyph agent={sessionOf(shows.terminal_id)!.agent} size={14} /> : <I n="term" />}</i>
-          : <Seat agent={sessionOf(id)?.agent} started={records.terminals.get(id)?.agent ?? ui.starting.get(id)?.agent} s={c.s} label={c.words} />}<span class="lbl">{words}</span>{projectTab && pane.tabs.length > 1 && <Key k="⌘U" />}
+        {result ? <i class="st" aria-hidden="true"><I n="ret" /></i>
+          : projectTab ? <i class="st project-tab-icon" aria-hidden="true"><BrandMark size={14} class="projectTab-mark" /></i>
+          : pageTab ? <i class="st" aria-hidden="true">{pageMaker && pageMaker !== 'you' ? <Mark maker={pageMaker} size={14} /> : <I n="pad" />}</i>
+          : shows ? <i class="st by" data-by={shows.by} role="img" aria-label={openedBy(shows) || 'Preview'}>{shows.by !== 'agent' ? <I n="view" /> : sessionOf(shows.terminal_id) ? <Glyph agent={sessionOf(shows.terminal_id)!.agent} size={14} /> : <I n="term" />}</i>
+          : <Seat agent={sessionOf(id)?.agent} started={records.terminals.get(id)?.agent ?? ui.starting.get(id)?.agent} s={c.s} label={c.words} />}<span class="lbl">{words}</span>{pageTab && pageState && pageState !== 'truth' && <StateSign state={toKitState(pageState)} />}{projectTab && pane.tabs.length > 1 && <Key k="⌘U" />}
       </button>
       {projectTab ? <button type="button" class="x" title="Open Project tab in new window" aria-label="Open Project tab in new window" onMouseDown={(e) => e.preventDefault()} onClick={() => popOut(project, 'project')}><I n="window" /></button>
         : <button type="button" class="x" title={tip('Close tab', '⌘W')} aria-label={`Close ${name}`} onClick={() => closeTab(project, id)}><I n="x" /></button>}
@@ -352,7 +408,21 @@ function Tab({ project, pane, id }: { project: string; pane: L.Pane; id: string 
 // ——— Dragging a tab ———
 
 let dragged = false;
-type Target = { pane: string; before?: string; edge?: L.Edge; box: { left: number; top: number; width: number; height: number } };
+const DROP_BAND = 0.28;
+type DropZone = L.Edge | 'center' | 'tab';
+type Target = { pane: string; zone: DropZone; before?: string; edge?: L.Edge; box: { left: number; top: number; width: number; height: number } };
+
+function dropZone(content: { left: number; top: number; width: number; height: number }, x: number, y: number): L.Edge | 'center' {
+  const dl = (x - content.left) / content.width;
+  const dr = (content.left + content.width - x) / content.width;
+  const dt = (y - content.top) / content.height;
+  const db = (content.top + content.height - y) / content.height;
+  const best = Math.min(dl, dr, dt, db);
+  if (best >= DROP_BAND) return 'center';
+  if (best === dt) return 'top';
+  if (best === db) return 'bottom';
+  return best === dl ? 'left' : 'right';
+}
 
 function dropTarget(project: string, from: string, x: number, y: number): Target | null {
   for (const el of document.querySelectorAll<HTMLElement>('.pane')) {
@@ -372,19 +442,20 @@ function dropTarget(project: string, from: string, x: number, y: number): Target
       });
       const end = wraps.at(-1)?.getBoundingClientRect().right ?? bar.left;
       const left = Math.max(bar.left, Math.min(bar.right, next?.getBoundingClientRect().left ?? end));
-      return { pane, before: next?.querySelector<HTMLElement>('.tab')?.dataset.id, box: { left: left - 1, top: bar.top, width: 2, height: bar.height } };
+      return { pane, zone: 'tab', before: next?.querySelector<HTMLElement>('.tab')?.dataset.id, box: { left: left - 1, top: bar.top, width: 2, height: bar.height } };
     }
-    // Anywhere on the content shares the pane: the top or bottom half within reach of those edges (on the tab's own
-    // pane the bottom only, so a short pull down from its tabs never puts it on top), else the left or right half the
-    // pointer is in. A pane's only tab has nothing to share its own pane with.
-    if (pane === from && L.panes(layout(project)).find((p) => p.id === pane)?.tabs.length === 1) return null;
+    // Five content zones: the four edges (28 % band, nearest edge wins in corners) split the pane in that direction;
+    // the middle joins the pane as a tab. A tab cannot split its own pane when it is alone, nor re-join its own pane.
+    const own = pane === from;
+    if (own && L.panes(layout(project)).find((p) => p.id === pane)?.tabs.length === 1) return null;
     const content = { left: r.left, top: bar.bottom, width: r.width, height: r.bottom - bar.bottom };
-    const reach = Math.min(72, content.height * 0.23);
-    const edge: L.Edge = pane !== from && y - content.top < reach ? 'top' : r.bottom - y < reach ? 'bottom' : x < r.left + r.width / 2 ? 'left' : 'right';
+    if (content.width <= 0 || content.height <= 0) return null;
+    const zone = dropZone(content, x, y);
+    if (zone === 'center') return own ? null : { pane, zone, box: content };
     const box = { ...content };
-    if (edge === 'left' || edge === 'right') (box.width /= 2, edge === 'right' && (box.left += box.width));
-    else (box.height /= 2, edge === 'bottom' && (box.top += box.height));
-    return { pane, edge, box };
+    if (zone === 'left' || zone === 'right') (box.width /= 2, zone === 'right' && (box.left += box.width));
+    else (box.height /= 2, zone === 'bottom' && (box.top += box.height));
+    return { pane, zone, edge: zone, box };
   }
   return null;
 }
@@ -420,7 +491,8 @@ function grab(e: PointerEvent, project: string, from: string, id: string) {
     marker!.hidden = !target;
     if (target) {
       for (const [k, v] of Object.entries(target.box)) marker!.style.setProperty(k, v + 'px');
-      marker!.classList.toggle('at-tab', target.box.width === 2);
+      marker!.dataset.zone = target.zone;
+      marker!.classList.toggle('at-tab', target.zone === 'tab');
     }
   };
   const end = (u: PointerEvent) => {
@@ -432,7 +504,11 @@ function grab(e: PointerEvent, project: string, from: string, id: string) {
     document.body.classList.remove('dragging');
     if (ghost && target && u.type === 'pointerup') {
       setLayout(project, L.move(layout(project), id, target.pane, { before: target.before, edge: target.edge }));
-      focusTerminal(id);
+      if (L.isPageTab(id) || id === L.PROJECT) {
+        requestAnimationFrame(() => document.querySelector<HTMLElement>(`.tab[data-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true }));
+      } else {
+        focusTerminal(id);
+      }
     }
     setTimeout(() => (dragged = false));
   };

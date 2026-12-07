@@ -1,9 +1,5 @@
-import type { ComponentChildren } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
-import type { BoardPage } from '../../../../core/proto/protocol.ts';
+import { useState } from 'preact/hooks';
 import { Key, ListRow, Mark, PlainName, RowList, StateSign } from '../../kit/index.ts';
-import { OpenedPage } from '../pane.tsx';
-import { isRunForm } from '../forms/run/still.ts';
 import { formatPageDate, type BinnedItem } from './model.ts';
 import { Thumbnail } from './thumbnail.tsx';
 import type { BoardStills } from './wire.ts';
@@ -33,19 +29,4 @@ export function IdeaBinPane({items, close, open, change, stills}: {
           <time>{formatPageDate(item.time).label}</time>}</div>
       </ListRow>;
     })}</RowList></div></aside>;
-}
-
-export function BoardPagePane({project, projectName, page, name, selected, onPoint, stills, close, pieceActions}: {
-  pieceActions?:ComponentChildren; project: string; projectName: string; page: BoardPage; name: string; selected: string;
-  onPoint: (address: string) => void; stills: BoardStills; close: () => void;
-}) {
-  useEffect(() => () => {
-    if (isRunForm(page.form,page.files[0]?.name ?? '')) stills.refresh(page);
-  }, [stills,page.version]);
-  return <aside class="pb-side" aria-label="Opened page">
-    <div class="pb-document page-pane">
-      <OpenedPage close={close} project={project} projectName={projectName} name={name} page={page} selected={selected} onPoint={onPoint}/>
-    </div>
-    {pieceActions}
-  </aside>;
 }

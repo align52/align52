@@ -28,7 +28,7 @@ mod move_gate;
 pub mod own;
 mod plan;
 pub mod plan_runs;
-mod project_guide;
+pub mod project_guide;
 mod questions;
 mod records;
 pub mod relocate;

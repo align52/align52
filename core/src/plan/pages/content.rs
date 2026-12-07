@@ -74,6 +74,31 @@ fn headings(source: &str) -> Vec<(usize, String)> {
     }
     result
 }
+pub(super) fn links_kit_css(source: &str) -> bool {
+    let doc = Document::from(source);
+    doc.select("link[href]").iter().any(|el| {
+        let rel = el.attr("rel").unwrap_or_default();
+        let stylesheet = rel
+            .split_ascii_whitespace()
+            .any(|word| word.eq_ignore_ascii_case("stylesheet"));
+        if !stylesheet {
+            return false;
+        }
+        let href = el.attr("href").unwrap_or_default();
+        let mut s = href.trim();
+        while let Some(rest) = s.strip_prefix("./") {
+            s = rest;
+        }
+        if s == "kit.css" {
+            return true;
+        }
+        while let Some(rest) = s.strip_prefix("../") {
+            s = rest;
+        }
+        s == ".align52/kit.css"
+    })
+}
+
 pub(super) fn details(form: &str, source: &str) -> (Option<String>, Vec<String>) {
     if matches!(form, "dot" | "mermaid") {
         return (None, super::text::selectors(form, source));

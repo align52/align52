@@ -163,6 +163,12 @@ export function boardCounts(pages: readonly BoardPage[]): BoardCounts {
   return { truth, draft, changed, bin, visible: truth + draft, empty: pages.length === 0 };
 }
 
+/** Find the board page matching a qualified page address or one of its piece addresses. */
+export function findBoardPage(pages: readonly BoardPage[], address: string): BoardPage | undefined {
+  return pages.find((p) => pageAddress(p) === address)
+    ?? pages.find((p) => p.pieces.some((piece) => pieceAddress(p, piece.name) === address));
+}
+
 /** Pieces addressable when reading a page: non-binned pieces on an active page, or all pieces on a binned page. */
 export function addressablePieces(page: BoardPage): PagePiece[] {
   if (page.state === 'idea_bin') return page.pieces;

@@ -550,6 +550,7 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys, 
     }
     // The system's folder panel: what was asked, in order, and the folder `pick` names (none: the person cancelled).
     if (name === 'host.pick') return (window.__fake.picked.push(a), records.pick ?? null);
+    if (name === 'host.clipboard') return a.text === undefined ? (window.__fake.clipboard ?? null) : ((window.__fake.clipboard = a.text), null);
     // Windows' tab and the updater, as a scene says them (none: a host without the call).
     if (name === 'host.voice_status') { records.voiceError = a.error ?? null; return null; }
     // What the page asked of the updater is kept (`updates`); the person's own check (`now`) finds what `checked` says.

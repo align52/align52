@@ -5,6 +5,7 @@ import type { BoardPage } from '../../../../core/proto/protocol.ts';
 import { Thread, Threads, Tile, Key, type Tool } from '../../kit/index.ts';
 import { GONE } from '../../kit/dither.ts';
 import { ZoomControl } from '../../workspace/board-keys.tsx';
+import { consumePendingAreaFrame } from '../../workspace/model.ts';
 import { useBoardView } from '../../workspace/board-view.ts';
 import { snapPoint, worldPosition, type Box, type XY } from '../../workspace/part-canvas.ts';
 import { computeBoardLayout, includeEmptyAreas, GRID, TILE_W, TILE_H, nextDetailLevel, type DetailLevel, type StoredPositions } from './layout.ts';
@@ -86,12 +87,28 @@ export function PageCanvas({project, areas, index, pages, positions, leaving, se
   }, []);
   const firstLayout = useRef(true);
   useLayoutEffect(() => {
-    if (!empty && firstLayout.current) {
+    const frameArea = (area: string) => {
+      const members = pages.filter(p => p.area === area).map(pageAddress);
+      if (members.length) view.fit(members, false, true);
+    };
+    const pending = !empty ? consumePendingAreaFrame(project) : undefined;
+    if (pending) {
+      firstLayout.current = false;
+      frameArea(pending);
+    } else if (!empty && firstLayout.current) {
       firstLayout.current = false;
       // The camera hook restores a previous visit. Fit the first async snapshot only on a fresh camera.
       if (!view.plane.current?.dataset.zoom) view.fit(undefined, true);
     }
-  }, [empty]);
+    const onFrame = (event: Event) => {
+      const detail = (event as CustomEvent<{ project: string; area: string }>).detail;
+      if (!detail || detail.project !== project) return;
+      consumePendingAreaFrame(project);
+      frameArea(detail.area);
+    };
+    window.addEventListener('align52-board-frame', onFrame);
+    return () => window.removeEventListener('align52-board-frame', onFrame);
+  }, [empty, pages, project]);
 
   useLayoutEffect(() => {
     if (!leaving.size) return;
@@ -196,9 +213,8 @@ export function PageCanvas({project, areas, index, pages, positions, leaving, se
     if (!held.moved && Math.hypot(dx, dy) < 4) return;
     if (!held.moved) {
       held.moved = true;
-      view.port.current!.setPointerCapture(e.pointerId);
+      try { view.port.current!.setPointerCapture(e.pointerId); } catch { /* synthetic pointers may not capture */ }
       view.stopFollowing();
-
     }
     if (held.area && held.members) {
       const z = view.camera.current.z;

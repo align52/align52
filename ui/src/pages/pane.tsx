@@ -1,18 +1,22 @@
 import { I } from '../ui.tsx';
 import { changedFileCount } from './board/model.ts';
 import './pane.css';
-import { enableTextStillScroll } from './forms/text/frame.ts';
+import { nextFrame } from '../frame.ts';
+import { enableTextStillScroll, suppressDuplicateTitle } from './forms/text/frame.ts';
 import { PointableStill, type StillProps } from './person/pointable-still.tsx';
 import { piecesForStill } from './person/piece.ts';
-import { Key, PageFrame } from '../kit/index.ts';
+import { Key, PageFrame, PageTabFrame, type PageSection } from '../kit/index.ts';
 import { agentName } from '../page.ts';
+import { PersonGive, SUPPORTED_AGENTS, createWorkspacePromptBridge, toGiveSessions } from './person/index.ts';
+import { pageAddress as qualifiedAddress } from './board/model.ts';
 import { listen } from '@tauri-apps/api/event';
 import { RunForm, loadRunPicture, type LiveReactProps } from './forms/run/index.ts';
+import { isRunForm } from './forms/run/still.ts';
 import { invoke } from '@tauri-apps/api/core';
 import { liveDocument } from './live.ts';
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
-import type { BoardPage, PageContent, PageIndex } from '../../../core/proto/protocol.ts';
-import { client } from '../workspace/model.ts';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import type { BoardPage, PageContent } from '../../../core/proto/protocol.ts';
+import { client, fail, records, runs, ui } from '../workspace/model.ts';
 import { fitSketchPaper, paint, renderPage, shell, embedCompanions } from './display.ts';
 
 type SurfaceAction =
@@ -116,6 +120,8 @@ function ReactLive(props: LiveReactProps) {
 
 function Frame({
   markup,
+  title,
+  suppressTitle,
   disclosure,
   textStill,
   pointable,
@@ -123,14 +129,24 @@ function Frame({
   running,
   stop,
   prepare,
+  jumpTo,
+  onSections,
+  onActivePiece,
+  onEscape,
 }: {
   markup: string;
+  title?: string;
+  suppressTitle?: boolean;
   disclosure: boolean;
   textStill?: boolean;
   pointable?: Omit<StillProps, 'markup'>;
   sketch?: boolean;
   running:boolean; stop:()=>void;
   prepare?: () => Promise<string>;
+  jumpTo?: { piece: string; seq: number };
+  onSections?: (sections: PageSection[]) => void;
+  onActivePiece?: (piece: string | undefined) => void;
+  onEscape?: () => void;
 }) {
   const iframe = useRef<HTMLIFrameElement>(null);
   const [error, setError] = useState('');
@@ -139,9 +155,12 @@ function Frame({
   useEffect(() => {
     const frame = iframe.current;
     if (!textStill || !frame || running) return;
-    const observer = new ResizeObserver(() => { if (frame.contentDocument) enableTextStillScroll(frame.contentDocument); });
+    const sync = nextFrame(() => {
+      if (frame.contentDocument?.body) enableTextStillScroll(frame.contentDocument);
+    });
+    const observer = new ResizeObserver(sync);
     observer.observe(frame);
-    return () => observer.disconnect();
+    return () => { sync.cancel(); observer.disconnect(); };
   }, [textStill, running]);
   return (
     <>
@@ -155,7 +174,19 @@ function Frame({
           }}
         />
       ) : pointable ? (
-        <PointableStill {...pointable} markup={markup} disclosure={disclosure} textStill={textStill} sketch={sketch} />
+        <PointableStill
+          {...pointable}
+          title={title}
+          suppressTitle={suppressTitle}
+          markup={markup}
+          disclosure={disclosure}
+          textStill={textStill}
+          sketch={sketch}
+          jumpTo={jumpTo}
+          onSections={onSections}
+          onActivePiece={onActivePiece}
+          onEscape={onEscape}
+        />
       ) : (
         <iframe
           ref={iframe}
@@ -169,7 +200,10 @@ function Frame({
             if (doc?.body) {
               paint(doc, markup, false, disclosure);
               if (sketch) fitSketchPaper(doc);
-              if (textStill) enableTextStillScroll(doc);
+              if (textStill) {
+                if (suppressTitle && title) suppressDuplicateTitle(doc, title);
+                enableTextStillScroll(doc);
+              }
             }
           }}
         />
@@ -249,22 +283,39 @@ export async function readPage(project: string, name: string, page?: BoardPage, 
   };
 }
 
-export function OpenedPage({ project, projectName, name: opened, page, selected, onPoint, close }: {
+export function OpenedPage({
+  project, projectName, name: opened, page, selected, onPoint, close,
+  tab = false, onArea, onSend, onCopy, onEscape,
+}: {
   project: string;
   projectName: string;
   name: string;
   page?: BoardPage;
   selected?: string;
   onPoint?: (address: string) => void;
-  close?:()=>void;
+  close?: () => void;
+  /** Render the quiet one-line workspace-tab header (the tab owns title, maker mark, and close). */
+  tab?: boolean;
+  onArea?: (area: string) => void;
+  onSend?: (address: string) => void;
+  onCopy?: (address: string) => void | Promise<void>;
+  onEscape?: () => void;
 }) {
   const [liveVersion, run] = useState('');
-  const closeKey = close && <Key rank="quiet" cap="esc" aria-label="Close page" onClick={close}>Close page</Key>;
+  const [sections, setSections] = useState<PageSection[]>([]);
+  const [activePiece, setActivePiece] = useState<string>();
+  const [jumpTo, setJumpTo] = useState<{ piece: string; seq: number }>();
+  const jumpSeq = useRef(0);
+  const closeKey = !tab && close && (
+    <Key rank="quiet" cap="esc" aria-label="Close page" onClick={close}>Close page</Key>
+  );
   const [display, setDisplay] = useState<Awaited<ReturnType<typeof readPage>>>();
   const [error, setError] = useState('');
   useEffect(() => {
     let active = true;
     setDisplay(undefined);
+    setSections([]);
+    setActivePiece(undefined);
     setError('');
     if (opened)
       void readPage(project, opened, page).then(
@@ -279,29 +330,169 @@ export function OpenedPage({ project, projectName, name: opened, page, selected,
       active = false;
     };
   }, [project, opened, page?.version]);
-  if (error) return <>{closeKey}<p role="alert">{error}</p></>;
-  if (!display || !page || display.version !== page.version) return <>{closeKey}</>;
+  const stillPieces = useMemo(() => (page ? piecesForStill(page, opened) : undefined), [page, opened]);
+  if (error) return <div class="page-opened page-opened-state">{closeKey}<p role="alert">{error}</p></div>;
+  if (!display || !page || !stillPieces || display.version !== page.version) return <div class="page-opened page-opened-state">{closeKey}</div>;
   const liveKey = opened + display.version;
   const running = liveVersion === liveKey;
   const when = new Date(page.time);
-  const pointable = onPoint ? { ...piecesForStill(page, opened), form: display.form, selected, onPoint } : undefined;
-  return <div class="page-opened">
-    <PageFrame fileCount={changedFileCount(page)} actions={<>{display.prepare && <Key icon={<I n="play"/>} onClick={()=>run(running ? '' : liveKey)}>{running ? 'Return to still' : 'Run page'}</Key>}{closeKey}</>} changed={page.described_files_changed} title={display.title} name={opened}
-      state={display.state === 'idea_bin' ? 'bin' : display.state}
-      maker={page.maker.agent} by={page.maker.agent === 'you' ? 'You' : agentName(page.maker.agent)}
-      date={when.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} dateTime={when.toISOString()}>
-      {display.run && client.offers('pages.cell') ? (
-        <div class="page-run-form">
-          <RunForm {...display.run} project={project} projectName={projectName} name={opened} version={display.version}
-            call={args => client.call('pages.cell', args)} LiveFrame={ReactLive} />
-        </div>
+  const baseAddress = qualifiedAddress(page);
+  const openedPiece = opened.startsWith(baseAddress + '/') ? opened.slice(baseAddress.length + 1) : undefined;
+  const pointedPiece = selected && selected.startsWith(baseAddress + '/') ? selected.slice(baseAddress.length + 1) : undefined;
+  const copyAddress = selected && selected.startsWith(baseAddress) ? selected : opened;
+  const shownPiece = openedPiece ?? pointedPiece ?? activePiece;
+  const pointable = onPoint ? { ...stillPieces, form: display.form, selected, onPoint } : undefined;
+  const runKey = display.prepare && (
+    <Key icon={<I n="play" />} onClick={() => run(running ? '' : liveKey)}>
+      {running ? 'Return to still' : 'Run page'}
+    </Key>
+  );
+  const sendKey = onSend && (
+    <Key rank="quiet" icon={<I n="arrow" />} onClick={() => onSend(copyAddress)}>Send to agent</Key>
+  );
+  const content = display.run && client.offers('pages.cell') ? (
+    <div class="page-run-form">
+      <RunForm {...display.run} project={project} projectName={projectName} name={opened} version={display.version}
+        call={args => client.call('pages.cell', args)} LiveFrame={ReactLive} />
+    </div>
+  ) : (
+    <div class="page-document">
+      <Frame
+        running={running}
+        stop={() => run('')}
+        key={display.version + opened}
+        title={display.title}
+        suppressTitle={!tab}
+        markup={display.markup}
+        textStill={display.textStill}
+        sketch={page.maker.agent === 'you' && display.form === 'svg'}
+        pointable={pointable}
+        disclosure={display.disclosure}
+        prepare={display.prepare}
+        jumpTo={jumpTo}
+        onSections={tab && !running ? setSections : undefined}
+        onActivePiece={tab && !running ? setActivePiece : undefined}
+        onEscape={onEscape}
+      />
+    </div>
+  );
+  const sharedFacts = {
+    fileCount: changedFileCount(page),
+    changed: page.described_files_changed,
+    title: display.title,
+    state: (display.state === 'idea_bin' ? 'bin' : display.state) as 'draft' | 'truth' | 'bin',
+    by: page.maker.agent === 'you' ? 'You' : agentName(page.maker.agent),
+    date: when.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }),
+    dateTime: when.toISOString(),
+    onCopy,
+  };
+  return (
+    <div class="page-opened">
+      {tab ? (
+        <PageTabFrame
+          {...sharedFacts}
+          name={copyAddress}
+          pageAddress={baseAddress}
+          area={page.area}
+          piece={running ? openedPiece : shownPiece}
+          sections={running ? [] : sections}
+          onArea={onArea}
+          onJump={(piece) => setJumpTo({ piece, seq: ++jumpSeq.current })}
+          actions={(runKey || sendKey) ? <>{runKey}{sendKey}</> : undefined}
+        >
+          {content}
+        </PageTabFrame>
       ) : (
-        <div class="page-document">
-          <Frame running={running} stop={()=>run('')} key={display.version + opened} markup={display.markup} textStill={display.textStill}
-            sketch={page.maker.agent === 'you' && display.form === 'svg'} pointable={pointable}
-            disclosure={display.disclosure} prepare={display.prepare} />
+        <PageFrame
+          {...sharedFacts}
+          name={opened}
+          maker={page.maker.agent}
+          actions={<>{runKey}{closeKey}</>}
+        >
+          {content}
+        </PageFrame>
+      )}
+    </div>
+  );
+}
+
+/** Workspace tab view for a board page: quiet breadcrumb head, full-pane surface, piece bar, Send dialog, and Escape-to-close. */
+export function PageTabView({
+  project, projectName, address, page, focused = true, onOpenPage, onArea, onClose, onRefreshRun,
+}: {
+  project: string;
+  projectName: string;
+  address: string;
+  page?: BoardPage;
+  focused?: boolean;
+  onOpenPage?: (address: string) => void;
+  onArea?: (area: string) => void;
+  onClose?: () => void;
+  onRefreshRun?: (page: BoardPage) => void;
+}) {
+  const root = useRef<HTMLDivElement>(null);
+  const [selected, select] = useState(address);
+  const [compose, sendTo] = useState('');
+  const bridge = useMemo(() => createWorkspacePromptBridge(project), [project]);
+  useEffect(() => { select(address); }, [address]);
+  useEffect(() => () => {
+    if (page && onRefreshRun && isRunForm(page.form, page.files[0]?.name ?? '')) onRefreshRun(page);
+  }, [page?.version, onRefreshRun]);
+  useLayoutEffect(() => {
+    if (!focused || !onClose) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (document.querySelector('dialog[open], [role=dialog], [data-picker]:popover-open')) return;
+      const active = document.activeElement as Element | null;
+      if (active?.closest('input, textarea, select, [contenteditable], [role=textbox], .xterm')) return;
+      const myPane = root.current?.closest('.pane');
+      const activePane = active?.closest('.pane');
+      if (myPane && activePane && myPane !== activePane) return;
+      e.preventDefault();
+      onClose();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [focused, onClose]);
+
+  const base = page ? qualifiedAddress(page) : address;
+  const pointedPiece = Boolean(page && selected && selected !== address && selected.startsWith(base + '/'));
+  return (
+    <div ref={root} class="page-tab-view" role="tabpanel" aria-label={page?.title ?? address}>
+      <OpenedPage
+        key={JSON.stringify([address, page?.version ?? ''])}
+        tab
+        project={project}
+        projectName={projectName}
+        name={address}
+        page={page}
+        selected={selected}
+        onPoint={select}
+        onArea={onArea}
+        onSend={sendTo}
+        onCopy={(text) => bridge.writeClipboard(text).catch((e) => fail(String(e)))}
+        onEscape={focused ? onClose : undefined}
+      />
+      {pointedPiece && (
+        <div class="page-piece-bar">
+          <div class="kit-selection" role="group" aria-label="Piece actions">
+            {onOpenPage && <Key onClick={() => onOpenPage(selected)}>Open piece</Key>}
+            <Key onClick={() => sendTo(selected)}>Send to agent</Key>
+            <Key rank="quiet" onClick={() => void bridge.writeClipboard(selected).catch((e) => fail(String(e)))}>Copy name</Key>
+          </div>
         </div>
       )}
-    </PageFrame>
-  </div>;
+      {compose && (
+        <PersonGive
+          project={project}
+          name={compose}
+          title={page && compose === base ? page.title : undefined}
+          bridge={bridge}
+          close={() => sendTo('')}
+          sessions={toGiveSessions(project, records.sessions.values(), records.terminals, records.thoughts, ui.stopping)}
+          agents={SUPPORTED_AGENTS.filter((a) => runs(records.agents.get(a.id))).map((a) => a.id)}
+        />
+      )}
+    </div>
+  );
 }

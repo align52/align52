@@ -3,8 +3,10 @@ import test from 'node:test';
 import { detectForm, forms } from './index.ts';
 import { assertAllowlisted, sanitizeInlineStyle } from './sanitize.ts';
 import { isNumericString } from './table.ts';
+import { computeColumnLayout, computeOptionGrid, isShortHyphenatedWord, splitLongToken } from './table-layout.ts';
+import { suppressDuplicateTitle } from './frame.ts';
 import { normalizeSvg, parseSvgRoot } from './svg-normalize.ts';
-import { asInput, fixtures } from './gallery/fixtures.ts';
+import { asInput, fixtures, STREAK_FIXTURE } from './gallery/fixtures.ts';
 
 const input = (source, file = 'page', selector) =>
   ({ file, bytes: new TextEncoder().encode(source), selector });
@@ -65,6 +67,44 @@ test('Markdown renders GFM structures and keeps links and HTML inert', async () 
   assert.match(markup, /A &amp; B &lt; C/);
   assert.doesNotMatch(markup, /https:\/\/example\.invalid|\s(?:href|src)="|<input|<script/);
   await assertAllowlisted(markup);
+});
+
+test('Markdown renders 2 to 4 option tables with a (chosen) column as kit option cards', async () => {
+  const cardsMd = [
+    '| | Local `YYYY-MM-DD` (chosen) | UTC midnight | Exact epoch |',
+    '|---|---|---|---|',
+    '| DST | Safe | Wrong locally | Skips days |',
+    '| Storage | 10 bytes | Verbose | Compact |',
+    '',
+    '| Criterion | A (Chosen) | B | C | D |',
+    '|---|---|---|---|---|',
+    '| Speed | Fast | Fast | Slow | Slow |',
+  ].join('\n');
+  const rendered = await forms.markdown.render(input(cardsMd));
+  assert.doesNotMatch(rendered.markup, /<table\b/);
+  assert.match(rendered.markup, /class="opts ft-opts ft-opts-3"/);
+  assert.match(rendered.markup, /class="opts ft-opts ft-opts-4"/);
+  assert.match(rendered.markup, /<div class="opt chosen"><h3><span>Local <code class="ft-inline-code">YYYY-MM-DD<\/code><\/span><span class="tag">CHOSEN<\/span><\/h3>/);
+  assert.match(rendered.markup, /<dt>DST<\/dt><dd>Safe<\/dd>/);
+  await assertAllowlisted(rendered.markup);
+
+  const staysTable = [
+    // Only 1 option column.
+    '| | Solo (chosen) |\n|---|---|\n| Fit | Fine |',
+    // 5 option columns (over limit of 4).
+    '| | A (chosen) | B | C | D | E |\n|---|---|---|---|---|---|\n| Fit | 1 | 2 | 3 | 4 | 5 |',
+    // No (chosen) header.
+    '| | A | B |\n|---|---|---|\n| Fit | 1 | 2 |',
+    // (chosen) in label column.
+    '| Label (chosen) | A | B |\n|---|---|---|\n| Fit | 1 | 2 |',
+    // Empty row label.
+    '| | A (chosen) | B |\n|---|---|---|\n| | 1 | 2 |',
+  ];
+  for (const src of staysTable) {
+    const out = await forms.markdown.render(input(src));
+    assert.match(out.markup, /<table class="ft-md-table">/, src);
+    assert.doesNotMatch(out.markup, /<div class="opts\b/, src);
+  }
 });
 
 test('CSV preserves quoted cells, right-aligns numbers and keeps zero-prefixed ids as text', async () => {
@@ -182,4 +222,109 @@ test('SVG normalization preserves local geometry and drops resource-bearing SVG 
   assert.doesNotMatch(markup, /https:|<a\b|<use\b|<script|<image|<style/);
   assert.equal(sanitizeInlineStyle('fill:u\\72 l(https://example.invalid);stroke:#fff'), 'stroke:#fff');
   await assertAllowlisted(markup);
+});
+
+test('table layout protects row labels, distributes full width, and stacks below minimum', () => {
+  const comparison = [
+    { wordMin: 86, naturalMax: 148, typical: 136, compact: false, prose: false, rowLabel: true, padX: 12 },
+    { wordMin: 112, naturalMax: 390, typical: 320, compact: false, prose: true, rowLabel: false, padX: 24 },
+    { wordMin: 104, naturalMax: 320, typical: 280, compact: false, prose: true, rowLabel: false, padX: 12 },
+  ];
+  // Too narrow (360 px pane inner width ~316 px): stacks into row blocks.
+  const narrow = computeColumnLayout(comparison, 316);
+  assert.equal(narrow.stacked, true);
+  assert.ok(narrow.minRequired > 316);
+
+  // Split pane width (620 px pane inner width ~560 px): fits and keeps short row labels on one line.
+  const split = computeColumnLayout(comparison, 560);
+  assert.equal(split.stacked, false);
+  assert.equal(split.widths.reduce((a, b) => a + b, 0), 560);
+  assert.ok(split.widths[0] >= 148, 'short row label gets its full single-line width');
+  assert.ok(split.widths[1] > split.widths[2], 'wider prose column receives more room');
+
+  // Wide column (900 px): fills 100% of the column width without underfilling or overflowing.
+  const wide = computeColumnLayout(comparison, 900);
+  assert.equal(wide.stacked, false);
+  assert.equal(wide.widths.reduce((a, b) => a + b, 0), 900);
+  assert.ok(wide.widths.every((w, i) => w >= comparison[i].wordMin));
+
+  // Seven-column table stacks at 660 px and lays out side by side at 900 px.
+  const seven = [
+    { wordMin: 98, naturalMax: 124, typical: 112, compact: false, prose: false, rowLabel: true, padX: 12 },
+    { wordMin: 68, naturalMax: 72, typical: 68, compact: true, prose: false, rowLabel: false, padX: 24 },
+    { wordMin: 86, naturalMax: 92, typical: 86, compact: false, prose: false, rowLabel: false, padX: 24 },
+    { wordMin: 96, naturalMax: 98, typical: 96, compact: false, prose: false, rowLabel: false, padX: 24 },
+    { wordMin: 108, naturalMax: 120, typical: 110, compact: false, prose: false, rowLabel: false, padX: 24 },
+    { wordMin: 116, naturalMax: 152, typical: 136, compact: false, prose: false, rowLabel: false, padX: 24 },
+    { wordMin: 96, naturalMax: 96, typical: 96, compact: false, prose: false, rowLabel: false, padX: 12 },
+  ];
+  assert.equal(computeColumnLayout(seven, 660).stacked, true);
+  const sevenWide = computeColumnLayout(seven, 900);
+  assert.equal(sevenWide.stacked, false);
+  assert.equal(sevenWide.widths.reduce((a, b) => a + b, 0), 900);
+});
+
+test('token helpers keep short hyphenated words intact and split long tokens at code boundaries', () => {
+  assert.equal(isShortHyphenatedWord('un-check'), true);
+  assert.equal(isShortHyphenatedWord('past-day'), true);
+  assert.equal(isShortHyphenatedWord('3-day'), true);
+  assert.equal(isShortHyphenatedWord('ordinary'), false);
+  assert.deepEqual(
+    splitLongToken('align52_storage_history_compute_reversible_streak'),
+    ['align52_', 'storage_', 'history_', 'compute_', 'reversible_', 'streak'],
+  );
+  assert.deepEqual(
+    splitLongToken('ReversibleStreakComputationStrategy'),
+    ['Reversible', 'Streak', 'Computation', 'Strategy'],
+  );
+  assert.deepEqual(splitLongToken('checkIns[habitId]'), ['checkIns[habitId]']);
+});
+
+test('suppressDuplicateTitle removes a matching leading heading and returns its piece slug', async () => {
+  const { parseHTML } = await import('linkedom');
+  const { markup } = await forms.markdown.render(asInput(STREAK_FIXTURE));
+  const { document: doc } = parseHTML(`<!doctype html><body>${markup}</body>`);
+  const dropped = suppressDuplicateTitle(doc, 'Streak counting rules');
+  assert.equal(dropped, 'streak-counting-rules');
+  assert.equal(doc.querySelectorAll('h1').length, 0);
+  assert.match(doc.querySelector('.ft-md')?.firstElementChild?.textContent ?? '', /derive streaks from history/);
+
+  const { document: other } = parseHTML(`<!doctype html><body>${markup}</body>`);
+  assert.equal(suppressDuplicateTitle(other, 'Different title'), undefined);
+  assert.equal(other.querySelectorAll('h1').length, 1);
+});
+
+test('option grid keeps balanced columns, avoids 2+1 orphans, and aligns single-line labels', () => {
+  const two = {
+    count: 2, cardPadX: 34, gridGap: 12, critColGap: 16,
+    maxTitleWord: 96, maxDtWord: 72, maxDtNatural: 132, p75DtNatural: 118,
+    maxDdWord: 92, hasProseDd: true,
+  };
+  assert.deepEqual(computeOptionGrid(two, 900), { cols: 2, crit: 'inline', labelWidthPx: 132 });
+  assert.deepEqual(computeOptionGrid(two, 612), { cols: 2, crit: 'stacked' });
+  assert.deepEqual(computeOptionGrid(two, 448), { cols: 1, crit: 'inline', labelWidthPx: 132 });
+  assert.deepEqual(computeOptionGrid(two, 328), { cols: 1, crit: 'inline', labelWidthPx: 118 });
+  assert.deepEqual(computeOptionGrid(two, 290), { cols: 1, crit: 'stacked' });
+
+  const three = {
+    count: 3, cardPadX: 34, gridGap: 12, critColGap: 16,
+    maxTitleWord: 100, maxDtWord: 82, maxDtNatural: 188, p75DtNatural: 130,
+    maxDdWord: 88, hasProseDd: true,
+  };
+  assert.equal(computeOptionGrid(three, 900).cols, 3);
+  // 612 px cannot hold 3 readable cards; stacks to 1 full-width column instead of a 2+1 orphan.
+  assert.deepEqual(computeOptionGrid(three, 612), { cols: 1, crit: 'inline', labelWidthPx: 188 });
+  assert.equal(computeOptionGrid(three, 448).cols, 1);
+  assert.equal(computeOptionGrid(three, 328).cols, 1);
+
+  const fourOutlier = {
+    count: 4, cardPadX: 34, gridGap: 12, critColGap: 16,
+    maxTitleWord: 104, maxDtWord: 76, maxDtNatural: 228, p75DtNatural: 140,
+    maxDdWord: 86, hasProseDd: true,
+  };
+  // 2x2 grid wide, using typical label width so 3 short labels stay on one line despite one long outlier.
+  assert.deepEqual(computeOptionGrid(fourOutlier, 900), { cols: 2, crit: 'inline', labelWidthPx: 140 });
+  assert.deepEqual(computeOptionGrid(fourOutlier, 612), { cols: 2, crit: 'stacked' });
+  assert.deepEqual(computeOptionGrid(fourOutlier, 448), { cols: 1, crit: 'inline', labelWidthPx: 140 });
+  assert.deepEqual(computeOptionGrid(fourOutlier, 328), { cols: 1, crit: 'stacked' });
 });

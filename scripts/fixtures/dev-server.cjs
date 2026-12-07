@@ -29,7 +29,7 @@ async function devFixture() {
     ALIGN52_PAGE_FIXTURE: '1',
     ALIGN52_DATA: path.join(temp, 'data'),
     ALIGN52_CORE_EXE: exe,
-    ALIGN52_CORE_BUILD: '4.0.0+preview-fixture',
+    ALIGN52_CORE_BUILD: '4.0.1+preview-fixture',
   };
   // npm and node in the fake home take precedence over machine-wide packages.
   const bin = path.join(home, '.local/bin');

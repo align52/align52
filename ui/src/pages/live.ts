@@ -2,7 +2,7 @@
 // browsing context for the result. A detached document has no loader or window.
 import { pageDocument, pageGround } from './document.ts';
 import { parse } from 'es-module-lexer/js';
-import { rasterURL } from './display.ts';
+import { companionName, rasterURL } from './display.ts';
 
 const policy =
   "default-src 'none'; script-src 'unsafe-inline' data:; style-src 'unsafe-inline' data:; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
@@ -80,10 +80,10 @@ export async function liveDocument(
       element.textContent = imports(element.textContent ?? '', modules);
     }
   }
-  for (const node of doc.querySelectorAll('link[rel="stylesheet"][href], img[src]')) {
+  for (const node of doc.querySelectorAll('link[rel~="stylesheet"][href], img[src]')) {
     const attr = node.localName === 'link' ? 'href' : 'src';
-    const name = localName(node.getAttribute(attr) ?? '');
-    if (!names.includes(name)) continue;
+    const name = companionName(attr, node.getAttribute(attr), names);
+    if (!name) continue;
     const bytes = await read(name);
     const url =
       node.localName === 'link' ? dataURL('text/css', decoder.decode(bytes)) : rasterURL(name, bytes);

@@ -66,8 +66,8 @@ async function main(out) {
       }
       await shot(size);
       await tile.press('Enter');
-      const opened = page.getByRole('complementary',{name:'Opened page'});
-      const frame = opened.frameLocator('iframe[title="Page content"]');
+      const opened = page.locator('.page-tab-view');
+      const frame = opened.frameLocator('.person-still iframe');
       const picture = frame.locator('svg');
       await picture.waitFor();
       const bounds = await picture.boundingBox();
@@ -84,7 +84,7 @@ async function main(out) {
       await copy.click();
       assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),address);
       await shot('page-'+size);
-      await opened.getByRole('button',{name:'Close page',exact:true}).click();
+      await page.locator('.tabw.page-tab.on > button.x').click({force:true});
       await page.getByRole('button',{name:/^Idea bin,/}).click();
       const bin = page.getByRole('complementary',{name:'Idea bin'});
       await bin.getByRole('button',{name:'Copy the name interface/start/paper'}).click();
@@ -145,7 +145,7 @@ async function main(out) {
           if (variant === 'cell') {
             await opened.getByRole('button',{name:'Run this cell in Tidepool'}).waitFor();
             await page.evaluate(()=>document.dispatchEvent(new Event('gallery-saved-output')));
-            await opened.getByRole('button',{name:'Close page',exact:true}).click();
+            await page.locator('.tabw.page-tab.on > button.x').click({force:true});
             await tile.frameLocator('iframe').getByText('46.9 seconds',{exact:true}).waitFor();
           } else {
             const target = variant === 'code' ? frame.getByText('GET /laps',{exact:true}) : frame.locator('pre');

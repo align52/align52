@@ -170,7 +170,7 @@ impl Turns {
             .take(80)
             .collect();
         Some(format!(
-            "You changed {name} — show the decision in pieces with `align52 show <file>`."
+            "You changed {name} — show the decision as a picture in pieces with `align52 show <file>` (`.align52/kit.css` gives HTML the board's look)."
         ))
     }
     fn end(&mut self, id: SessionId, root: &Path, quiet: bool) -> Result<Option<String>, Error> {

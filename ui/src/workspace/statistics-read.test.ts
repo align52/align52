@@ -1,4 +1,5 @@
-import { monthPeriod } from './statistics-data.ts';
+import { historyBucketAt, historyMask, historySpan, monthPeriod, type Range } from './statistics-data.ts';
+import { CELL } from '../kit/dither.ts';
 // The Statistics windows' reading of `usage.read` (statistics-read.ts): figures in words, limits as meters, lanes.
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -108,4 +109,40 @@ test('calendar months include leap days and cross the year boundary', () => {
   assert.deepEqual(monthPeriod('2024-03-31', -1), {from:'2024-02-01',to:'2024-02-29'});
   assert.deepEqual(monthPeriod('2026-01-03', -1), {from:'2025-12-01',to:'2025-12-31'});
   assert.equal(dayStartAt('2026-11-02',330), Date.parse('2026-11-01T18:30Z'));
+});
+
+test('history hover hit range and highlight mask match exact drawn cell columns in every range', () => {
+  const cases: [Range, number, number[]][] = [
+    ['day', 24, [24, 25, 47, 71, 143, 287, 335]],
+    ['week', 168, [168, 169, 251, 335, 350]],
+    ['month', 28, [28, 83, 195, 335]],
+    ['month', 30, [30, 89, 209, 359]],
+    ['month', 31, [31, 61, 185, 309, 340, 370, 371]],
+  ];
+  for (const [range, count, widths] of cases) {
+    for (const cols of widths) {
+      const total = cols * CELL;
+      for (let i = 0; i < count; i++) {
+        const { x, width, end } = historySpan(i, count, cols, range);
+        for (let col = x; col < x + width; col++) {
+          assert.equal(historyBucketAt((col + 0.5) / cols, count, cols), i);
+        }
+        const mask = historyMask(i, count, cols, range, CELL);
+        const from = (parseFloat(mask.from) / 100) * total;
+        const to = (parseFloat(mask.to) / 100) * total;
+        for (let b = 0; b < count; b++) {
+          const bs = historySpan(b, count, cols, range);
+          for (let col = bs.x; col < bs.x + bs.width; col++) {
+            const dotStart = col * CELL;
+            const dotEnd = col * CELL + 3;
+            if (b === i) {
+              assert.ok(from <= dotStart && dotEnd <= to, `${range} count=${count} cols=${cols} i=${i} col=${col} should be inside [${from}, ${to}]`);
+            } else {
+              assert.ok(dotEnd <= from || dotStart >= to, `${range} count=${count} cols=${cols} i=${i} b=${b} col=${col} should be outside [${from}, ${to}]`);
+            }
+          }
+        }
+      }
+    }
+  }
 });

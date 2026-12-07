@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchPageSnapshot, watchPageIndex } from './feed.ts';
 import { computeBoardLayout, includeEmptyAreas, nextDetailLevel } from './layout.ts';
-import { pageAddress, boardCounts, binnedItems } from './model.ts';
+import { pageAddress, boardCounts, binnedItems, findBoardPage } from './model.ts';
+import { beginPlacement, confirmPlacement, reconcilePlacement, revertPlacement } from './placement.ts';
 import { reconcileLeaving, visibleStateMap } from './leaving.ts';
 import { CELL } from '../../kit/dither.ts';
 import { FIBRES, fibrePath, routedCourse } from '../../kit/thread.ts';
@@ -30,6 +31,30 @@ test('place a new draft beside its dependency and gather cross-area edges at ove
   assert.equal(moved.positions.get('interface/child').x,-360);
   assert.equal(nextDetailLevel('overview',.47),'overview');
   assert.equal(nextDetailLevel('near',.47),'near');
+});
+test('optimistic board placements stay put across stale snapshots, settle after confirm, and revert once on refusal', () => {
+  const start = page('streaks', 'data-model', { place: { x: 48, y: 72 } });
+  const moved = { ...start, place: { x: 120, y: 96 } };
+  let pending = beginPlacement(new Map(), { 'data-model/streaks': { x: 48, y: 72 } }, 1, { 'data-model/streaks': { x: 120, y: 96 } });
+  assert.deepEqual(pending.get('data-model/streaks')?.place, { x: 120, y: 96 });
+  // A stale snapshot arriving while pages.edit is still in flight keeps the drop coordinate.
+  pending = reconcilePlacement(pending, [start]);
+  assert.deepEqual(pending.get('data-model/streaks')?.place, { x: 120, y: 96 });
+  // Confirming marks it settled until the matching snapshot arrives.
+  pending = confirmPlacement(pending, [start], 1);
+  assert.equal(pending.get('data-model/streaks')?.settled, true);
+  pending = reconcilePlacement(pending, [moved]);
+  assert.equal(pending.size, 0);
+  // A refused placement restores its prior coordinate without clobbering a newer drag on the same tile.
+  let raced = beginPlacement(new Map(), { 'data-model/streaks': { x: 48, y: 72 } }, 2, { 'data-model/streaks': { x: 96, y: 72 } });
+  raced = beginPlacement(raced, { 'data-model/streaks': { x: 96, y: 72 } }, 3, { 'data-model/streaks': { x: 168, y: 120 } });
+  const staleRefusal = revertPlacement(raced, 2);
+  assert.deepEqual(staleRefusal.pending.get('data-model/streaks')?.place, { x: 168, y: 120 });
+  assert.deepEqual(staleRefusal.restored, {});
+  const refused = revertPlacement(staleRefusal.pending, 3);
+  assert.equal(refused.pending.size, 0);
+  assert.deepEqual(refused.restored, { 'data-model/streaks': { x: 48, y: 72 } });
+  assert.equal(findBoardPage([arch], 'store/schema/lap'), arch);
 });
 test('unresolved and retired pieces never create phantom edges', () => {
   assert.equal(computeBoardLayout([arch,page('note',null,{threads:['store/schema/old','store/schema/missing']})]).threads.length,0);

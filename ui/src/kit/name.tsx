@@ -31,7 +31,7 @@ export function Name({ name, onCopy, show, copyLabel }: { name: string; copyLabe
   const done = copied || show === 'copied';
   return (
     <button type="button" class="kit-name" data-copied={done ? '' : undefined} data-show={show === 'copied' ? undefined : show}
-      title={name} aria-label={done ? `Copied ${name}` : copyLabel ?? `Copy the name ${name}`} onClick={() => void copy()}>
+      aria-label={done ? `Copied ${name}` : copyLabel ?? `Copy the name ${name}`} onClick={() => void copy()}>
       <Words name={name} />
       <svg viewBox="0 0 16 16" aria-hidden="true">
         {done ? <path d="M3.25 8.25l3 3 6.5-6.5" /> : <><rect x="5.75" y="5.75" width="7.5" height="7.5" rx="1.75" /><path d="M10.25 3.25v-.5h-7.5v7.5h.5" /></>}

@@ -687,10 +687,12 @@ impl Plan {
         let row = record::line(&maker.agent, "Page", action, &place, &place);
         let id = self.write_page_action(before, &index, row)?;
         if old_areas.iter().map(String::as_str).ne(areas(&index))
-            && files::path(&self.root, "AGENTS.md")
-                .ok()
-                .and_then(|path| fs::read_to_string(path).ok())
-                .is_some_and(|text| text.lines().any(|line| line == "<!-- align52:project -->"))
+            && Self::INSTRUCTIONS.iter().any(|file| {
+                files::path(&self.root, file)
+                    .ok()
+                    .and_then(|path| fs::read_to_string(path).ok())
+                    .is_some_and(|text| text.lines().any(|line| line == "<!-- align52:project -->"))
+            })
             && let Err(error) = Self::sync_block(&self.root, true)
         {
             crate::serve::say(format_args!(
@@ -778,6 +780,7 @@ impl Plan {
         let is_new = area
             .as_ref()
             .is_some_and(|a| !areas(index).contains(a.as_str()));
+        let needs_kit = form == "html" && content::links_kit_css(&source);
         let mut files = vec![];
         for (name, bytes) in show.files.into_iter().zip(input) {
             let digest = agreement::digest(&bytes);
@@ -786,6 +789,18 @@ impl Plan {
                 files::atomic(&path, &bytes)?;
             }
             files.push(PageFile { name, digest });
+        }
+        if needs_kit && !files.iter().any(|f| f.name == "kit.css") {
+            let bytes = crate::project_guide::KIT_CSS.as_bytes();
+            let digest = agreement::digest(bytes);
+            let path = self.document(&format!("pages/files/{digest}"))?;
+            if !path.exists() {
+                files::atomic(&path, bytes)?;
+            }
+            files.push(PageFile {
+                name: "kit.css".into(),
+                digest,
+            });
         }
         let mut seen = BTreeSet::new();
         let mut assigned = BTreeSet::new();
@@ -1546,5 +1561,128 @@ mod tests {
         .unwrap_err();
         assert!(e.message.contains("Nearest: interface/start-button"));
         assert!(!e.message.contains("neighbor"));
+    }
+
+    #[test]
+    fn kit_css_companion_is_attached_automatically_for_relative_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let maker = PageMaker {
+            agent: "claude".into(),
+            session: None,
+        };
+        let show_html = |name: &str, files: Vec<(&str, &[u8])>| {
+            let names = files.iter().map(|(n, _)| (*n).to_owned()).collect();
+            let bytes = files.into_iter().map(|(_, b)| b.to_vec()).collect();
+            locked(root, |plan| {
+                plan.edit_pages(
+                    PageEdit::Show(ShowPage {
+                        files: names,
+                        source_path: None,
+                        area: None,
+                        name: Some(name.into()),
+                        title: None,
+                        pieces: vec![],
+                        threads: vec![],
+                        anchors: vec![],
+                        fresh_name: None,
+                    }),
+                    bytes,
+                    maker.clone(),
+                )
+            })
+            .unwrap()
+        };
+        for (i, href) in [
+            ".align52/kit.css",
+            "./.align52/kit.css",
+            "../.align52/kit.css",
+            "../../.align52/kit.css",
+            "kit.css",
+            "./kit.css",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let html = format!(
+                "<!doctype html><head><link rel=\"stylesheet\" href=\"{href}\"><title>P{i}</title></head><body>Hi</body>"
+            );
+            let name = format!("linked-{i}");
+            show_html(&name, vec![("page.html", html.as_bytes())]);
+            let page = index(root)
+                .unwrap()
+                .pages
+                .into_iter()
+                .find(|p| p.name == name)
+                .unwrap();
+            assert_eq!(
+                page.files
+                    .iter()
+                    .map(|f| f.name.as_str())
+                    .collect::<Vec<_>>(),
+                vec!["page.html", "kit.css"],
+                "href={href}"
+            );
+            let primary = locked(root, |plan| {
+                plan.current_page_content(FetchPage {
+                    project_id: None,
+                    name: name.clone(),
+                    file: None,
+                    offset: Offset::ZERO,
+                    version: None,
+                })
+            })
+            .unwrap();
+            assert_eq!(primary.bytes, html.as_bytes());
+            let css = locked(root, |plan| {
+                plan.current_page_content(FetchPage {
+                    project_id: None,
+                    name: name.clone(),
+                    file: Some("kit.css".into()),
+                    offset: Offset::ZERO,
+                    version: None,
+                })
+            })
+            .unwrap();
+            assert_eq!(css.bytes, crate::project_guide::KIT_CSS.as_bytes());
+        }
+        // Explicit author companion takes precedence.
+        let custom = b"body{color:red}";
+        show_html(
+            "custom",
+            vec![
+                (
+                    "page.html",
+                    b"<link rel=\"stylesheet\" href=\"kit.css\"><p>Custom</p>",
+                ),
+                ("kit.css", custom),
+            ],
+        );
+        let css = locked(root, |plan| {
+            plan.current_page_content(FetchPage {
+                project_id: None,
+                name: "custom".into(),
+                file: Some("kit.css".into()),
+                offset: Offset::ZERO,
+                version: None,
+            })
+        })
+        .unwrap();
+        assert_eq!(css.bytes, custom);
+        // External or unrelated stylesheet links never attach kit.css.
+        for (name, href) in [
+            ("ext", "https://example.com/.align52/kit.css"),
+            ("other", "styles.css"),
+        ] {
+            let html = format!("<link rel=\"stylesheet\" href=\"{href}\"><p>Plain</p>");
+            show_html(name, vec![("page.html", html.as_bytes())]);
+            let page = index(root)
+                .unwrap()
+                .pages
+                .into_iter()
+                .find(|p| p.name == name)
+                .unwrap();
+            assert_eq!(page.files.len(), 1, "{name}");
+        }
     }
 }

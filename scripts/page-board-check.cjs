@@ -277,14 +277,46 @@ async function checkBoardActions(page, width, core, project, take, addPage) {
     const box=await el.boundingBox(),x=box.x+box.width*.5,y=box.y+box.height*.5;
     await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x+dx,y+dy,{steps:5});await page.mouse.up();
   };
-  const stationary=await position(b), before=await position(a);
-  await drag(a.locator('.kit-note-paper'),16,48);
   const listed=async()=>(await core.rpc('pages.list',{project_id:project})).pages;
   async function waitPlacement(name,old) {
     await page.waitForFunction(({name,old})=>{const el=document.querySelector('[data-board-key="'+name+'"]');return el && (el.offsetTop!==old[1] || el.offsetLeft!==old[0]);},{name,old});
     const rows=await listed();assert.ok(rows.find(p=>(p.area?p.area+'/':'')+p.name===name)?.place);
   }
-  await waitPlacement(first,before);
+  const stationary=await position(b), before=await position(a);
+  // Step-by-step drag: once the pointer moves past the 4 px threshold, the tile must stay under
+  // the pointer and rest at the snapped drop place on release without jumping back to start.
+  {
+    const handle = a.locator('.kit-note-paper');
+    const startRect = await a.boundingBox();
+    const box = await handle.boundingBox();
+    const sx = box.x + box.width * 0.5, sy = box.y + box.height * 0.5;
+    await page.mouse.move(sx, sy);
+    await page.mouse.down();
+    const steps = 6, dx = 16, dy = 48;
+    let movedSeen = false;
+    for (let i = 1; i <= steps; i++) {
+      const mx = sx + (dx * i) / steps, my = sy + (dy * i) / steps;
+      await page.mouse.move(mx, my);
+      const cur = await a.boundingBox();
+      if (Math.hypot((dx * i) / steps, (dy * i) / steps) >= 6) {
+        movedSeen = true;
+        assert.ok(Math.abs(cur.x - startRect.x) > 1 || Math.abs(cur.y - startRect.y) > 1,
+          `drag step ${i} at ${width} must not jump back to start: ${JSON.stringify({startRect, cur})}`);
+      }
+    }
+    assert.ok(movedSeen, 'drag moved tile past threshold');
+    await page.mouse.up();
+    const immediate = await a.boundingBox();
+    const immediatePos = await position(a);
+    assert.ok(Math.abs(immediate.x - startRect.x) > 1 || Math.abs(immediate.y - startRect.y) > 1,
+      `release frame at ${width} must not jump back to start: ${JSON.stringify({startRect, immediate})}`);
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(r)));
+    const nextFramePos = await position(a);
+    assert.deepEqual(nextFramePos, immediatePos, 'tile stays at drop place across animation frame before service echo');
+    await waitPlacement(first, before);
+    const settledPos = await position(a);
+    assert.deepEqual(settledPos, immediatePos, 'tile stays at exact drop place after service confirms');
+  }
   assert.deepEqual(await position(b),stationary);
   await fit();
   const target = a.locator('.kit-tile');
@@ -380,7 +412,7 @@ async function check() {
       const subjects = {
         board:'[data-area=interface]', 'tile-actions':'.kit-tile[data-selected],.pb-selection',
         'twelve-note':'.kit-tile[data-selected],.pb-selection','twelve-sketch':'.kit-tile[data-selected],.pb-selection',
-        overview:'.pb-region','area-selected':'[data-area=interface],.pb-selection',html:'.pb-side .kit-head,.person-still',
+        overview:'.pb-region','area-selected':'[data-area=interface],.pb-selection',html:'.page-tab-view .kit-tab-head,.person-still',
         give:'.kit-compose','give-typed':'.kit-compose','give-menu':'.kit-compose,.kit-compose [role=menu]',
         bin:'.pb-side .kit-pane-head,.pb-bin-entry','settings-agents':'.sheet','settings-projects':'.sheet',
       };
@@ -545,7 +577,12 @@ async function check() {
       await areaLabel.click();await take(page,'area-selected',width);
       await button('Write').click();await frame(tile(pool),1);await take(page,'rail-write',width);await button('Select').click();
       await zoom(.58);
-      const show = async address => {await tile(address).focus();await page.keyboard.press('Enter');await page.locator('.page-opened iframe').first().waitFor();};
+      const show = async address => {await tile(address).focus();await page.keyboard.press('Enter');await page.locator('.page-tab-view .page-opened iframe').first().waitFor();};
+      const closePageTab = async () => {
+        await page.locator('.tabw.page-tab.on > button.x').click({force:true});
+        await page.locator('.tab[data-id="project"][aria-selected="true"]').waitFor();
+        await port.waitFor();
+      };
       await tile(pool).focus();await page.keyboard.press('Space');await button('Move to idea bin').waitFor();
       await page.keyboard.press('Delete');await tile(pool).waitFor({state:'detached'});
       await page.getByRole('button',{name:/^Idea bin,/}).click();
@@ -566,20 +603,20 @@ async function check() {
         sample.remove();
         return colors;
       });
-      await show(plain);
-      const plainStill = page.frameLocator('.person-still iframe');
-      await plainStill.getByText('Swim four lengths at an even pace.').waitFor();
-      assert.deepEqual(await colors(plainStill.locator('html')), palette);
       const thumb = page.frameLocator('[data-board-key="'+plain+'"] iframe');
       assert.deepEqual(await colors(thumb.locator('html')), palette);
       assert.ok(await tile(plain).locator('iframe').evaluate(f => f.clientWidth < 960),
         'a short HTML page reflows to fill the face');
+      await show(plain);
+      const plainStill = page.frameLocator('.person-still iframe');
+      await plainStill.getByText('Swim four lengths at an even pace.').waitFor();
+      assert.deepEqual(await colors(plainStill.locator('html')), palette);
       await take(page,'no-background',width);
       await button('Run page').click();
       const plainLive = page.frameLocator('iframe[title="Closed page view"]').frameLocator('iframe');
       await plainLive.getByText('Swim four lengths at an even pace.').waitFor();
       assert.deepEqual(await colors(plainLive.locator('html')), palette);
-      await button('Close page').click();
+      await closePageTab();
       await show(pool);
       await page.frameLocator('.person-still iframe').locator('section').first().waitFor();
       await take(page,'html',width);
@@ -588,24 +625,26 @@ async function check() {
       await page.waitForFunction(()=>document.querySelector('.kit-piece-outline[aria-pressed=true]'));
       await take(page,'point',width);
       await button('Open piece').click();
+      await page.locator('.tab[data-id="page:'+pool+'/reading"][aria-selected="true"]').waitFor();
       await page.locator('.person-still iframe, .page-opened iframe').first().waitFor();
-      await button('Close page').click();
-      await show(pool);
+      await closePageTab();
+      await page.locator('.tabw.page-tab .tab[data-id="page:'+pool+'"]').click();
       await button('Run page').click();
       const live=page.frameLocator('iframe[title="Closed page view"]').frameLocator('iframe');
       await live.locator('[data-piece="reading"]').waitFor();
-      await tile(pool).getByRole('img',{name:'Described files have changed'}).waitFor();
+      await page.locator('.page-tab-view .kit-tab-head').getByRole('img',{name:'Described files have changed'}).waitFor();
       await core.rpc('pages.edit',{project_id:project,edit:{kind:'still_true',name:pool}});
-      await tile(pool).getByRole('img',{name:'Described files have changed'}).waitFor({state:'hidden'});
+      await page.locator('.page-tab-view .kit-tab-head').getByRole('img',{name:'Described files have changed'}).waitFor({state:'hidden'});
       await page.locator('iframe[title="Closed page view"]').waitFor({state:'detached'});
       await button('Run page').click();
       await live.locator('[data-piece="reading"]').waitFor();
-      await button('Close page').click();
+      await closePageTab();
+      await tile(pool).getByRole('img',{name:'Described files have changed'}).waitFor({state:'hidden'});
       await page.locator('iframe[title="Closed page view"]').waitFor({state:'detached'});
       for(const [address,label,selector] of [['interface/training-states','mermaid','svg'],['storage/training-schema','schema','svg']]) {
         await show(address);
         await page.frameLocator('.person-still iframe').locator(selector).first().waitFor();
-        await take(page,label,width); await button('Close page').click();
+        await take(page,label,width); await closePageTab();
       }
       await page.getByRole('button',{name:/^Idea bin,/}).click();
       await page.getByRole('complementary',{name:'Idea bin'}).waitFor();
@@ -728,6 +767,591 @@ async function check() {
       }
       fs.writeFileSync(fixtureIndex,twelve);
     }
+    const pageShotsIdx = process.argv.indexOf('--page-shots');
+    const pageShotsDir = pageShotsIdx >= 0 ? process.argv[pageShotsIdx + 1] : null;
+    await checkOpenedPageTabs(browser, server, core, project, folder, records, now, pageShotsDir);
   } finally {await browser?.close();await server?.close();await core.close();}
+}
+
+async function inspectTabHead(page, label) {
+  const result = await page.locator('.page-tab-view .kit-tab-head').first().evaluate((head) => {
+    const h = head.getBoundingClientRect();
+    const crumb = head.querySelector('.kit-crumb');
+    const facts = head.querySelector('.kit-head-facts');
+    const actions = head.querySelector('.kit-pane-actions');
+    const copy = head.querySelector('.kit-crumb-copy');
+    const copyIcon = copy?.querySelector('svg');
+    const boxes = [crumb, facts, actions].filter(Boolean).map((el) => {
+      const r = el.getBoundingClientRect();
+      return { cls: el.className, left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
+    });
+    const overlaps = [];
+    for (let i = 0; i < boxes.length; i++) {
+      for (let j = i + 1; j < boxes.length; j++) {
+        const a = boxes[i], b = boxes[j];
+        const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+        const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+        if (ox > 1 && oy > 1) overlaps.push([a.cls, b.cls, ox, oy]);
+      }
+    }
+    const titles = [...head.querySelectorAll('.kit-crumb, .kit-crumb *, .kit-head-title')]
+      .filter((el) => el.hasAttribute('title'))
+      .map((el) => el.tagName + ':' + el.getAttribute('title'));
+    const actionLabels = actions ? [...actions.querySelectorAll('button')].map((b) => b.textContent.trim()) : [];
+    const actionRects = actions ? [...actions.querySelectorAll('button')].map((b) => b.getBoundingClientRect().toJSON()) : [];
+    const hasDot = head.textContent.includes('·');
+    const headingsInHead = head.querySelectorAll('h1,h2,h3').length;
+    const copyRect = copyIcon?.getBoundingClientRect();
+    const outOfBounds = boxes.filter((b) => b.left < h.left - 1 || b.right > h.right + 1);
+    const wrappedLeftMismatch = [];
+    if (crumb && head.hasAttribute('data-wrap-actions') && actions) {
+      const diff = Math.abs(actions.getBoundingClientRect().left - crumb.getBoundingClientRect().left);
+      if (diff > 1.5) wrappedLeftMismatch.push(['actions', diff]);
+    }
+    if (crumb && head.hasAttribute('data-wrap-facts') && facts) {
+      const diff = Math.abs(facts.getBoundingClientRect().left - crumb.getBoundingClientRect().left);
+      if (diff > 1.5) wrappedLeftMismatch.push(['facts', diff]);
+    }
+    return {
+      overflow: head.scrollWidth > head.clientWidth + 1,
+      scrollWidth: head.scrollWidth,
+      clientWidth: head.clientWidth,
+      overlaps,
+      outOfBounds,
+      titles,
+      hasDot,
+      headingsInHead,
+      actionLabels,
+      actionSameRow: actionRects.length < 2 || actionRects.every((r) => Math.abs(r.top - actionRects[0].top) <= 1),
+      actionOrdered: actionRects.length < 2 || actionRects[0].right <= actionRects[1].left + 1,
+      copyVisible: !copyRect || (copyRect.width >= 10 && copyRect.right <= h.right + 1 && copyRect.left >= h.left - 1),
+      crumbText: crumb?.textContent ?? '',
+      wrappedLeftMismatch,
+    };
+  });
+  assert.equal(result.overflow, false, `${label}: head overflows (${result.scrollWidth} > ${result.clientWidth})`);
+  assert.deepEqual(result.overlaps, [], `${label}: head overlaps`);
+  assert.deepEqual(result.outOfBounds, [], `${label}: head elements outside bounds`);
+  assert.deepEqual(result.titles, [], `${label}: head elements must not carry native title tooltips`);
+  assert.equal(result.hasDot, false, `${label}: head must not use middot separators`);
+  assert.equal(result.headingsInHead, 0, `${label}: page tab head must not repeat the title`);
+  assert.equal(result.copyVisible, true, `${label}: copy icon clipped`);
+  assert.equal(result.actionSameRow, true, `${label}: action keys must move together as one group`);
+  assert.equal(result.actionOrdered, true, `${label}: action keys must keep their order`);
+  assert.deepEqual(result.wrappedLeftMismatch, [], `${label}: wrapped head lines must share their left edge`);
+  return result;
+}
+
+async function inspectStreakDocument(page, paneWidth, label) {
+  await page.waitForFunction(() => {
+    const f = document.querySelector('.page-tab-view .person-still iframe');
+    const d = f?.contentDocument;
+    return d?.querySelectorAll('.ft-opts').length === 2 && d?.querySelectorAll('.ft-md-table').length === 3;
+  });
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(r)))));
+  const frameHasTitleAttr = await page.locator('.page-tab-view .person-still iframe').first().evaluate((f) => f.hasAttribute('title'));
+  assert.equal(frameHasTitleAttr, false, `${label}: still iframe must not carry a native title tooltip`);
+
+  const report = await page.locator('.page-tab-view .person-still iframe').first().evaluate((frame) => {
+    const doc = frame.contentDocument;
+    const win = doc.defaultView;
+    const html = doc.documentElement;
+    const body = doc.body;
+    const article = doc.querySelector('article.ft-md');
+    const viewportW = html.clientWidth;
+    const wideEls = [];
+    for (const el of article.querySelectorAll('*')) {
+      if (el.closest('thead') && el.closest('table[data-stacked]')) continue;
+      if (el.matches('pre, pre *, code, wbr, col, colgroup, style')) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) continue;
+      if (r.right > viewportW + 1.5 || r.left < -1.5) {
+        wideEls.push({ tag: el.tagName, cls: el.className, left: Math.round(r.left), right: Math.round(r.right), viewportW });
+      }
+    }
+    const tableBoxes = [...article.querySelectorAll('.ft-md-table-box')].map((box, i) => {
+      const table = box.querySelector('table');
+      return {
+        index: i,
+        stacked: table.hasAttribute('data-stacked'),
+        scrollW: box.scrollWidth,
+        clientW: box.clientWidth,
+        tableScrollW: table.scrollWidth,
+      };
+    });
+    const optionGroups = [...article.querySelectorAll('.ft-opts')].map((group, i) => {
+      const cards = [...group.querySelectorAll(':scope > .opt')];
+      const rows = new Map();
+      for (const c of cards) {
+        const top = Math.round(c.getBoundingClientRect().top);
+        rows.set(top, (rows.get(top) ?? 0) + 1);
+      }
+      const dts = [...group.querySelectorAll('.crit > dt')].map((dt) => {
+        const r = doc.createRange();
+        r.selectNodeContents(dt);
+        const rects = [...r.getClientRects()].filter((x) => x.width > 0.5 && x.height > 0.5);
+        return { text: dt.textContent.trim(), lines: new Set(rects.map((x) => Math.round(x.top))).size };
+      });
+      return {
+        index: i,
+        count: cards.length,
+        cols: Number(group.dataset.cols || 0),
+        rowCounts: [...rows.values()],
+        scrollW: group.scrollWidth,
+        clientW: group.clientWidth,
+        cardOverflows: cards.filter((c) => c.scrollWidth > c.clientWidth + 1).length,
+        critStacked: group.querySelector('.crit')?.hasAttribute('data-crit-stack') ?? false,
+        dts,
+      };
+    });
+    const brokenWords = [];
+    const range = doc.createRange();
+    for (const cell of article.querySelectorAll('.ft-md-table th, .ft-md-table td, .ft-opts h3 > span:first-child, .ft-opts .crit dt, .ft-opts .crit dd')) {
+      if (cell.closest('thead') && cell.closest('table[data-stacked]')) continue;
+      const cellRect = cell.getBoundingClientRect();
+      if (cellRect.width <= 0) continue;
+      const walker = doc.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (node.parentElement?.closest('.ft-long-token')) continue;
+        const text = node.textContent ?? '';
+        const re = /\S+/g;
+        let m;
+        while ((m = re.exec(text)) !== null) {
+          const word = m[0];
+          if (word.length > 24) continue;
+          range.setStart(node, m.index);
+          range.setEnd(node, m.index + word.length);
+          const rects = [...range.getClientRects()].filter((r) => r.width > 0.5 && r.height > 0.5);
+          const lines = new Set(rects.map((r) => Math.round(r.top)));
+          if (lines.size > 1) brokenWords.push({ word, lines: lines.size, cell: cell.textContent.slice(0, 40) });
+          const maxW = rects.reduce((acc, r) => Math.max(acc, r.width), 0);
+          if (maxW > cellRect.width + 1.5) {
+            brokenWords.push({ word, overflow: Math.round(maxW - cellRect.width), cellW: Math.round(cellRect.width) });
+          }
+        }
+      }
+    }
+    const table1 = article.querySelectorAll('.ft-md-table')[0];
+    const rowLabelLines = table1 ? [...table1.querySelectorAll('tbody > tr > td:first-child')].map((td) => {
+      range.selectNodeContents(td);
+      const rects = [...range.getClientRects()].filter((r) => r.width > 0.5 && r.height > 0.5);
+      return { text: td.textContent.trim(), lines: new Set(rects.map((r) => Math.round(r.top))).size };
+    }) : [];
+    const h1s = [...article.querySelectorAll('h1')].map((h) => ({
+      text: h.textContent.trim(),
+      borderBottom: parseFloat(win.getComputedStyle(h).borderBottomWidth),
+    }));
+    const h2Borders = [...article.querySelectorAll('h2')].map((h) => parseFloat(win.getComputedStyle(h).borderBottomWidth));
+    const blocks = [...article.querySelectorAll(':scope > h1, :scope > h2, :scope > p, :scope > .ft-opts, :scope > .ft-md-table-box, :scope > .ft-code, :scope > .ft-quote, :scope > .ft-ul, :scope > .ft-ol, :scope > hr')];
+    const lefts = blocks.map((b) => Math.round(b.getBoundingClientRect().left));
+    const rights = blocks.map((b) => Math.round(b.getBoundingClientRect().right));
+    return {
+      docOverflow: html.scrollWidth > html.clientWidth + 1 || body.scrollWidth > body.clientWidth + 1,
+      htmlScrollW: html.scrollWidth,
+      htmlClientW: html.clientWidth,
+      wideEls: wideEls.slice(0, 8),
+      tableBoxes,
+      optionGroups,
+      brokenWords: brokenWords.slice(0, 8),
+      rowLabelLines,
+      h1s,
+      h2Borders,
+      leftSpread: Math.max(...lefts) - Math.min(...lefts),
+      rightSpread: Math.max(...rights) - Math.min(...rights),
+    };
+  });
+
+  assert.equal(report.docOverflow, false, `${label}: iframe horizontal overflow (${report.htmlScrollW} > ${report.htmlClientW})`);
+  assert.deepEqual(report.wideEls, [], `${label}: elements wider than pane`);
+  for (const tb of report.tableBoxes) {
+    assert.ok(tb.scrollW <= tb.clientW + 1 && tb.tableScrollW <= tb.clientW + 1,
+      `${label}: table ${tb.index} overflows (${tb.tableScrollW}/${tb.scrollW} > ${tb.clientW})`);
+  }
+  for (const og of report.optionGroups) {
+    assert.ok(og.scrollW <= og.clientW + 1 && og.cardOverflows === 0,
+      `${label}: option group ${og.index} overflows (${og.scrollW} > ${og.clientW}, cards=${og.cardOverflows})`);
+    // Every row in an option card group must be balanced (never a 2+1 orphan).
+    assert.ok(og.rowCounts.every((n) => n === og.rowCounts[0]),
+      `${label}: option group ${og.index} unbalanced rows ${JSON.stringify(og.rowCounts)}`);
+  }
+  assert.deepEqual(report.brokenWords, [], `${label}: broken/overflowing ordinary words`);
+  assert.equal(report.h1s.length, 1, `${label}: title heading must appear once inside page content`);
+  assert.equal(report.h1s[0].text, 'Streak counting rules');
+  assert.ok(report.h1s[0].borderBottom >= 1, `${label}: page title heading carries the one bottom rule`);
+  assert.ok(report.h2Borders.every((w) => w === 0), `${label}: section headings must not carry bottom rules`);
+  assert.ok(report.leftSpread <= 2 && report.rightSpread <= 2,
+    `${label}: single column edges drifted (leftSpread=${report.leftSpread}, rightSpread=${report.rightSpread})`);
+  assert.equal(report.optionGroups.length, 2, `${label}: chosen comparison tables render as option cards`);
+  if (paneWidth <= 480) {
+    assert.equal(report.optionGroups[0].cols, 1, `${label}: 2-option cards stack to 1 col at ${paneWidth} px`);
+    assert.equal(report.optionGroups[1].cols, 1, `${label}: 3-option cards stack to 1 col at ${paneWidth} px`);
+  }
+  if (paneWidth >= 660) {
+    assert.equal(report.optionGroups[0].cols, 2, `${label}: 2-option cards sit side by side at ${paneWidth} px`);
+  }
+  if (paneWidth >= 1000) {
+    assert.equal(report.optionGroups[1].cols, 3, `${label}: 3-option cards sit 3-up wide`);
+    assert.equal(report.optionGroups[0].critStacked, false, `${label}: 2-option card labels sit inline wide`);
+    assert.ok(report.optionGroups[0].dts.every((d) => d.lines === 1),
+      `${label}: short 2-option card labels stay on one line wide`);
+  }
+  if (paneWidth <= 360) {
+    assert.equal(report.tableBoxes[0].stacked, true, `${label}: 3-col table must stack at 360 px`);
+    for (const row of report.rowLabelLines) {
+      assert.equal(row.lines, 1, `${label}: stacked row heading "${row.text}" split across ${row.lines} lines`);
+    }
+  }
+  if (paneWidth >= 620) {
+    assert.equal(report.tableBoxes[0].stacked, false, `${label}: 3-col table fits at ${paneWidth} px`);
+    for (const row of report.rowLabelLines) {
+      assert.equal(row.lines, 1, `${label}: short row label "${row.text}" wrapped to ${row.lines} lines`);
+    }
+  }
+  if (paneWidth <= 480) {
+    assert.equal(report.tableBoxes[1].stacked, true, `${label}: 7-col table must stack at ${paneWidth} px`);
+  }
+  if (paneWidth >= 1000) {
+    assert.equal(report.tableBoxes[1].stacked, false, `${label}: 7-col table fits wide`);
+    assert.equal(report.tableBoxes[2].stacked, false, `${label}: long-token table fits wide`);
+  }
+  return report;
+}
+
+async function checkOpenedPageTabs(browser, server, core, project, folder, baseRecords, now, shotsDir) {
+  const { STREAK_FIXTURE } = await import('../ui/src/pages/forms/text/gallery/fixtures.ts');
+  const fixtureIndex = path.join(folder, '.align52/project/pages/index.json');
+  const savedIndex = fs.readFileSync(fixtureIndex, 'utf8');
+  const previewHtml = `<!doctype html><html lang="en"><body style="margin:0;padding:24px 32px;background:#0a0a0b;color:#f5f5f7;font:14px/1.5 system-ui">
+    <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:16px">
+      <div><div style="font-size:11px;letter-spacing:.08em;color:#afb0b8">TODAY</div><h1 style="margin:4px 0 0;font-size:28px">Monday, December 7</h1></div>
+      <span id="count" style="color:#afb0b8">No habits yet</span>
+    </div>
+    <div style="display:flex;gap:8px;margin-bottom:20px">
+      <input id="habit" placeholder="Add a daily habit..." style="flex:1;padding:10px 14px;border-radius:10px;border:1px solid #37383f;background:#111114;color:#f5f5f7;font:inherit">
+      <button id="add" type="button" style="padding:10px 18px;border-radius:10px;border:0;background:#37383f;color:#f5f5f7;font:inherit">Add</button>
+    </div>
+    <div style="padding:48px 24px;border:1px dashed #37383f;border-radius:12px;text-align:center;color:#afb0b8">
+      <strong style="display:block;color:#f5f5f7;font-size:16px;margin-bottom:6px">No habits yet</strong>
+      Add your first daily habit to check it off today and build a streak.
+    </div>
+    <script>document.getElementById('count').textContent='No habits yet (live)';</script>
+  </body></html>`;
+  const habitsMd = '# Data model: habits and check-ins\n\n## Decision: separate check-in map keyed by habit ID\n\nKeep each check-in keyed by habit ID and local calendar date.\n';
+
+  if (shotsDir) fs.mkdirSync(shotsDir, { recursive: true });
+  const shot = async (page, name) => {
+    if (!shotsDir) return;
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    });
+    await page.screenshot({ path: path.join(shotsDir, name + '.png') });
+  };
+
+  try {
+    fs.writeFileSync(fixtureIndex, '{}');
+    for (const [area, name, title, file, text, place] of [
+      ['data-model', 'streaks', 'Streak counting rules', 'streaks.md', STREAK_FIXTURE.source, { x: 48, y: 72 }],
+      ['data-model', 'habits-and-check-ins', 'Data model: habits and check-ins', 'habits.md', habitsMd, { x: 384, y: 72 }],
+      ['main-screen', 'main-screen-preview', 'Main screen: built preview (with demo data)', 'main-screen-preview.html', previewHtml, { x: 864, y: 72 }],
+    ]) {
+      await core.rpc('pages.upload', { name: file, offset: 0, bytes: [...Buffer.from(text)] });
+      await core.rpc('pages.edit', { project_id: project, edit: { kind: 'show', files: [file], area, name, title, anchors: [], pieces: [], threads: [] } });
+      await core.rpc('pages.edit', { project_id: project, edit: { kind: 'place', name: `${area}/${name}`, place } });
+    }
+    const idx = JSON.parse(fs.readFileSync(fixtureIndex, 'utf8'));
+    idx['data-model/streaks'].maker = { agent: 'agy', session: null };
+    idx['data-model/streaks'].time = Date.UTC(2026, 11, 6);
+    idx['data-model/habits-and-check-ins'].maker = { agent: 'agy', session: null };
+    idx['data-model/habits-and-check-ins'].state = 'truth';
+    idx['data-model/habits-and-check-ins'].time = Date.UTC(2026, 11, 6);
+    idx['main-screen/main-screen-preview'].maker = { agent: 'claude', session: null };
+    idx['main-screen/main-screen-preview'].time = Date.UTC(2026, 11, 7);
+    fs.writeFileSync(fixtureIndex, JSON.stringify(idx, null, 2) + '\n');
+
+    const records = structuredClone(baseRecords);
+    let failNextPlace = false;
+    const openWorkspace = async (width, height = 960, layoutOverride = null) => {
+      const rec = structuredClone(records);
+      if (layoutOverride) {
+        const row = rec.layouts.find((l) => l.id === project);
+        if (row) row.tree = layoutOverride;
+        else rec.layouts.push({ id: project, rev: 1, tree: layoutOverride });
+      }
+      const conn = await core.connect();
+      const wrappedFixture = (name, args) => {
+        if (failNextPlace && name === 'pages.edit' && args?.edit?.kind === 'place') {
+          failNextPlace = false;
+          return Promise.reject(new Error('Placement refused by fixture'));
+        }
+        return conn(name, args);
+      };
+      wrappedFixture.calls = conn.calls;
+      const p = await open(browser, {
+        label: 'workspace', records: rec, url: server.url,
+        viewport: { width, height }, dpr: 2, fixed: now,
+        query: '?project=' + project, projectFixture: wrappedFixture,
+      });
+      p.on('pageerror', (e) => console.error('page-tab error:', e.message));
+      p.setDefaultTimeout(8000);
+      await p.evaluate(() => {
+        window.__copied = [];
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: { writeText: (t) => { window.__copied.push(t); return Promise.resolve(); } },
+        });
+      });
+      return p;
+    };
+
+    // 1. Open as a tab right after Project, deduplicate reopen, two page tabs, close back to Project, camera preserved.
+    const page = await openWorkspace(1440, 960);
+    try {
+      await page.getByRole('tab', { name: 'Project', exact: true }).first().click();
+      await page.locator('[data-board-key="data-model/streaks"] .kit-tile').waitFor();
+      await page.locator('.pb-port').dispatchEvent('wheel', { deltaX: 40, deltaY: 20, bubbles: true, cancelable: true });
+      const savedCamera = await page.locator('.board-plane').evaluate((el) => el.style.transform);
+
+      // Refused placement returns tile once to its old place and surfaces the alert.
+      {
+        const tileWrap = page.locator('[data-board-key="data-model/streaks"]');
+        const beforePos = await tileWrap.evaluate((el) => [el.offsetLeft, el.offsetTop]);
+        const b = await tileWrap.boundingBox();
+        failNextPlace = true;
+        const sx = b.x + b.width / 2, sy = b.y + 30;
+        await page.mouse.move(sx, sy);
+        await page.mouse.down();
+        await page.mouse.move(sx + 72, sy + 48, { steps: 4 });
+        await page.mouse.up();
+        await page.getByRole('alert').filter({ hasText: /Placement refused by fixture/ }).waitFor();
+        const revertedPos = await tileWrap.evaluate((el) => [el.offsetLeft, el.offsetTop]);
+        assert.deepEqual(revertedPos, beforePos, 'refused drag returns tile to prior position');
+        await page.locator('.pb-port').dispatchEvent('wheel', { deltaX: 0, deltaY: 0, bubbles: true, cancelable: true });
+      }
+
+      const cameraBeforeOpen = await page.locator('.board-plane').evaluate((el) => el.style.transform);
+      assert.equal(cameraBeforeOpen, savedCamera);
+      await page.locator('[data-board-key="data-model/streaks"] .kit-tile').focus();
+      await page.keyboard.press('Enter');
+      const streakTab = page.locator('.tab[data-id="page:data-model/streaks"]');
+      await streakTab.waitFor();
+      assert.equal(await streakTab.getAttribute('aria-selected'), 'true');
+      assert.equal(await streakTab.locator('.kit-mark').count(), 1, 'page tab carries maker mark');
+      assert.equal(await streakTab.locator('.kit-state[data-state="draft"]').count(), 1, 'draft page tab carries state sign');
+      const tabOrder1 = await page.locator('.pane .tabs .tab').evaluateAll((els) => els.map((e) => e.dataset.id));
+      assert.deepEqual(tabOrder1.slice(0, 2), ['project', 'page:data-model/streaks']);
+      await inspectTabHead(page, 'streaks-wide-1440');
+      await inspectStreakDocument(page, 1440, 'streaks-wide-1440');
+      assert.equal(await page.getByRole('button', { name: 'Close page', exact: true }).count(), 0);
+      assert.equal(await page.getByRole('button', { name: 'Show beside board', exact: true }).count(), 0);
+      assert.equal(await page.getByRole('button', { name: 'Previous page', exact: true }).count(), 0);
+      await shot(page, '01-streaks-tab-wide-1440');
+
+      // Scroll to inspect the 7-column and long-token tables in wide mode.
+      await page.locator('.page-tab-view .person-still iframe').first().evaluate((f) => {
+        f.contentDocument.querySelectorAll('.ft-md-table')[1].scrollIntoView({ block: 'start' });
+      });
+      await shot(page, '02-streaks-7col-longtoken-wide-1440');
+
+      // Compact section jump list scrolls to section and updates breadcrumb.
+      await page.getByRole('button', { name: 'Page sections', exact: true }).click();
+      await page.getByRole('menuitem', { name: 'Stored identifiers and digests' }).waitFor();
+      await shot(page, '02b-streaks-sections-menu-1440');
+      await page.getByRole('menuitem', { name: 'Stored identifiers and digests' }).click();
+      await page.waitForFunction(() => document.querySelector('.kit-crumb-section')?.textContent.toLowerCase().includes('stored'));
+
+      // Copy key copies exact full address; hovering shows no covering tooltip.
+      await page.locator('.kit-crumb-copy').hover();
+      assert.equal(await page.locator('.name-reveal:visible').count(), 0);
+      await page.locator('.kit-crumb-copy').click();
+      await page.locator('.kit-crumb-copy[data-copied]').waitFor();
+      assert.equal(await page.evaluate(() => __fake.clipboard ?? window.__copied.at(-1)), 'data-model/streaks');
+
+      // Clicking area breadcrumb returns to Project tab framed on data-model.
+      await page.getByRole('button', { name: 'Show data-model on board', exact: true }).click();
+      await page.locator('.tab[data-id="project"][aria-selected="true"]').waitFor();
+      await page.locator('[data-board-key="data-model/streaks"]').waitFor();
+
+      // Reopening data-model/streaks focuses existing tab without creating a duplicate.
+      await page.locator('[data-board-key="data-model/streaks"] .kit-tile').dblclick();
+      assert.equal(await page.locator('.tab[data-id="page:data-model/streaks"]').count(), 1);
+      assert.equal(await streakTab.getAttribute('aria-selected'), 'true');
+
+      // Open a second page tab (long title + long address + runnable HTML).
+      await page.locator('.tab[data-id="project"]').click();
+      await page.locator('[data-board-key="main-screen/main-screen-preview"] .kit-tile').focus();
+      await page.keyboard.press('Enter');
+      await page.locator('.tab[data-id="page:main-screen/main-screen-preview"][aria-selected="true"]').waitFor();
+      const tabOrder2 = await page.locator('.pane .tabs .tab').evaluateAll((els) => els.map((e) => e.dataset.id));
+      assert.deepEqual(tabOrder2.slice(0, 3), ['project', 'page:main-screen/main-screen-preview', 'page:data-model/streaks']);
+      await shot(page, '03-two-page-tabs-1440');
+
+      // Split streaks tab right beside the board using existing split control.
+      await streakTab.click();
+      await page.evaluate(() => __ws.command('split-right'));
+      await page.waitForFunction(() => document.querySelectorAll('.pane:not([hidden])').length === 2);
+      await inspectTabHead(page, 'streaks-split-beside-board');
+      await inspectStreakDocument(page, 720, 'streaks-split-beside-board');
+      await shot(page, '04-streaks-split-beside-board-1440');
+
+      // Save persisted layout tree to verify restart keeps open page tabs.
+      const persistedLayout = await page.evaluate((pid) => structuredClone(__ws.layout(pid)), project);
+
+      // Escape on focused page tab closes it and returns focus to Project tab.
+      await page.keyboard.press('Escape');
+      await page.locator('.tab[data-id="page:data-model/streaks"]').waitFor({ state: 'detached' });
+      await page.locator('.tab[data-id="project"][aria-selected="true"]').waitFor();
+
+      // Close second page tab with ⌘W (close-tab) -> returns to Project.
+      await page.locator('.tab[data-id="page:main-screen/main-screen-preview"]').click();
+      await page.evaluate(() => __ws.command('close-tab'));
+      await page.locator('.tab[data-id="page:main-screen/main-screen-preview"]').waitFor({ state: 'detached' });
+      await page.locator('.tab[data-id="project"][aria-selected="true"]').waitFor();
+
+      // Verify exact camera restoration after simple open + Escape.
+      await page.locator('.pb-port').dispatchEvent('wheel', { deltaX: 55, deltaY: 35, bubbles: true, cancelable: true });
+      const cam1 = await page.locator('.board-plane').evaluate((el) => el.style.transform);
+      await page.locator('[data-board-key="data-model/streaks"] .kit-tile').focus();
+      await page.keyboard.press('Enter');
+      await streakTab.waitFor();
+      await page.keyboard.press('Escape');
+      await page.locator('.tab[data-id="project"][aria-selected="true"]').waitFor();
+      const cam2 = await page.locator('.board-plane').evaluate((el) => el.style.transform);
+      assert.equal(cam2, cam1, 'returning to Project tab restores board camera position');
+
+      // Verify persisted page tabs survive a fresh restart.
+      const restarted = await openWorkspace(1440, 960, persistedLayout);
+      try {
+        await restarted.locator('.tab[data-id="page:data-model/streaks"]').waitFor();
+        await restarted.locator('.tab[data-id="page:main-screen/main-screen-preview"]').waitFor();
+        await inspectStreakDocument(restarted, 720, 'restarted-streaks-tab');
+      } finally { await restarted.close(); }
+    } finally { await page.close(); }
+
+    // 2. Owner's main case: terminal split on the left, page tab on the right (~640-720 px), plus 480 px and 360 px.
+    const termId = records.ids.cues.terminal;
+    const allTerms = [
+      termId,
+      ...records.terminals.filter((t) => t.project_id === project && t.state === 'running' && t.id !== termId).map((t) => t.id),
+    ];
+    const splitTree = (ratio, pageAddr) => ({
+      tree: {
+        id: 'split-main', axis: 'x', ratio,
+        first: { id: 'pane-term', tabs: allTerms, active: termId },
+        second: { id: 'pane-page', tabs: ['project', 'page:' + pageAddr], active: 'page:' + pageAddr },
+      },
+      selected: 'pane-page', focus: false, background: [], sizes: {},
+    });
+
+    // Half-window split beside terminal (~660 px board area in 1320 px window with sidebar hidden/query project).
+    for (const [winW, ratio, shotName, label] of [
+      [1320, 50, '05-streaks-beside-terminal-660', 'streaks-split-660'],
+      [1440, 50, '06-streaks-beside-terminal-720', 'streaks-split-720'],
+      [960, 50, '07-streaks-beside-terminal-480', 'streaks-split-480'],
+    ]) {
+      const p = await openWorkspace(winW, 960, splitTree(ratio, 'data-model/streaks'));
+      try {
+        const paneW = await p.locator('.pane[data-pane="pane-page"]').evaluate((el) => Math.round(el.getBoundingClientRect().width));
+        await inspectTabHead(p, label);
+        await inspectStreakDocument(p, paneW, label);
+        await shot(p, shotName);
+      } finally { await p.close(); }
+    }
+
+    // Running HTML page with long title & long address split beside terminal at ~660 px, 720 px, and 480 px.
+    for (const [winW, shotName, label] of [
+      [1320, '08-running-preview-beside-terminal-660', 'running-660'],
+      [960, '09-running-preview-beside-terminal-480', 'running-480'],
+    ]) {
+      const p = await openWorkspace(winW, 960, splitTree(50, 'main-screen/main-screen-preview'));
+      try {
+        await p.getByRole('button', { name: 'Run page', exact: true }).click();
+        const live = p.frameLocator('iframe[title="Closed page view"]').frameLocator('iframe');
+        await live.getByText('No habits yet (live)').waitFor();
+        const headInfo = await inspectTabHead(p, label);
+        assert.deepEqual(headInfo.actionLabels, ['Return to still', 'Send to agent']);
+        const liveBox = await p.locator('.page-live-surface').boundingBox();
+        const paneBox = await p.locator('.pane[data-pane="pane-page"]').boundingBox();
+        assert.ok(liveBox.width >= paneBox.width - 2 && liveBox.height > 700, `${label}: running page fills pane under head`);
+        await shot(p, shotName);
+        // Full address remains copyable even when shortened in the middle.
+        await p.locator('.kit-crumb-copy').click();
+        await p.locator('.kit-crumb-copy[data-copied]').waitFor();
+        assert.equal(await p.evaluate(() => __fake.clipboard ?? window.__copied.at(-1)), 'main-screen/main-screen-preview');
+      } finally { await p.close(); }
+    }
+
+    // Single-pane checks at exact widths 360, 480, 720 (plus stacked table close-up at 360).
+    const singleTree = {
+      tree: { id: 'pane-only', tabs: ['project', 'page:data-model/streaks', ...allTerms], active: 'page:data-model/streaks' },
+      selected: 'pane-only', focus: false, background: [], sizes: {},
+    };
+    for (const w of [360, 480, 720]) {
+      const p = await openWorkspace(w, 960, singleTree);
+      try {
+        await inspectTabHead(p, `streaks-pane-${w}`);
+        await inspectStreakDocument(p, w, `streaks-pane-${w}`);
+        await shot(p, `10-streaks-pane-${w}`);
+        if (w === 360) {
+          await p.locator('.page-tab-view .person-still iframe').first().evaluate((f) => {
+            f.contentDocument.querySelectorAll('.ft-md-table')[0].scrollIntoView({ block: 'start' });
+          });
+          await shot(p, '11-streaks-stacked-table-360');
+        }
+        if (w === 720) {
+          await p.locator('.page-tab-view .person-still iframe').first().evaluate((f) => {
+            f.contentDocument.querySelectorAll('.ft-md-table')[1].scrollIntoView({ block: 'start' });
+          });
+          await shot(p, '12-streaks-7col-table-720');
+        }
+      } finally { await p.close(); }
+    }
+
+    // 3. Page tab drag-and-drop works on all four edges and center join over another pane (with still .drop preview).
+    for (const [zone, fx, fy, expectAxis, expectFirst] of [
+      ['left', 0.12, 0.5, 'x', true],
+      ['right', 0.88, 0.5, 'x', false],
+      ['top', 0.5, 0.12, 'y', true],
+      ['bottom', 0.5, 0.88, 'y', false],
+      ['center', 0.5, 0.5, null, null],
+    ]) {
+      const p = await openWorkspace(1280, 820, splitTree(50, 'data-model/streaks'));
+      try {
+        const dragTab = p.locator('.tab[data-id="page:data-model/streaks"]');
+        const targetPane = p.locator('.pane[data-pane="pane-term"]');
+        const tabBox = await dragTab.boundingBox();
+        const paneBox = await targetPane.boundingBox();
+        const barH = await targetPane.locator('.tabs').evaluate((el) => el.getBoundingClientRect().height);
+        const contentTop = paneBox.y + barH;
+        const contentH = paneBox.height - barH;
+        const dx = paneBox.x + paneBox.width * fx;
+        const dy = contentTop + contentH * fy;
+        await p.mouse.move(tabBox.x + tabBox.width / 2, tabBox.y + tabBox.height / 2);
+        await p.mouse.down();
+        await p.mouse.move(dx, dy, { steps: 6 });
+        const preview = await p.locator('.drop').evaluate((el) => ({
+          hidden: el.hidden,
+          zone: el.dataset.zone,
+          ghost: document.querySelector('.drag-ghost')?.textContent ?? '',
+        }));
+        assert.equal(preview.hidden, false, `page tab drag preview visible for ${zone}`);
+        assert.equal(preview.zone, zone, `page tab drag preview reports zone ${zone}`);
+        assert.equal(preview.ghost, 'Streak counting rules', `drag ghost shows page title`);
+        await p.mouse.up();
+        const tree = await p.evaluate((pid) => __ws.layout(pid).tree, project);
+        if (zone === 'center') {
+          assert.ok(tree.first.tabs.includes('page:data-model/streaks'), 'center drop joins page tab into target pane');
+        } else {
+          const sub = tree.first;
+          assert.equal(sub.axis, expectAxis, `${zone} drop splits on axis ${expectAxis}`);
+          const landed = expectFirst ? sub.first : sub.second;
+          assert.deepEqual(landed.tabs, ['page:data-model/streaks'], `${zone} drop places page tab on expected side`);
+        }
+      } finally { await p.close(); }
+    }
+  } finally {
+    fs.writeFileSync(fixtureIndex, savedIndex);
+  }
 }
 check().catch(e=>{console.error(e);process.exitCode=1;});

@@ -108,6 +108,16 @@ export function fitSketchPaper(doc: Document) {
   svg.style.display = 'block';
 }
 
+export function companionName(attr: string, raw: string | null, files: string[]) {
+  if (!raw) return null;
+  const name = raw.trim().replace(/^(?:\.\/)+/, '');
+  if (files.includes(name)) return name;
+  if (attr === 'href' && /^(?:\.\.\/)*\.align52\/kit\.css$/.test(name) && files.includes('kit.css')) {
+    return 'kit.css';
+  }
+  return null;
+}
+
 // Resolve only literal references to the uploaded manifest. The template's
 // contents stay inert and never attach to the app document.
 export async function embedCompanions(
@@ -117,10 +127,10 @@ export async function embedCompanions(
 ) {
   const page = pageDocument(markup);
   const loaded = new Map<string, Uint8Array>();
-  for (const node of page.querySelectorAll('link[rel="stylesheet"][href], img[src]')) {
+  for (const node of page.querySelectorAll('link[rel~="stylesheet"][href], img[src]')) {
     const attr = node.localName === 'link' ? 'href' : 'src';
-    const name = node.getAttribute(attr)?.replace(/^\.\//, '');
-    if (!name || !files.includes(name)) continue;
+    const name = companionName(attr, node.getAttribute(attr), files);
+    if (!name) continue;
     const bytes = loaded.get(name) ?? (await read(name));
     loaded.set(name, bytes);
     if (node.localName === 'img') {

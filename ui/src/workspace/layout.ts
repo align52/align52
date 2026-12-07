@@ -334,6 +334,31 @@ export function ratioAt(d: { axis: 'x' | 'y'; area: Rect }, at: { x: number; y: 
 /** “The workspace”: project layouts each own one Project tab. Its name cannot collide
  * with a terminal or preview UUID. Restoring it never selects a different pane. */
 export const PROJECT = 'project';
+export const PAGE_PREFIX = 'page:';
+export const pageTab = (address: string) => PAGE_PREFIX + address;
+export const isPageTab = (id: string) => id.startsWith(PAGE_PREFIX);
+export const pageTabAddress = (id: string) => id.slice(PAGE_PREFIX.length);
+
+/** Opens a board page as a tab right after Project (or focuses its existing tab wherever it stands). */
+export function openPage(l: Layout, address: string, id = freshId): Layout {
+  const tab = pageTab(address);
+  const out = edit(l);
+  out.background = out.background.filter((t) => t !== tab);
+  const existing = paneOf(out, tab);
+  if (existing) {
+    existing.active = tab;
+    out.selected = existing.id;
+    return out;
+  }
+  let pane = paneOf(out, PROJECT) ?? selectedPane(out);
+  if (!pane) out.tree = pane = { id: id(), tabs: [], active: null };
+  const projectAt = pane.tabs.indexOf(PROJECT);
+  pane.tabs.splice(projectAt >= 0 ? projectAt + 1 : pane.tabs.length, 0, tab);
+  pane.active = tab;
+  out.selected = pane.id;
+  return out;
+}
+
 export function withProject(l: Layout, visible: boolean): Layout {
   const home = paneOf(l, PROJECT);
   if (!visible) return home ? close(l, PROJECT) : l;

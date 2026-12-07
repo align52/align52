@@ -239,7 +239,8 @@ async function main() {
     await host.photo('06-running-page');
     await key('Return to still');
     await host.event('page-fixture-disposed');
-    await key('Close page');
+    await click(q('.tabw.page-tab.on > button.x'));
+    await board();
     pass('06 closed native page');
 
     const viewSwitch = '[aria-label="Project view"]';

@@ -78,7 +78,7 @@ async function main() {
       if (process.argv.includes('--pictures')) {
         fs.mkdirSync(dir, { recursive: true });
         await page
-          .locator('.pb-side')
+          .locator('.page-tab-view')
           .screenshot({ path: path.join(dir, word + '-' + engine.name() + '.png') });
       }
     };
@@ -133,7 +133,7 @@ async function main() {
     assert.equal(await page.locator('iframe[title="Closed page view"]').count(), 0);
     await page.getByRole('button', { name: 'Run page' }).click();
     await live.locator('#status[data-report]').waitFor();
-    await page.getByRole('button', { name: 'Close page' }).click();
+    await page.locator('.tabw.page-tab.on > button.x').click({ force: true });
     await page.locator('.page-opened').waitFor({ state: 'detached' });
     assert.equal(await page.locator('iframe[title="Closed page view"]').count(), 0);
     assert.deepEqual(downloads, []);

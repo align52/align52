@@ -43,27 +43,28 @@ impl Plan {
         locked(root, Ok)
     }
     pub(crate) fn sync_block(root: &Path, on: bool) -> Result<(), Error> {
-        let text = if on {
-            Some(crate::plan_runs::standing(&pages::index(root)?.areas))
+        let areas = if on {
+            Some(pages::index(root)?.areas)
         } else {
             None
         };
-        Self::write_block(root, text)
+        Self::write_block(root, areas.as_deref())
     }
 
     pub(crate) const INSTRUCTIONS: [&'static str; 3] =
         ["AGENTS.md", "AGENTS.override.md", "CLAUDE.md"];
 
-    pub(crate) fn write_block(root: &Path, text: Option<String>) -> Result<(), Error> {
+    pub(crate) fn write_block(root: &Path, areas: Option<&[String]>) -> Result<(), Error> {
         let mut edits = Vec::new();
         for file in Self::INSTRUCTIONS {
             if file != "AGENTS.override.md" || root.join(file).is_file() {
+                let text = areas.map(|a| crate::plan_runs::standing_for(file, a));
                 edits.push(files::managed_edit(
                     root,
                     file,
                     "<!-- align52:project -->",
                     "<!-- /align52:project -->",
-                    text.clone(),
+                    text,
                 )?);
             }
         }

@@ -55,7 +55,7 @@ const motionGeometry = {
       0,
       0,
       530,
-      64
+      94
     ]
   },
   "page-narrow": {
@@ -65,7 +65,7 @@ const motionGeometry = {
       0,
       0,
       366,
-      100
+      112
     ]
   },
   "send": {

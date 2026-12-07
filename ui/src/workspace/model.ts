@@ -169,12 +169,62 @@ const previewsOf = (project: string): L.Beside[] =>
 
 const hasProjectTab = (project: string) => serves('pages.list') && records.projects.get(project)?.kind === 'folder';
 
+const isTerminalTab = (id: string) =>
+  id !== L.PROJECT && !id.startsWith('result:') && !L.isPageTab(id) && !records.previews.has(id);
+
+/** Cached board-page titles per project so tab labels, drag ghosts, and Move sheets stay readable. */
+const pageMeta = new Map<string, { title: string; maker: string; state: 'draft' | 'truth' | 'idea_bin' }>();
+const pageMetaKey = (project: string, address: string) => project + '\n' + address;
+export function rememberProjectPages(project: string, pages: readonly import('../../../core/proto/protocol.ts').BoardPage[]) {
+  const prefix = project + '\n';
+  for (const key of pageMeta.keys()) if (key.startsWith(prefix)) pageMeta.delete(key);
+  for (const page of pages) {
+    const base = page.area ? `${page.area}/${page.name}` : page.name;
+    const entry = { title: page.title, maker: page.maker.agent, state: page.state };
+    pageMeta.set(pageMetaKey(project, base), entry);
+    for (const piece of page.pieces) {
+      pageMeta.set(pageMetaKey(project, `${base}/${piece.name}`), { ...entry, state: piece.state });
+    }
+  }
+}
+export const knownPageMeta = (project: string, address: string) => pageMeta.get(pageMetaKey(project, address));
+
+/** Pending board area framing request when the person clicks an area segment in a page tab's breadcrumb. */
+const pendingAreaFrames = new Map<string, string>();
+export function consumePendingAreaFrame(project: string): string | undefined {
+  const area = pendingAreaFrames.get(project);
+  if (area !== undefined) pendingAreaFrames.delete(project);
+  return area;
+}
+const focusTabSoon = (project: string, tab: string) =>
+  requestAnimationFrame(() => {
+    if (L.selectedPane(layout(project))?.active !== tab) return;
+    if (tab === L.PROJECT && document.activeElement?.closest('.pb-port')) return;
+    focus(`.tab[data-id="${CSS.escape(tab)}"]`);
+  });
+
+export function focusBoardArea(project: string, area: string) {
+  pendingAreaFrames.set(project, area);
+  if (!projectWindow) {
+    setLayout(project, L.open(layout(project), L.PROJECT));
+    focusTabSoon(project, L.PROJECT);
+  }
+  window.dispatchEvent(new CustomEvent('align52-board-frame', { detail: { project, area } }));
+}
+
+export function openPageTab(project: string, address: string) {
+  if (projectWindow) return;
+  const tab = L.pageTab(address);
+  setLayout(project, L.openPage(layout(project), address));
+  focusTabSoon(project, tab);
+}
+
 export function setLayout(project: string, l: L.Layout, store = true) {
   if (projectWindow) return;
   l = L.beside(l, previewsOf(project));
   l = L.withProject(l, hasProjectTab(project) && !ui.plansOut.has(project));
   const active = L.selectedPane(l)?.active;
-  if (active && active !== L.PROJECT && !active.startsWith('result:') && !records.previews.has(active)) lastTerminal.set(project, active);
+  if (active && isTerminalTab(active)) lastTerminal.set(project, active);
   if (l === layouts.get(project)) return;
   layouts.set(project, l);
   pairing(project);
@@ -255,7 +305,10 @@ export function reconcile(widening?: boolean) {
         fail(why(thought));
       }
     }
-    for (const tab of L.tabs(l)) if (tab.startsWith('result:') && (records.thoughts.has(tab.slice(7)) || past.thoughts.some(t => t.id === tab.slice(7)))) known.add(tab);
+    for (const tab of L.tabs(l)) {
+      if (tab.startsWith('result:') && (records.thoughts.has(tab.slice(7)) || past.thoughts.some(t => t.id === tab.slice(7)))) known.add(tab);
+      if (L.isPageTab(tab) && hasProjectTab(project)) known.add(tab);
+    }
     const incoming = running(project).map(t=>t.id);
     setLayout(project, L.beside(L.reconcile(l, incoming, known), beside, undefined, widening));
   }
@@ -311,6 +364,10 @@ export function cue(id: string): Cue {
 /** A tab's name: its session's thought or name, else the terminal's title. */
 export function label(id: string): string {
   if (id.startsWith('result:')) return 'Result';
+  if (L.isPageTab(id)) {
+    const address = L.pageTabAddress(id);
+    return knownPageMeta(projectOf(id), address)?.title ?? address;
+  }
   if (id === L.PROJECT) return 'Project';
   const preview = records.previews.get(id);
   if (preview) return preview.title;
@@ -331,7 +388,7 @@ export function current() {
   if (projectWindow) return { project, projectTab: true, pane: undefined, id: undefined, preview: undefined };
   const pane = L.selectedPane(layout(project)), at = pane?.active ?? undefined;
   const preview = at !== undefined && records.previews.has(at);
-  if (at?.startsWith('result:')) return {project, pane:pane?.id, surface:at};
+  if (at?.startsWith('result:') || (at && L.isPageTab(at))) return {project, pane:pane?.id, surface:at};
   return { project, pane: pane?.id, projectTab: at === L.PROJECT, id: preview || at === L.PROJECT ? undefined : at, preview: preview ? at : undefined };
 }
 
@@ -359,7 +416,7 @@ function terminalTab(project: string) {
   const l = layout(project);
   const active = L.selectedPane(l)?.active;
   const candidates = [active, active && records.previews.get(active)?.terminal_id, lastTerminal.get(project), ...L.tabs(l)];
-  return candidates.find((id): id is string => !!id && id !== L.PROJECT && !id.startsWith('result:') && !records.previews.has(id) && !!L.paneOf(l, id));
+  return candidates.find((id): id is string => !!id && isTerminalTab(id) && !!L.paneOf(l, id));
 }
 export function showTerminals(project: string) {
   if (ui.out.has(project)) return void call('host.window', { do: 'front', project, at: project }).catch(fail);
@@ -496,6 +553,21 @@ export async function attach(id: string, again = false) {
 /** Closing a tab: a terminal closes as `closeTerminal` says. A preview is closed for good: its record goes, and the
  *  keyboard is its terminal's again. */
 export function closeTab(project: string, id: string) {
+  if (L.isPageTab(id)) {
+    const before = layout(project);
+    const wasActive = L.paneOf(before, id)?.active === id;
+    let next = L.close(before, id);
+    if (wasActive && L.paneOf(next, L.PROJECT)) {
+      next = L.open(next, L.PROJECT);
+      setLayout(project, next);
+      focusTabSoon(project, L.PROJECT);
+      return;
+    }
+    setLayout(project, next);
+    const active = L.selectedPane(layout(project))?.active;
+    if (active) focusTerminal(active);
+    return;
+  }
   if (id.startsWith('result:')) {
     setLayout(project,L.close(layout(project),id));
     const next = L.selectedPane(layout(project))?.active;

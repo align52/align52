@@ -21,6 +21,26 @@ export function monthPeriod(day: string, offset: number) {
 }
 export const monthName = (day: string) =>
   new Date(day + 'T12:00:00Z').toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+export function historySpan(index: number, count: number, cols: number, range: Range) {
+  const x = Math.floor((index * cols) / count);
+  const end = Math.floor(((index + 1) * cols) / count);
+  const width = Math.max(1, end - x - (range === 'week' ? 0 : 1));
+  return { x, width, end };
+}
+export function historyBucketAt(fraction: number, count: number, cols: number) {
+  if (count <= 0) return 0;
+  const clamped = Math.min(1, Math.max(0, fraction));
+  const col = Math.min(cols - 1, Math.max(0, Math.floor(clamped * cols)));
+  return Math.min(count - 1, Math.max(0, Math.floor(((col + 1) * count - 1) / cols)));
+}
+export function historyMask(index: number, count: number, cols: number, range: Range, cell: number) {
+  const total = cols * cell;
+  const { x, width, end } = historySpan(index, count, cols, range);
+  const prev = index > 0 ? historySpan(index - 1, count, cols, range) : null;
+  const left = prev ? ((prev.x + prev.width) * cell - 1 + x * cell) / 2 : 0;
+  const right = index + 1 < count ? ((x + width) * cell - 1 + end * cell) / 2 : total;
+  return { from: (left / total) * 100 + '%', to: (right / total) * 100 + '%' };
+}
 export function rangeData(view: UsageView, range: Range, zone: number, project?: string) {
   const days = perDay(view, project).days;
   const rows = view.days.filter(

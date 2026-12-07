@@ -176,13 +176,40 @@ export function getTokens(): Promise<TokenBundle> {
 
 const FRAME_RESET_CSS = [
   '*,*::before,*::after{box-sizing:border-box}',
-  'html,body{margin:0;padding:0;background:var(--bg);color:var(--fg);font:var(--f-text);-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}',
+  'html,body{margin:0;padding:0;background:var(--bg);color:var(--fg);font:var(--f-text);overflow-x:hidden;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}',
   '.ft-page{min-width:0;width:100%;padding:var(--sp5) var(--sp6);background:var(--bg);color:var(--fg)}',
-  '@media (max-width:560px){.ft-page{padding:var(--sp4)}}',
+  '@media (max-width:760px){.ft-page{padding:var(--sp5)}}',
+  '@media (max-width:520px){.ft-page{padding:var(--sp4)}}',
+  '.ft-nb{white-space:nowrap}',
+  '.ft-long-token{overflow-wrap:anywhere;word-break:normal}',
   '.ft-empty{margin:0;padding:var(--sp5) 0;border-top:var(--hairline) solid var(--line);border-bottom:var(--hairline) solid var(--line);font:var(--f-small);color:var(--fg3)}',
   '.ft-error{display:grid;gap:var(--sp3);padding:var(--sp4) 0;border-top:var(--hairline) solid var(--fail);border-bottom:var(--hairline) solid var(--line)}',
   '.ft-error-title{margin:0;font:var(--f-label);color:var(--fg)}',
   '.ft-source{margin:0;padding:var(--sp3) var(--sp4);overflow-x:auto;background:var(--draw-board);border:var(--hairline) solid var(--line);border-radius:var(--r2);font:var(--f-code);color:var(--fg2);white-space:pre;scrollbar-width:thin;scrollbar-color:var(--line2) transparent}',
+].join('\n');
+
+/** Shared hairline and stacked-row styles used by Markdown, CSV, and JSON tables. */
+export const SHARED_TABLE_CSS = [
+  ':is(.ft-md-table-box,.ft-table-box){min-width:0;width:100%;max-width:100%;overflow-x:auto;scrollbar-width:thin;scrollbar-color:var(--line2) transparent}',
+  ':is(.ft-md-table,.ft-data-table){width:100%;border-collapse:collapse;font:var(--f-text);line-height:1.52;color:var(--fg)}',
+  ':is(.ft-md-table,.ft-data-table) th{padding:var(--sp2) var(--sp3);border-bottom:var(--hairline) solid var(--line2);font:var(--f-section);color:var(--fg2);text-align:left;vertical-align:bottom;white-space:normal;overflow-wrap:normal;word-break:normal;hyphens:none}',
+  ':is(.ft-md-table,.ft-data-table) td{padding:var(--sp3);border-top:var(--hairline) solid var(--line);vertical-align:top;white-space:normal;overflow-wrap:normal;word-break:normal;hyphens:none}',
+  ':is(.ft-md-table,.ft-data-table) :is(th,td):first-child{padding-left:0}',
+  ':is(.ft-md-table,.ft-data-table) :is(th,td):last-child{padding-right:0}',
+  ':is(.ft-md-table,.ft-data-table) tbody tr:first-child td{border-top:0}',
+  ':is(.ft-md-table,.ft-data-table) tbody tr:last-child td{border-bottom:var(--hairline) solid var(--line)}',
+  ':is(.ft-md-table,.ft-data-table) td[data-row-label]{font:var(--f-label);line-height:1.52;color:var(--fg)}',
+  ':is(.ft-md-table,.ft-data-table) th .ft-inline-code,.ft-cell-label .ft-inline-code{font:var(--f-num);padding:0 var(--sp1)}',
+  /* Stacked row blocks when columns cannot meet their minimum readable width. */
+  ':is(.ft-md-table,.ft-data-table)[data-stacked]{display:block;width:100%}',
+  ':is(.ft-md-table,.ft-data-table)[data-stacked] > thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}',
+  ':is(.ft-md-table,.ft-data-table)[data-stacked] > tbody{display:grid;border-top:var(--hairline) solid var(--line);border-bottom:var(--hairline) solid var(--line)}',
+  ':is(.ft-md-table,.ft-data-table)[data-stacked] > tbody > tr{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--sp3);padding:var(--sp4) 0;min-width:0}',
+  ':is(.ft-md-table,.ft-data-table)[data-stacked] > tbody > tr + tr{border-top:var(--hairline) solid var(--line2)}',
+  ':is(.ft-md-table,.ft-data-table)[data-stacked] > tbody > tr > td{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--optical-inset);padding:0;border:0;min-width:0;text-align:left;white-space:normal}',
+  ':is(.ft-md-table,.ft-data-table)[data-stacked] > tbody > tr > td[data-row-heading]{display:block;font:var(--f-label);color:var(--fg)}',
+  '.ft-cell-label{font:var(--f-section);color:var(--fg2);min-width:0;overflow-wrap:break-word;hyphens:none}',
+  '.ft-cell-value{min-width:0;overflow-wrap:break-word;hyphens:none}',
 ].join('\n');
 
 /** Wrap presentational body HTML with the real `:root` tokens and scoped `<style>` for the closed frame. */

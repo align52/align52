@@ -57,23 +57,29 @@ export function Raster({
   rows,
   draw,
   minCols = 1,
+  onCols,
   children,
 }: {
   rows: number;
   minCols?: number;
   draw: (p: Print) => void;
+  onCols?: (cols: number) => void;
   children?: ComponentChildren;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const [cols, resize] = useState(minCols);
   useLayoutEffect(() => {
     const host = box.current!;
-    const size = () => resize(Math.max(minCols, Math.floor(host.clientWidth / CELL)));
+    const size = () => {
+      const next = Math.max(minCols, Math.floor(host.clientWidth / CELL));
+      resize(next);
+      onCols?.(next);
+    };
     size();
     const ro = new ResizeObserver(size);
     ro.observe(host);
     return () => ro.disconnect();
-  }, [minCols]);
+  }, [minCols, onCols]);
   const print = useMemo(() => {
     const p = new Print(cols, rows);
     draw(p);

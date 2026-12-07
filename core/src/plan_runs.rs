@@ -3,15 +3,29 @@ use crate::{effects, questions, serve::Core};
 use align52_proto::*;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-pub(crate) const STANDING: &str = "Before building an interface, states, flow, schema, API or anything with alternatives, show the decision in pieces with `align52 show <file>`. When built, run `align52 built <name>`. List decisions with `align52 read` or read one with `align52 read <name>`. Confirm unchanged anchors with `align52 still-true <name>`. Run `align52 --help` for the four command forms.";
+pub const STANDING: &str = "Before building an interface, states, flow, schema, API or anything with alternatives, show the decision in pieces with `align52 show <file>`. Show a picture where one exists: a screen as HTML, states and flows as a diagram, data as a schema, options side by side with the chosen one marked, examples drawn. Words only for the reason. `.align52/kit.css` gives HTML the board's look. When built, run `align52 built <name>`. List decisions with `align52 read` or read one with `align52 read <name>`. Confirm unchanged anchors with `align52 still-true <name>`. Run `align52 --help` for the four command forms.";
+pub const CLAUDE_BOARD: &str = "Put project pictures and pages on the board with `align52 show`, not in an artifact, unless asked for an artifact by name.";
 
-pub(crate) fn standing(areas: &[String]) -> String {
+pub fn standing(areas: &[String]) -> String {
     let names = if areas.is_empty() {
         "none yet".into()
     } else {
         areas.join(", ")
     };
     format!("{STANDING} Existing areas: {names}.")
+}
+
+pub fn standing_for(file: &str, areas: &[String]) -> String {
+    let names = if areas.is_empty() {
+        "none yet".into()
+    } else {
+        areas.join(", ")
+    };
+    if file == "CLAUDE.md" {
+        format!("{STANDING} {CLAUDE_BOARD} Existing areas: {names}.")
+    } else {
+        format!("{STANDING} Existing areas: {names}.")
+    }
 }
 
 #[derive(Default)]
@@ -59,12 +73,12 @@ fn prepare_folder(core: &mut Core, project: ProjectId, cwd: &Path) -> Result<boo
         if let Some(checkout) = crate::plan::pages::turns::checkout(root, cwd) {
             crate::plan::with_lock(checkout, |dir| {
                 crate::project_guide::install(dir)?;
-                let text = if options.agents_md {
-                    Some(standing(&crate::plan::pages::index(root)?.areas))
+                let areas = if options.agents_md {
+                    Some(crate::plan::pages::index(root)?.areas)
                 } else {
                     None
                 };
-                crate::plan::Plan::write_block(dir, text)
+                crate::plan::Plan::write_block(dir, areas.as_deref())
             })?;
             return Ok(options.agents_md);
         }
@@ -99,4 +113,69 @@ pub fn answer(cx: &mut Cx, hook: PageHook) -> Result<PageHookAnswer, Error> {
     Ok(PageHookAnswer {
         context: cx.core.plan_runs.adopted_briefs.remove(&s.id),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn managed_blocks_match_each_dialect_upgrade_and_remove_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert!(STANDING.contains(crate::roles::pages::VISUAL));
+        assert!(!STANDING.contains(CLAUDE_BOARD));
+        let areas = vec!["data-model".into(), "main-screen".into()];
+        let shared = standing(&areas);
+        let claude = standing_for("CLAUDE.md", &areas);
+        assert_eq!(standing_for("AGENTS.md", &areas), shared);
+        assert_eq!(standing_for("AGENTS.override.md", &areas), shared);
+        assert!(claude.contains(STANDING) && claude.contains(CLAUDE_BOARD));
+        assert!(claude.ends_with("Existing areas: data-model, main-screen."));
+
+        std::fs::write(
+            root.join("AGENTS.md"),
+            "Owner note.\n<!-- align52:project -->\nold block\n<!-- /align52:project -->\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("AGENTS.override.md"), "Override note.\n").unwrap();
+        std::fs::write(root.join("CLAUDE.md"), "Claude note.\n").unwrap();
+
+        crate::plan::Plan::write_block(root, Some(&areas)).unwrap();
+        let agents_md = std::fs::read_to_string(root.join("AGENTS.md")).unwrap();
+        let override_md = std::fs::read_to_string(root.join("AGENTS.override.md")).unwrap();
+        let claude_md = std::fs::read_to_string(root.join("CLAUDE.md")).unwrap();
+        assert_eq!(
+            agents_md,
+            format!("Owner note.\n<!-- align52:project -->\n{shared}\n<!-- /align52:project -->\n")
+        );
+        assert_eq!(
+            override_md,
+            format!(
+                "Override note.\n<!-- align52:project -->\n{shared}\n<!-- /align52:project -->\n"
+            )
+        );
+        assert_eq!(
+            claude_md,
+            format!(
+                "Claude note.\n<!-- align52:project -->\n{claude}\n<!-- /align52:project -->\n"
+            )
+        );
+        assert!(!agents_md.contains("artifact"));
+        assert!(!override_md.contains("artifact"));
+
+        crate::plan::Plan::write_block(root, None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(root.join("AGENTS.md")).unwrap(),
+            "Owner note.\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("AGENTS.override.md")).unwrap(),
+            "Override note.\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("CLAUDE.md")).unwrap(),
+            "Claude note.\n"
+        );
+    }
 }

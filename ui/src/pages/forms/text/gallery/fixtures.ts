@@ -9,6 +9,65 @@ export interface Fixture {
   failure?: boolean;
 }
 
+export const STREAK_FIXTURE: Fixture = {
+  form: 'markdown',
+  label: 'Streak counting rules',
+  file: 'streaks.md',
+  source: [
+    '# Streak counting rules',
+    '## Decision: derive streaks from history, never store a counter',
+    'Compute `currentStreak` on demand from `checkIns[habitId]` rather than caching `{ currentStreak, lastCheckedOn }` on each `Habit`.',
+    [
+      '| | Computed from `checkIns` (chosen) | Stored counter on `Habit` |',
+      '| --- | --- | --- |',
+      '| Reversible un-check | Always exact (`13 -> 12`, `1 -> 0`) with zero extra state | Must carefully track prior streak or break on edits |',
+      '| Midnight rollover | Automatically resets missed streaks at read time; no background job | Requires stale-date checks on every read |',
+      '| Future past-day edits | Immediately reflects edits to yesterday or earlier | Drifts out of sync unless recomputed anyway |',
+      '| Performance | O(streak length) `Set.has()` lookups — microseconds | O(1) |',
+    ].join('\n'),
+    '## Decision: today-in-progress keeps the streak alive',
+    'When `today` is not checked yet, start counting backward from `yesterday`. Only drop to `0` once a full calendar day (`yesterday`) has passed without a check-in.',
+    [
+      '| | Pending-today alive (chosen) | Strict today only | Completed days only (exclude today) |',
+      '| --- | --- | --- | --- |',
+      '| Morning after 3-day streak (today unchecked) | Shows `3` ("3 days") — day isn\'t over yet | Shows `0` ("No streak yet") until checked, then jumps to `4` | Shows `3` |',
+      '| Immediately after checking today | Increments to `4` ("4 days") | Jumps `0 -> 4` | Stays `3` until midnight (no feedback) |',
+      '| Immediately after un-checking today | Drops cleanly back to `3` | Drops `4 -> 0` | Stays `3` |',
+      '| Morning after missing yesterday | `0` ("No streak yet") | `0` | `0` |',
+    ].join('\n'),
+    '## Edge-case reference',
+    [
+      '| | On read | On write |',
+      '| --- | --- | --- |',
+      '| Reversible un-check | Always exact (`13 -> 12`, `1 -> 0`) with zero extra state | Must track prior streak or break on edits |',
+      '| Midnight rollover | Resets missed streaks at read time; no background job | Requires stale-date checks on every read |',
+      '| Future past-day edits | Immediately reflects edits to yesterday or earlier | Drifts out of sync unless recomputed anyway |',
+      '| Performance | O(streak length) `Set.has()` lookups — microseconds | O(1) |',
+    ].join('\n'),
+    '## State transitions across a week',
+    [
+      '| Case | Streak | Today | Yesterday | Un-check | Rollover | Complexity |',
+      '| --- | ---: | --- | --- | --- | --- | --- |',
+      '| Active run | 4 | Checked | Checked | Drops to 3 | Resets at midnight | `O(k)` |',
+      '| Morning pending | 3 | Pending | Checked | Stays 3 | Holds until midnight | `O(k)` |',
+      '| Missed yesterday | 0 | Pending | Missed | Stays 0 | Already zero | `O(1)` |',
+      '| Backfill edit | 6 | Checked | Checked | Recomputes | No background job | `O(k)` |',
+    ].join('\n'),
+    '## Stored identifiers and digests',
+    [
+      '| Key | Token | Notes |',
+      '| --- | --- | --- |',
+      '| Recomputation strategy | `align52_storage_history_compute_reversible_streak_without_cached_counter_v2` | Wraps after underscores without breaking ordinary words |',
+      '| Snapshot digest | `9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08` | Unbroken hex digest wraps inside its cell with no overflow |',
+    ].join('\n'),
+    '> Derived counts stay accurate across offline edits, timezone shifts, and un-checks.',
+    '- Store local calendar dates as `YYYY-MM-DD` strings.\n- Count backward until the first missing day.',
+    '```ts\nexport function currentStreak(days: Set<string>, today: string, yesterday: string): number {\n  let cursor = days.has(today) ? today : yesterday;\n  let total = 0;\n  while (days.has(cursor)) { total += 1; cursor = previousDay(cursor); }\n  return total;\n}\n```',
+    '---',
+    'All date comparisons use the local calendar day recorded with the check-in.',
+  ].join('\n\n'),
+};
+
 export const fixtures: Fixture[] = [
   {
     form: 'markdown', label: 'Markdown', file: 'poolside.md',
@@ -21,6 +80,7 @@ export const fixtures: Fixture[] = [
       '```text\npace: 01:45 / 100 m\n```',
     ].join('\n\n'),
   },
+  STREAK_FIXTURE,
   {
     form: 'mermaid', label: 'Mermaid flowchart', file: 'start.mmd', selector: 'lap',
     source: 'flowchart TD\nready[Ready] --> lap[Swim a lap]\nlap --> count[Save lap]',

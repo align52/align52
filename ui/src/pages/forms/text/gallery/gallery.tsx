@@ -3,6 +3,7 @@ import '../../../../parts.css';
 import './gallery.css';
 import { render } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { nextFrame } from '../../../../frame.ts';
 import { paint, shell } from '../../../display.ts';
 import { enableTextStillScroll } from '../frame.ts';
 import { forms, type Still } from '../index.ts';
@@ -32,15 +33,16 @@ function Case({ fixture }: { fixture: Fixture }) {
     const article = doc.querySelector('article');
     if (!article) return;
     const fit = () => {
-      frame.style.height = Math.ceil(article.getBoundingClientRect().height) + 'px';
       enableTextStillScroll(doc);
+      frame.style.height = Math.ceil(article.getBoundingClientRect().height) + 'px';
     };
-    const resize = new ResizeObserver(fit);
+    const sync = nextFrame(fit);
+    const resize = new ResizeObserver(sync);
     fit();
     resize.observe(article);
     frame.dataset.ready = 'true';
     frame.dataset.result = still.error ? 'error' : 'ok';
-    return () => resize.disconnect();
+    return () => { sync.cancel(); resize.disconnect(); };
   }, [loaded, still]);
 
   return (

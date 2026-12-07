@@ -38,8 +38,8 @@ fn version_flag_prints_the_app_version_without_a_project_or_session() {
 }
 #[test]
 fn discovery_names_the_four_page_commands() {
-    use align52_core::roles::pages::{BUILT, READ, SHOW, STILL};
-    let all = format!("{SHOW}\n{BUILT}\n{READ}\n{STILL}\n");
+    use align52_core::roles::pages::{BUILT, HELP_NOTE, READ, SHOW, STILL};
+    let all = format!("{SHOW}\n{BUILT}\n{READ}\n{STILL}\n{HELP_NOTE}\n");
     for args in [vec![], vec!["--help"], vec!["help"]] {
         let out = Command::new(EXE).args(args).output().unwrap();
         assert!(out.status.success());

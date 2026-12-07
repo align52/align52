@@ -1210,12 +1210,28 @@ fn board_levels_in_five_dialects() {
         for level in [BoardLevel::Off, BoardLevel::Mention, BoardLevel::Remind] {
             settings(&mut scene, level);
             let on = level != BoardLevel::Off;
-            assert_eq!(
-                std::fs::read_to_string(root.join("AGENTS.md"))
-                    .unwrap()
-                    .contains("align52 show"),
-                on
-            );
+            let agents_text = std::fs::read_to_string(root.join("AGENTS.md")).unwrap();
+            let claude_path = root.join("CLAUDE.md");
+            if on {
+                let expected_agents = align52_core::plan_runs::standing(&[]);
+                let expected_claude = align52_core::plan_runs::standing_for("CLAUDE.md", &[]);
+                assert!(agents_text.contains(&expected_agents), "{agent}: AGENTS.md");
+                assert!(
+                    !agents_text.contains(align52_core::plan_runs::CLAUDE_BOARD),
+                    "{agent}: AGENTS.md must not carry Claude artifact line"
+                );
+                let claude_text = std::fs::read_to_string(&claude_path).unwrap();
+                assert!(claude_text.contains(&expected_claude), "{agent}: CLAUDE.md");
+            } else {
+                assert!(
+                    !agents_text.contains("align52 show"),
+                    "{agent}: AGENTS.md off"
+                );
+                assert!(
+                    !claude_path.exists(),
+                    "{agent}: CLAUDE.md removed when empty"
+                );
+            }
             for name in hooks.iter().chain(&grants) {
                 assert_eq!(root.join(name).is_file(), on, "{name}");
             }
@@ -1405,4 +1421,130 @@ fn a_generated_session_in_the_project_does_not_get_a_board_reminder() {
         r#"{"hook_event_name":"PostToolUse","tool_name":"Write","tool_input":{"file_path":"clock.ts"}}"#,
     );
     assert!(send(r#"{"hook_event_name":"Stop"}"#).is_empty());
+}
+
+#[test]
+fn managed_guide_kit_and_dialect_blocks_over_wire() {
+    use align52_proto::{
+        BoardLevel, FetchPage, ListPages, Offset, ProjectOptions, ProjectSettings,
+    };
+    let mut scene = Scene::new("managed-kit-wire");
+    let dir = scene.data.0.join("app");
+    std::fs::write(dir.join("AGENTS.md"), "Personal rules.\n").unwrap();
+    std::fs::write(dir.join("CLAUDE.md"), "Claude rules.\n").unwrap();
+    let set = |scene: &mut Scene, level| {
+        scene.w.ok::<call::SettingsProject>(&ProjectOptions {
+            project_id: scene.project,
+            set: Some(ProjectSettings {
+                agents_md: level != BoardLevel::Off,
+                board_level: Some(level),
+                dev_command: None,
+                preview_address: None,
+            }),
+        });
+    };
+
+    set(&mut scene, BoardLevel::Mention);
+    assert_eq!(
+        std::fs::read_to_string(dir.join(".align52/kit.css")).unwrap(),
+        align52_core::project_guide::KIT_CSS
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join(".align52/guide.md")).unwrap(),
+        align52_core::project_guide::guide()
+    );
+    let expected_agents = format!(
+        "Personal rules.\n<!-- align52:project -->\n{}\n<!-- /align52:project -->\n",
+        align52_core::plan_runs::standing(&[])
+    );
+    let expected_claude = format!(
+        "Claude rules.\n<!-- align52:project -->\n{}\n<!-- /align52:project -->\n",
+        align52_core::plan_runs::standing_for("CLAUDE.md", &[])
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("AGENTS.md")).unwrap(),
+        expected_agents
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("CLAUDE.md")).unwrap(),
+        expected_claude
+    );
+
+    // Simulate an upgrade over stale managed files and stale blocks.
+    std::fs::write(dir.join(".align52/kit.css"), "/* stale */").unwrap();
+    std::fs::write(dir.join(".align52/guide.md"), "# stale").unwrap();
+    std::fs::write(
+        dir.join("AGENTS.md"),
+        "Personal rules.\n<!-- align52:project -->\nstale\n<!-- /align52:project -->\n",
+    )
+    .unwrap();
+    set(&mut scene, BoardLevel::Remind);
+    assert_eq!(
+        std::fs::read_to_string(dir.join(".align52/kit.css")).unwrap(),
+        align52_core::project_guide::KIT_CSS
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join(".align52/guide.md")).unwrap(),
+        align52_core::project_guide::guide()
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("AGENTS.md")).unwrap(),
+        expected_agents
+    );
+
+    // An HTML page linking .align52/kit.css gets kit.css attached over the wire without copying it.
+    let (_, _, key) = started(&mut scene, "Show a picture");
+    let html = "<!doctype html><head><meta charset=\"utf-8\"><link rel=\"stylesheet\" href=\".align52/kit.css\"><title>Choice</title></head><body><section><h2>Choice</h2></section></body>";
+    let mut cmd = role(
+        &scene.data.0,
+        &key,
+        &["show", "-", "--as", "choice.html", "--in", "design"],
+    );
+    cmd.current_dir(&dir);
+    let out = run(cmd, html);
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let listed = scene.w.ok::<call::PagesList>(&ListPages {
+        project_id: Some(scene.project),
+        since: None,
+        cursor: None,
+    });
+    let page = listed
+        .pages
+        .iter()
+        .find(|p| p.area.as_deref() == Some("design"))
+        .unwrap();
+    assert_eq!(
+        page.files
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["choice.html", "kit.css"]
+    );
+    let css = scene.w.ok::<call::PagesContent>(&FetchPage {
+        project_id: Some(scene.project),
+        name: format!("design/{}", page.name),
+        file: Some("kit.css".into()),
+        offset: Offset::ZERO,
+        version: Some(page.version.clone()),
+    });
+    assert_eq!(css.bytes, align52_core::project_guide::KIT_CSS.as_bytes());
+    assert!(
+        std::fs::read_to_string(dir.join("CLAUDE.md"))
+            .unwrap()
+            .contains("Existing areas: design.")
+    );
+
+    // Off removes managed blocks (preserving personal lines) and keeps guide.md and kit.css.
+    set(&mut scene, BoardLevel::Off);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("AGENTS.md")).unwrap(),
+        "Personal rules.\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("CLAUDE.md")).unwrap(),
+        "Claude rules.\n"
+    );
+    assert!(dir.join(".align52/guide.md").is_file());
+    assert!(dir.join(".align52/kit.css").is_file());
+    scene.core.stop();
 }

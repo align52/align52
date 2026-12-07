@@ -125,8 +125,18 @@ export function command(id: string) {
     case 'paste':
       return c?.id && void paste(c.id);
     case 'split-right':
-    case 'split-down':
-      return c && void newTerminal(c.project, { into: pane, axis: id === 'split-right' ? 'x' : 'y' });
+    case 'split-down': {
+      if (!c) return;
+      const axis = id === 'split-right' ? 'x' : 'y';
+      const l = layout(c.project);
+      const activePane = L.panes(l).find((p) => p.id === pane);
+      if (c.surface && L.isPageTab(c.surface) && activePane && activePane.tabs.length > 1) {
+        setLayout(c.project, L.split(l, activePane.id, axis, c.surface));
+        requestAnimationFrame(() => focus(`.tab[data-id="${CSS.escape(c.surface!)}"]`));
+        return;
+      }
+      return void newTerminal(c.project, { into: pane, axis });
+    }
     case 'bigger':
     case 'smaller':
     case 'reset':
@@ -538,7 +548,7 @@ let told = '';
 function tellShows(project: string | null) {
   const shows = ui.sheet ? (ui.sheet.kind === 'capture' ? 'new-task' : 'elsewhere') : project && !projectWindow ? 'terminals' : 'elsewhere';
   const terminals = shows === 'terminals' && project
-    ? L.panes(layout(project)).flatMap((p) => (p.active && p.active !== L.PROJECT ? [sessionOf(p.active)?.id ?? p.active] : []))
+    ? L.panes(layout(project)).flatMap((p) => (p.active && p.active !== L.PROJECT && !L.isPageTab(p.active) ? [sessionOf(p.active)?.id ?? p.active] : []))
     : [];
   const said = [shows, ...terminals].join(' ');
   if (said === told) return;
