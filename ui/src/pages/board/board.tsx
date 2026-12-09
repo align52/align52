@@ -2,7 +2,7 @@ import { BrandMark, I } from '../../ui.tsx';
 import type { ComponentChildren } from 'preact';
 import { Thumbnail } from './thumbnail.tsx';
 import { useEffect, useLayoutEffect, useMemo, useRef, useReducer, useState } from 'preact/hooks';
-import type { BoardPage } from '../../../../core/proto/protocol.ts';
+import type { BinDisk, BoardNote, BoardPage } from '../../../../core/proto/protocol.ts';
 import { call } from '../../page.ts';
 import { BinCount, Key, Mark, Name, StateSign } from '../../kit/index.ts';
 import { startDevServer, useDevPreview } from '../../workspace/dev-preview.tsx';
@@ -10,26 +10,29 @@ import { PageTabView } from '../pane.tsx';
 import { PageCanvas } from './canvas.tsx';
 import { computeBoardLayout, type StoredPositions } from './layout.ts';
 import { reconcileLeaving, visibleStateMap, type LeavingTile } from './leaving.ts';
-import { binnedItems, boardCounts, findBoardPage, pageAddress, toKitState } from './model.ts';
+import { binArrivals, binnedItems, boardCounts, emptyBinVersions, findBoardPage, pageAddress, toKitState } from './model.ts';
 import { beginPlacement, confirmPlacement, reconcilePlacement, revertPlacement, type PendingPlaces } from './placement.ts';
 import { IdeaBinPane } from './panes.tsx';
 import { BoardStills, subscribeBoard, offersPageBoard } from './wire.ts';
 import { type Tool } from '../../kit/index.ts';
 import { records, rememberProjectPages, runs, serves, ui } from '../../workspace/model.ts';
-import { PersonRail, PersonGive, personToolShortcut, createWorkspacePagesCaller, createWorkspacePromptBridge, toGiveSessions, SUPPORTED_AGENTS } from '../person/index.ts';
+import { PersonRail, PersonGive, personToolShortcut, createWorkspacePagesCaller, createWorkspacePromptBridge, toGiveSessions, SUPPORTED_AGENTS, giveDestinations, defaultGiveDestination, type SendableThing } from '../person/index.ts';
+import { noteTitle } from './note-text.ts';
 import '../../workspace/board.css';
 import './board.css';
 
 type State = {
   areas: string[];
   pages: BoardPage[];
+  notes: BoardNote[];
   tiles: BoardPage[];
+  binDisk: BinDisk | null;
   positions: StoredPositions;
   pending: PendingPlaces;
   leaving: Map<string, LeavingTile>;
 };
 type Action =
-  | { type: 'snapshot'; areas: string[]; pages: BoardPage[] }
+  | { type: 'snapshot'; areas: string[]; pages: BoardPage[]; notes: BoardNote[]; binDisk: BinDisk | null }
   | { type: 'dissolved'; name: string }
   | { type: 'place'; op: number; places: StoredPositions }
   | { type: 'confirm-place'; op: number }
@@ -80,7 +83,7 @@ function update(state: State, action: Action): State {
   const pending = reconcilePlacement(state.pending, pages);
   const saved = savedPositions(tiles, state.positions, pending);
   const positions = Object.fromEntries(computeBoardLayout(tiles, saved).positions);
-  return { areas: action.areas, pages, tiles, positions, pending, leaving };
+  return { areas: action.areas, pages, notes: action.notes, tiles, binDisk: action.binDisk, positions, pending, leaving };
 }
 
 export type PageBoardProps = {
@@ -93,21 +96,18 @@ export type PageBoardProps = {
 };
 
 function SelectionActions({page, stills, remove, copy, send}: {page:BoardPage; stills:BoardStills; remove?:()=>void; copy:(text:string)=>void; send:()=>void}) {
-  const [note, setNote] = useState<string>();
   const [sketch, setSketch] = useState(false);
   useEffect(() => {
     let active = true;
-    if (page.maker.agent === 'you') void stills.get(page).then(content => {
-      if (!active) return;
-      if ('note' in content) setNote(content.note);
-      else if (page.form === 'svg') setSketch(!!new DOMParser().parseFromString(content.markup,'text/html').querySelector('svg.align52-sketch'));
+    if (page.maker.agent === 'you' && page.form === 'svg') void stills.get(page).then(content => {
+      if (active && 'markup' in content) setSketch(!!new DOMParser().parseFromString(content.markup,'text/html').querySelector('svg.align52-sketch'));
     }, () => {});
     return () => {active = false;};
   }, [page.version, stills]);
   const personal = page.maker.agent === 'you' && page.state === 'draft';
   return <><Key icon={<I n="arrow"/>} onClick={send}>Send to agent</Key>
-    <Key icon={<I n="copy"/>} rank="quiet" onClick={() => copy(note ?? pageAddress(page))}>{note !== undefined ? 'Copy text' : 'Copy name'}</Key>
-    {remove && <Key icon={<I n="bin"/>} rank="quiet" onClick={remove}>{personal ? 'Delete ' + (note !== undefined ? 'note' : sketch ? 'sketch' : 'page') : 'Move to idea bin'}</Key>}</>;
+    <Key icon={<I n="copy"/>} rank="quiet" onClick={() => copy(pageAddress(page))}>Copy name</Key>
+    {remove && <Key icon={<I n="bin"/>} rank="quiet" onClick={remove}>{personal ? 'Delete ' + (sketch ? 'sketch' : 'page') : 'Move to idea bin'}</Key>}</>;
 }
 
 // A page with an explicit place always uses the project record. Remember the
@@ -121,11 +121,19 @@ function automaticPositions(key: string): StoredPositions {
   } catch { return {}; }
 }
 
+function storedBinSeen(key: string): number {
+  try {
+    const raw = Number(localStorage.getItem(key));
+    return Number.isFinite(raw) && raw > 0 ? raw : 0;
+  } catch { return 0; }
+}
+
 function ProjectPages({project, projectName, openPage, statistics, statisticsView}: PageBoardProps) {
   const placementKey = 'align52.boardPositions.' + project;
+  const binSeenKey = 'align52.binSeen.' + project;
   const initialPositions = useMemo(() => automaticPositions(placementKey), [placementKey]);
   const [state, dispatch] = useReducer(update, initialPositions, positions => ({
-    areas:[], pages:[], tiles:[], leaving:new Map(), pending:new Map(), positions,
+    areas:[], pages:[], notes:[], tiles:[], binDisk:null, leaving:new Map(), pending:new Map(), positions,
   }));
   useLayoutEffect(() => {
     if (state.positions === initialPositions) return;
@@ -140,10 +148,14 @@ function ProjectPages({project, projectName, openPage, statistics, statisticsVie
     } catch { /* The in-memory positions still work when local storage is unavailable. */ }
   }, [placementKey, initialPositions, state.tiles, state.positions]);
   const preview = useDevPreview();
-  const [selected, select] = useState('');
+  const [selected, choose] = useState('');
+  const [selectedNote, chooseNote] = useState('');
+  const select = (name: string) => { choose(name); if (name) chooseNote(''); };
+  const selectNote = (id: string) => { chooseNote(id); if (id) choose(''); };
   const [compose, sendTo] = useState('');
-  const [receipt, setReceipt] = useState<{record:string; title:string}>();
-  const deletions = useRef<string[]>([]);
+  const [receipt, setReceipt] = useState<{title:string; note?:boolean}>();
+  /** What Bring back undoes: a record to take back, or a note to bring back from the idea bin. */
+  const deletions = useRef<(string | {note:string; version:string})[]>([]);
   const pending = useRef(false);
   const placeOp = useRef(0);
   const scope = useRef<HTMLElement>(null);
@@ -158,17 +170,26 @@ function ProjectPages({project, projectName, openPage, statistics, statisticsVie
     select(''); setBinOpen(false); boardFocus();
     if (page.maker.agent === 'you' && page.state === 'draft') {
       deletions.current.push(record);
-      setReceipt({record,title:page.title});
+      setReceipt({title:page.title});
     }
   });
+  const binNote = (note: BoardNote) => act(async () => {
+    const version = await caller.edit({project_id:project, edit:{kind:'bin_note', id:note.id, version:note.version}});
+    selectNote(''); setBinOpen(false); boardFocus();
+    deletions.current.push({note:note.id, version});
+    setReceipt({title:noteTitle(note.text), note:true});
+  });
   const undo = () => act(async () => {
-    const record = deletions.current.at(-1);
-    if (!record) return;
-    await call('pages.take_back',{project_id:project,record});
+    const last = deletions.current.at(-1);
+    if (!last) return;
+    if (typeof last === 'string') await call('pages.take_back',{project_id:project,record:last});
+    else await caller.edit({project_id:project, edit:{kind:'restore_note', id:last.note, version:last.version}});
     deletions.current.pop();
     setReceipt(undefined); boardFocus();
   });
   const [binOpen, setBinOpen] = useState(false);
+  const [binSeenAt, setBinSeenAt] = useState(() => storedBinSeen(binSeenKey));
+  const [openedBinSince, setOpenedBinSince] = useState<number | null>(null);
   const [localTabs, setLocalTabs] = useState<string[]>([]);
   const [localActive, setLocalActive] = useState<string | null>(null);
   const [failure, fail] = useState('');
@@ -178,7 +199,7 @@ function ProjectPages({project, projectName, openPage, statistics, statisticsVie
     onSnapshot: snapshot => {
       fail('');
       rememberProjectPages(project, snapshot.pages);
-      dispatch({type:'snapshot', areas:snapshot.areas, pages:snapshot.pages});
+      dispatch({type:'snapshot', areas:snapshot.areas, pages:snapshot.pages, notes:snapshot.notes ?? [], binDisk:snapshot.bin_disk ?? null});
     },
     onError: e => fail(String(e)),
   }), [project, attempt]);
@@ -189,15 +210,48 @@ function ProjectPages({project, projectName, openPage, statistics, statisticsVie
   const caller = useMemo(createWorkspacePagesCaller, []);
   const bridge = useMemo(() => createWorkspacePromptBridge(project), [project]);
   const writable = serves('pages.upload') && serves('pages.edit');
-  const addresses = useMemo(() => state.pages.flatMap(p => [pageAddress(p), ...p.pieces.map(piece => pageAddress(p) + '/' + piece.name)]), [state.pages]);
   const picked = state.pages.find(p => selected === pageAddress(p) || p.pieces.some(piece => pageAddress(p) + '/' + piece.name === selected));
   const chooseTool = (next: Tool) => { preview.close(); setTool(next); setBinOpen(false); };
-  const counts = useMemo(() => boardCounts(state.pages), [state.pages]);
-  const bin = useMemo(() => binnedItems(state.pages), [state.pages]);
+  const counts = useMemo(() => boardCounts(state.pages, state.notes), [state.pages, state.notes]);
+  const bin = useMemo(() => binnedItems(state.pages, state.binDisk, state.notes), [state.pages, state.binDisk, state.notes]);
+  const pickedNote = state.notes.find(n => n.id === selectedNote && !n.binned);
+  const agents = SUPPORTED_AGENTS.filter(a => runs(records.agents.get(a.id))).map(a => a.id);
+  /** Where Send to agent offers a thing: its creator session first when that session is live or resumes. */
+  const sessionsFor = (thing: SendableThing) =>
+    toGiveSessions(project,records.sessions.values(),records.terminals,records.thoughts,ui.stopping,{thing,agents:records.agents});
+  const giveTo = pickedNote && defaultGiveDestination(giveDestinations(project, sessionsFor(pickedNote), agents, bridge));
+  const composedNote = compose && !findBoardPage(state.pages, compose) ? state.notes.find(n => n.id === compose) : undefined;
+  const composedPage = picked && compose === pageAddress(picked) ? picked : undefined;
+  const arrivals = useMemo(() => binArrivals(bin, binSeenAt), [bin, binSeenAt]);
+  const markBinSeen = (at: number) => {
+    setBinSeenAt(at);
+    try { localStorage.setItem(binSeenKey, String(at)); } catch { /* ignore storage errors */ }
+  };
+  const closeBin = () => {
+    setBinOpen(false);
+    setOpenedBinSince(null);
+  };
+  const openBin = () => {
+    board();
+    preview.close();
+    setTool('select');
+    if (binOpen) {
+      closeBin();
+      return;
+    }
+    setOpenedBinSince(binSeenAt);
+    markBinSeen(Math.max(Date.now(), arrivals.latest));
+    setBinOpen(true);
+  };
+  useEffect(() => {
+    if (binOpen && arrivals.latest > binSeenAt) {
+      markBinSeen(Math.max(Date.now(), arrivals.latest));
+    }
+  }, [binOpen, arrivals.latest, binSeenAt]);
   const open = (address: string) => {
     preview.close();
     select(address);
-    setBinOpen(false);
+    closeBin();
     if (openPage) {
       openPage(address);
       return;
@@ -210,10 +264,7 @@ function ProjectPages({project, projectName, openPage, statistics, statisticsVie
     setLocalActive(prev => prev === address ? null : prev);
     requestAnimationFrame(boardFocus);
   };
-  const showBin = binOpen && !counts.empty;
-  useEffect(() => {
-    if (binOpen && counts.empty) setBinOpen(false);
-  }, [binOpen, counts.empty]);
+  const showBin = binOpen;
   useEffect(() => {
     if (openPage || !localTabs.length) return;
     const valid = localTabs.filter(addr => findBoardPage(state.pages, addr));
@@ -229,7 +280,7 @@ function ProjectPages({project, projectName, openPage, statistics, statisticsVie
       if (localActive) return;
       if (statisticsView) board();
       else if (preview.address) preview.close();
-      else if (binOpen) setBinOpen(false);
+      else if (binOpen) closeBin();
       else return;
       e.preventDefault(); boardFocus();
     };
@@ -248,20 +299,23 @@ function ProjectPages({project, projectName, openPage, statistics, statisticsVie
           && !binOpen && !event.repeat && ['Delete','Backspace'].includes(event.key)) {
         event.preventDefault(); setReceipt(undefined); void remove(picked); return;
       }
+      if (writable && pickedNote && tool === 'select' && !binOpen && !event.repeat && ['Delete','Backspace'].includes(event.key)) {
+        event.preventDefault(); setReceipt(undefined); void binNote(pickedNote); return;
+      }
       if (receipt && !['Tab','Shift','Meta','Control','Alt'].includes(event.key) && !(event.target as Element).closest('.pb-receipt')) setReceipt(undefined);
       const shortcut = writable && personToolShortcut(event);
       if (shortcut) { event.preventDefault(); chooseTool(shortcut); }
     }} data-side={showBin || undefined} aria-label="Board of pages">
       <header class="pb-line" aria-label="Project page counts">
-        {!counts.empty && <><span><b>{counts.visible}</b> {counts.visible === 1 ? 'page' : 'pages'}</span>
+        {(!counts.empty || showBin) && <><span><b>{counts.visible}</b> {counts.visible === 1 ? 'page' : 'pages'}</span>
         <span><b>{counts.draft}</b> {counts.draft === 1 ? 'draft' : 'drafts'}</span>
-        <BinCount count={counts.bin} form="line" onPress={() => {board(); preview.close(); setTool('select'); setBinOpen(true);}}/></>}
+        <BinCount count={counts.bin} arrived={binOpen ? 0 : arrivals.count} arrivedBy={binOpen ? [] : arrivals.agents} active={showBin} form="line" onPress={openBin}/></>}
         {[...new Set(preview.info?.servers.map(s=>s.address))].map(address=>
           <span key={address} class="kit-server"><Name name={address} copyLabel="Copy preview address" onCopy={bridge.writeClipboard}/>
           <Key rank="quiet" icon={<I n="view"/>} onClick={()=>{board();setTool('select');setBinOpen(false);preview.open(address);}}>Open preview</Key></span>)}
         {preview.info?.command && !preview.info.servers.length &&
           <Key icon={<I n="play"/>} onClick={()=>startDevServer(project,preview.info!.command!)}>Start dev server</Key>}
-        {receipt && <span class="pb-receipt" role="status">{receipt.title} deleted<Key rank="quiet" onClick={undo}>Bring back</Key></span>}
+        {receipt && <span class="pb-receipt" role="status">{receipt.note ? receipt.title : receipt.title + ' deleted'}<Key rank="quiet" onClick={undo}>Bring back</Key></span>}
         {statistics && <div class="kit-view-switch" role="group" aria-label="Project view">
           <Key icon={<I n="board"/>} cap={statisticsView ? "esc" : undefined} aria-label="Board" rank={statisticsView ? 'quiet' : 'ordinary'} aria-pressed={!statisticsView} onClick={board}>Board</Key>
           <Key icon={<I n="chart"/>} rank={statisticsView ? 'ordinary' : 'quiet'} aria-pressed={!!statisticsView} onClick={() => {preview.close();setBinOpen(false);statistics(true);}}>Statistics</Key>
@@ -275,7 +329,12 @@ function ProjectPages({project, projectName, openPage, statistics, statisticsVie
         selectionKeys={picked && !binOpen && !preview.address && tool === 'select' && <SelectionActions key={picked.version} page={picked} stills={stills}
           copy={text=>void bridge.writeClipboard(text).catch(e=>fail(String(e)))} send={()=>sendTo(selected)} remove={writable ? ()=>void remove(picked) : undefined}/>}
         sendArea={sendTo} selected={selected} select={select} open={open} stills={stills} tool={tool} caller={writable ? caller : undefined}
-        addresses={addresses} report={fail} finishDrawing={() => setTool('select')}
+        notes={state.notes} selectedNote={selectedNote} selectNote={selectNote} binNote={note => void binNote(note)}
+        noteKeys={pickedNote && !binOpen && !preview.address && tool === 'select' && <>
+          <Key icon={giveTo ? <Mark maker={giveTo.maker} size={14}/> : <I n="arrow"/>} onClick={() => sendTo(pickedNote.id)}>
+            {'Send to ' + (giveTo ? giveTo.group === 'New session' ? giveTo.label : giveTo.group : 'agent')}</Key>
+          {writable && <Key icon={<I n="bin"/>} rank="quiet" onClick={() => void binNote(pickedNote)}>Move to idea bin</Key>}</>}
+        report={fail} finishDrawing={() => setTool('select')}
         dropArea={(area,places) => {
           const op = ++placeOp.current;
           dispatch({ type: 'place', op, places });
@@ -290,14 +349,17 @@ function ProjectPages({project, projectName, openPage, statistics, statisticsVie
         }} dissolved={name => dispatch({type:'dissolved',name})}/>
       </div>
     </div>
-    {showBin && <IdeaBinPane items={bin} stills={stills} change={writable ? (item,kind) => act(async () => {
-      await caller.edit({project_id:project,edit:{kind,name:item.address,version:item.version}});
-    }) : undefined} close={() => setBinOpen(false)} open={open}/>}
+    {showBin && <IdeaBinPane items={bin} disk={state.binDisk} unseenSince={openedBinSince} stills={stills} change={writable ? (item,kind) => act(async () => {
+      await caller.edit({project_id:project,edit:kind === 'restore_note' || kind === 'delete_note' ? {kind,id:item.address,version:item.version}
+        : {kind,name:item.address,version:item.version}});
+    }) : undefined} emptyBin={writable && bin.length > 0 ? () => act(async () => {
+      await caller.edit({project_id:project,edit:{kind:'empty_bin',versions:emptyBinVersions(bin)}});
+    }) : undefined} close={closeBin} open={open}/>}
     </div>}
-    {compose && <PersonGive project={project} name={compose} title={picked && compose === pageAddress(picked) ? picked.title : undefined}
-      face={picked && compose === pageAddress(picked) && <Thumbnail page={picked} stills={stills}/>} bridge={bridge} close={()=>sendTo('')}
-      sessions={toGiveSessions(project,records.sessions.values(),records.terminals,records.thoughts,ui.stopping)}
-      agents={SUPPORTED_AGENTS.filter(a => runs(records.agents.get(a.id))).map(a => a.id)}/>}
+    {compose && <PersonGive project={project} name={compose}
+      title={composedNote ? noteTitle(composedNote.text) : composedPage?.title} note={!!composedNote}
+      face={composedPage && <Thumbnail page={composedPage} stills={stills}/>} bridge={bridge} close={()=>sendTo('')}
+      sessions={sessionsFor(composedNote ?? composedPage)} agents={agents}/>}
   </section>;
 
   if (openPage || !localTabs.length) return workspaceEl;

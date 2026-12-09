@@ -7,7 +7,7 @@ const { chromium, webkit } = require('playwright');
 const { serve, open, workspaceReady, settingsRowsReady } = require('./motion-pages.cjs');
 const { fixture } = require('./craft-scenes.cjs');
 const { microphone } = require('./page-microphone.cjs');
-const { durations, observeSheet, waitPlaneSettled } = require('./certain.cjs');
+const { durations, observeSheet } = require('./certain.cjs');
 const root = path.resolve(__dirname,'..');
 async function check(browser, url, record) {
   const { records, id, ids, result } = fixture('one','find');
@@ -92,7 +92,7 @@ async function check(browser, url, record) {
     assert.equal(await page.locator('.scrim').count(),0);
     await field.press('Escape');
     await page.waitForFunction(()=>document.activeElement.closest('.xterm'));
-    await page.evaluate(id => __ws.open({kind:'review',thought:id,report:true}), ids.thought);
+    await page.evaluate(id => __ws.open({kind:'review',thought:id}), ids.thought);
     const reportPane = page.locator('.pane').filter({has:page.locator('.result-pane')});
     await reportPane.locator('.result-pane').waitFor();
     assert.equal(await reportPane.locator('.strip').count(),0, 'Opening the result keeps one copy of its content.');

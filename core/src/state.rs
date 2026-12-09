@@ -63,11 +63,6 @@ pub enum Event {
         thought: ThoughtId,
         attempt: AttemptId,
     },
-    /// `thought.start`.
-    Start {
-        thought: ThoughtId,
-        attempt: AttemptId,
-    },
     /// `thought.stop`: Undo before the launch, stop after it.
     Stop { thought: ThoughtId },
     /// `thought.retry`.
@@ -234,8 +229,6 @@ pub enum Effect {
         attempt: AttemptId,
         thought: ThoughtId,
     },
-    /// A question opened: tell the person.
-    Notify(QuestionId),
     /// A thought was taken back from a project whose folder may have been
     /// made for it: that folder goes while empty (`effects::unmake`).
     Unmake(ProjectId),
@@ -524,16 +517,13 @@ impl Machine<'_, '_> {
             (E::Capture { .. }, _, Some(_), ..) => Err(Error::Conflict(
                 "this task's id was used for another capture",
             )),
-            // hold ends, or thought.start: routed → working once the attempt
-            // is written. A hold that ends while the router still writes the
-            // brief launches nothing: the brief's arrival does.
+            // hold ends: routed → working once the attempt is written. A hold
+            // that ends while the router still writes the brief launches
+            // nothing: the brief's arrival does.
             (E::HoldEnded { attempt, .. }, _, Some(P::Routed), ..)
                 if due(&thought, self.now) && !routing(&thought) =>
             {
-                self.launch(some(thought)?, attempt, false)
-            }
-            (E::Start { attempt, .. }, _, Some(P::Routed), ..) => {
-                self.launch(some(thought)?, attempt, true)
+                self.launch(some(thought)?, attempt)
             }
             // thought.stop before launch (Undo): routed → captured; a router
             // still asked about it is stopped, also before it is routed.
@@ -571,14 +561,11 @@ impl Machine<'_, '_> {
             (E::Adopt { .. }, ..) => Err(Error::Conflict("an agent already runs in this terminal")),
             // ready: starting → idle; what it showed in its terminal before
             // closes as answered there. An agent that reports its own start
-            // after an empty-task launch or shim adoption already moved the
-            // session to idle still closes terminal prompts and keeps its resume handle.
+            // after an empty-task launch, shim adoption, or update resume
+            // already moved the session to idle still closes terminal prompts
+            // and keeps its resume handle.
             (_, Some(A::Ready), _, Some(S::Starting), _) => self.ready(some(session)?),
-            (_, Some(A::Ready), _, Some(S::Idle), _)
-                if session
-                    .as_ref()
-                    .is_some_and(|s| s.turn == 0 && s.thought_id.is_none()) =>
-            {
+            (_, Some(A::Ready), p, Some(S::Idle), _) if p != Some(P::Working) => {
                 self.ready(some(session)?)
             }
             // shown: what an agent waits on in its terminal before it is
@@ -586,11 +573,7 @@ impl Machine<'_, '_> {
             (E::Shown { prompt, .. }, _, _, Some(S::Starting), _) => {
                 self.shown(some(session)?, prompt)
             }
-            (E::Shown { prompt, .. }, _, _, Some(S::Idle), _)
-                if session
-                    .as_ref()
-                    .is_some_and(|s| s.turn == 0 && s.thought_id.is_none()) =>
-            {
+            (E::Shown { prompt, .. }, _, p, Some(S::Idle), _) if p != Some(P::Working) => {
                 self.shown(some(session)?, prompt)
             }
             // turn_started: → working. Binds the waiting thought, or makes one
@@ -744,7 +727,7 @@ impl Machine<'_, '_> {
             Event::Stop { thought } | Event::Retry { thought } | Event::Read { thought } => {
                 self.of_thought(&mut s, *thought)?
             }
-            Event::HoldEnded { thought, attempt } | Event::Start { thought, attempt } => {
+            Event::HoldEnded { thought, attempt } => {
                 let kind = AttemptKind::Launch(*thought);
                 if self.repeated(*attempt, kind, launch_hash(*thought))? {
                     return Ok(None);
@@ -1062,13 +1045,13 @@ impl Machine<'_, '_> {
             t.id.uuid().as_bytes(),
             &t.rev.get().to_le_bytes(),
         ])?;
-        self.launch(t, attempt, false)
+        self.launch(t, attempt)
     }
 
     /// Starts a routed thought: a nudge goes to its session while that runs;
     /// anything else starts a new session, which continues the conversation
     /// of a nudge's ended session.
-    fn launch(&mut self, mut t: Thought, attempt: AttemptId, by_hand: bool) -> Result<()> {
+    fn launch(&mut self, mut t: Thought, attempt: AttemptId) -> Result<()> {
         // Checked again as it starts: what was decided may be gone by now.
         if let Some(reason) = self.unfit(&t)? {
             return Err(Error::Conflict(reason));
@@ -1148,6 +1131,7 @@ impl Machine<'_, '_> {
                 cwd,
                 exit: None,
                 error: None,
+                lost: false,
 
                 activity: Vec::new(),
             };
@@ -1179,10 +1163,7 @@ impl Machine<'_, '_> {
             started: self.now,
             outcome: None,
         })?;
-        // A fired timer needs no cancelling; a Start during the hold does.
-        if t.hold_until.take().is_some() && by_hand {
-            self.effects.push(Effect::Unhold(t.id));
-        }
+        t.hold_until = None;
         self.effects.push(effect);
         if !empty_task(&t)
             && let Some(session) = t
@@ -1204,8 +1185,21 @@ impl Machine<'_, '_> {
             let Some(session) = self.tx.session(id)? else {
                 return Ok(Some(GONE));
             };
-            if session.state == S::Ended && session.resume.is_none() {
-                return Ok(Some(GONE));
+            if session.state == S::Ended {
+                if session
+                    .resume
+                    .as_deref()
+                    .is_none_or(|handle| handle.trim().is_empty())
+                {
+                    return Ok(Some(GONE));
+                }
+                let available = self
+                    .tx
+                    .project(session.project_id)?
+                    .is_some_and(|p| p.open && p.available);
+                if !available {
+                    return Ok(Some(GONE));
+                }
             }
             let waiting = self
                 .tx
@@ -1348,14 +1342,49 @@ impl Machine<'_, '_> {
         {
             return Err(Error::Conflict(SETTLING));
         }
-        let project_id = match shell.project_id {
-            Some(project) => project,
-            None => self.tx.scratch()?.ok_or(Error::Gone)?.id,
-        };
         if shell.agent.as_deref() != Some(agent.as_str()) {
             shell.agent = Some(agent.clone());
             self.tx.update_terminal(&shell)?;
         }
+        // Resuming an ended session (after a restart or via `session.resume`):
+        // continue the same record, keeping its name, resume handle, model, turn counter and drafts.
+        if let Some(mut existing) = self.tx.session(id)? {
+            let target_project = match shell.project_id {
+                Some(project) => project,
+                None => self.tx.scratch()?.ok_or(Error::Gone)?.id,
+            };
+            if existing.state != S::Ended
+                || existing.agent != agent
+                || existing.project_id != target_project
+            {
+                return Err(Error::Conflict("this session cannot be resumed here"));
+            }
+            if existing.name.is_none()
+                && let Some(tid) = existing.thought_id
+                && let Some(prev) = self.tx.thought(tid)?
+                && let Some(first) = prev
+                    .text
+                    .trim()
+                    .lines()
+                    .next()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+            {
+                existing.name = Some(crate::agents::fit(first, align52_proto::MAX_LINE));
+            }
+            existing.terminal_id = Some(terminal);
+            existing.adopted = true;
+            existing.state = S::Starting;
+            existing.cwd = cwd;
+            existing.exit = None;
+            existing.error = None;
+            existing.lost = false;
+            return Ok(self.tx.update_session(&existing)?);
+        }
+        let project_id = match shell.project_id {
+            Some(project) => project,
+            None => self.tx.scratch()?.ok_or(Error::Gone)?.id,
+        };
         let session = Session {
             id,
             rev: Rev::ZERO,
@@ -1374,6 +1403,7 @@ impl Machine<'_, '_> {
             cwd,
             exit: None,
             error: None,
+            lost: false,
 
             activity: Vec::new(),
         };
@@ -1402,9 +1432,10 @@ impl Machine<'_, '_> {
     }
 
     fn start_turn(&mut self, mut s: Session, prompt: Option<String>) -> Result<()> {
-        if s.state == S::Starting || s.turn == 0 {
-            self.went_on(&s)?;
-        }
+        // A turn begins, so what the agent showed in its terminal while it
+        // waited, before it was ready or idle between turns, was answered
+        // there; it must not stay open into the next turn, prompt or not.
+        self.went_on(&s)?;
         s.turn = s.turn.saturating_add(1);
         s.state = S::Working;
         let waiting = self
@@ -1414,9 +1445,38 @@ impl Machine<'_, '_> {
             .find(|t| t.phase == P::Working);
         let dispatched = waiting.is_some();
         s.thought_id = match (waiting, prompt) {
-            (Some(t), _) => Some(t.id),
-            (None, Some(text)) => Some(self.typed(&s, text)?),
-            (None, None) => None,
+            (Some(t), _) => {
+                if s.named_at.is_none() {
+                    s.name = None;
+                }
+                Some(t.id)
+            }
+            (None, Some(text)) => {
+                if s.named_at.is_none() {
+                    s.name = None;
+                }
+                Some(self.typed(&s, text)?)
+            }
+            (None, None) => {
+                // Keep the last real prompt as the session's label while a
+                // promptless turn runs without holding a finished thought in
+                // `thought_id` (leaving `named_at` None so the next real prompt
+                // replaces it).
+                if s.name.is_none()
+                    && let Some(id) = s.thought_id
+                    && let Some(prev) = self.tx.thought(id)?
+                    && let Some(first) = prev
+                        .text
+                        .trim()
+                        .lines()
+                        .next()
+                        .map(str::trim)
+                        .filter(|l| !l.is_empty())
+                {
+                    s.name = Some(crate::agents::fit(first, align52_proto::MAX_LINE));
+                }
+                None
+            }
         };
         if !dispatched {
             let thought = s
@@ -1484,7 +1544,6 @@ impl Machine<'_, '_> {
             ..q
         };
         self.tx.insert_question(&q, &key)?;
-        self.effects.push(Effect::Notify(q.id));
         self.refresh(q.thought_id)
     }
 
@@ -1542,7 +1601,6 @@ impl Machine<'_, '_> {
     fn reopen(&mut self, q: Question) -> Result<()> {
         self.room(&q)?;
         self.tx.set_question_state(q.id, Q::Open)?;
-        self.effects.push(Effect::Notify(q.id));
         self.refresh(q.thought_id)
     }
 
@@ -1724,7 +1782,7 @@ impl Machine<'_, '_> {
         t.reason = None;
         t.read = false;
         let attempt = self.mint(&[b"retry", t.id.uuid().as_bytes(), &t.rev.get().to_le_bytes()])?;
-        self.launch(t, attempt, false)
+        self.launch(t, attempt)
     }
 
     fn read(&mut self, mut t: Thought) -> Result<()> {
@@ -2149,6 +2207,17 @@ pub struct Pruned {
 /// routed, working, unread or pending is ever touched, nor a shell the
 /// person opened, which is their own. With 0 days nothing goes at all.
 pub fn prune(tx: &mut Tx<'_>, now: Time, days: u16) -> store::Result<Pruned> {
+    prune_except(tx, now, days, &[])
+}
+
+/// Like [`prune`], while sparing any session in `keep` (e.g. a lost session
+/// whose reopened terminal is still starting its resumed agent).
+pub fn prune_except(
+    tx: &mut Tx<'_>,
+    now: Time,
+    days: u16,
+    keep: &[SessionId],
+) -> store::Result<Pruned> {
     let mut pruned = Pruned::default();
     if days == 0 {
         return Ok(pruned);
@@ -2174,6 +2243,9 @@ pub fn prune(tx: &mut Tx<'_>, now: Time, days: u16) -> store::Result<Pruned> {
     let spent = tx.spent(PRUNE_STEP + 1)?;
     pruned.more |= spent.len() > PRUNE_STEP;
     for s in spent.into_iter().take(PRUNE_STEP) {
+        if keep.contains(&s.id) {
+            continue;
+        }
         tx.delete_session(s.id)?;
         pruned.sessions += 1;
         let terminal = s.terminal_id.map(|id| tx.terminal(id)).transpose()?;
@@ -2697,4 +2769,16 @@ pub fn dictate(all: &mut Vec<Dictating>, event: Spoken) -> Result<Vec<Heard>> {
             _ => Vec::new(),
         },
     })
+}
+
+/// Whether `cwd` lies inside a thought's open worktree whose settle or tidy is
+/// still running.
+pub(crate) fn settling_cwd(tx: &Tx, cwd: &str) -> crate::store::Result<bool> {
+    let inside = |t: &Thought| {
+        (t.workdir.as_ref()).is_some_and(|w| open(w) && Path::new(cwd).starts_with(&w.path))
+    };
+    let Some(owner) = tx.worktrees()?.into_iter().find(inside) else {
+        return Ok(false);
+    };
+    Ok(tx.settles(owner.id)?.iter().any(|a| a.outcome.is_none()))
 }

@@ -1,5 +1,6 @@
 //! The workspace windows and the application around it: the main window, which holds every workspace that is
-//! not out, and a window of its own for each workspace that is (`pop`). Each is a real titled window whose close,
+//! not out, a window of its own for each workspace that is (`pop`), and the tab windows each holding tabs that left a
+//! project's main window, which give them back to their places as they close. Each is a real titled window whose close,
 //! minimise and zoom buttons sit over the page's own top row (1.2's layout), its frame kept in
 //! `<data>/host.json` between launches; the application menu; the Dock icon that brings the
 //! window back. Closing the window leaves the status menu available.
@@ -28,28 +29,42 @@ pub fn label_of(project: &str) -> String {
     format!("{PREFIX}{project}")
 }
 
-// “The workspace”: a detached Project tab has its own frame and window identity.
-// Folder IDs are UUIDs, so a plan window cannot collide with a whole project.
-fn window_key(project: &str, tab: Option<&str>) -> String {
-    match tab {
-        Some("project") => format!("plan-{project}"),
-        Some("draw") => format!("draw-{project}"),
-        _ => project.to_owned(),
+// A window of its own is a whole project's (`<project>`) or one of the project's tab windows (`<project>_<window>`),
+// which holds tabs the project's layout keeps for it (ui/src/workspace/layout.ts `windows`), any kind of tab. Each
+// has its own frame and identity. Project ids are UUIDs and window ids the page's own, letters, digits and hyphens, so
+// the two never collide.
+fn id_ok(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// The key of a project's window: its whole workspace's, or with `window` one of its tab windows.
+fn window_key(project: &str, window: Option<&str>) -> Result<String, String> {
+    if !id_ok(project) {
+        return Err(format!("{project} is not a project a window can be named for"));
+    }
+    match window {
+        None => Ok(project.to_owned()),
+        Some(window) if id_ok(window) && window.len() <= 40 => Ok(format!("{project}_{window}")),
+        Some(window) => Err(format!("{window} is not a tab window's name")),
     }
 }
 
+/// A tab window's key, as its project and its window id.
+fn tab_key(key: &str) -> Option<(&str, &str)> {
+    key.split_once('_').filter(|(project, window)| id_ok(project) && id_ok(window))
+}
+
+/// What a window's page is told it shows: the workspace of a project, and for a tab window which one it is.
 fn project_query(key: &str) -> String {
-    match key.strip_prefix("plan-") {
-        Some(project) => format!("project={project}&tab=project"),
-        None => match key.strip_prefix("draw-") {
-            Some(project) => format!("project={project}&tab=draw"),
-            None => format!("project={key}"),
-        },
+    match tab_key(key) {
+        Some((project, window)) => format!("project={project}&window={window}"),
+        None => format!("project={key}"),
     }
 }
 
-fn detached_tab(label: &str) -> bool {
-    label.starts_with("ws-plan-") || label.starts_with("ws-draw-")
+/// Whether `label` is one of a project's tab windows.
+fn tab_window(label: &str) -> bool {
+    label.strip_prefix(PREFIX).is_some_and(|key| tab_key(key).is_some())
 }
 
 /// Whether `label` is the main window or a workspace's own.
@@ -84,6 +99,8 @@ struct State {
     destinations: std::collections::HashMap<String, String>,
     /// The workspaces to bring back in their windows, one after another as each window shows.
     queue: Vec<String>,
+    /// Tab windows coming back at the start, which show without taking the keyboard from the main window.
+    quiet: std::collections::HashSet<String>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -163,6 +180,7 @@ pub fn start(data: PathBuf) {
         pages: Default::default(),
         destinations: Default::default(),
         queue,
+        quiet: Default::default(),
     });
 }
 
@@ -177,11 +195,11 @@ fn keyed(app: &AppHandle) -> String {
 }
 
 /// The capture key, for the workspace's page to carry out (host presence rules): the window that has
-/// the keyboard comes in front, and the page puts the caret in New task (`to` "field"), or opens
-/// New Task over what it shows ("new-task"). A window made for it is told so as it opens.
-pub fn capture(app: &AppHandle, to: &str) {
+/// the keyboard comes in front, and the page opens the New session menu over what it shows. A window made for it is
+/// told so as it opens.
+pub fn capture(app: &AppHandle) {
     let label = keyed(app);
-    let _ = raise(app, &label, Some(&format!("capture:{to}")));
+    let _ = raise(app, &label, Some("capture:new-task"));
 }
 
 // The existing workspace owns background dictation, including after login or closing its window.
@@ -206,7 +224,7 @@ pub fn background_key(app: &AppHandle, down: bool, talk: bool) {
     let _ = app.emit_to(LABEL, "ui", json!({"do": if down { "capture-down" } else { "capture-up" }, "talk":talk}));
     // A tap can finish before a newly created page installed its listeners.
     if !down && !talk && !with(|st| st.pages.contains(LABEL)) {
-        capture(app, "new-task");
+        capture(app);
     }
 }
 /// Shows the main window, made the first time; with `at`, the page shows that session's or terminal's tab (a
@@ -310,9 +328,12 @@ fn make_or_raise(app: &AppHandle, label: &str, at: Option<&str>, keyboard: Keybo
         state: Some(WindowEffectState::FollowsWindowActiveState),
         ..Default::default()
     };
-    let frame = frame_of(label).filter(|f| on_screen(app, f));
+    let stored = frame_of(label);
+    let frame = stored.filter(|f| on_screen(app, f));
     let (to, asks, here, there) = (app.clone(), app.clone(), label.to_owned(), label.to_owned());
-    let plan = detached_tab(label);
+    // A tab window is drawn whether or not it is in front, as it stands beside the window it came from.
+    let tab = tab_window(label);
+    let quiet = with(|st| st.quiet.contains(label));
     let mut builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(path.into()))
         // “Hands on the board”. WebKit supplies files and attributed text to
         // the same DOM drop target, including drops between Align52 windows.
@@ -349,10 +370,10 @@ fn make_or_raise(app: &AppHandle, label: &str, at: Option<&str>, keyboard: Keybo
         .transparent(true)
         .effects(effects)
         .visible(false)
-        .focused(!passive && !plan && !BACKGROUND.load(Ordering::Relaxed))
+        .focused(!passive && !quiet && !BACKGROUND.load(Ordering::Relaxed))
         // A check reads the terminal while the window sits behind the person's own apps, where
         // WebKit would stop drawing it.
-        .background_throttling(if passive || plan {
+        .background_throttling(if passive || tab {
             BackgroundThrottlingPolicy::Disabled
         } else {
             BackgroundThrottlingPolicy::Suspend
@@ -376,9 +397,11 @@ fn make_or_raise(app: &AppHandle, label: &str, at: Option<&str>, keyboard: Keybo
             .decorations(!crate::chrome::own())
             .additional_browser_args(crate::frames::BROWSER);
     }
-    builder = match frame {
-        Some([x, y, w, h]) => builder.position(x, y).inner_size(w, h),
-        None => {
+    builder = match (frame, stored) {
+        (Some([x, y, w, h]), _) => builder.position(x, y).inner_size(w, h),
+        // A tab window whose place is off every screen keeps its size, in the middle of the main screen.
+        (None, Some([_, _, w, h])) if tab => builder.inner_size(w, h).center(),
+        _ => {
             let (w, h) = first_size(app);
             builder.inner_size(w, h).center()
         }
@@ -521,28 +544,31 @@ fn frame_of(label: &str) -> Option<[f64; 4]> {
     })
 }
 
-/// The projects whose windows are shown now: the workspaces that are out.
+/// The projects whose windows are shown now, the workspaces that are out; and every tab window the host keeps, shown or
+/// on its way, whose tabs its project's main window does not give back.
 fn out() -> Vec<String> {
     with(|st| {
-        let shown = |w: &&Out| st.shown.contains(&label_of(&w.project));
-        st.settings.windows.iter().filter(shown).map(|w| w.project.clone()).collect()
+        let kept = |w: &&Out| tab_key(&w.project).is_some() || st.shown.contains(&label_of(&w.project));
+        st.settings.windows.iter().filter(kept).map(|w| w.project.clone()).collect()
     })
 }
 
-/// The main window's page hears which workspaces are out, and which came back (`back`: it shows it).
+/// Every workspace window's page hears which workspaces are out and which tab windows there are, and which came back
+/// (`back`): the main window shows a workspace that did; a project's main window gives a tab window's tabs back to
+/// their places.
 fn tell_out(app: &AppHandle, back: Option<&str>) {
     let state = json!({"do": "windows", "out": out(), "back": back});
-    for label in app.webview_windows().keys().filter(|l| is_window(l) && !detached_tab(l)) {
+    for label in app.webview_windows().keys().filter(|l| is_window(l)) {
         let _ = app.emit_to(label.as_str(), "ui", &state);
     }
 }
 
 /// A workspace's window is gone and the app is not: the workspace is in the main window again, which is brought forward
-/// if it is there. Nothing in it stops.
-fn put_back(app: &AppHandle, project: &str) {
-    with(|st| st.settings.windows.retain(|w| w.project != project));
-    tell_out(app, Some(project));
-    if project.starts_with("plan-") || crate::passive_run() {
+/// if it is there; a tab window's tabs go back to their places in their project's main window. Nothing in them stops.
+fn put_back(app: &AppHandle, key: &str) {
+    with(|st| st.settings.windows.retain(|w| w.project != key));
+    tell_out(app, Some(key));
+    if tab_key(key).is_some() || crate::passive_run() {
         return;
     }
     if let Some(window) = app.get_webview_window(LABEL) {
@@ -551,28 +577,47 @@ fn put_back(app: &AppHandle, project: &str) {
     }
 }
 
-/// Takes a workspace out of the main window into a window of its own, which stands over the main window's
-/// content area (`size`) a little to its side, so that its terminals keep their size. The main window lets go of the
-/// workspace when this one is shown (`ready`).
-fn pop(app: &AppHandle, project: &str, size: Option<(f64, f64)>) -> Result<(), String> {
-    let label = label_of(project);
+/// Takes a workspace out of the main window into a window of its own, which stands over the content area of the window
+/// it left (`from`, of `size`) a little to its side, so that its terminals keep their size; or opens one of a project's
+/// tab windows (`key`), there or with its top left at `at` on the screen, where a tab was let go. The main window lets
+/// go of a workspace when its window is shown (`ready`); a tab window's tabs left their window before it was asked for.
+fn pop(app: &AppHandle, key: &str, from: &str, size: Option<(f64, f64)>, at: Option<(f64, f64)>) -> Result<(), String> {
+    let label = label_of(key);
     if app.get_webview_window(&label).is_some() {
         return raise(app, &label, None).map_err(|e| e.to_string());
     }
-    let frame = app.get_webview_window(LABEL).and_then(|main| {
-        let (pos, scale) = (main.outer_position().ok()?, main.scale_factor().ok()?);
+    let beside = app.get_webview_window(from).or_else(|| app.get_webview_window(LABEL)).and_then(|was| {
+        let (pos, scale) = (was.outer_position().ok()?, was.scale_factor().ok()?);
         let at = pos.to_logical::<f64>(scale);
-        size.map(|(w, h)| [at.x + 32.0, at.y + 32.0, w, h])
+        Some((at.x + 32.0, at.y + 32.0))
     });
+    let frame = size.zip(at.or(beside)).map(|((w, h), (x, y))| [x, y, w, h]);
     with(|st| {
-        st.settings.windows.retain(|w| w.project != project);
-        st.settings.windows.push(Out { project: project.to_owned(), frame });
+        st.settings.windows.retain(|w| w.project != key);
+        st.settings.windows.push(Out { project: key.to_owned(), frame });
     });
     save();
+    // The pages hear of a tab window at once, so that none gives its tabs back while it opens.
+    if tab_key(key).is_some() {
+        tell_out(app, None);
+    }
     raise(app, &label, None).map_err(|e| {
-        with(|st| st.settings.windows.retain(|w| w.project != project));
+        with(|st| st.settings.windows.retain(|w| w.project != key));
         e.to_string()
     })
+}
+
+/// The workspace windows under point `at` of the screen, in points, but `asking`'s: the key window first, then tab
+/// windows, which open over the window their tabs came from, then the rest. Each is its label, its frame in points and
+/// whether it has the keyboard.
+fn under(at: (f64, f64), windows: &[(String, [f64; 4], bool)], asking: &str) -> Vec<String> {
+    let (x, y) = at;
+    let mut hit: Vec<_> = windows
+        .iter()
+        .filter(|(label, [l, t, w, h], _)| label != asking && x >= *l && x < l + w && y >= *t && y < t + h)
+        .collect();
+    hit.sort_by_key(|(label, _, key)| (!key, !tab_window(label)));
+    hit.into_iter().map(|(label, _, _)| label.clone()).collect()
 }
 
 /// `host.ready`: the page has drawn its first frame; the window appears with it, not blank. `by` says which showed it:
@@ -606,8 +651,8 @@ pub fn ready(app: &AppHandle, label: &str, by: &str) {
         return;
     }
     let passive = crate::passive_run();
-    if passive || label.starts_with("ws-plan-") {
-        // “The workspace”: showing the second screen preserves the terminal's keyboard.
+    if passive || with(|st| st.quiet.remove(label)) {
+        // “The workspace”: a tab window coming back at the start leaves the keyboard in the main window.
         // The ordinary show operation can make a window key even without a set_focus call.
         front_keeping_keyboard(&window, passive);
     } else {
@@ -618,9 +663,15 @@ pub fn ready(app: &AppHandle, label: &str, by: &str) {
     if label.starts_with(PREFIX) {
         tell_out(app, None);
     }
-    let next = with(|st| (!st.queue.is_empty()).then(|| st.queue.remove(0)));
-    if let Some(project) = next {
-        let _ = raise(app, &label_of(&project), None);
+    let next = with(|st| {
+        let next = (!st.queue.is_empty()).then(|| st.queue.remove(0))?;
+        if tab_key(&next).is_some() {
+            st.quiet.insert(label_of(&next));
+        }
+        Some(next)
+    });
+    if let Some(key) = next {
+        let _ = raise(app, &label_of(&key), None);
     }
 }
 
@@ -677,9 +728,11 @@ fn about() -> AboutMetadata<'static> {
 /// `host.window`, for the window whose page asks (`page`): `do` minimize, maximize or close, for the page's own caption
 /// buttons and its menu (Windows; the buttons' window in chrome.rs does the same for the pointer); `quit`, for the
 /// menu's Exit: closing the window leaves the app in the notification area, as it leaves the status item on a Mac. And
-/// `pop {project, w, h}`: the workspace goes out into a window of its own; `front {project, at?, focus?}`: that window
-/// comes forward, at `at`, and with `focus` false without taking the keyboard; `title {text}`: the window's name, the project's; `out`: the projects whose windows are shown;
-/// `menu {id}`: a command that only the main window carries out.
+/// `pop {project, window?, w, h, x?, y?}`: the workspace goes out into a window of its own, or with `window` the
+/// project's tab window of that id opens, at `x`, `y` when given; `front {project, window?, at?, focus?}`: that window
+/// comes forward, at `at`, and with `focus` false without taking the keyboard; `title {text}`: the window's name, the
+/// project's; `out`: the projects whose windows are shown, and the tab windows; `under {x, y}`: the workspace windows
+/// under that point of the screen, the asking one aside; `menu {id}`: a command that only the main window carries out.
 pub fn window(app: &AppHandle, page: &str, args: &serde_json::Value) -> Result<serde_json::Value, String> {
     let what = args["do"].as_str().unwrap_or_default();
     let project = args["project"].as_str().filter(|p| !p.is_empty() && *p != "loose");
@@ -694,13 +747,32 @@ pub fn window(app: &AppHandle, page: &str, args: &serde_json::Value) -> Result<s
             on_menu(app, args["id"].as_str().unwrap_or_default());
             return Ok(serde_json::Value::Null);
         }
+        ("under", _) => {
+            let at = args["x"].as_f64().zip(args["y"].as_f64()).ok_or("under needs x and y")?;
+            let windows: Vec<_> = app
+                .webview_windows()
+                .into_iter()
+                .filter(|(label, w)| {
+                    is_window(label) && w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(true)
+                })
+                .filter_map(|(label, w)| {
+                    let scale = w.scale_factor().ok()?;
+                    let p = w.outer_position().ok()?.to_logical::<f64>(scale);
+                    let s: LogicalSize<f64> = w.outer_size().ok()?.to_logical(scale);
+                    Some((label, [p.x, p.y, s.width, s.height], w.is_focused().unwrap_or(false)))
+                })
+                .collect();
+            return Ok(json!(under(at, &windows, page)));
+        }
         ("pop", Some(project)) => {
             let size = args["w"].as_f64().zip(args["h"].as_f64());
-            return pop(app, &window_key(project, args["tab"].as_str()), size).map(|_| serde_json::Value::Null);
+            let at = args["x"].as_f64().zip(args["y"].as_f64());
+            return pop(app, &window_key(project, args["window"].as_str())?, page, size, at)
+                .map(|_| serde_json::Value::Null);
         }
         ("front", Some(project)) => {
             let keyboard = if args["focus"].as_bool() == Some(false) { Keyboard::Keep } else { Keyboard::Take };
-            let label = label_of(&window_key(project, args["tab"].as_str()));
+            let label = label_of(&window_key(project, args["window"].as_str())?);
             return raise_with(app, &label, args["at"].as_str(), keyboard)
                 .map(|_| serde_json::Value::Null)
                 .map_err(|e| e.to_string());
@@ -765,6 +837,7 @@ pub fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
                     &item("new-terminal")?,
                     &item("open-workspace")?,
                     &item("pop-out")?,
+                    &item("pop-tab")?,
                     &sep()?,
                     &item("close-tab")?,
                     &PredefinedMenuItem::close_window(app, Some("Close window"))?,
@@ -889,16 +962,47 @@ mod tests {
     }
 
     #[test]
-    fn a_project_tab_has_its_own_frame_and_opens_only_the_plan() {
-        let key = window_key("p1", Some("project"));
-        assert_ne!(key, window_key("p1", None));
-        assert!(is_window(&label_of(&key)));
-        assert_eq!(project_query(&key), "project=p1&tab=project");
-        assert_eq!(project_query("p1"), "project=p1");
-        let draw = window_key("p1", Some("draw"));
-        assert_eq!(project_query(&draw), "project=p1&tab=draw");
-        assert!(detached_tab(&label_of(&draw)));
-        assert_ne!(key, draw);
+    fn a_tab_window_has_its_own_identity_and_frame_and_its_page_is_told_which_it_is() {
+        let project = "0190b3c2-7d1e-7a00-8000-00000000abcd";
+        let key = window_key(project, Some("wm4k2x1")).unwrap();
+        assert_eq!(key, format!("{project}_wm4k2x1"));
+        assert_ne!(key, window_key(project, None).unwrap());
+        assert_ne!(key, window_key(project, Some("wm4k2x2")).unwrap());
+        let label = label_of(&key);
+        assert!(is_window(&label) && tab_window(&label));
+        assert!(!tab_window(&label_of(project)) && !tab_window(LABEL));
+        assert_eq!(tab_key(&key), Some((project, "wm4k2x1")));
+        assert_eq!(project_query(&key), format!("project={project}&window=wm4k2x1"));
+        assert_eq!(project_query(project), format!("project={project}"));
+    }
+
+    #[test]
+    fn only_ids_a_window_label_can_hold_make_window_keys() {
+        assert!(window_key("p1", Some("w 1")).is_err());
+        assert!(window_key("p1", Some("w_1")).is_err());
+        assert!(window_key("p1", Some("")).is_err());
+        assert!(window_key("p1", Some(&"w".repeat(41))).is_err());
+        assert!(window_key("p_1", None).is_err());
+        assert!(window_key("../p1", Some("w1")).is_err());
+        assert_eq!(tab_key("p1"), None);
+        assert_eq!(tab_key("p1_"), None);
+        assert_eq!(tab_key("_w1"), None);
+    }
+
+    #[test]
+    fn the_window_under_a_dropped_tab_is_the_key_one_then_a_tab_window_and_never_the_asking_one() {
+        let windows = vec![
+            (LABEL.to_owned(), [0.0, 0.0, 1200.0, 800.0], false),
+            ("ws-p1_w1".to_owned(), [600.0, 100.0, 500.0, 400.0], false),
+            ("ws-p2".to_owned(), [900.0, 300.0, 600.0, 400.0], false),
+        ];
+        assert_eq!(under((700.0, 200.0), &windows, "ws-p1_w2"), ["ws-p1_w1", LABEL]);
+        assert_eq!(under((700.0, 200.0), &windows, "ws-p1_w1"), [LABEL]);
+        assert_eq!(under((1000.0, 350.0), &windows, LABEL), ["ws-p1_w1", "ws-p2"]);
+        let mut keyed = windows.clone();
+        keyed[2].2 = true;
+        assert_eq!(under((1000.0, 350.0), &keyed, "ws-p1_w2"), ["ws-p2", "ws-p1_w1", LABEL]);
+        assert!(under((1600.0, 900.0), &windows, LABEL).is_empty());
     }
 
     #[test]
@@ -911,11 +1015,20 @@ mod tests {
     #[test]
     fn the_windows_that_were_out_are_kept_with_their_frames_and_an_older_file_has_none() {
         let kept = Settings {
-            windows: vec![Out { project: "p1".into(), frame: Some([1.0, 2.0, 3.0, 4.0]) }],
+            windows: vec![
+                Out { project: "p1".into(), frame: Some([1.0, 2.0, 3.0, 4.0]) },
+                Out { project: "p1_w1".into(), frame: Some([5.0, 6.0, 700.0, 500.0]) },
+            ],
             ..Default::default()
         };
         let back: Settings = serde_json::from_slice(&serde_json::to_vec(&kept).unwrap()).unwrap();
         assert_eq!((back.windows[0].project.as_str(), back.windows[0].frame), ("p1", Some([1.0, 2.0, 3.0, 4.0])));
+        // A tab window comes back at the next start with its frame, as a whole project's window does.
+        assert_eq!(
+            (back.windows[1].project.as_str(), back.windows[1].frame),
+            ("p1_w1", Some([5.0, 6.0, 700.0, 500.0]))
+        );
+        assert_eq!(project_query(&back.windows[1].project), "project=p1&window=w1");
         let older: Settings = serde_json::from_str(r#"{"frame":[0,0,9,9]}"#).unwrap();
         assert!(older.windows.is_empty());
         assert!(!serde_json::to_string(&older).unwrap().contains("windows"));

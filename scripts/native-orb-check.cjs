@@ -117,7 +117,6 @@ agents.prefs = {
       await sleep(600);
       await keys.type('paper'); // Targeted native events, independent of the keyboard layout.
       if (empty) { await keys.key(0, ['cmd']); await keys.key(51); }
-      if (name === 'composer') await keys.move('.sheet .cap-agent');
       if (empty) {
         const edge = await ask(`(()=>{const r=${field}.getBoundingClientRect();return [r.left-12,r.top+r.height/2]})()`);
         await keys.move(edge);
@@ -175,30 +174,12 @@ agents.prefs = {
     const detected = await app.rpc('agents.detect', { agents: ['fixture','claude'], unchecked: false });
     assert.ok(detected.agents.every(a => a.installed), 'The disposable agents are available');
     await click('[data-workspace="' + project + '"] .name');
-    await ask("__ws.open({kind:'capture',session:''})");
-    await click('.sheet .cap-agent');
-    await click('.agent-list [data-agent=claude]');
     await sleep(1500);
     if (!before) { await policy('workspace'); }
-    await focusByClick('#capture-input');
-    await sample('composer', '#capture-input');
-    await sample('composer-empty', '#capture-input', true);
-    await ask("__ws.dismiss()");
     await ask("__ws.command('new-task')");
     await until("!!document.activeElement?.closest('#session-menu') && !document.querySelector('#session-menu textarea,#session-menu input')");
     await keys.key(53);
-    await ask("__ws.open({kind:'capture',session:''})");
-    await sample('task', '#capture-input');
-    await keys.key(53);
-    // The same Reply sheet as a waiting question, without spending an agent turn.
-    await app.ask('workspace', () => {
-      const id = __ws.uuid7();
-      __ws.records.questions.set(id, { id, rev: 1, state: 'open', kind: 'text',
-        source: 'agent', prompt: 'Keep the drawing?', reply_via: 'hook' });
-      __ws.open({ kind: 'reply', question: id });
-    });
-    await sample('reply', '.sheet .reply input');
-    await ask("__ws.command('close-tab')");
+    await until("!document.querySelector('#session-menu:popover-open')");
     await ask("__ws.command('new-terminal')");
     await sample('terminal', '.pane.focus .xterm-helper-textarea');
     await ask("__ws.command('find')");
@@ -211,13 +192,12 @@ agents.prefs = {
     await sample('sketch-name', 'input[aria-label="Sketch name"]', true);
     await keys.key(53);
     await until("!document.querySelector('.person-sketch')");
-    await require('./app-driver.cjs').openProjectComposer(app);
-    await ask("document.querySelector('#capture-input').dispatchEvent(new KeyboardEvent('keydown',{key:'k',metaKey:true,bubbles:true}))");
-    await sample('projects', '#cap-find');
-    await ask("__ws.command('close-tab')");
     if (!before) {
-      const field = '#capture-input';
-      await require('./app-driver.cjs').openProjectComposer(app);
+      const field = '#find-text';
+      await ask("__ws.command('new-terminal')");
+      await until("Boolean(__ws.current()?.id && __ws.records.terminals.has(__ws.current().id)) && !!document.querySelector('.pane.focus .xterm-helper-textarea')");
+      await ask("__ws.command('find')");
+      await until(`!!document.querySelector('${field}')`);
       app.send('show');
       await focusByClick(field);
       await app.ask('workspace', selector => {
@@ -246,16 +226,18 @@ agents.prefs = {
         await sleep(150);
         panels = JSON.parse(native('emoji')).filter(id => !prior.includes(id));
       }
-      assert.ok(panels.length, 'A system emoji picker opened from the Composer');
+      assert.ok(panels.length, 'A system emoji picker opened from the find field');
       await keys.key(53);
       await ask(`document.querySelector('${field}').focus()`);
+      await keys.key(53);
       console.log('Emoji picker opened');
     }
     if (!before) {
-      for (const [tab, prefix] of [['project', 'plan'], ['draw', 'draw']]) {
-        await ask(`__ws.call('host.window',{do:'pop',project:${JSON.stringify(project)},tab:'${tab}'})`);
-        await policy('ws-' + prefix + '-' + project);
-      }
+      // A tab window holding the project's Project tab.
+      const p = JSON.stringify(project);
+      await ask(`(__ws.setLayout(${p}, __ws.L.takeOut(__ws.layout(${p}), 'project', 'w1')), true)`);
+      await ask(`__ws.call('host.window',{do:'pop',project:${p},window:'w1',w:900,h:680})`);
+      await policy('ws-' + project + '_w1');
     }
     const matches = observations.filter(r => r.matches.length).map(r => r.name);
     if (before) assert.ok(observations.some(r => r.matches.some(m => m.includes('Siri Waveform Orb'))), 'The unchanged fixture did not reproduce the orb');

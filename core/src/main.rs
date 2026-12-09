@@ -13,6 +13,8 @@ const COMMAND_HELP: &[(&str, &str)] = &[
     ("built", roles::pages::BUILT),
     ("read", roles::pages::READ),
     ("still-true", roles::pages::STILL),
+    ("bin", roles::pages::BIN),
+    ("note", roles::pages::NOTE),
 ];
 
 fn main() -> ExitCode {
@@ -55,7 +57,7 @@ fn main() -> ExitCode {
         Some("fixture-terminal") => align52_core::fixture_terminal(args),
         Some("event") => return roles::event(args.collect()),
         Some("hook") => return roles::hook(args.collect()),
-        Some(role @ ("show" | "built" | "read" | "still-true")) => {
+        Some(role @ ("show" | "built" | "read" | "still-true" | "bin" | "note")) => {
             return roles::pages::run(role, args.collect());
         }
         Some("preview") => return roles::preview(args.collect()),
@@ -65,7 +67,7 @@ fn main() -> ExitCode {
         _ => {
             let _ = writeln!(
                 io::stderr(),
-                "align52: Choose show, built, read or still-true."
+                "align52: Choose show, built, read, still-true, bin or note."
             );
             return ExitCode::from(roles::USAGE);
         }

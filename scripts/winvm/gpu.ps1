@@ -378,25 +378,25 @@ function Card-Read { $v = [Align52.Meter]::Last; if ($v -and [Align52.Meter]::Ag
 # window sends a pulse of 7.2 s); `enter`, `tick` (each second, measured or not), `leave`; `read`: a number read at
 # both ends of the measure, said a second (not `count`, which a table answers with its own number of keys).
 $catalogue = [ordered]@{
-    'rest'         = @{ what = 'at rest on Home, nothing running'; window = $true; settle = 10; enter = { Up; Show 'home' } }
-    'rest-unfocused' = @{ what = 'at rest on Home, nothing running, the caret taken out of its field'; window = $true; settle = 10; enter = { Up; Show 'home'; $null = Js '(document.activeElement?.blur(), 1)' } }
+    'rest'         = @{ what = 'at rest in a project, nothing running'; window = $true; settle = 10; enter = { Up; Show $project } }
+    'rest-unfocused' = @{ what = 'at rest in a project, nothing running, unfocused'; window = $true; settle = 10; enter = { Up; Show $project; $null = Js '(document.activeElement?.blur(), 1)' } }
     # Align52 not in front: the round's own Notepad, small in the display's corner beside the app's window, is. Settled
     # as `rest` is: bringing the window in front first sends the pulse of focus, which runs on behind for 7.2 s.
-    'rest-behind'  = @{ what = 'at rest on Home, the caret in its field, another program in front beside the window'; window = $true; settle = 10; enter = { Up; Show 'home'; Behind }; leave = { Unbehind } }
+    'rest-behind'  = @{ what = 'at rest in a project, another program in front beside the window'; window = $true; settle = 10; enter = { Up; Show $project; Behind }; leave = { Unbehind } }
     # Opened as the capture key opens it: told `hover in`, the tab of an app that is not passive folds again at once,
     # since the real pointer is not on it (the tower's round, 2026-11-19).
-    'sidebar'      = @{ what = 'Home, the sidebar opening and closing: one slide a second'; window = $true; settle = 3
-        enter = { Up; Show 'home'; $script:slides = 0 }
+    'sidebar'      = @{ what = 'the sidebar opening and closing: one slide a second'; window = $true; settle = 3
+        enter = { Up; Show $project; $script:slides = 0 }
         tick = { Send "eval workspace (__ws.command('sidebar'), 1)"; $script:slides++ }
         leave = { if ($slides % 2) { Start-Sleep -Milliseconds 400; $null = Js "(__ws.command('sidebar'), 1)" } } }
     'terminal'     = @{ what = 'a terminal printing fast: cmd counting lines as fast as it can'; window = $true; settle = 3
         enter = { Up; Printing }
         read = { $n = Js "Math.max(0, ...(__ws.text().match(/^\d+(?= a line)/gm) ?? ['0']).map(Number))" 3; if ("$n" -match '^\d+$') { [double]$n } }
-        leave = { $null = Js "(__ws.engines.get('$shell')?.term.input('\x03', true), 1)"; Start-Sleep -Seconds 1; $null = Js "(__ws.call('terminal.stop', { id: '$shell' }), 1)"; Show 'home' } }
-    'listening'    = @{ what = 'listening on Home, to the level the checks'' tone makes (no microphone)'; window = $true; settle = 4; enter = { Up; Show 'home'; Tone $true }; leave = { Tone $false } }
-    'thinking'     = @{ what = 'a thought on its way: placed and held before it starts'; window = $true; settle = 4; enter = { Up; Held; Show 'home' } }
-    'working'      = @{ what = 'agents working: the fixture agent in its turn'; window = $true; settle = 4; enter = { Up; Working; Show 'home' } }
-    'question'     = @{ what = 'a question waiting, on Home'; window = $true; settle = 4; enter = { Up; Asking; Show 'home' } }
+        leave = { $null = Js "(__ws.engines.get('$shell')?.term.input('\x03', true), 1)"; Start-Sleep -Seconds 1; $null = Js "(__ws.call('terminal.stop', { id: '$shell' }), 1)"; Show $project } }
+    'listening'    = @{ what = 'listening, to the level the checks'' tone makes (no microphone)'; window = $true; settle = 4; enter = { Up; Show $project; Tone $true }; leave = { Tone $false } }
+    'thinking'     = @{ what = 'a thought on its way: placed and held before it starts'; window = $true; settle = 4; enter = { Up; Held; Show $project } }
+    'working'      = @{ what = 'agents working: the fixture agent in its turn'; window = $true; settle = 4; enter = { Up; Working; Show $project } }
+    'question'     = @{ what = 'a question waiting in its terminal strip'; window = $true; settle = 4; enter = { Up; Asking } }
 }
 
 # ——— Driving the app through its debug channel (app.ps1), as the smoke script does.
@@ -420,21 +420,6 @@ function Up {
     if ([Align52.Meter]::IsIconic($workspace)) { $null = [Align52.Meter]::ShowWindow($workspace, 9); Start-Sleep -Milliseconds 500 }
     if ([Align52.Meter]::GetForegroundWindow() -ne $workspace) { [Align52.Meter]::Alt(); $null = [Align52.Meter]::SetForegroundWindow($workspace); Start-Sleep -Milliseconds 500 }
     if ([Align52.Meter]::GetForegroundWindow() -ne $workspace) { throw 'the app''s window cannot be brought in front' }
-}
-# Minimised, the window is not in front, and the host must know it by itself: in the test account's empty desktop no
-# other window takes the front, and a host that heard of the window in front only when another came there went on
-# taking the minimised window for the one in front, so its light went on drawing unseen (the tower's round,
-# 2026-11-19: a question waiting, 80 frames a second, 9.9 % of the 3D engine; edge.rs now hears of minimising). Where
-# it does not know, the round says so and tells it, so that the states after are measured as a person would see them.
-function Down {
-    $null = [Align52.Meter]::ShowWindow($workspace, 6)
-    Start-Sleep -Milliseconds 500
-    if (-not $Rehearse -and -not [Align52.Meter]::IsIconic($workspace)) { throw 'the app''s window does not minimise' }
-    Send 'state'
-    $said = Until '"event":"state"' 5
-    if ($said -and -not (ConvertFrom-Json $said).where.front) { return }
-    $script:noted = 'the host DID NOT KNOW the minimised window was not in front, and was told'
-    Send 'where behind'
 }
 # Another program in front, the window still on the screen: the round's own Notepad on an empty file of the round's,
 # small, in the display's lower left corner (the window is centred and does not reach it), brought in front as a click
@@ -492,8 +477,7 @@ function Asking {
     if ($agent -ne 'asking') { Working } else { return }
     $null = Has "String(__ws.focusSession('$agentSession'))" 'true' 10
     Line 'ask:Deploy to staging?'
-    Show 'home'
-    if (-not (Has "(document.querySelector('.needs')?.innerText ?? '')" 'Deploy to staging?' 10)) { throw 'the question does not show on Home' }
+    if (-not (Has "(document.querySelector('.strip')?.innerText ?? '')" 'Deploy to staging?' 10)) { throw 'the question does not show in the strip' }
     $script:agent = 'asking'
 }
 # A shell in the project, counting as fast as cmd prints: a build's log, without end until Control-C.
@@ -594,7 +578,7 @@ function Wait($seconds, $tick) { for ($i = 0; $i -lt $seconds; $i++) { Second; i
 # ——— One state measured: settled, then $Seconds of it, with what the page drew. (Not named
 # `Measure`: that is Measure-Object's alias, and an alias goes before a function.)
 $rows = [Collections.Generic.List[object]]::new()
-function Page-Now { if ($proc -and -not $proc.HasExited) { Js "[__motion.stats.frames, document.querySelector('.light')?.dataset.state ?? 'none', (c => c ? c.width + 'x' + c.height : 'none')(document.querySelector('.band canvas')), document.querySelectorAll('canvas').length, document.activeElement?.id || document.activeElement?.tagName || 'none']" 3 } }
+function Page-Now { if ($proc -and -not $proc.HasExited) { Js "[__motion.stats.frames, document.querySelectorAll('canvas').length, document.activeElement?.id || document.activeElement?.tagName || 'none']" 3 } }
 function Measure-State($state, $effects, $settle, $length = $Seconds) {
     $spec = if ($state -eq 'floor') { @{ settle = 0 } } else { $catalogue[$state] }
     $script:name = "$state $effects"
@@ -613,7 +597,7 @@ function Measure-State($state, $effects, $settle, $length = $Seconds) {
     $power = if ($c.cards) { $c.power / $c.cards } else { [double]::NaN }
     $frames = if ($before -and $after) { ($after[0] - $before[0]) / $n } else { $null }
     $notes = @()
-    if ($after) { $notes += "light $($after[1]), band canvas $($after[2]), canvases $($after[3]), focus $($after[4])" }
+    if ($after) { $notes += "canvases $($after[1]), focus $($after[2])" }
     if ($null -ne $count -and $null -ne $counted) { $notes += "$(F (($counted - $count) / $n) 0) lines/s" }
     if ($state -eq 'sidebar') { $notes += "$slides slides" }
     if ($noted) { $notes += $noted; $script:noted = '' }
@@ -638,7 +622,7 @@ function Measure-State($state, $effects, $settle, $length = $Seconds) {
 # Item 35 of the trial checklist, by its meaning: at rest, with Align52 not in front or with no caret, the app draws
 # nothing: the page draws no frame in any second, and the app's processes use at most 0.01 % of the graphics processor
 # in every second (what is left, a second or two a minute with no frame of the page and no processor time of the app,
-# is the compositor's own accounting, and was there before any change: README.md). With the caret in Home's field and
+# is the compositor's own accounting, and was there before any change: README.md). With the caret in a field and
 # Align52 in front, its blink costs at most 0.01 % of the 3D engine, and the page draws no frame of its light either.
 function Check-Rest($row, $state, $what) {
     $caret = $state -eq 'rest'
@@ -647,7 +631,7 @@ function Check-Rest($row, $state, $what) {
     $page = if ($drawn) { "the page drew $drawn frames ($(F $row.frames) a second)" } else { 'the page drew no frame in any second' }
     $used = if ($row.nonzero) { "the app's processes used some engine in $($row.nonzero) (at most $(F $row.maxall 3) % of one in their busiest second; 3D $(F $row.app3d 3) % on average)" } else { "the app's processes used no engine at all: exactly zero, 0.000 % each second" }
     $evidence = "in $($row.s) one-second samples $page; $used; the compositor $(F $row.comp 3) % against the floor's $(F $rows[0].comp 3) %"
-    $claim = if ($caret) { 'at rest with the caret blinking in Home''s field the app uses at most 0.01 % of the graphics processor' } elseif ($row.nonzero -eq 0) { 'at rest the app uses no graphics processor: exactly zero' } else { 'at rest the app draws nothing: no frame of the page, and at most 0.01 % of the graphics processor in every second' }
+    $claim = if ($caret) { 'at rest with the caret blinking in a field the app uses at most 0.01 % of the graphics processor' } elseif ($row.nonzero -eq 0) { 'at rest the app uses no graphics processor: exactly zero' } else { 'at rest the app draws nothing: no frame of the page, and at most 0.01 % of the graphics processor in every second' }
     Say $(if ($ok) { 'PASS' } else { 'FAIL' }) "$($claim): $what" $evidence
 }
 

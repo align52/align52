@@ -37,16 +37,16 @@ fn version_flag_prints_the_app_version_without_a_project_or_session() {
     assert_eq!(std::fs::read_dir(&folder.0).unwrap().count(), 0);
 }
 #[test]
-fn discovery_names_the_four_page_commands() {
-    use align52_core::roles::pages::{BUILT, HELP_NOTE, READ, SHOW, STILL};
-    let all = format!("{SHOW}\n{BUILT}\n{READ}\n{STILL}\n{HELP_NOTE}\n");
+fn discovery_names_the_six_page_commands() {
+    use align52_core::roles::pages::{BIN, BUILT, HELP_NOTE, NOTE, READ, SHOW, STILL};
+    let all = format!("{SHOW}\n{BUILT}\n{READ}\n{STILL}\n{BIN}\n{NOTE}\n{HELP_NOTE}\n");
     for args in [vec![], vec!["--help"], vec!["help"]] {
         let out = Command::new(EXE).args(args).output().unwrap();
         assert!(out.status.success());
         assert_eq!(out.stdout, all.as_bytes());
         assert!(out.stderr.is_empty());
     }
-    for usage in [SHOW, BUILT, READ, STILL] {
+    for usage in [SHOW, BUILT, READ, STILL, BIN, NOTE] {
         let verb = usage.split_whitespace().nth(1).unwrap();
         let out = Command::new(EXE).args([verb, "--help"]).output().unwrap();
         assert_eq!(out.stdout, format!("{usage}\n").as_bytes());
@@ -64,7 +64,7 @@ fn discovery_names_the_four_page_commands() {
         assert_eq!(out.status.code(), Some(64));
         assert_eq!(
             out.stderr,
-            b"align52: Choose show, built, read or still-true.\n"
+            b"align52: Choose show, built, read, still-true, bin or note.\n"
         );
     }
 }

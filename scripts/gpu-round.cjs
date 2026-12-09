@@ -74,12 +74,12 @@ const fail = (why) => { console.error(why); process.exit(2); };
 // at rest, where the page draws no frame (item 35); `enter`, `tick` (each second, measured or not), `leave`; `read`: a
 // number read at both ends of the measure, said a second. What each may cost is in GUARDS.
 const catalogue = {
-  rest: { what: "at rest on Home, nothing running, the caret in Home's field", window: true, settle: 10, still: true,
-    enter: async () => { await up(); await view('home'); await js("(document.querySelector('.home #capture-input')?.focus(), 1)"); } },
-  'rest-unfocused': { what: 'at rest on Home, nothing running, the caret taken out of its field', window: true, settle: 10, still: true,
-    enter: async () => { await up(); await view('home'); await js('(document.activeElement?.blur(), 1)'); } },
-  sidebar: { what: 'Home, the sidebar opening and closing: one slide a second', window: true, settle: 3,
-    enter: async () => { await up(); await view('home'); slides = 0; },
+  rest: { what: 'at rest in a project, nothing running', window: true, settle: 10, still: true,
+    enter: async () => { await up(); await view(project); } },
+  'rest-unfocused': { what: 'at rest in a project, nothing running, unfocused', window: true, settle: 10, still: true,
+    enter: async () => { await up(); await view(project); await js('(document.activeElement?.blur(), 1)'); } },
+  sidebar: { what: 'the sidebar opening and closing: one slide a second', window: true, settle: 3,
+    enter: async () => { await up(); await view(project); slides = 0; },
     tick: () => { send("eval workspace (__ws.command('sidebar'), 1)"); slides++; },
     leave: async () => { if (slides % 2) { await sleep(400); await js("(__ws.command('sidebar'), 1)"); } } },
   terminal: { what: 'a terminal printing fast: zsh counting lines as fast as it can', window: true, settle: 3,
@@ -89,16 +89,16 @@ const catalogue = {
       await js(`(__ws.engines.get('${shell}')?.term.input('\\x03', true), 1)`);
       await sleep(1000);
       await js(`(__ws.call('terminal.stop', { id: '${shell}' }), 1)`);
-      await view('home');
+      await view(project);
     } },
-  listening: { what: "listening on Home, to the level the checks' tone makes (no microphone)", window: true, settle: 4,
-    enter: async () => { await up(); await view('home'); await tone(true); }, leave: async () => tone(false) },
+  listening: { what: "listening, to the level the checks' tone makes (no microphone)", window: true, settle: 4,
+    enter: async () => { await up(); await view(project); await tone(true); }, leave: async () => tone(false) },
   thinking: { what: 'a thought on its way: placed and held before it starts', window: true, settle: 4,
-    enter: async () => { await up(); await held(); await view('home'); } },
+    enter: async () => { await up(); await held(); await view(project); } },
   working: { what: 'agents working: the fixture agent in its turn', window: true, settle: 4,
-    enter: async () => { await up(); await working(); await view('home'); } },
-  question: { what: 'a question waiting, on Home', window: true, settle: 4,
-    enter: async () => { await up(); await asking(); await view('home'); } },
+    enter: async () => { await up(); await working(); await view(project); } },
+  question: { what: 'a question waiting in its terminal strip', window: true, settle: 4,
+    enter: async () => { await up(); await asking(); } },
 };
 
 // ——— Options and the plan.
@@ -493,15 +493,6 @@ async function up() {
   }
   await sleep(300);
 }
-async function down() {
-  send('where system');
-  if (windowOpen) {
-    send('close workspace');
-    windowOpen = false;
-    await sleep(1000);
-  }
-  if (PASSIVE) send('where behind');
-}
 // The level the checks' tone gives a recording (a 220 Hz tone swelling three times a second), reported ten times a
 // second where the core's report of a recording's level goes (the page's records): the page draws listening as it does
 // while a person speaks; no microphone is opened and nothing is played.
@@ -539,8 +530,7 @@ async function asking() {
   await working();
   await has(`String(__ws.focusSession('${agentSession}'))`, 'true', 10);
   await line('ask:Deploy to staging?');
-  await view('home');
-  if (!(await has("(document.querySelector('.needs')?.innerText ?? '')", 'Deploy to staging?', 10))) throw new Error('the question does not show on Home');
+  if (!(await has("(document.querySelector('.strip')?.innerText ?? '')", 'Deploy to staging?', 10))) throw new Error('the question does not show in the strip');
   agent = 'asking';
 }
 // A shell in the project, counting as fast as zsh prints: a build's log, without end until Control-C.
@@ -785,7 +775,7 @@ async function main() {
       const after = spec.window ? await pageNow() : null, counted = spec.read ? await spec.read() : null;
       const row = { ...summary(got, spec), state: p.state, effects: p.effects };
       const notes = [];
-      if (after) notes.push(`light ${after[1]}, band canvas ${after[2]}, focus ${after[4]}`);
+      if (after) notes.push(`canvases ${after[1]}, focus ${after[2]}`);
       if (count !== null && counted !== null) notes.push(`${F((counted - count) / Math.max(1, row.n), 0)} lines/s`);
       if (p.state === 'sidebar') notes.push(`${slides} slides`);
       if (spec.window && upNote) notes.push(upNote);
@@ -905,7 +895,7 @@ function floorRefusals(f) {
   return no;
 }
 async function pageNow() {
-  try { return await js("[__motion.stats.frames, document.querySelector('.light')?.dataset.state ?? 'none', (c => c ? c.width + 'x' + c.height : 'none')(document.querySelector('.band canvas')), document.querySelectorAll('canvas').length, document.activeElement?.id || document.activeElement?.tagName || 'none']", 3000); } catch { return null; }
+  try { return await js("[__motion.stats.frames, document.querySelectorAll('canvas').length, document.activeElement?.id || document.activeElement?.tagName || 'none']", 3000); } catch { return null; }
 }
 
 if (require.main === module) {

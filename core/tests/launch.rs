@@ -124,7 +124,7 @@ fn a_run_is_the_direct_child_of_a_new_terminal_and_has_its_sessions_token() {
     assert_eq!(row.agent.as_deref(), Some("fixture"));
     assert_eq!(row.cwd, s.w.model.projects[&s.project].folder);
     let guide = std::fs::read_to_string(Path::new(&row.cwd).join(".align52/guide.md")).unwrap();
-    for command in ["show", "built", "read", "still-true"] {
+    for command in ["show", "built", "read", "still-true", "bin"] {
         assert!(guide.contains(&format!("align52 {command} ")));
     }
     // The adapter's command line, its program found on the PATH: no shell.
@@ -1112,5 +1112,57 @@ fn silent_at_start_agent_leaves_starting_when_running_and_works_on_first_prompt(
         m.session(sid).state == SessionState::Ended
             && m.terminals[&term].kind == TerminalKind::Shell
             && m.terminals[&term].agent.is_none()
+    });
+}
+
+#[test]
+fn sending_to_an_ended_session_with_a_resume_handle_starts_a_session_carrying_handle_and_text() {
+    let mut s = Scene::real("lr", "fixture");
+    let (_, creator, first_terminal) = started(&mut s, "draw the header");
+    let mut first = screen(&s, first_terminal);
+    first.line("event:ready:conv-42");
+    s.w.until("creator session records its resume handle", |m| {
+        m.session(creator).resume.as_deref() == Some("conv-42")
+    });
+    first.line("exit:0");
+    s.w.until("creator session ends", |m| {
+        m.session(creator).state == SessionState::Ended
+    });
+    drop(first);
+
+    let send_id = ThoughtId::mint();
+    let text = "app/header: Keep the spacing";
+    s.w.ok::<call::ThoughtCapture>(&Capture {
+        project_id: Some(s.project),
+        session_id: Some(creator),
+        ..typed(send_id, text)
+    });
+    launched(&mut s, send_id);
+
+    let resumed = s.w.model.thought(send_id).session_id.unwrap();
+    assert_ne!(resumed, creator, "resuming opens a new session record");
+    let terminal = s.w.model.session(resumed).terminal_id.unwrap();
+    assert_ne!(terminal, first_terminal, "resuming opens a new terminal");
+
+    let row = s.w.model.terminals[&terminal].clone();
+    assert_eq!(row.project_id, Some(s.project));
+    assert_eq!(row.kind, TerminalKind::Agent);
+    assert!(
+        row.argv.windows(2).any(|w| w == ["--resume", "conv-42"]),
+        "expected --resume conv-42 in argv: {:?}",
+        row.argv
+    );
+    assert!(
+        row.argv.iter().any(|arg| arg == text),
+        "expected send text in argv: {:?}",
+        row.argv
+    );
+
+    let mut resumed_screen = screen(&s, terminal);
+    resumed_screen.until("--resume conv-42");
+    resumed_screen.until(text);
+    resumed_screen.line("exit:0");
+    s.w.until("resumed session ends cleanly", |m| {
+        m.session(resumed).state == SessionState::Ended
     });
 }

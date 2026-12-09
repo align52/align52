@@ -21,7 +21,6 @@
   --fg:#f5f5f7;        /* 17.7 : 1 on --bg */
   --fg2:#afb0b8;       /*  8.0 : 1 */
   --fg3:var(--fg2);       /*  4.8 : 1; times, hints, disabled */
-  --fg-field:#d4d5db;  /* secondary words on the Composer's surface: 10 : 1 on it with the keyboard */
   --ink:#0d0d0e;       /* text on metal */
   /* The product whose mark is drawn, including marks shipped as artwork. */
   --agent-claude:#d97757;
@@ -51,7 +50,7 @@
   --plus:var(--fg2); --minus:var(--fg3);              /* a diffstat's counts */
   --add:rgb(155 203 167/.09); --del:rgb(240 113 110/.09);  /* a diff's lines, under the sign that marks them */
   /* Materials (NOTES §5): every control is one of four, on the ground above.
-     Surface: the Composer: opaque graphite of the ground's own family with a hairline round it, brighter along its
+     Surface: opaque graphite of the ground's own family with a hairline round it, brighter along its
        top. The room's light stands around it and never shows through it, so it has no colour of its own.
      Metal: the key, the one primary action in view, and the caps that show a key. A flat, evenly lit face its label
        always reads on (--ink on it is 15 : 1); the metal is at its edges: a bright top edge and a soft shadow beneath. Never a band behind the words.
@@ -128,7 +127,7 @@
   --ts:1;
   --ui:system-ui,-apple-system,"Segoe UI Variable","Segoe UI",sans-serif;
   --mono:ui-monospace,"SF Mono",Menlo,"Cascadia Mono",Consolas,monospace;
-  --f-thought:400 round(20px*var(--ts),1px)/round(28px*var(--ts),1px) var(--ui);   /* the Composer's thought */
+  --f-thought:400 round(20px*var(--ts),1px)/round(28px*var(--ts),1px) var(--ui);   /* the large words of a heading */
   --f-question:500 round(16px*var(--ts),1px)/round(22px*var(--ts),1px) var(--ui);  /* a question, wherever it is asked; a thought in the capture sheet; a find field */
   --f-title:600 round(13px*var(--ts),1px)/round(18px*var(--ts),1px) var(--ui);     /* where you are: the window's and a sheet's title; and the word on a key and on the default answer */
   --f-label:500 round(13px*var(--ts),1px)/round(18px*var(--ts),1px) var(--ui);     /* a row's label: a thought, a workspace, a setting */
@@ -152,7 +151,7 @@
   --r1:3px;   /* controls, key caps */
   --r2:6px;   /* host-drawn panels */
   --r3:10px;  /* bottom corners of sheets */
-  --r4:20px;  /* the Composer's surface */
+  --r4:20px;  /* a surface */
   --entry-key-gap:6px; --entry-text-inset:30px; --entry-editor-inset:22px;
   --entry-row-pad:9px; --entry-editor-pad:3px; --flow-name-pad:10px; --flow-head-overlap:-5px;
   --part-section-space:28px; --flow-detail-space:14px;

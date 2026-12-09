@@ -2,25 +2,23 @@
 # host/scripts/smoke.sh: builds Align52 with a core that has the fixture agent, runs it on a
 # temporary data folder and drives it through its debug channel: a core ten seconds slow to start (the window shown
 # before it is there, and a quit while it starts leaving nothing running), first-start welcome into the empty window,
-# the project composer's agent control and Tab order (with no weights), ⌘N's New session menu (choosing a project and
-# starting an agent whose terminal tab and sidebar row carry its mark from the start, waiting at Idle with "Waiting
-# for a prompt" until its first prompt starts a turn), direct capture in a project, folder-trust and agent questions
-# in a terminal's strip (with rule 5's global answer keys, affirm, speech into a reply field, and strip keys), the
-# status menu and result pane, the workspace (shells, splits, Focus surface, dragging a tab, divider, Find, Copy/Paste,
-# adopted agent sessions, sign-in terminal in Scratch, project task field growth and ⌘K destination list with Open a
-# folder…, text size, close countdown, Move to sidebar and restore, Stop, terminal preferences), the sidebar's slide
-# and scrolling without bars, Settings (what Return does, keyboard layout, the global session/answer/hold-to-talk
-# recorders with their refusals, login and update rows, how long finished tasks are kept, terminal switches, text size,
-# terminal scrollback pill), automatically kept work and Discard, Models and switching project by name, voice (a speech
-# service allowed, a thought spoken, E to edit first, words spoken into a field, cancel and failure, with a tone made
-# in the page in place of a microphone and a speech service of the check's own on this machine), picking an agent for
-# one thought and refused agents, what the host opens and refuses to (with an opener of the check's own: nothing is
-# opened on this Mac), links in a real terminal, a session's details sheet (⌘I), a terminal open in 8 places, previews
-# beside a terminal (what a link opens, each kind, what a frame is held to by a page that tries everything it may not,
-# align52 preview run as an agent runs it, staying current, a file that went away, a server that starts later, the
-# keys, the ninth, a top-frame navigation, a restart), popping a workspace into its own window, speech on this Mac
-# (Settings, download, helper, and real model language check when SPEECH_MODEL is set), quit and relaunch with the
-# layout and previews restored and nothing rerun, closing and reopening a project, and typing in the restored terminal.
+# ⌘N's New session menu (choosing a project and starting an agent whose terminal tab and sidebar row carry its mark
+# from the start, waiting at Idle with "Waiting for a prompt" until its first prompt starts a turn), direct capture in
+# a project, folder-trust and agent questions in a terminal's strip (with rule 5's global answer keys, affirm, speech
+# into a reply field, and strip keys), the status menu and result pane, the workspace (shells, splits, Focus surface,
+# dragging a tab, divider, Find, Copy/Paste, adopted agent sessions, sign-in terminal in Scratch, text size, close
+# countdown, Move to sidebar and restore, Stop, terminal preferences), the sidebar's slide and scrolling without bars,
+# Settings (keyboard layout, the global session/answer/hold-to-talk recorders with their refusals,
+# login and update rows, how long finished tasks are kept, terminal switches, text size, terminal scrollback pill),
+# automatically kept work and Discard, Models, voice (a speech service allowed, keychain key, and spoken languages,
+# with a speech service of the check's own on this machine), what the host opens and refuses to (with an opener of the
+# check's own: nothing is opened on this Mac), links in a real terminal, a session's details sheet (⌘I), a terminal
+# open in 8 places, previews beside a terminal (what a link opens, each kind, what a frame is held to by a page that
+# tries everything it may not, align52 preview run as an agent runs it, staying current, a file that went away, a
+# server that starts later, the keys, the ninth, a top-frame navigation, a restart), popping a workspace into its own
+# window, speech on this Mac (Settings, download, helper, and real model language check when SPEECH_MODEL is set),
+# quit and relaunch with the layout and previews restored and nothing rerun, closing and reopening a project, and
+# typing in the restored terminal.
 # Workspace steps use the passive app's standard input. On macOS 27 and newer the separate
 # native writing-button check uses the desktop pointer and foreground window, including with
 # --ci-native. Prints PASS or FAIL per promise; exits non-zero on any FAIL. SHOTS=<folder> also
@@ -81,16 +79,13 @@ fi
 
 # (The headless checks: none with --only.)
 if [ -z "$only" ]; then
-# CI runs these three independent suites in the required Mac page jobs.
+# CI runs these two independent suites in the required Mac page jobs.
 if [ "$ci_native" = false ]; then
 section "One type system (headless, every state of both pages)"
 if out="$(node "$root/scripts/type-check.cjs" 2>&1)"; then pass "$(echo "$out" | tail -1 | sed 's/^PASS  //')"; else echo "$out" | grep '^FAIL' | sed 's/^FAIL  /  /'; fail "the type scale"; fi
 
 section "Settings' words: a label that reads by itself and one sentence of help on every row, none of the words a person does not use (headless)"
 if out="$(node "$root/scripts/words-check.cjs" 2>&1)"; then pass "$(echo "$out" | tail -1 | sed 's/^PASS  //')"; else echo "$out" | grep '^FAIL' | sed 's/^FAIL  /  /'; fail "Settings' words"; fi
-
-section "The Composer's field is the person's while a thought is sent (headless, real keys, a core that answers late or refuses)"
-if out="$(node "$root/scripts/composer-check.cjs" 2>&1)"; then pass "$(echo "$out" | tail -1 | sed 's/^PASS  //')"; else echo "$out" | grep '^FAIL' | sed 's/^FAIL  /  /'; fail "the Composer's field"; fi
 fi
 
 section "Links in terminals (headless, a real pointer and real keys, a host that keeps what it is asked to open)"
@@ -344,59 +339,11 @@ usual="$([ "$reduced" = true ] && echo still || echo full)"
 [ "$(js workspace "String(isSecureContext && typeof navigator.mediaDevices?.getUserMedia === 'function')")" = true ] \
   && pass "the workspace page may ask for the microphone (secure, with getUserMedia)" || fail "the workspace page offers getUserMedia"
 
-new_task() {
-  fixture_project || return 1
-  js workspace "(() => { if (__ws.ui.sheet) __ws.dismiss(); __ws.show('$project'); __ws.open({kind:'capture',session:''}); return true; })()" >/dev/null
-  until_has workspace "eval String(!!document.querySelector('#capture-input')?.offsetWidth)" 5 true &&
-    js workspace "(document.querySelector('#capture-input').focus(), true)" >/dev/null
-}
-# Who runs a thought is one control in the Composer's foot: the mark and name of the agent that runs it and a chevron,
-# which opens a list in the chip's style; no row of rings, no weight key, no system menu (NOTES §13).
-new_task
-agentc="document.querySelector('.sheet .cap-agent')"
-until_has workspace "eval String($agentc?.dataset.agent === 'fixture' && !!$agentc.querySelector('.amark') && $agentc.title === 'Agent for the next task: Fixture agent' && $agentc.getAttribute('aria-label') === 'Choose agent, Fixture agent' && !document.querySelector('.hx .list, .rail .off, .home .rings, .sheet .cap-row select, .sheet .cap-weight'))" 5 "true" \
-  && pass "who runs a thought is one control: the agent's mark and name with a chevron, named in its tooltip and for VoiceOver; no row of rings, no weight control, no names in the rail" || fail "the agent control" "$(js workspace "$agentc?.outerHTML.slice(0, 200)")"
-js workspace "($agentc.click(), 1)" >/dev/null
-until_has workspace "eval String(!!document.querySelector('.sheet .agent-list:popover-open'))" 3 "true" || fail "the agent control opens its list"
-other="$(js workspace "document.querySelector('.sheet .agent-list [role=option][data-agent^=fixture-]:not([data-s=off])')?.dataset.agent ?? ''")"
-if [ -n "$other" ]; then
-  js workspace "(document.querySelector('.sheet .agent-list [data-agent=$other]').click(), 1)" >/dev/null
-  until_has workspace "eval $agentc.dataset.agent" 3 "$other" \
-    && [ "$(js workspace "__ws.records.prefs.get('agent').value + ' ' + __speech.cap.agent")" = "fixture $other" ] \
-    && pass "the control's list picks another agent for the thought being written; the default, the core's preference, stays as it was" || fail "picking an agent from the list"
-  # The list comes in the page's next frame: the row is clicked once it is there.
-  js workspace "($agentc.click(), 1)" >/dev/null
-  until_has workspace "eval String(!!document.querySelector('.sheet .agent-list [data-agent=fixture]'))" 3 "true" \
-    && js workspace "(document.querySelector('.sheet .agent-list [data-agent=fixture]').click(), 1)" >/dev/null
-  until_has workspace "eval $agentc?.dataset.agent + ' ' + __speech.cap.agent" 3 "fixture undefined" || fail "the usual agent is chosen again"
-else
-  js workspace "(document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })), 1)" >/dev/null
-fi
-
-# The task sheet keeps Talk available with a draft. Start follows it once enabled.
-tab_from_agent() {
-  local steps=$1 order="" i
-  js workspace "($agentc.focus(), 1)" >/dev/null
-  for ((i=0; i<steps; i++)); do
-    send "tabkey workspace"
-    sleep 0.4
-    order="$order $(js workspace "(a => a.id || a.getAttribute('aria-label') || a.querySelector('.capture-action')?.textContent || a.tagName)(document.activeElement)")"
-  done
-  echo "$order"
-}
-order_empty=$(tab_from_agent 2)
-js workspace "(document.querySelector('.sheet #capture-input').focus(), document.execCommand('insertText', false, 'Tab through the foot'), 1)" >/dev/null
-order_text=$(tab_from_agent 3)
-[ "$order_empty|$order_text" = " capture-input Talk| capture-input Talk Start" ] && pass "Tab from the agent reaches the field, Talk and, with a draft, Start" || fail "Tab through the Composer's foot" "$order_empty | $order_text"
-js workspace "(document.querySelector('.sheet #capture-input').focus(), document.execCommand('selectAll'), document.execCommand('delete'), 1)" >/dev/null
-
-js workspace "(__ws.dismiss(),1)" >/dev/null
-
 if part "New session menu, agent mark, waiting session and first prompt"; then
 fixture_project || { fail "the fixture folder opens"; exit 1; }
 until_has workspace "text #sidebar" 10 "project" && pass "choosing a folder opens it as a workspace" || fail "the folder opens"
 js workspace "(window.smokePriorTerminals = new Set(__ws.records.terminals.keys()), __ws.command('new-task'), 1)" >/dev/null
-until_has workspace "eval String(!!document.activeElement?.closest('#session-menu:popover-open') && !document.querySelector('.sheet'))" 5 "true" \
+until_has workspace "eval String(!!document.activeElement?.closest('#session-menu:popover-open') && __ws.ui.sheet === null && !document.querySelector('.popup-layer:not([inert]) .sheet'))" 5 "true" \
   && until_has workspace "text #session-menu" 5 "Fixture agent" \
   && pass "⌘N opens the New session menu above the workspace with its project and installed agents" || fail "New session menu opens" "$(ask workspace "text #session-menu")"
 shot new-session-menu workspace
@@ -429,12 +376,7 @@ fi
 
 if part "Capture in a project"; then
 fixture_project || { fail "the fixture folder opens"; exit 1; }
-new_task
-js workspace "(__speech.cap.dest = undefined, __motion.redraw(), true)" >/dev/null
-until_has workspace "eval String(!!document.querySelector('.sheet #capture-input') && !document.querySelector('.sheet #dest-chip'))" 5 true || fail "the Composer omits its current project"
-until_has workspace "eval String(document.activeElement === document.querySelector('.sheet #capture-input'))" 5 "true" || fail "the project Composer takes the keyboard"
-ask workspace "type Hello from the smoke" >/dev/null
-ask workspace "key Enter" >/dev/null
+js workspace "__ws.call('thought.capture', { id: __ws.uuid7(), project_id: '$project', source: 'typed', text: 'Hello from the smoke', strokes: [] })" >/dev/null
 until_has workspace "$(thought 'Hello from the smoke' phase)" 8 "working" \
   && [ "$(js workspace "String([...__ws.records.thoughts.values()].find(t=>t.text==='Hello from the smoke')?.hold_until == null)")" = true ] \
   && [ "$(hstate 'd["status"]["description"]')" = Align52 ] \
@@ -518,7 +460,7 @@ term_line "event:turn_finished:All green."
 until_has workspace "eval [...__ws.records.results.values()].some(r=>r.summary==='All green.')" 10 True || fail "the result reaches the window"
 [ "$(hstate 'd["status"]["description"]')" = Align52 ] || fail "a result leaves the icon at rest"
 send "where system"
-js workspace "(__ws.open({kind:'review',thought:[...__ws.records.results.values()].find(r=>r.summary==='All green.').thought_id,report:true}),1)" >/dev/null
+js workspace "(__ws.open({kind:'review',thought:[...__ws.records.results.values()].find(r=>r.summary==='All green.').thought_id}),1)" >/dev/null
 until_has workspace "text .result-pane" 5 "All green." || fail "the result opens in the workspace"
 shot result workspace
 fi
@@ -587,33 +529,8 @@ js workspace "(__ws.newTerminal(__ws.LOOSE, {title: 'Sign in'}), 1)" >/dev/null
 loose=$(js workspace "__ws.current().id")
 until_has workspace "eval String(__ws.records.terminals.get('$loose')?.project_id)" 5 "null" \
   && until_has workspace "eval document.querySelector('.srow[data-id=\"$loose\"]')?.closest('.ws')?.querySelector('.name .lbl')?.textContent" 5 "Scratch" && pass "a sign-in terminal runs with no project and is listed in Scratch" || fail "a sign-in terminal"
-new_task
-short=$(js workspace "document.querySelector('.sheet #capture-input').clientHeight")
-js workspace "(document.querySelector('.sheet #capture-input').focus(), document.execCommand('insertText', false, 'A thought typed in the composer needs room for a second line. '.repeat(4)), 1)" >/dev/null
-until_has workspace "eval String(document.querySelector('.sheet #capture-input').clientHeight > $short)" 3 "true" \
-  && [ "$(js workspace "(b => b.textContent + ' ' + b.disabled)(document.querySelector('.sheet .cap-row .key'))")" = "Start false" ] \
-  && pass "The composer grows to fit a longer thought and keeps its Start key available" || fail "the project task field"
-# “Routing”. The anchored destination picker opens via ⌘K in the top layer with no For later entry; Escape returns to its opener.
-press workspace ".sheet #capture-input" k true >/dev/null
-inside="(r => r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth)(document.querySelector('.places-list:popover-open').getBoundingClientRect())"
-until_has workspace "text .sheet .places-list" 3 "project" && [ "$(js workspace "String($inside && !document.querySelector('.places-list [data-to=later]'))")" = true ] \
-  && press workspace ".sheet #cap-find" Escape >/dev/null \
-  && until_has workspace "eval String(!document.querySelector('.places-list:popover-open:not([inert])') && document.activeElement.id === 'capture-input')" 3 "true" \
-  && pass "the destination list stays inside the window with no For later row and Escape returns to its opener" || fail "choosing a destination"
-# "Open a folder…" in that list, pressed as WebKit presses a button (design/ui-directions/NOTES.md §13): the
-# press takes no keyboard, and before, the field lost it, the list closed under the pointer and the click never
-# landed. Here the press is the app's web view's own event (not a real pointer, which this check never moves): the list
-# keeps the keyboard where it is, the click reaches the row, and the folder panel's answer (ALIGN52_PICK) is chosen.
-press workspace ".sheet #capture-input" k true >/dev/null
-pressed="(b => { const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true }); b.dispatchEvent(down); if (!down.defaultPrevented) document.activeElement?.blur(); return new Promise(r => setTimeout(() => { const row = [...document.querySelectorAll('.sheet .cap-list button')].find(x => x.textContent.includes('Open a folder')); if (row) (row.dispatchEvent(new MouseEvent('mouseup', { bubbles: true })), row.click()); r(String(down.defaultPrevented) + ' ' + !!row); }, 50)); })([...document.querySelectorAll('.sheet .cap-list button')].find(x => x.textContent.includes('Open a folder')))"
-until_has workspace "text .sheet .cap-list" 3 "Open a folder" && [ "$(js workspace "$pressed")" = "true true" ] \
-  && until_has workspace "eval __speech.cap.dest + ' ' + document.activeElement?.id" 5 "$project capture-input" \
-  && pass "a press on Open a folder… in the destination list keeps the keyboard, its click lands, and the folder the panel gives is where the thought goes" || fail "Open a folder… from the destination list" "$(js workspace "__speech.cap.dest + ' ' + document.activeElement?.id")"
-js workspace "(__speech.cap.dest = undefined, __motion.redraw(), 1)" >/dev/null
-js workspace "(document.querySelector('.sheet #capture-input').focus(), document.execCommand('selectAll'), document.execCommand('delete'), 1)" >/dev/null
-js workspace "(__ws.dismiss(),1)" >/dev/null
 js workspace "(__ws.command('new-task'), 1)" >/dev/null
-until_has workspace "eval String(!!document.activeElement?.closest('#session-menu:popover-open') && !document.querySelector('.sheet'))" 3 true \
+until_has workspace "eval String(!!document.activeElement?.closest('#session-menu:popover-open') && __ws.ui.sheet === null && !document.querySelector('.popup-layer:not([inert]) .sheet'))" 3 true \
   && pass "New session opens the project and agent menu above the workspace" || fail "New session"
 send "key workspace Escape"
 js workspace "(__ws.focusSession('$shell'), __ws.command('bigger'), __ws.command('bigger'), 1)" >/dev/null
@@ -746,7 +663,7 @@ js workspace "(__ws.command('close-tab'), 1)" >/dev/null
 until_has workspace "eval String(__ws.ui.sheet)" 3 "null" && pass "⌘W closes the sheet in front" || fail "⌘W with a sheet open"
 fi
 
-if part "Settings: what Return does, the two keys on one recorder, how long thoughts are kept, the terminal's switches, text size"; then
+if part "Settings: the two keys on one recorder, how long thoughts are kept, the terminal's switches, text size"; then
 # A key pressed on the recorder in row `$1`, as the keyboard would: `$2` its code, then which modifiers are held.
 record() {
   js workspace "(r => (r.querySelector('.rec[aria-pressed=false]')?.click(), 1))($(setting "$1"))" >/dev/null
@@ -758,26 +675,7 @@ key_row() { echo "eval (r => [r.querySelector('.rec kbd')?.textContent ?? 'no ke
 
 pref() { echo "eval JSON.stringify(__ws.records.prefs.get('$1')?.value ?? null)"; }
 js workspace "(__ws.show('statistics'), __ws.open({ kind: 'settings', at: 'thoughts' }), 1)" >/dev/null
-until_has workspace "text .set-pane" 5 "Return key when writing a task" || fail "the Thoughts section shows its rows"
-# Return: as set, the Composer's key says what sends, and the field does it.
-choose_in "Return key when writing a task" "Starts a new line"
-until_has workspace "$(pref return_sends)" 3 "false" && foot_of "Return key when writing a task" >/dev/null \
-  && until_has workspace "eval document.querySelector('.sheet .sh-hint')?.textContent" 3 "Command-Return sends it; in a reply to an agent, Return always sends." \
-  || fail "Return starts a new line, once chosen"
-new_task
-js workspace "(document.querySelector('.sheet #capture-input').focus(), document.execCommand('selectAll'), document.execCommand('delete'), document.execCommand('insertText', false, 'see whether return sends'), 1)" >/dev/null
-key_cap="$(js workspace "document.querySelector('.sheet .capture .key .key-ret')?.textContent ?? ''")"
-before=$(js workspace "__ws.records.thoughts.size")
-press workspace ".sheet #capture-input" Enter >/dev/null
-sleep 0.6
-held="$(js workspace "document.querySelector('.sheet #capture-input').value + ' ' + (__ws.records.thoughts.size - $before)")"
-press workspace ".sheet #capture-input" Enter true >/dev/null
-until_has workspace "eval __speech.cap.draft + '|' + (__ws.records.thoughts.size - $before)" 5 "|1" && [ "$held" = "see whether return sends 0" ] && [ "$key_cap" = "⌘" ] \
-  && pass "with Return set to start a new line, Return sends nothing and ⌘Return sends the thought; the Composer's key shows ⌘ with Return" || fail "Return as a preference" "$held | $key_cap"
-js workspace "(async () => { const t = [...__ws.records.thoughts.values()].find((x) => x.text === 'see whether return sends'); if (t) { const sid = t.session_id, tid = sid && __ws.records.sessions.get(sid)?.terminal_id; await __ws.call('thought.stop', { id: t.id }).catch(() => 0); if (tid) { await __ws.call('terminal.stop', { id: tid }).catch(() => 0); __ws.focusSession(tid); __ws.command('close-tab'); } await __ws.call('delete', { c: 'thoughts', id: t.id }).catch(() => 0); } return 1; })()" >/dev/null
-send 'call delete {"c":"prefs","id":"return_sends"}'
-new_task
-until_has workspace "eval String(document.querySelector('.sheet .capture .key .key-ret').textContent)" 3 "" || fail "Return sends again"
+until_has workspace "text .set-pane" 5 "Key to start a session, from any app" || fail "the Thoughts section shows its rows"
 # The keyboard's own names: a Mac's web view cannot say what a key prints, so the host does, from the layout in use.
 layout="$(js workspace "__ws.call('host.layout', {}).then((m) => [[...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].every((c) => [...(m['Key' + c] ?? '')].length === 1), [...'0123456789'].every((d) => m['Digit' + d]), Object.keys(m).length].join(' '))")"
 case "$layout" in "true true "*) pass "the host says what each key prints in the keyboard layout in use, by its place ($(echo "$layout" | cut -d' ' -f3) keys): the names of keys bound by their place" ;; *) fail "the keyboard layout from the host" "$layout" ;; esac
@@ -856,9 +754,8 @@ until_has workspace "$(key_row "Key to hold while you talk")" 5 "⌥Space | fals
 record "Key to hold while you talk" Space
 until_has workspace "$(key_row "Key to hold while you talk")" 3 "A shortcut needs Control" || fail "a bare talk key is refused by the core"
 record "Key to hold while you talk" KeyT true
-until_has workspace "$(key_row "Key to hold while you talk")" 3 "⌃T | false | " && new_task && until_has workspace "text .sheet .mic kbd" 3 "⌃T" \
-  && pass "the hold-to-talk key is recorded the same way and stored as its preference; a bare key is refused in the core's sentence; the Composer's microphone and Settings name the new key at once" || fail "the hold-to-talk key" "$(ask workspace "$(key_row "Key to hold while you talk")")"
-js workspace "(__ws.open({kind:'settings',at:'voice'}),1)" >/dev/null
+until_has workspace "$(key_row "Key to hold while you talk")" 3 "⌃T | false | " && until_has workspace "$(pref talk_key)" 3 '"code":"KeyT"' \
+  && pass "the hold-to-talk key is recorded the same way and stored as its preference; a bare key is refused in the core's sentence; Settings names the new key at once" || fail "the hold-to-talk key" "$(ask workspace "$(key_row "Key to hold while you talk")")"
 shot settings-voice workspace
 js workspace "(r => ([...r.querySelectorAll('.btn')].find((b) => b.textContent === 'Use ⌥Space').click(), 1))($(setting "Key to hold while you talk"))" >/dev/null
 until_has workspace "$(key_row "Key to hold while you talk")" 3 "⌥Space | false | " && [ "$(ask workspace "$(pref talk_key)")" = null ] || fail "the talk key's default"
@@ -909,40 +806,18 @@ until_has workspace "text .sheet" 5 "Discard the changes" && ask workspace "clic
 js workspace "__ws.call('put',{c:'projects',id:'$project',patch:{isolate:'never'}})" >/dev/null
 fi
 
-field="document.querySelector('.sheet #capture-input')"
-# Types a thought in the project Composer and sends it; `clear_field` empties the field.
-home_says() { js workspace "($field.focus(), document.execCommand('selectAll'), document.execCommand('insertText', false, '$1'), 1)" >/dev/null; send "key workspace Enter"; }
-clear_field() { js "${1:-workspace}" "(document.querySelector('#capture-input').focus(), document.execCommand('selectAll'), document.execCommand('delete'), 1)" >/dev/null; }
-thoughts() { js workspace "__ws.records.thoughts.size"; }
-if part "Models and switching project by name"; then
+if part "Models"; then
 js workspace "(__ws.open({kind:'settings',at:'models'}), 1)" >/dev/null
 until_has workspace "text .settings" 5 "Local model" && until_has workspace "text .settings" 5 "Agents on the local model" \
   && pass "Models shows the local model and its agent choices" || fail "Models settings"
 js workspace "(__ws.dismiss(),__ws.show('statistics'),1)" >/dev/null
-count=$(thoughts)
-new_task && home_says "project"
-until_has workspace "eval __ws.ui.view" 5 "$project" && [ "$(thoughts)" = "$count" ] \
-  && pass "a project name switches the window without making a task" || fail "switch project by name"
-js workspace "(__ws.show('statistics'),1)" >/dev/null
 fi
 
-if part "Voice: a speech service chosen, a thought spoken, a failure, and cancel (a tone made in the page; no microphone)"; then
-tone() { js "${1:-workspace}" "(__speech.talk.source = 'tone')" >/dev/null; }
-mic_down() { js workspace "(window.smokePress = performance.now(), document.querySelector('.sheet .mic').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerId: 1 })), 1)" >/dev/null; }
-mic_up() { js workspace "(window.smokeHold = (performance.now() - smokePress) / 1000, document.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })), 1)" >/dev/null; }
-listening() {
-  until_has workspace "eval String($field?.placeholder === 'Listening' && document.querySelector('.sheet .hear')?.dataset.phase === 'recording')" 5 true
-}
-quiet() { until_has "${1:-workspace}" "eval String(__speech.live()) + ' ' + __records_size()" 5 "false 0"; }
-js workspace "(window.__records_size = () => __ws.records.dictations.size, 1)" >/dev/null
+if part "Voice: choosing a speech service, key storage, and languages"; then
 send 'call delete {"c":"prefs","id":"speech_by"}'
 until_has workspace "eval String(__ws.records.prefs.has('speech_by'))" 3 "false" || fail "no speech service is chosen"
-# Without a service the microphone brings the welcome's last step (nothing of it under the Composer), which says what on this
-# Mac needs, as Voice in Settings does; Escape leaves it for Home.
-js workspace "(__ws.show('statistics'), 1)" >/dev/null
-new_task && until_has workspace "eval String(!!document.querySelector('.sheet .mic'))" 5 "true" && ask workspace "click .sheet .mic" >/dev/null
-until_has workspace "eval __ws.ui.sheet?.kind + ' ' + __ws.ui.sheet?.at" 5 "settings voice" && ask workspace "text .settings" | grep -q "Needs a model first" \
-  && pass "with speech unconfigured the microphone opens Voice settings and shows the required model" || fail "voice with nothing set up"
+js workspace "(__ws.show('statistics'), __ws.open({ kind: 'settings', at: 'voice' }), 1)" >/dev/null
+until_has workspace "text .settings" 5 "Needs a model first" || fail "Voice settings opens"
 choose_in "Where your speech becomes text" "At a speech service"
 until_has workspace "text .sheet" 3 "Data sent to" || fail "the speech sheet opens"
 js workspace "(document.querySelectorAll('.terms .seg button')[2].click(), 1)" >/dev/null
@@ -968,106 +843,11 @@ language German
 until_has workspace "eval JSON.stringify(__ws.records.prefs.get('speech_languages')?.value)" 3 '["de"]' && language English
 until_has workspace "eval JSON.stringify(__ws.records.prefs.get('speech_languages')?.value)" 3 '["de","en"]' && pass "the languages spoken are a small choice, German and English first" || fail "the languages"
 js workspace "(__ws.dismiss(), __ws.show('statistics'), 1)" >/dev/null
-# A thought spoken into the empty Composer: the wave follows the level the core hears, and letting go sends it.
-before=$(thoughts)
-tone
-echo "Make the header stay on one line in project" > "$tmp/says"
-: > "$tmp/speech.log"
-new_task
-js workspace "($field.focus(), 1)" >/dev/null
-mic_down
-listening && until_has workspace "eval String(__speech.live() && [...__ws.records.dictations.values()][0]?.level > 20 && __ws.ui.voice && Number(document.querySelector('.sheet .lvl')?.style.getPropertyValue('--l')) > 0.2)" 5 "true" \
-  && pass "holding the microphone records: the field says Listening, its meter follows the level the core hears, and the motion listens" || fail "recording" "$(js workspace "JSON.stringify([__speech.live(), [...__ws.records.dictations.values()], __ws.ui.voice, __speech.talk])" | cut -c1-300)"
-shot recording workspace
-sleep 1.2
-mic_up
-until_has workspace "eval [...__ws.records.thoughts.values()].find(t => t.source === 'voice')?.text + ' ' + __speech.live() + ' ' + __ws.records.dictations.size" 10 "Make the header stay on one line in project false 0" \
-  && until_has workspace "$(thought 'Make the header stay on one line in project' phase)" 5 "working" \
-  && pass "letting go starts the spoken task in its project" || fail "a spoken thought"
-heard="$(tail -1 "$tmp/speech.log")"
-echo "$heard" | python3 -c 'import sys; p, rate, ch, bits, s, peak, hz = sys.stdin.read().split(); sys.exit(0 if (p, rate, ch, bits) == ("/v1/audio/transcriptions", "16000", "1", "16") and 1.0 < float(s) <= float(sys.argv[1]) + 0.5 and int(peak) > 3000 and 200 < float(hz) < 240 else 1)' "$(js workspace "smokeHold")" \
-  && pass "the service was sent what the page recorded: 16 kHz, one channel, 16 bits, as long as it was held, with the tone in it ($heard)" || fail "the recording as the service got it" "$heard"
-shot spoken-thought workspace
-js workspace "(__ws.show('statistics'),1)" >/dev/null
-before=$(thoughts)
-# E while a new thought records ends it as its words: they are in the field to be edited, and nothing is captured.
-new_task
-js workspace "($field.focus(), 1)" >/dev/null
-mic_down
-until_has workspace "text .sheet .hear" 5 "Edit first" && [ "$(js workspace "document.querySelector('.sheet .hear kbd').textContent + ' ' + __speech.talk.kind")" = "E thought" ] \
-  && pass "while a new thought is spoken the listening line says what letting go does and names the key that ends it as words: E, Edit first" || fail "the listening line names Edit first" "$(ask workspace "text .sheet .hear")"
-sleep 1
-js workspace "($field.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyE', key: 'e', altKey: true, bubbles: true, cancelable: true })), 1)" >/dev/null
-until_has workspace "eval $field.value + ' ' + __speech.live() + ' ' + __ws.records.dictations.size + ' ' + __ws.records.thoughts.size + ' ' + !document.querySelector('.sheet .way')" 10 "Make the header stay on one line in project false 0 $before true" \
-  && pass "E ends a spoken thought as its words: they are in the field to edit, nothing was captured or placed, and no microphone or row is left" || fail "a spoken thought ended as words" "$(js workspace "$field.value + ' ' + JSON.stringify(__speech.talk) + ' ' + __ws.records.thoughts.size")"
-mic_up
-clear_field
-# Into a field that holds text: the words arrive at the caret and nothing is sent.
-js workspace "($field.focus(), document.execCommand('insertText', false, 'First this, then'), 1)" >/dev/null
-echo "the header on one line" > "$tmp/says"
-js workspace "($field.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', key: ' ', altKey: true, bubbles: true, cancelable: true })), 1)" >/dev/null
-until_has workspace "text .sheet .hear" 5 "Release to insert words" || fail "holding ⌥Space in a field that holds text records for the field"
-sleep 1
-js workspace "(document.dispatchEvent(new KeyboardEvent('keyup', { code: 'Space', key: ' ', bubbles: true })), 1)" >/dev/null
-until_has workspace "eval $field.value + ' ' + __speech.live() + ' ' + __ws.records.dictations.size + ' ' + __ws.records.thoughts.size" 10 "First this, then the header on one line false 0 $before" \
-  && pass "⌥Space held in a field that holds text puts the words at its caret; nothing is sent, and no microphone or row is left" || fail "speech into a field" "$(js workspace "$field.value + ' ' + JSON.stringify(__speech.talk)")"
-clear_field
-# Escape cancels at any point: nothing is captured.
-mic_down
-listening || fail "the sheet starts recording before Escape"
-press workspace ".sheet #capture-input" Escape >/dev/null
-quiet && [ "$(thoughts)" = "$before" ] && [ "$(js workspace "String(!document.querySelector('.sheet .hear'))")" = true ] \
-  && pass "Escape while recording cancels it: nothing is captured, and the microphone is off" || fail "cancel"
-mic_up
-# The service fails: the core's sentence as it is, and a way to dismiss it.
-send "call put {\"c\":\"prefs\",\"id\":\"speech_by\",\"patch\":{\"server\":\"http://127.0.0.1:$port\",\"model\":\"fixture-fail\"}}"
-until_has workspace "eval __ws.records.prefs.get('speech_by')?.value.model" 3 "fixture-fail" || fail "the failing service is chosen"
-before=$(thoughts)
-new_task
-js workspace "($field.focus(), 1)" >/dev/null
-mic_down
-listening || fail "the sheet starts recording with the failing service"
-sleep 1
-mic_up
-until_has workspace "text .sheet .way.failed" 10 "The speech service failed (500)" && ask workspace "text .sheet .way.failed" | grep -q "The model is on fire" && [ "$(js workspace "String(__speech.live())")" = false ] \
-  && pass "a failed dictation shows the core's sentence as it is, with the microphone off" || fail "a failed dictation" "$(ask workspace "text .sheet .way.failed" | tr '\n' '|' | cut -c1-200)"
-shot speech-failed workspace
-js workspace "([...document.querySelectorAll('.sheet .way.failed button')].find(b => b.textContent.includes('Dismiss'))?.click(), 1)" >/dev/null
-if quiet && [ "$(thoughts)" = "$before" ] && [ "$(js workspace "String(!document.querySelector('.sheet .way.failed'))")" = true ]; then
-  pass "Dismiss removes the failure, and nothing was captured"
-else
-  fail "dismissing a failed dictation"
-  # End this fixture's dictation even when the assertion fails, before testing other sheets.
-  press workspace ".sheet #capture-input" Escape >/dev/null
-  quiet || { fail "voice fixture cleanup"; exit 1; }
-fi
 send 'call delete {"c":"prefs","id":"speech_by"}' 'call delete {"c":"prefs","id":"speech_languages"}'
 fi
 
-if part "An agent for one thought; what the host opens; links in a terminal; a session's details; a terminal open in 8 places"; then
-# A per-task agent returns to the default for the next task.
-new_task
-js workspace "(document.querySelector('.sheet .cap-agent').click(), 1)" >/dev/null
-until_has workspace "eval String(!!document.querySelector('.sheet .agent-list:popover-open'))" 3 "true" || fail "the agent control opens its list"
-other="$(js workspace "document.querySelector('.sheet .agent-list [role=option][data-agent^=fixture-]:not([data-s=off])')?.dataset.agent ?? ''")"
-if [ -n "$other" ]; then
-  js workspace "(document.querySelector('.sheet .agent-list [data-agent=$other]').click(), 1)" >/dev/null
-  home_says "Let the other agent have this one"
-  until_has workspace "$(thought 'Let the other agent have this one' agent) + ' ' + __ws.records.prefs.get('agent').value + ' ' + __speech.cap.agent" 5 "$other fixture undefined" \
-    && new_task && until_has workspace "eval document.querySelector('.sheet .cap-agent')?.dataset.agent" 5 "fixture" \
-    && pass "a thought sent with an agent picked from the list is that agent's ($other); the default stays, and the control shows the default again for the next thought" || fail "an agent picked for one thought" "$(js workspace "JSON.stringify([__speech.cap.agent, __speech.cap.refused])")"
-  js workspace "(async () => { const t = [...__ws.records.thoughts.values()].find(x => x.text === 'Let the other agent have this one'); if (t) { const tid = t.session_id && __ws.records.sessions.get(t.session_id)?.terminal_id; await __ws.call('thought.stop', { id: t.id }).catch(() => 0); if (tid) { await __ws.call('terminal.stop', { id: tid }).catch(() => 0); __ws.focusSession(tid); __ws.command('close-tab'); } await __ws.call('delete', { c: 'thoughts', id: t.id }).catch(() => 0); } return 1; })()" >/dev/null
-else
-  fail "an agent picked for one thought" "$(ask workspace "text .sheet .agent-list")"
-fi
-# An agent the core will not run a thought with: its sentence is under the field, and the words are back in it.
-new_task
-js workspace "(__speech.cap.agent = 'nobody', 1)" >/dev/null
-home_says "Nobody can run this"
-until_has workspace "text .sheet .capture [role=alert]" 5 "Align52 has no agent nobody" && [ "$(js workspace "$field.value + ' ' + __speech.cap.agent")" = "Nobody can run this nobody" ] \
-  && pass "a thought the core refuses for its agent says why under the field, in the core's sentence, and its words and its agent are back" || fail "a refused agent" "$(ask workspace "text .sheet .capture [role=alert]" | cut -c1-200)"
-js workspace "(__speech.cap.agent = undefined, __speech.cap.dest = undefined, 1)" >/dev/null
-clear_field
+if part "What the host opens; links in a terminal; a session's details; a terminal open in 8 places"; then
+fixture_project || { fail "the fixture folder opens"; exit 1; }
 js workspace "(__ws.show('$project'), 1)" >/dev/null
 
 # The host's rule for opening, asked as a page asks: a web address, or what exists inside a folder the person opened.
@@ -1119,7 +899,7 @@ sid="$(js workspace "[...__ws.records.sessions.values()].filter((s) => __ws.reco
 if [ -n "$sid" ]; then
   js workspace "(__ws.focusSession('$sid'), __ws.command('session'), 1)" >/dev/null
   said="$(js workspace "(s => [...__ws.records.thoughts.values()].find(t => t.session_id === s.id)?.text ?? '')(__ws.records.sessions.get('$sid'))")"
-  until_has workspace "eval String(__ws.ui.sheet?.kind === 'session' && document.querySelectorAll('.sheet .sx .line').length === 2 && document.querySelectorAll('.sheet .tn').length >= 1 && !!document.querySelector('.sheet .sh-f .key') && document.querySelectorAll('.sheet .sh-f .act').length >= 2)" 5 "true" \
+  until_has workspace "eval String(__ws.ui.sheet?.kind === 'session' && document.querySelectorAll('.sheet .sx .line').length === 2 && document.querySelectorAll('.sheet .tn').length >= 1 && !!document.querySelector('.sheet .sh-f .key') && document.querySelectorAll('.sheet .sh-f .act').length >= 1)" 5 "true" \
     && ask workspace "text .sheet" | grep -q "Fixture agent" && { [ -z "$said" ] || ask workspace "text .sheet .sx" | grep -qF "$said"; } \
     && pass "⌘I shows a session's details in one sheet: its agent and state, its folder, what can be done, and each turn as the thought that began it ($(js workspace "document.querySelectorAll('.sheet .tn').length") of $(js workspace "__ws.records.sessions.get('$sid').turn") turns)" || fail "a session's details" "$(ask workspace "text .sheet" | tr '\n' '|' | cut -c1-300)"
   shot session-details workspace

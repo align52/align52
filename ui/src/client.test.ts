@@ -1,7 +1,6 @@
 // The shared client against recorded frames, with a bridge that keeps what the page sends.
 // Run by `npm run check` with Node's own test runner.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import type { Control } from '../../core/proto/protocol.ts';
 import { type Bridge, CallError, Client, Records } from './client.ts';

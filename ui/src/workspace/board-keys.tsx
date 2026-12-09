@@ -10,8 +10,7 @@ import { Key } from '../kit/key.tsx';
 import { ZOOM } from './board-view.ts';
 
 const lastSurface = new WeakMap<Element, Element>();
-const surfaceAt = (target: Element) => target.closest('.person-sketch,.pb-workspace,.scratch-paper,.project-board') ??
-  target.closest('.board-worktable')?.querySelector('.project-board');
+const surfaceAt = (target: Element) => target.closest('.person-sketch,.pb-workspace,.scratch-paper');
 function rememberSurface(event: Event) {
   const target = event.target;
   if (!(target instanceof Element)) return;
@@ -25,13 +24,13 @@ document.addEventListener('pointerdown', rememberSurface, true);
 
 /** Resolve the same owner for a physical shortcut and the native Edit menu. */
 export function historySurface(target: Element | null) {
-  if (!target || target.closest('.xterm,.side,.sheet,.capture,input,textarea,[contenteditable=true],.picture-panel') ||
+  if (!target || target.closest('.xterm,.side,.sheet,input,textarea,[contenteditable=true]') ||
       document.querySelector('.popup-layer:not([inert]) .sheet,[popover]:popover-open')) return;
   const pane = target.closest('.pane');
   if (pane && !pane.matches('.focus:not([hidden])')) return;
   const surface = surfaceAt(target) ?? (pane && target.closest('.tabs') && lastSurface.get(pane));
   if (surface instanceof Element && surface.isConnected && surface.getClientRects().length &&
-      !surface.closest('[inert],[hidden],.picture-workspace[data-inspecting]')) return surface;
+      !surface.closest('[inert],[hidden]')) return surface;
 }
 
 /** The bar's place for a zoom, on a logarithmic scale between ZOOM.min and ZOOM.max: 0 to 1000. */

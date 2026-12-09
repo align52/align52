@@ -170,6 +170,11 @@ pub struct Retire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub expected_terminal_set: Option<String>,
+    /// Remember live terminals and reopen them on the next boot, resuming
+    /// agent sessions that carry a resume handle.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub relaunch: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -680,7 +680,6 @@ fn the_settings_preferences_are_stored_refused_in_a_sentence_and_restored_by_del
     // Two modifiers: a key taken from other apps on either system, and none of Align52's own window's: Windows adds Shift to Command for a letter, so Ctrl+Shift+L or M is a command there; B and H are not one on either system.
     let two = |code: &str| json!({"control": true, "alt": false, "shift": true, "meta": false, "code": code});
     let settings = [
-        ("return_sends", json!(false)),
         ("capture_key", key.clone()),
         ("talk_key", two("Space")),
         ("keep_days", json!(30)),
@@ -810,7 +809,6 @@ fn the_settings_preferences_are_stored_refused_in_a_sentence_and_restored_by_del
         invalid("Finished tasks are kept for 1 to 3650 days, or for ever with 0")
     );
     for (id, patch) in [
-        ("return_sends", json!("always")),
         ("keep_days", json!(-1)),
         ("terminal_bold_bright", json!(1)),
         ("terminal_contrast", json!(null)),

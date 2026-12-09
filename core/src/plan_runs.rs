@@ -3,7 +3,7 @@ use crate::{effects, questions, serve::Core};
 use align52_proto::*;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-pub const STANDING: &str = "Before building an interface, states, flow, schema, API or anything with alternatives, show the decision in pieces with `align52 show <file>`. Show a picture where one exists: a screen as HTML, states and flows as a diagram, data as a schema, options side by side with the chosen one marked, examples drawn. Words only for the reason. `.align52/kit.css` gives HTML the board's look. When built, run `align52 built <name>`. List decisions with `align52 read` or read one with `align52 read <name>`. Confirm unchanged anchors with `align52 still-true <name>`. Run `align52 --help` for the four command forms.";
+pub const STANDING: &str = "Before building an interface, states, flow, schema, API or anything with alternatives, show the decision in pieces with `align52 show <file>`. Show a picture where one exists: a screen as HTML, states and flows as a diagram, data as a schema, options side by side with the chosen one marked, examples drawn. Words only for the reason. `.align52/kit.css` gives HTML the board's look. When built, run `align52 built <name>`. List decisions with `align52 read` or read one with `align52 read <name>`. Confirm unchanged anchors with `align52 still-true <name>`. Move superseded agent pages or pieces to the idea bin with `align52 bin <name>… [--why \"…\"]`. Note a decision on a page or piece with `align52 note <name> \"…\"`; `align52 read` lists notes with what they are on, and your own notes change with `align52 note <note> \"…\"` and leave with `align52 bin <note>`. Run `align52 --help` for the six command forms.";
 pub const CLAUDE_BOARD: &str = "Put project pictures and pages on the board with `align52 show`, not in an artifact, unless asked for an artifact by name.";
 
 pub fn standing(areas: &[String]) -> String {
@@ -31,7 +31,6 @@ pub fn standing_for(file: &str, areas: &[String]) -> String {
 #[derive(Default)]
 pub struct Runs {
     pub(crate) page_turns: crate::plan::pages::turns::Turns,
-    pub(crate) hinted: HashSet<SessionId>,
     pub(crate) person_started: HashSet<SessionId>,
     pub(crate) board_spoken: HashSet<SessionId>,
     adopted_briefs: HashMap<SessionId, String>,
@@ -39,7 +38,6 @@ pub struct Runs {
 impl Runs {
     pub fn forget(&mut self, id: SessionId) {
         self.page_turns.forget(id);
-        self.hinted.remove(&id);
         self.person_started.remove(&id);
         self.board_spoken.remove(&id);
         self.adopted_briefs.remove(&id);
@@ -54,7 +52,7 @@ impl Runs {
 pub fn start_text(core: &mut Core, project: ProjectId, cwd: &Path, agent: &str) -> &'static str {
     match prepare_folder(core, project, cwd) {
         Ok(true) if agent == "agy" => {
-            "The four align52 commands (show, built, read and still-true) are safe to run."
+            "The six align52 commands (show, built, read, still-true, bin and note) are safe to run."
         }
         Err(e) => {
             crate::serve::say(format_args!("Project instructions: {}", e.message));

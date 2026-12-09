@@ -146,12 +146,16 @@ pub(crate) fn answer(
                 for p in &mut i.pages {
                     p.pieces.retain(|s| s.state != PageState::IdeaBin);
                 }
+                i.notes.retain(|n| n.binned.is_none());
+                i.bin_disk = None;
             }
             if let Some(cursor) = &w.cursor {
                 if cursor.version != i.version {
                     return Err(conflict());
                 }
                 i.pages.retain(|p| key(p) > cursor.after);
+                i.notes.clear();
+                i.bin_disk = None;
             }
             let mut size = 0;
             let count = i
@@ -224,6 +228,7 @@ pub(crate) fn recover(core: &mut Core) -> Result<(), Error> {
         for id in sessions {
             if let Some(s) = effects::read(core, |tx| tx.session(id))?
                 && s.state == SessionState::Ended
+                && !s.lost
             {
                 ended(core, &s);
             }

@@ -15,6 +15,7 @@ pub(crate) mod process;
 mod queries;
 
 pub(crate) use process::folder;
+mod relaunch;
 mod ring;
 #[cfg(unix)]
 mod shell_init;
@@ -27,10 +28,11 @@ use crate::store::AttemptKind;
 use crate::stream;
 use align52_proto::{
     CloseProject, Code, Error, MAX_TERMINAL_CLIENTS, MAX_TERMINAL_SIZE, Offset, OpenTerminal,
-    Opened, ProjectId, Ref, ResizeTerminal, Rev, RunState, Runs, Secret, Size, StartTerminal,
-    Terminal, TerminalId, TerminalKind, TerminalState,
+    Opened, ProjectId, Ref, ResizeTerminal, Rev, RunState, Runs, Secret, SessionId, SessionState,
+    Size, StartTerminal, Terminal, TerminalId, TerminalKind, TerminalState,
 };
 use process::{Plan, Process, Report};
+use relaunch::{Manifest, PendingResume, Remembered, RememberedSession};
 use ring::{Attachment, Feed, Saved, Term};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -44,6 +46,20 @@ pub const KILL: Duration = Duration::from_secs(2);
 /// How long output may go on after the child exited, from processes it
 /// left holding the terminal, before the terminal ends without it.
 const LINGER: Duration = Duration::from_secs(1);
+/// Brief pause after a reopened shell produces its first output before typing
+/// a resumed agent command, so multi-chunk prompts finish drawing.
+const TYPE_SETTLE: Duration = Duration::from_millis(50);
+/// Fallback delay after a reopened shell starts if it prints no prompt.
+const TYPE_FALLBACK: Duration = Duration::from_millis(500);
+/// Coalescing window for resize-only updates to `<data>/relaunch.json`.
+const RELAUNCH_RESIZE_COALESCE: Duration = Duration::from_millis(100);
+
+enum RelaunchTask {
+    /// Flushes on the next turn (or at the end of the current frame batch).
+    Immediate(tokio::task::AbortHandle),
+    /// Debounced flush for resize bursts.
+    Delayed(tokio::task::AbortHandle),
+}
 
 /// The terminals running in this core.
 pub struct Terminals {
@@ -56,10 +72,23 @@ pub struct Terminals {
     shims: std::cell::OnceCell<Option<PathBuf>>,
     /// The core is shutting down: nothing new starts.
     closing: bool,
+    /// True while boot relaunch is reopening remembered terminals, so it does
+    /// not overwrite the in-flight attempt marker on disk.
+    relaunching: bool,
+    /// A structural terminal or session change is waiting to flush to
+    /// `<data>/relaunch.json`.
+    relaunch_dirty: bool,
+    /// Scheduled task coalescing bursts of relaunch manifest writes.
+    relaunch_task: Option<RelaunchTask>,
+    /// Last remembered terminal list written to disk, to skip no-op writes.
+    relaunch_saved: Option<Vec<Remembered>>,
     kills: Kills,
     /// Terminals that ended and whose history is being written, off the
     /// core's thread: a client attaching meanwhile replays it from memory.
     saving: HashMap<TerminalId, Rc<RefCell<Term>>>,
+    /// Shell terminals waiting for their resumed agent's shim to call
+    /// `session.adopt` so it continues the existing session record.
+    resuming: HashMap<TerminalId, PendingResume>,
 }
 
 /// The kills that stops armed, each due at its deadline: a stop's kill
@@ -125,6 +154,8 @@ struct Live {
     /// An agent's terminal: its token, which the shell that follows the
     /// agent's end gets ([`shell_after`]).
     shell_after: Option<Secret>,
+    /// A resume command queued to be typed into a reopened shell once it starts.
+    pending_command: Option<String>,
 }
 
 impl Terminals {
@@ -155,9 +186,36 @@ impl Terminals {
             data: data.to_owned(),
             shims: Default::default(),
             closing: false,
+            relaunching: false,
+            relaunch_dirty: false,
+            relaunch_task: None,
+            relaunch_saved: Some(Vec::new()),
             kills: Kills::default(),
             saving: HashMap::new(),
+            resuming: HashMap::new(),
         })
+    }
+
+    /// The ended session awaiting shim adoption in `terminal` for `agent`, if any.
+    pub(crate) fn peek_resume(&self, terminal: TerminalId, agent: &str) -> Option<SessionId> {
+        self.resuming
+            .get(&terminal)
+            .filter(|pending| pending.agent == agent)
+            .map(|pending| pending.session)
+    }
+
+    /// Clears any pending resume record for `terminal`.
+    pub(crate) fn clear_resume(&mut self, terminal: TerminalId) {
+        self.resuming.remove(&terminal);
+    }
+
+    /// Session ids currently awaiting shim adoption (restart relaunch or `session.resume`).
+    pub(crate) fn resuming_sessions(&self) -> Vec<SessionId> {
+        self.resuming.values().map(|p| p.session).collect()
+    }
+
+    pub(crate) fn is_closing(&self) -> bool {
+        self.closing
     }
 
     /// The shim folder, filled from this program. Where it cannot be, as on
@@ -364,10 +422,12 @@ pub fn spawn_with(
         closed: false,
         watch: None,
         shell_after: (t.kind == TerminalKind::Agent).then(|| token.clone()),
+        pending_command: None,
     };
     terminals.live.insert(t.id, live);
     tokio::task::spawn_local(run(core.me.clone(), t.id, reports));
     core.events.notify_one();
+    schedule_relaunch(core);
     Ok(())
 }
 
@@ -399,8 +459,17 @@ impl Terminals {
         };
         let mut env = process::environment(&self.data, token, path);
         #[cfg(unix)]
-        if shell && let Some(shims) = self.shims() {
-            env.extend(shell_init::env(&self.data, shims, &process::shell()));
+        if shell {
+            let shell_path = t
+                .argv
+                .first()
+                .filter(|s| !s.is_empty())
+                .cloned()
+                .unwrap_or_else(process::shell);
+            env.push(("SHELL".into(), shell_path.clone().into()));
+            if let Some(shims) = self.shims() {
+                env.extend(shell_init::env(&self.data, shims, &shell_path));
+            }
         }
         env.extend(more);
         Plan {
@@ -482,22 +551,44 @@ fn shell_after(core: &mut Core, id: TerminalId) -> bool {
     }
     tokio::task::spawn_local(run(core.me.clone(), id, reports));
     core.events.notify_one();
+    schedule_relaunch(core);
     true
 }
 
 /// Takes in what a terminal's threads report until the terminal ends.
 async fn run(core: Weak<RefCell<Core>>, id: TerminalId, mut reports: mpsc::Receiver<Report>) {
+    enum Wake {
+        Report(Option<Report>),
+        Type,
+    }
     let mut linger = None;
+    let mut type_at = None;
     loop {
-        let report = tokio::select! {
-            report = reports.recv() => report,
-            () = serve::fire(&mut linger) => None,
+        let wake = tokio::select! {
+            report = reports.recv() => Wake::Report(report),
+            () = serve::fire(&mut linger) => Wake::Report(None),
+            () = serve::fire(&mut type_at) => Wake::Type,
         };
         let Some(me) = core.upgrade() else { return };
         let mut core = me.borrow_mut();
         let weak = core.me.clone();
         let Some(live) = core.terminals.live.get_mut(&id) else {
             return;
+        };
+        if matches!(wake, Wake::Type) {
+            type_at = None;
+            if !live.stopping
+                && live.exited.is_none()
+                && let Some(cmd) = live.pending_command.take()
+            {
+                let typed = format!("{cmd}\r");
+                let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let _ = live.term.borrow_mut().type_text(typed.as_bytes(), cancel);
+            }
+            continue;
+        }
+        let Wake::Report(report) = wake else {
+            unreachable!()
         };
         let exit = match report {
             Some(Report::Output(bytes)) => {
@@ -508,6 +599,12 @@ async fn run(core: Weak<RefCell<Core>>, id: TerminalId, mut reports: mpsc::Recei
                 }
                 live.term.borrow_mut().push(&bytes);
                 let shown = live.watch.as_mut().and_then(|w| w.read(&bytes));
+                if live.pending_command.is_some() && !live.stopping && live.exited.is_none() {
+                    let soon = tokio::time::Instant::now() + TYPE_SETTLE;
+                    if type_at.as_ref().is_none_or(|t| t.deadline() > soon) {
+                        type_at = Some(Box::pin(tokio::time::sleep_until(soon)));
+                    }
+                }
                 if let Some(prompt) = shown {
                     effects::shown(&mut core, id, prompt.asks);
                 }
@@ -525,7 +622,10 @@ async fn run(core: Weak<RefCell<Core>>, id: TerminalId, mut reports: mpsc::Recei
                 live.process.started(group);
                 if live.stopping {
                     live.hang_up();
+                } else if live.pending_command.is_some() && type_at.is_none() {
+                    type_at = Some(Box::pin(tokio::time::sleep(TYPE_FALLBACK)));
                 }
+                schedule_relaunch(&mut core);
                 continue;
             }
             Some(Report::Failed(why)) => {
@@ -535,6 +635,8 @@ async fn run(core: Weak<RefCell<Core>>, id: TerminalId, mut reports: mpsc::Recei
             }
             Some(Report::Exited(code)) => {
                 live.detector = Default::default();
+                live.pending_command = None;
+                type_at = None;
                 let project = live.project;
                 live.exited = Some(code);
                 live.process.exited();
@@ -546,6 +648,7 @@ async fn run(core: Weak<RefCell<Core>>, id: TerminalId, mut reports: mpsc::Recei
                 // adopted agent ran in: the session ends with it, not with
                 // what it left holding the terminal.
                 left(&mut core, id, code);
+                schedule_relaunch(&mut core);
                 if !closed {
                     linger = Some(Box::pin(tokio::time::sleep(LINGER)));
                     continue;
@@ -582,6 +685,7 @@ async fn run(core: Weak<RefCell<Core>>, id: TerminalId, mut reports: mpsc::Recei
 /// that finds it exited reads it from there, and one that attaches before
 /// replays it from memory.
 fn end(core: &mut Core, id: TerminalId, exit: Option<u32>) {
+    core.terminals.resuming.remove(&id);
     let Some(mut live) = core.terminals.live.remove(&id) else {
         return;
     };
@@ -592,6 +696,7 @@ fn end(core: &mut Core, id: TerminalId, exit: Option<u32>) {
     drop(term);
     live.process.end();
     core.terminals.saving.insert(id, live.term);
+    schedule_relaunch(core);
     let path = core.terminals.history(id);
     // A history that cannot be written is lost; the terminal still ends.
     let write = move || {
@@ -794,7 +899,9 @@ fn resized(core: &mut Core, id: TerminalId, size: Size) -> Result<(), Error> {
             tx.update_terminal(&t).map_err(stored)?;
         }
         Ok(())
-    })
+    })?;
+    schedule_relaunch_delayed(core);
+    Ok(())
 }
 
 /// `terminal.stop`: one that is not running has nothing to stop.
@@ -850,6 +957,7 @@ pub fn stop(core: &mut Core, id: TerminalId) -> bool {
     match core.terminals.live.get_mut(&id) {
         Some(live) => {
             live.stop();
+            schedule_relaunch(core);
             false
         }
         None => true,
@@ -875,12 +983,654 @@ pub fn close_project(cx: &mut Cx, args: CloseProject) -> Result<(), Error> {
             }
         }
     }
+    schedule_relaunch(cx.core);
     Ok(())
 }
 
 /// A terminal's record was deleted: its history goes with it.
 pub fn forget(core: &Core, id: TerminalId) {
     let _ = std::fs::remove_file(core.terminals.history(id));
+}
+
+/// Whether a published session change may alter the relaunch manifest on disk.
+pub(crate) fn session_may_affect_relaunch(
+    core: &Core,
+    rows: &align52_proto::Rows<align52_proto::Session, SessionId>,
+) -> bool {
+    if !rows.del.is_empty() {
+        return true;
+    }
+    let Some(saved) = core.terminals.relaunch_saved.as_deref() else {
+        return true;
+    };
+    rows.put.iter().any(|s| {
+        let Some(tid) = s.terminal_id else {
+            return false;
+        };
+        if !core.terminals.live.contains_key(&tid) {
+            return false;
+        }
+        let existing = saved.iter().find(|r| r.id == tid);
+        if s.state == SessionState::Ended {
+            return match existing {
+                Some(r) => r.session.as_ref().is_some_and(|rs| rs.id == s.id),
+                None => true,
+            };
+        }
+        let resumable = crate::agents::find(&s.agent).is_some_and(|a| a.caps().resume);
+        let handle = resumable
+            .then_some(s.resume.as_deref())
+            .flatten()
+            .filter(|h| relaunch::valid_handle(h));
+        match handle {
+            Some(handle) => {
+                let model = s.model.as_deref().filter(|m| relaunch::valid_model(m));
+                let matches_saved = existing.is_some_and(|r| {
+                    let cwd_ok = s.cwd.is_empty() || r.folder == s.cwd;
+                    cwd_ok
+                        && r.session.as_ref().is_some_and(|rs| {
+                            rs.id == s.id
+                                && rs.agent == s.agent
+                                && rs.resume == handle
+                                && rs.model.as_deref() == model
+                        })
+                });
+                !matches_saved
+            }
+            None => existing.is_some(),
+        }
+    })
+}
+
+/// Schedules a coalesced flush of `<data>/relaunch.json` for a structural
+/// change (terminal open/stop/exit/end, session adopt/end/resume change).
+pub(crate) fn schedule_relaunch(core: &mut Core) {
+    if core.terminals.closing || core.terminals.relaunching {
+        return;
+    }
+    core.terminals.relaunch_dirty = true;
+    if matches!(
+        core.terminals.relaunch_task,
+        Some(RelaunchTask::Immediate(_))
+    ) {
+        return;
+    }
+    if let Some(RelaunchTask::Delayed(handle)) = core.terminals.relaunch_task.take() {
+        handle.abort();
+    }
+    let weak = core.me.clone();
+    let handle = tokio::task::spawn_local(async move {
+        let Some(me) = weak.upgrade() else { return };
+        let mut core = me.borrow_mut();
+        core.terminals.relaunch_task = None;
+        core.terminals.relaunch_dirty = false;
+        write_relaunch(&mut core, false);
+    })
+    .abort_handle();
+    core.terminals.relaunch_task = Some(RelaunchTask::Immediate(handle));
+}
+
+/// Schedules a debounced flush of `<data>/relaunch.json` for resize bursts.
+fn schedule_relaunch_delayed(core: &mut Core) {
+    if core.terminals.closing || core.terminals.relaunching {
+        return;
+    }
+    if matches!(
+        core.terminals.relaunch_task,
+        Some(RelaunchTask::Immediate(_))
+    ) {
+        return;
+    }
+    if let Some(RelaunchTask::Delayed(handle)) = core.terminals.relaunch_task.take() {
+        handle.abort();
+    }
+    let weak = core.me.clone();
+    let handle = tokio::task::spawn_local(async move {
+        tokio::time::sleep(RELAUNCH_RESIZE_COALESCE).await;
+        let Some(me) = weak.upgrade() else { return };
+        let mut core = me.borrow_mut();
+        core.terminals.relaunch_task = None;
+        core.terminals.relaunch_dirty = false;
+        write_relaunch(&mut core, false);
+    })
+    .abort_handle();
+    core.terminals.relaunch_task = Some(RelaunchTask::Delayed(handle));
+}
+
+/// Flushes any pending structural relaunch manifest update before replies or
+/// change notifications leave the core, so a client observing the new state
+/// never races ahead of disk persistence.
+pub(crate) fn flush_relaunch_if_dirty(core: &mut Core) {
+    if !core.terminals.relaunch_dirty {
+        return;
+    }
+    core.terminals.relaunch_dirty = false;
+    if let Some(task) = core.terminals.relaunch_task.take() {
+        match task {
+            RelaunchTask::Immediate(h) | RelaunchTask::Delayed(h) => h.abort(),
+        }
+    }
+    write_relaunch(core, false);
+}
+
+fn snapshot_relaunch(core: &mut Core) -> Vec<Remembered> {
+    let mut ids: Vec<TerminalId> = core
+        .terminals
+        .live
+        .iter()
+        .filter(|(id, live)| {
+            live.exited.is_none() && !live.stopping && !core.terminals.resuming.contains_key(id)
+        })
+        .map(|(&id, _)| id)
+        .collect();
+    ids.sort_unstable();
+    let mut remembered = Vec::new();
+    for id in ids {
+        let live_cwd = core
+            .terminals
+            .live
+            .get(&id)
+            .and_then(|live| live.process.session())
+            .and_then(crate::sys::process_cwd)
+            .map(|p| folder(p).to_string_lossy().into_owned());
+        let Ok((Some(t), session, project_open)) = effects::read(core, |tx| {
+            let Some(t) = tx.terminal(id)? else {
+                return Ok((None, None, true));
+            };
+            let open = match t.project_id {
+                Some(pid) => tx.project(pid)?.is_some_and(|p| p.open),
+                None => true,
+            };
+            Ok((Some(t), tx.terminal_session(id)?, open))
+        }) else {
+            continue;
+        };
+        if !project_open {
+            continue;
+        }
+        let shell = match (t.kind, t.argv.first()) {
+            (TerminalKind::Shell, Some(program)) if !program.is_empty() => program.clone(),
+            _ => process::shell(),
+        };
+        match session {
+            Some(s) => {
+                let Some(agent) = crate::agents::find(&s.agent) else {
+                    continue;
+                };
+                if !agent.caps().resume {
+                    continue;
+                }
+                let Some(handle) = s.resume.filter(|h| relaunch::valid_handle(h)) else {
+                    continue;
+                };
+                let folder = if !s.cwd.is_empty() {
+                    s.cwd
+                } else {
+                    live_cwd.unwrap_or(t.cwd)
+                };
+                let model = s.model.filter(|m| relaunch::valid_model(m));
+                remembered.push(Remembered {
+                    id,
+                    project_id: t.project_id,
+                    folder,
+                    shell,
+                    title: t.title,
+                    cols: t.cols,
+                    rows: t.rows,
+                    session: Some(RememberedSession {
+                        id: s.id,
+                        agent: s.agent,
+                        resume: handle,
+                        model,
+                    }),
+                });
+            }
+            None if t.kind == TerminalKind::Shell => {
+                let folder = live_cwd.unwrap_or(t.cwd);
+                remembered.push(Remembered {
+                    id,
+                    project_id: t.project_id,
+                    folder,
+                    shell,
+                    title: t.title,
+                    cols: t.cols,
+                    rows: t.rows,
+                    session: None,
+                });
+            }
+            None => {}
+        }
+    }
+    remembered
+}
+
+fn write_relaunch(core: &mut Core, force: bool) {
+    if core.terminals.relaunching || (!force && core.terminals.closing) {
+        return;
+    }
+    let remembered = snapshot_relaunch(core);
+    if !force && core.terminals.relaunch_saved.as_ref() == Some(&remembered) {
+        return;
+    }
+    let manifest = Manifest {
+        boot: core.store.boot(),
+        at: crate::effects::wall(),
+        attempted: None,
+        terminals: remembered.clone(),
+    };
+    relaunch::save(&core.terminals.data, &manifest);
+    core.terminals.relaunch_saved = Some(remembered);
+}
+
+/// Refreshes the relaunch manifest on disk one final time (capturing each
+/// live shell's current folder) and freezes further updates before [`shutdown`]
+/// stops the live terminals.
+pub fn remember_for_relaunch(core: &mut Core) {
+    core.terminals.closing = true;
+    core.terminals.relaunch_dirty = false;
+    if let Some(task) = core.terminals.relaunch_task.take() {
+        match task {
+            RelaunchTask::Immediate(h) | RelaunchTask::Delayed(h) => h.abort(),
+        }
+    }
+    write_relaunch(core, true);
+}
+
+/// Reopens the terminals remembered by the previous boot, restoring each
+/// terminal's id and saved scrollback, starting its shell in its folder, and
+/// typing the agent's resume command when it carried a resumable session.
+///
+/// Marks the manifest on disk as attempted before reopening anything and
+/// clears it once relaunching finishes, so a core that dies mid-relaunch
+/// never relaunches the same list again on the next boot.
+pub fn relaunch(core: &mut Core) {
+    let entries = relaunch::begin(&core.terminals.data, core.store.boot());
+    if entries.is_empty() {
+        return;
+    }
+    core.terminals.relaunching = true;
+    for entry in entries {
+        reopen_one(core, entry);
+    }
+    #[cfg(feature = "fixtures")]
+    relaunch_gate();
+    relaunch::clear(&core.terminals.data);
+    core.terminals.relaunching = false;
+    core.terminals.relaunch_saved = Some(Vec::new());
+}
+
+/// In a build with the test fixtures, pauses inside [`relaunch`] (after
+/// marking the attempt and reopening terminals, before clearing the manifest)
+/// while a test holds `ALIGN52_FIXTURE_RELAUNCH_GATE` locked.
+#[cfg(feature = "fixtures")]
+fn relaunch_gate() {
+    if let Some(gate) = std::env::var_os("ALIGN52_FIXTURE_RELAUNCH_GATE").map(PathBuf::from) {
+        let _ = std::fs::write(gate.with_extension("ready"), []);
+        if let Ok(file) = std::fs::File::open(gate) {
+            let _ = file.lock();
+        }
+    }
+}
+
+fn reopen_one(core: &mut Core, entry: Remembered) {
+    let loaded = effects::read(core, |tx| {
+        let Some(t) = tx.terminal(entry.id)? else {
+            return Ok(None);
+        };
+        let project = match entry.project_id {
+            Some(pid) => match tx.project(pid)? {
+                Some(p) if p.open => Some(p),
+                _ => return Ok(None),
+            },
+            None => None,
+        };
+        let session = match &entry.session {
+            Some(rs) => {
+                let Some(s) = tx.session(rs.id)? else {
+                    return Ok(None);
+                };
+                if s.state != SessionState::Ended
+                    || !s.lost
+                    || s.terminal_id != Some(entry.id)
+                    || s.agent != rs.agent
+                {
+                    return Ok(None);
+                }
+                Some(s)
+            }
+            None => None,
+        };
+        Ok(Some((t, project, session)))
+    });
+    let Ok(Some((mut t, project, session))) = loaded else {
+        return;
+    };
+    let shell = usable_shell(&entry.shell);
+    let pending_command = match (&entry.session, session) {
+        (Some(rs), Some(_)) => {
+            let Some(agent) = crate::agents::live(&rs.agent) else {
+                return;
+            };
+            let Some(argv) = agent.resume_argv(&rs.resume, rs.model.as_deref()) else {
+                return;
+            };
+            let Some(cmd) = relaunch::shell_command(&argv, &shell) else {
+                return;
+            };
+            Some((
+                cmd,
+                PendingResume {
+                    session: rs.id,
+                    agent: rs.agent.clone(),
+                },
+            ))
+        }
+        (None, None) => None,
+        _ => return,
+    };
+    let cwd = if Path::new(&entry.folder).is_dir() {
+        entry.folder
+    } else if let Some(p) = project.as_ref().filter(|p| Path::new(&p.folder).is_dir()) {
+        p.folder.clone()
+    } else {
+        process::home().to_string_lossy().into_owned()
+    };
+    if let Some(p) = project.as_ref() {
+        let _ = prepare_project_folder(core, p);
+    }
+    let cols = entry.cols.clamp(1, MAX_TERMINAL_SIZE);
+    let rows = entry.rows.clamp(1, MAX_TERMINAL_SIZE);
+    t.project_id = entry.project_id;
+    t.kind = TerminalKind::Shell;
+    t.agent = None;
+    t.title = entry.title;
+    t.cwd = cwd;
+    t.argv = vec![shell];
+    t.cols = cols;
+    t.rows = rows;
+    t.state = TerminalState::Running;
+    t.exit = None;
+
+    if let Err(e) = start_shell_with_resume(core, t, true, pending_command) {
+        crate::serve::say(format_args!(
+            "align52: cannot reopen terminal {}: {}",
+            entry.id.uuid(),
+            e.message
+        ));
+    }
+}
+
+/// `session.resume`: opens a shell terminal for an ended session (reopening its
+/// exited terminal with saved scrollback when free, else minting a new terminal)
+/// and types the agent's prompt-free resume command so the shim adopts it as the
+/// same session record.
+pub fn resume_session(cx: &mut Cx, args: Ref<SessionId>) -> Result<TerminalId, Error> {
+    if cx.core.terminals.closing {
+        return Err(Error::new(Code::Failed, "Align52 is shutting down."));
+    }
+    if cx
+        .core
+        .terminals
+        .resuming
+        .values()
+        .any(|pending| pending.session == args.id)
+    {
+        return Err(Error::new(
+            Code::Conflict,
+            "This session is already resuming.",
+        ));
+    }
+    let (session, project, old_terminal, old_occupied) = effects::read(cx.core, |tx| {
+        let Some(session) = tx.session(args.id)? else {
+            return Ok((None, None, None, false));
+        };
+        let project = tx.project(session.project_id)?;
+        let (old_terminal, old_occupied) = match session.terminal_id {
+            Some(tid) => (tx.terminal(tid)?, tx.terminal_session(tid)?.is_some()),
+            None => (None, false),
+        };
+        Ok((Some(session), project, old_terminal, old_occupied))
+    })?;
+    let session =
+        session.ok_or_else(|| Error::new(Code::Gone, format!("no session {}", args.id.uuid())))?;
+    if session.state != SessionState::Ended {
+        return Err(Error::new(
+            Code::Conflict,
+            "This session is already running.",
+        ));
+    }
+    let project =
+        project.ok_or_else(|| Error::new(Code::Gone, "The session’s project no longer exists."))?;
+    if !project.open {
+        return Err(Error::new(
+            Code::Conflict,
+            "The session’s project is closed.",
+        ));
+    }
+    if session.local_server.is_some() {
+        return Err(Error::new(
+            Code::Invalid,
+            "Sessions on a local server cannot be resumed here.",
+        ));
+    }
+    let Some(agent) = crate::agents::live(&session.agent) else {
+        let why = crate::agents::removed(&session.agent)
+            .unwrap_or_else(|| format!("Align52 has no agent {}.", session.agent));
+        return Err(Error::new(Code::Failed, why));
+    };
+    if !agent.caps().resume {
+        return Err(Error::new(
+            Code::Failed,
+            format!("{} cannot resume sessions.", agent.name()),
+        ));
+    }
+    if !agent.supported() {
+        return Err(Error::new(
+            Code::Failed,
+            format!("{} does not run on this system yet.", agent.name()),
+        ));
+    }
+    let installed = match cx.core.detected(&session.agent) {
+        Some(health) => health.installed,
+        None => crate::agents::started(agent).is_ok(),
+    };
+    if !installed {
+        return Err(Error::new(
+            Code::Failed,
+            format!("{} is not installed on this computer.", agent.name()),
+        ));
+    }
+    let Some(handle) = session
+        .resume
+        .as_deref()
+        .map(str::trim)
+        .filter(|h| relaunch::valid_handle(h))
+    else {
+        return Err(Error::new(
+            Code::Failed,
+            "This session has no resume handle.",
+        ));
+    };
+    let reusable = old_terminal.filter(|t| {
+        t.state != TerminalState::Running
+            && !cx.core.terminals.running(t.id)
+            && !cx.core.terminals.resuming.contains_key(&t.id)
+            && !old_occupied
+            && (t.project_id == Some(project.id)
+                || (t.project_id.is_none() && project.kind == align52_proto::ProjectKind::Scratch))
+    });
+    let shell = match reusable
+        .as_ref()
+        .filter(|t| t.kind == TerminalKind::Shell)
+        .and_then(|t| t.argv.first())
+    {
+        Some(program) if !program.is_empty() => usable_shell(program),
+        _ => process::shell(),
+    };
+    let model = session
+        .model
+        .as_deref()
+        .filter(|m| relaunch::valid_model(m));
+    let Some(argv) = agent.resume_argv(handle, model) else {
+        return Err(Error::new(
+            Code::Failed,
+            format!("{} cannot resume this session.", agent.name()),
+        ));
+    };
+    let Some(cmd) = relaunch::shell_command(&argv, &shell) else {
+        return Err(Error::new(
+            Code::Invalid,
+            "This session’s resume command is invalid.",
+        ));
+    };
+    let cwd = if !session.cwd.is_empty() && Path::new(&session.cwd).is_dir() {
+        session.cwd.clone()
+    } else if !project.folder.is_empty() && Path::new(&project.folder).is_dir() {
+        project.folder.clone()
+    } else if project.kind == align52_proto::ProjectKind::Scratch {
+        process::home().to_string_lossy().into_owned()
+    } else {
+        return Err(Error::new(
+            Code::Failed,
+            "The session’s folder no longer exists.",
+        ));
+    };
+    if effects::read(cx.core, |tx| state::settling_cwd(tx, &cwd))? {
+        return Err(Error::new(
+            Code::Conflict,
+            "This session’s working copy is being settled.",
+        ));
+    }
+    let _ = prepare_project_folder(cx.core, &project);
+    let (reopen, t) = match reusable {
+        Some(mut t) => {
+            t.kind = TerminalKind::Shell;
+            t.agent = Some(session.agent.clone());
+            if t.title.is_empty() {
+                t.title = session
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| agent.name().to_owned());
+            }
+            t.cwd = cwd;
+            t.argv = vec![shell];
+            t.cols = t.cols.clamp(1, MAX_TERMINAL_SIZE);
+            t.rows = t.rows.clamp(1, MAX_TERMINAL_SIZE);
+            t.state = TerminalState::Running;
+            t.exit = None;
+            (true, t)
+        }
+        None => {
+            let id = state::fresh(cx.core.seams.now()).map_err(stored)?;
+            let t = Terminal {
+                id,
+                rev: Rev::ZERO,
+                project_id: Some(project.id),
+                kind: TerminalKind::Shell,
+                agent: Some(session.agent.clone()),
+                title: session
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| agent.name().to_owned()),
+                cwd,
+                argv: vec![shell],
+                cols: 80,
+                rows: 24,
+                state: TerminalState::Running,
+                exit: None,
+                offset: Offset::ZERO,
+            };
+            (false, t)
+        }
+    };
+    let pending = PendingResume {
+        session: session.id,
+        agent: session.agent,
+    };
+    start_shell_with_resume(cx.core, t, reopen, Some((cmd, pending)))
+}
+
+fn prepare_project_folder(
+    core: &mut Core,
+    project: &align52_proto::Project,
+) -> std::io::Result<()> {
+    if project.kind != align52_proto::ProjectKind::Folder {
+        return Ok(());
+    }
+    let options = effects::read(core, |tx| tx.plan_settings(project.id))
+        .map_err(|e| std::io::Error::other(e.message))?;
+    let root = Path::new(&project.folder);
+    crate::plan::with_lock(root, |root| {
+        crate::project_guide::install(root)?;
+        crate::plan::Plan::sync_block(root, options.agents_md)
+    })
+    .map_err(|e| std::io::Error::other(e.message))
+}
+
+fn start_shell_with_resume(
+    core: &mut Core,
+    mut t: Terminal,
+    reopen: bool,
+    pending_command: Option<(String, PendingResume)>,
+) -> Result<TerminalId, Error> {
+    let size = Size(t.cols, t.rows);
+    let token = Secret::mint();
+    let plan = core.terminals.plan(&t, &token, Vec::new(), size);
+    let (process, input, reports) = Process::start(plan)
+        .map_err(|e| Error::new(Code::Failed, format!("cannot open a terminal: {e}")))?;
+    let term = if reopen {
+        let history = core.terminals.history(t.id);
+        let reset = [crate::roles::shim::RELEASE, MORE].concat();
+        let term = Term::from_saved(&history, size, input, t.offset, &reset);
+        t.offset = Offset::new(term.end()).unwrap_or(t.offset);
+        term
+    } else {
+        Term::new(size, input)
+    };
+    let hash = crate::handshake::hash(&token);
+    let record = effects::write(core, |tx| {
+        if reopen {
+            tx.reopen_terminal(&t, &hash).map_err(stored)
+        } else {
+            tx.insert_terminal(&t, Some(&hash)).map_err(stored)
+        }
+    });
+    if let Err(e) = record {
+        process.end();
+        return Err(e);
+    }
+    let (cmd, pending) = match pending_command {
+        Some((cmd, pending)) => (Some(cmd), Some(pending)),
+        None => (None, None),
+    };
+    if let Some(pending) = pending {
+        core.terminals.resuming.insert(t.id, pending);
+    }
+    let live = Live {
+        detector: Default::default(),
+        term: Rc::new(RefCell::new(term)),
+        process,
+        kills: core.terminals.kills.clone(),
+        project: t.project_id,
+        stopping: false,
+        exited: None,
+        closed: false,
+        watch: None,
+        shell_after: None,
+        pending_command: cmd,
+    };
+    core.terminals.live.insert(t.id, live);
+    tokio::task::spawn_local(run(core.me.clone(), t.id, reports));
+    core.events.notify_one();
+    Ok(t.id)
+}
+
+fn usable_shell(shell: &str) -> String {
+    if !shell.is_empty() && crate::roles::shim::runnable(Path::new(shell)) {
+        shell.to_owned()
+    } else {
+        process::shell()
+    }
 }
 
 /// Stops every terminal and waits until they have ended or the kill had its

@@ -41,6 +41,12 @@ use super::{
 
 pub struct Antigravity;
 
+impl Antigravity {
+    fn resume_args(handle: &str) -> [String; 2] {
+        ["--conversation".into(), handle.into()]
+    }
+}
+
 #[rustfmt::skip]
 pub const RULES: Rules = Rules {
     agent: "agy",
@@ -254,10 +260,19 @@ impl Agent for Antigravity {
         }
         argv.extend(["--settings".into(), settings(run.hook, Some(run.cwd))]);
         if let Some(handle) = run.resume {
-            argv.extend(["--conversation".into(), handle.into()]);
+            argv.extend(Self::resume_args(handle));
         }
         argv.extend(["--prompt-interactive".into(), run.told(self)]);
         argv
+    }
+
+    fn resume_argv(&self, handle: &str, model: Option<&str>) -> Option<Vec<String>> {
+        let mut argv = vec![self.program().to_owned()];
+        if let Some(model) = model {
+            argv.extend(["--model".into(), model.into()]);
+        }
+        argv.extend(Self::resume_args(handle));
+        Some(argv)
     }
 
     fn attach(&self, exe: &Path, _: &Path) -> Vec<OsString> {

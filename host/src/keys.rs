@@ -736,11 +736,11 @@ mod tests {
         let mac = cfg!(target_os = "macos");
         let own = |k: &str| align52_proto::keys::shortcut(k, mac).unwrap();
         let says = |k: &str, name: &str| format!("Align52 uses {} for {name}", align52_proto::keys::spell(k, mac));
-        // ⌘N (Control-N on Windows) and ⌘J, for each key a person records.
+        // ⌘N (Control-N on Windows) and ⌘1, for each key a person records.
         let mut held = None;
         assert_eq!(take_capture(&mut held, Some(own("⌘N")), &[], NEVER), Err(says("⌘N", "New session")));
         let mut answers = defaults();
-        assert_eq!(answers.try_key(Which::Yes, Some(own("⌘J")), &[], NEVER), Err(says("⌘J", "Choose agent")));
+        assert_eq!(answers.try_key(Which::Yes, Some(own("⌘1")), &[], NEVER), Err(says("⌘1", "Tasks in Settings")));
         let mut talk = None;
         assert_eq!(take_talk(&mut talk, Some(own("⌘,")), &[], NEVER), Err(says("⌘,", "Settings")));
         // The system's command modifier alone takes a key from every app: refused for a global key, not to talk.

@@ -37,7 +37,7 @@ export function menus(run: Run): Item[] {
   const does = (text: string, id: string): Item => ({ text, key: COMMANDS[id], do: () => run(id) });
   const edits = (text: string, key: string, what: Parameters<typeof edit>[0]): Item => ({ text, key, do: () => edit(what, run) });
   return [
-    { text: 'File', items: [does('New session', 'new-task'), does('New terminal', 'new-terminal'), does('New project', 'open-workspace'), does('Open project in new window', 'pop-out'), '-', does('Close tab', 'close-tab'),
+    { text: 'File', items: [does('New session', 'new-task'), does('New terminal', 'new-terminal'), does('New project', 'open-workspace'), does('Open project in new window', 'pop-out'), does('Move tab to new window', 'pop-tab'), '-', does('Close tab', 'close-tab'),
       { text: 'Close window', key: '⌥F4', do: () => windowDoes('close') }] },
     { text: 'Edit', items: [edits('Undo', '⌃Z', 'undo'), edits('Redo', '⌃Y', 'redo'), '-', edits('Cut', '⌃X', 'cut'), edits('Copy', '⌃C', 'copy'), edits('Paste', '⌃V', 'paste'),
       edits('Select all', '⌃A', 'selectAll'), '-', does('Find in terminal', 'find')] },

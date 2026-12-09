@@ -22,7 +22,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use align52_proto::call::{self, Call, Code, Error};
 use align52_proto::{
-    AttemptId, CallId, Change, Offset, Outcome, PrefKey, PrefValue, ProjectId, QuestionId, Secret,
+    AttemptId, CallId, Change, Offset, Outcome, PrefKey, PrefValue, ProjectId, Secret,
     SessionEvent, Settle, TerminalId, TerminalState, Thought, ThoughtId, Time, Workdir,
 };
 use serde_json::Value;
@@ -143,7 +143,6 @@ struct Fixture {
     launcher: state::FixtureLauncher,
     /// Runs start for real, and new captures name this agent.
     agent: Option<String>,
-    notified: Vec<QuestionId>,
 }
 
 impl Seams {
@@ -236,6 +235,11 @@ pub fn session_event(cx: &mut Cx, args: SessionEvent) -> Result<(), Error> {
         ));
     };
     let session = questions::session(cx.core, terminal)?;
+    // An agent killed because the core is shutting down did not exit on its
+    // own; let the next boot recover the session as lost instead.
+    if cx.core.terminals.is_closing() && matches!(args.event, align52_proto::Event::Exited { .. }) {
+        return Ok(());
+    }
     // Ready, the agent shows nothing more to wait on before it is.
     if args.event == align52_proto::Event::Ready {
         crate::terminal::unwatch(cx.core, terminal);
@@ -353,10 +357,6 @@ fn carry(core: &mut Core, effects: Vec<Effect>) -> Option<Outcome> {
             }
             Effect::Tidy { attempt, thought } => {
                 tidy(core, attempt, thought);
-                None
-            }
-            Effect::Notify(question) => {
-                notify(core, question);
                 None
             }
             Effect::Unmake(project) => {
@@ -1079,113 +1079,6 @@ fn unmake(core: &mut Core, project: ProjectId) {
     drop(write(core, |tx| tx.update_project(&p).map_err(stored)));
 }
 
-/// “No inbox”. Only a prompt in an agent terminal produces a notification.
-fn notify(core: &mut Core, question: QuestionId) {
-    #[cfg(feature = "fixtures")]
-    if let Some(f) = &mut core.seams.fixture {
-        f.notified.push(question);
-    }
-    if !core
-        .links
-        .iter()
-        .any(|l| l.peer().is_some_and(|p| p.notifies))
-    {
-        return;
-    }
-    let Some(args) = words(core, question) else {
-        return;
-    };
-    for link in &core.links {
-        if link.peer().is_some_and(|p| p.notifies) {
-            drop(link.call::<call::HostNotify>(&args));
-        }
-    }
-}
-
-/// What a system notification says of a question; `None` when the store
-/// lacks the question or what its words come from.
-fn words(core: &mut Core, question: QuestionId) -> Option<align52_proto::HostNotify> {
-    use align52_proto::ReplyVia;
-    let (q, session) = read(core, |tx| {
-        let Some(q) = tx.question(question)? else {
-            return Ok(None);
-        };
-        let Some(id) = q.session_id else {
-            return Ok(None);
-        };
-        Ok(tx.session(id)?.map(|s| (q, s)))
-    })
-    .ok()??;
-    let agent = crate::agents::find(&session.agent);
-    let name = agent.map_or("An agent", |a| a.name());
-    let title = format!("{name} asks");
-    let mut body = cut(&q.prompt);
-    if q.reply_via == ReplyVia::Terminal {
-        body.push_str(&format!(
-            "\nAnswer in {}’s terminal.",
-            agent.map_or("the agent", |a| a.name())
-        ));
-    }
-    Some(align52_proto::HostNotify {
-        question: Some(question),
-        thought: None,
-        title,
-        body,
-        session: q.session_id,
-        ..unsaid()
-    })
-}
-
-/// A `host.notify` that says nothing yet.
-fn unsaid() -> align52_proto::HostNotify {
-    align52_proto::HostNotify {
-        question: None,
-        thought: None,
-        title: String::new(),
-        body: String::new(),
-        session: None,
-        withdrawn: false,
-        waiting: None,
-    }
-}
-
-/// “No inbox”. Clear old task notifications when an older host reconnects.
-pub(crate) fn waiting(_: &mut Core, link: &crate::conn::Link) {
-    drop(link.call::<call::HostNotify>(&align52_proto::HostNotify {
-        waiting: Some(vec![]),
-        ..unsaid()
-    }));
-}
-
-/// Whitespace collapsed, cut to at most 140 characters at a word boundary,
-/// with "…" where it was cut.
-fn cut(text: &str) -> String {
-    const MOST: usize = 140;
-    let words: Vec<&str> = text.split_whitespace().collect();
-    let all = words.join(" ");
-    if all.chars().count() <= MOST {
-        return all;
-    }
-    let mut out = String::new();
-    for word in words {
-        let len = out.chars().count() + usize::from(!out.is_empty()) + word.chars().count();
-        // Room is kept for the ellipsis.
-        if len + 1 > MOST {
-            break;
-        }
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(word);
-    }
-    if out.is_empty() {
-        // A first word longer than the limit is cut inside.
-        out = all.chars().take(MOST - 1).collect();
-    }
-    out.push('…');
-    out
-}
-
 /// Arms the hold timer of a thought, replacing any it had. A hold that has
 /// already ended ends now. Not while the core shuts down (`close`).
 fn arm(core: &mut Core, thought: ThoughtId, until: Time) {
@@ -1278,7 +1171,10 @@ fn prune(core: &mut Core) {
             return;
         }
         let (now, days) = (core.seams.now(), kept(core));
-        let step = write(core, |tx| state::prune(tx, now, days).map_err(stored));
+        let keep = core.terminals.resuming_sessions();
+        let step = write(core, |tx| {
+            state::prune_except(tx, now, days, &keep).map_err(stored)
+        });
         // A step the store refused is tried again with the next pruning.
         let pruned = step.unwrap_or_default();
         for &terminal in &pruned.terminals {
@@ -1348,7 +1244,6 @@ pub fn script(
     let f = cx.core.seams.fixture.get_or_insert_with(|| Fixture {
         launcher: FixtureLauncher::default(),
         agent: None,
-        notified: Vec::new(),
     });
 
     f.agent = args.agent;
@@ -1372,7 +1267,7 @@ pub fn script(
         held,
         killed: l.killed.clone(),
         settled: l.settled.iter().map(|&(thought, _)| thought).collect(),
-        notified: f.notified.clone(),
+        notified: vec![],
         waited: vec![],
     })
 }

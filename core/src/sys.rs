@@ -581,6 +581,11 @@ mod unix {
             && std::env::var("ALIGN52_FIXTURE_BLIND").is_ok_and(|b| b == what)
     }
 
+    /// The working folder of process `pid`, when the system shows it.
+    pub fn process_cwd(pid: u32) -> Option<PathBuf> {
+        i32::try_from(pid).ok().and_then(working_folder)
+    }
+
     #[cfg(target_os = "linux")]
     fn working_folder(pid: i32) -> Option<PathBuf> {
         fs::read_link(format!("/proc/{pid}/cwd")).ok()
@@ -885,7 +890,7 @@ mod windows {
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::{AsRawHandle, RawHandle};
     use std::os::windows::process::CommandExt;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::process::Command;
     use std::ptr::{null, null_mut};
     use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
@@ -947,6 +952,11 @@ mod windows {
             true
         };
         Some(!(patiently(folder, aside) && patiently(aside, folder)))
+    }
+
+    /// Windows does not expose another process's working directory directly.
+    pub fn process_cwd(_: u32) -> Option<PathBuf> {
+        None
     }
 
     /// Ends process `pid` at once: a git command past its time.

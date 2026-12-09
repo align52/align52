@@ -62,17 +62,14 @@ function fonts() {
 }
 
 const sheet = (s) => `(w) => (w.__ws.ui.sheet = ${JSON.stringify(s)})`;
-const mine = `(w) => Object.assign(w.__speech.talk, { id: w.__fake.records.dictations[0].id, kind: 'thought', latched: true })`;
 const VIEWS = [
   ['busy'], ['normal'], ['quiet'], ['first'],
   ['workspace', `(w) => w.__ws.show(Object.values(w.__fake.records.ids.projects)[0])`], ['busy', `(w) => w.__ws.show(Object.values(w.__fake.records.ids.projects)[2])`], ['busy', `(w) => w.__ws.command('sidebar')`],
   ...['thoughts', 'agents', 'models', 'projects', 'voice', 'appearance', 'terminal', 'about'].map((at) => ['busy', sheet({ kind: 'settings', at })]), ['normal', sheet({ kind: 'settings', at: 'about' }), 'plain'], ['busy', `(w) => w.__ws.command('new-task')`],
   ['workspace', `(w) => (w.__ws.open({ kind: 'review', thought: [...w.__ws.records.thoughts.values()].find((t) => t.workdir?.changes === 'pending').id }))`],
   ['busy', `(w) => (w.__ws.command('new-task'), w.requestAnimationFrame(() => w.document.querySelector('.session-project').click()))`],
-  // “Settings › Models”: the agent picker, the first-start welcome and the helper choices.
-  ['busy', `(w) => (w.__ws.open({kind:'capture',session:[...w.__ws.records.sessions.keys()][0]}))`], ['normal', `(w) => (w.__ws.open({kind:'settings',at:'about'}), w.requestAnimationFrame(()=>[...w.document.querySelectorAll('.settings button')].find(b=>b.textContent.trim()==='Show again')?.click()))`], ['normal', sheet({ kind: 'settings', at: 'models' })],
-  ['normal', '', 'held'], ['normal', '', 'two'], ['normal', '', 'placing'], ['normal', '', 'gone'], ['busy', '', 'asked'],
-  ['normal', mine, 'recording'], ['normal', mine, 'writing'], ['normal', mine, 'failed-heard'], ['normal', `(w) => (w.__speech.talk.said = 'service')`, 'no-service', { voice: false }],
+  // “Settings › Models”: the first-start welcome and the helper choices.
+  ['normal', `(w) => (w.__ws.open({kind:'settings',at:'about'}), w.requestAnimationFrame(()=>[...w.document.querySelectorAll('.settings button')].find(b=>b.textContent.trim()==='Show again')?.click()))`], ['normal', sheet({ kind: 'settings', at: 'models' })],
   ['busy', `(w) => (w.__ws.ui.sheet = { kind: 'session', id: [...w.__ws.records.sessions.values()].find((s) => s.turn > 1).id })`, 'session'],
   ...['previews', 'preview-notes', 'preview-text', 'preview-gone', 'preview-other', 'preview-web'].map((kind) => ['workspace', `(w) => w.__ws.show(w.__fake.records.ids.projects.cuegrid)`, kind]),
   ['workspace', `(w) => (w.__ws.show(w.__fake.records.ids.projects.cuegrid), w.__ws.follow(w.__fake.records.ids.timer.terminal, { kind: 'path', target: 'notes/missing.md' }, '/Users/example/projects/cuegrid', {}))`, 'preview-notes'],

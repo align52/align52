@@ -33,8 +33,6 @@ export const count = (n: number) => N.format(n);
  *  the service does not list, are not reported: unknown, never none. */
 export const subAgentsKnown = (view: UsageView, agent: string): Known => view.sources.find((s) => s.agent === agent)?.sub_agents ?? 'unknown';
 export const reportsSubAgents = (view: UsageView, agent: string) => subAgentsKnown(view, agent) !== 'unknown';
-/** The words beside an agent's figure where the service says its own count can run short (`UsageSource.short`). */
-export const shortWords = (view: UsageView, agent: string) => (view.sources.find((s) => s.agent === agent)?.short ? 'can be short' : undefined);
 
 // ——— Limits ———
 

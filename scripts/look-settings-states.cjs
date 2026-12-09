@@ -3,7 +3,7 @@ const {open} = require('./motion-pages.cjs');
 const {fixture} = require('./craft-scenes.cjs');
 const extra = {
   about:['release-notes','licence','checking','downloading','installing','restart-failed'],
-  agents:['details','agent-edit','loading','command-failure'],
+  agents:['details','loading','command-failure'],
   models:['editing','loading','model-menu','sign-in-pending'],
   projects:['menu','editing','thousand'],
   terminal:['editing'],
@@ -42,13 +42,11 @@ async function special(browser, url, screen, state) {
     await page.locator('.set-pane').waitFor();
     const pane=page.locator('.set-pane'), button=name=>pane.getByRole('button',{name,exact:true});
     if(state==='details' || state==='command-failure') await button('Claude Code details').click();
-    if(state==='agent-edit') {await button('Add your own agent').click();await page.locator('#own-name').fill('京都 🎼 Rehearsal');}
     if(state==='editing' && section==='models') await button('Change').click();
     if(state==='model-menu') await button('Agent model').click();
     if(state==='menu') await button('Project').click();
     if(state==='editing' && section==='projects') await pane.getByRole('textbox').first().fill('京都, Répétition 🎼');
     if(state==='editing' && section==='terminal') await pane.locator('input[list]').fill('Iosevka');
-    if(state==='adding') {await button('Add a sentence').click();await page.getByLabel('New start sentence').fill('Keep the conductor’s cue.');}
     if(state==='thousand') {
       if(section==='projects') {await button('Project').click();await page.evaluate(()=>__fake.push({t:'change',rev:700,sets:[{c:'projects',put:__fake.records.projectChoices}]}));await page.getByRole('menuitemradio').last().waitFor({state:'attached'});await page.keyboard.press('End');}
       else await pane.getByRole('textbox').last().focus();

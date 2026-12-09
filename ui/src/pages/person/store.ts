@@ -1,13 +1,8 @@
-// Persist sketches (SVG) and notes (Markdown) through pages.upload + pages.edit.
+// Persist sketches (SVG) through pages.upload + pages.edit.
 // Per docs/build/pages-contract.md and core/src/plan/pages/service.rs, device calls automatically receive
 // maker = { agent: "you", session: null } from the service.
 import type { EditPage, PageMaker, PagePlace, UploadPage } from '../../../../core/proto/protocol.ts';
-import {
-  deriveNoteTitle,
-  deriveSketchTitle,
-  resolveNoteAddress,
-  resolveSketchAddress,
-} from './names.ts';
+import { deriveSketchTitle, resolveSketchAddress } from './names.ts';
 import { sketchFirstWords, sketchToSvg, type SketchDraft } from './sketch.ts';
 
 /** Upload chunk size required by docs/build/pages-contract.md (48 KiB). */
@@ -27,7 +22,7 @@ export interface SavedPage {
   name: string;
   title: string;
   file: string;
-  form: 'svg' | 'markdown';
+  form: 'svg';
   maker: PageMaker;
   bytes: Uint8Array;
   source: string;
@@ -96,33 +91,10 @@ export function saveDrawing(input: PaperPlacement & { projectId:string; area?:st
   return publish(input, resolved, input.title.trim() || 'Sketch', input.source, input.file ?? resolved.name + '.svg', 'svg');
 }
 
-export interface SaveNoteInput extends PaperPlacement {
-  projectId: string;
-  markdown: string;
-  typedName?: string;
-  area?: string | null;
-  existing?: Iterable<string>;
-  threads?: string[];
-  anchors?: string[];
-  caller: PagesCaller;
-}
-
-/** Upload a Markdown note's exact UTF-8 bytes and store it via pages.edit as the person's page. */
-export async function saveNotePage(input: SaveNoteInput): Promise<SavedPage> {
-  const source = input.markdown;
-  const resolved = resolveNoteAddress(source, input.typedName, {
-    area: input.area,
-    existing: input.existing,
-  });
-  const title = deriveNoteTitle(source, input.typedName);
-  const file = input.file ?? `${resolved.name}.md`;
-  return publish(input, resolved, title, source, file, 'markdown');
-}
-
 // A device link stages uploads by filename, shared by every editor using that link.
 let publishing: Promise<unknown> = Promise.resolve();
 function publish(
-  input: PaperPlacement & {caller:PagesCaller; projectId:string; threads?:string[]; anchors?:string[]}, resolved: ReturnType<typeof resolveNoteAddress>,
+  input: PaperPlacement & {caller:PagesCaller; projectId:string; threads?:string[]; anchors?:string[]}, resolved: ReturnType<typeof resolveSketchAddress>,
   title: string, source: string, file: string, form: SavedPage['form'],
 ): Promise<SavedPage> {
   const write = publishing.then(async () => {

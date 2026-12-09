@@ -4,7 +4,7 @@ members = ["proto", "test-folder"]
 
 [package]
 name = "align52-core"
-version = "4.0.1"
+version = "4.0.2"
 edition = "2024"
 publish = false
 

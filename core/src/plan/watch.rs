@@ -255,6 +255,10 @@ fn watch_paths(
     let mut paths = std::collections::BTreeSet::new();
     let path = files::path(root, &format!("{DIR}/{}", pages::INDEX))?;
     watches::file(&mut paths, &path);
+    watches::file(
+        &mut paths,
+        &files::path(root, &format!("{DIR}/{}", pages::notes::NOTES))?,
+    );
     if let Some(parent) = path
         .ancestors()
         .skip(1)

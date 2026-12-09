@@ -15,24 +15,14 @@
 .wc-b{display:flex;flex-direction:column;align-items:center;gap:var(--sp3);width:100%;min-width:0;max-height:100%;overflow:auto;padding:var(--sp1)}
 .wc-a{display:flex;align-items:center;justify-content:center;gap:var(--sp3);margin-top:var(--sp2)}
 .wc-a .key{height:var(--ctl-l);padding:0 var(--sp4) 0 var(--sp4);border-radius:var(--r-in)}
-.wc-n{display:flex;align-items:center;gap:var(--sp2);font:var(--f-small);color:var(--fg3)}
-.wc-n.warn{color:var(--asks)}
 /* A list of what was found: a row each, its words left, its switch right. */
 .wc-l{display:grid;width:100%;border-block:1px solid var(--line);text-align:left}
-.wc-l.all{max-height:min(44vh,360px);overflow:auto}
-.wc-more{height:var(--ctl-h);padding:0 var(--sp2);border-radius:var(--r1);font:var(--f-small);color:var(--fg3)}
-.wc-more:hover{background:var(--hover);color:var(--fg)}
 .wc-r{display:grid;grid-template-columns:24px minmax(0,auto) minmax(0,1fr) auto;align-items:center;gap:var(--sp3);min-height:var(--settings-row);padding:0 var(--sp2);border-bottom:1px solid var(--line);font:var(--f-small)}
 .wc-r:last-child{border-bottom:0}
 .wc-r .t{overflow:hidden;font:var(--f-label);color:var(--fg);text-overflow:ellipsis;white-space:nowrap}
 .wc-r .x{overflow:hidden;color:var(--fg3);text-overflow:ellipsis;white-space:nowrap}
 .wc-r>.i{justify-self:center;width:14px;height:14px;color:var(--fg3)}
 .wc-r[data-off] :is(.t,.x,.i){opacity:.5}
-.wc-c{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:var(--sp3);font:var(--f-small);color:var(--fg2)}
-.wc-t{font:var(--f-title)}
-.wc-c2{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:var(--sp2);min-width:0;max-width:100%}
-.wc-c2 .x{max-width:100%;overflow:hidden;font:var(--f-small);color:var(--fg3);text-overflow:ellipsis;white-space:nowrap}
-.wc-q{display:flex;gap:var(--sp2)}
 .wc .own{width:100%;max-width:62ch;border:0;border-radius:var(--r2);background:var(--fill);text-align:left}
 .wc .disc{margin:0}
 .wc .terms{max-width:62ch;padding:var(--sp3) var(--sp4);border-radius:var(--r2);background:var(--fill);text-align:left;font:var(--f-small);color:var(--fg2)}
@@ -51,9 +41,6 @@
 .wc-m li[data-on]{background:var(--fg);box-shadow:none}
 .wc-skip{height:var(--ctl-h);padding:0 var(--sp2);border-radius:var(--r1);font:var(--f-small);color:var(--fg3)}
 .wc-skip:hover{background:var(--hover);color:var(--fg)}
-@container (max-width:520px){
-  .wc-o,.wc-o[data-n="3"]{grid-template-columns:1fr}
-}
 
 /* Rule 1. At a narrow width the field label goes above its value. A refusal
    or download estimate can wrap without moving the next key off the page. */

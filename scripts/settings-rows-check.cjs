@@ -205,7 +205,7 @@ async function answerKeys(browser, url, system) {
   await tries('Control+Alt+KeyK', 'Align52 already uses that combination to answer Yes.', 'the Yes key');
   await tries(mac ? 'Alt+Space' : 'Control+Space', 'Align52 already uses that combination as the key to hold while you talk.', 'the key held to talk');
   // Align52's own window's keys, named; and the system's command modifier alone, which every app has.
-  await tries(mac ? 'Meta+KeyJ' : 'Control+Shift+KeyJ', `Align52 uses ${mac ? '⌘J' : 'Ctrl+Shift+J'} for Choose agent.`, `${mac ? '⌘J' : 'Ctrl+Shift+J'}`);
+  await tries(mac ? 'Meta+KeyT' : 'Control+Shift+KeyT', `Align52 uses ${mac ? '⌘T' : 'Ctrl+Shift+T'} for New terminal.`, `${mac ? '⌘T' : 'Ctrl+Shift+T'}`);
   await tries(mac ? 'Meta+KeyN' : 'Control+KeyN', `Align52 uses ${mac ? '⌘N' : 'Ctrl+N'} for New session.`, `${mac ? '⌘N' : 'Ctrl+N'}`);
   await tries(mac ? 'Meta+Comma' : 'Control+Comma', `Align52 uses ${mac ? '⌘,' : 'Ctrl+,'} for Settings.`, `${mac ? '⌘,' : 'Ctrl+,'}`);
   await tries(mac ? 'Meta+Digit3' : 'Control+Digit3', `Align52 uses ${mac ? '⌘3' : 'Ctrl+3'} for Models in Settings.`, `${mac ? '⌘3' : 'Ctrl+3'}`);

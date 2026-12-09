@@ -4,7 +4,7 @@ import { CELL } from '../kit/dither.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { AgentLimits, UsageNow, UsageSession, UsageView } from '../../../core/proto/protocol.ts';
-import { DAY, HOUR, MINUTE, dayStartAt, lanes, meters, perDay, percent, periodDays, periodWords, reportsSubAgents, share, shortWords, subAgentsKnown, tokens } from './statistics-read.ts';
+import { DAY, HOUR, MINUTE, dayStartAt, lanes, meters, perDay, percent, periodDays, periodWords, reportsSubAgents, share, subAgentsKnown, tokens } from './statistics-read.ts';
 
 // Figures keep their unit on their line with a no-break space; the assertions read it as a plain space.
 const plain = (v: unknown) => (v === undefined ? v : JSON.parse(JSON.stringify(v).replace(/\u00a0/g, ' ')));
@@ -66,12 +66,11 @@ test('recorded tokens are grouped by day and agent over the period', () => {
   assert.deepEqual(perDay(v, 'q').agents.map((a) => a.agent), ['claude']);
 });
 
-test('what the service says of a source decides the words: sub-agents reported or not, a count that can run short, and why no line is in a part', () => {
+test('what the service says of a source decides the words: sub-agents reported or not, and why no line is in a part', () => {
   const v = view({});
   assert.deepEqual(['claude', 'codex', 'agy', 'unlisted'].map((a) => [reportsSubAgents(v, a), subAgentsKnown(v, a)]), [[true, 'measured'], [true, 'measured'], [false, 'unknown'], [false, 'unknown']]);
-  assert.deepEqual(['claude', 'agy', 'unlisted'].map((a) => shortWords(v, a) ?? null), [null, 'can be short', null]);
   const other = view({ sources: [{ ...v.sources[0]!, agent: 'agy', sub_agents: 'estimated', short: false }, { ...v.sources[2]!, agent: 'claude' }] });
-  assert.deepEqual([reportsSubAgents(other, 'agy'), reportsSubAgents(other, 'claude'), shortWords(other, 'agy') ?? null, shortWords(other, 'claude')], [true, false, null, 'can be short'], 'the words follow the field, never the agent');
+  assert.deepEqual([reportsSubAgents(other, 'agy'), reportsSubAgents(other, 'claude')], [true, false], 'the words follow the field, never the agent');
 });
 
 test("today's lanes: one per session, stretches named by the part written most, waits, and what runs now reaching now", () => {
@@ -123,7 +122,7 @@ test('history hover hit range and highlight mask match exact drawn cell columns 
     for (const cols of widths) {
       const total = cols * CELL;
       for (let i = 0; i < count; i++) {
-        const { x, width, end } = historySpan(i, count, cols, range);
+        const { x, width } = historySpan(i, count, cols, range);
         for (let col = x; col < x + width; col++) {
           assert.equal(historyBucketAt((col + 0.5) / cols, count, cols), i);
         }

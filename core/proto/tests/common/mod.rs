@@ -136,6 +136,7 @@ pub fn change() -> Change {
         cwd: "/Users/someone/align52".into(),
         exit: None,
         error: None,
+        lost: false,
 
         activity: vec!["Reading src/login.ts".into()],
     };
@@ -299,6 +300,7 @@ pub fn samples() -> Vec<(&'static str, Frame)> {
                 outcome: Outcome::Ok(json!(HostUpdate::RestartFailed {
                     operation: RestartOperation::Restart,
                     version: "2.2".into(),
+                    kind: None,
                     why: "Align52 could not restart.".into(),
                     details: "The launcher refused the request.".into()
                 })),
@@ -310,6 +312,7 @@ pub fn samples() -> Vec<(&'static str, Frame)> {
                 id: CallId(9),
                 outcome: Outcome::Ok(json!(HostUpdate::Failed {
                     operation: UpdateFailureOperation::Download,
+                    kind: None,
                     version: Some("2.2".into()),
                     why: "Align52 could not download the update.".into(),
                     details: "The connection closed.".into()
@@ -374,6 +377,7 @@ pub fn samples() -> Vec<(&'static str, Frame)> {
                 &Retire {
                     expected_terminal_set: None,
                     when: When::Idle,
+                    relaunch: false,
                 },
             )),
         ),
@@ -396,6 +400,7 @@ pub fn samples() -> Vec<(&'static str, Frame)> {
                 &Retire {
                     expected_terminal_set: Some("a".repeat(64)),
                     when: When::Now,
+                    relaunch: false,
                 },
             )),
         ),

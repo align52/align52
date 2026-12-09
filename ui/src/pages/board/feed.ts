@@ -1,6 +1,8 @@
 // Contract-compliant `pages.list` change delivery and chunked `pages.content` reads.
 // Kept transport-injected so unit tests exercise pagination, `since` waits and conflict restarts without Tauri.
 import type {
+  BinDisk,
+  BoardNote,
   BoardPage,
   ListPages,
   PageIndex,
@@ -15,6 +17,8 @@ export interface PageSnapshot {
   version: string;
   areas: string[];
   pages: BoardPage[];
+  notes: BoardNote[];
+  bin_disk?: BinDisk | null;
 }
 
 export interface WatchHandlers {
@@ -52,6 +56,8 @@ export async function fetchPageSnapshot(
       throw error;
     }
     const pages: BoardPage[] = [...index.pages];
+    const notes: BoardNote[] = [...(index.notes ?? [])];
+    const binDisk = index.bin_disk;
     let conflicted = false;
     while (isActive() && index.next) {
       try {
@@ -70,7 +76,14 @@ export async function fetchPageSnapshot(
       currentSince = undefined;
       continue;
     }
-    return { ...(index.preview ? {preview:index.preview} : {}), version: index.version, areas: [...index.areas], pages };
+    return {
+      ...(index.preview ? { preview: index.preview } : {}),
+      ...(binDisk !== undefined ? { bin_disk: binDisk } : {}),
+      version: index.version,
+      areas: [...index.areas],
+      pages,
+      notes,
+    };
   }
   throw new Error('Could not read a consistent page index after repeated updates.');
 }

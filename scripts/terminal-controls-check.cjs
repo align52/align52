@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const {visit} = require('./state-pictures.cjs');
-const {serve} = require('./motion-pages.cjs');
+const {serve, open, scene} = require('./motion-pages.cjs');
 const engine = require('./check-browser.cjs');
 
 const output = process.env.ALIGN52_TERMINAL_PICTURES;
@@ -151,26 +151,12 @@ async function sample(browser, url, width, size) {
     assert.equal(await pane.locator('.surface').evaluate(el=>getComputedStyle(el).isolation),'isolate');
     await find.locator('input').press('Escape');
 
-    await pane.locator('[data-id=project]').click();
-    const composer = pane.locator('.project-composer');
-    await composer.locator('textarea').fill('Check the rehearsal timer');
-    await photograph('composer',composer);
-    assert((await composer.locator('textarea').boundingBox()).width >= Math.min(95,(await pane.boundingBox()).width-24));
-    assert(await composer.locator('.cap-agent').evaluate(visible),prefix+' the task actions leave the agent key uncovered');
-    await composer.locator('.cap-agent').click();
-    const picker = composer.locator('.agent-list:popover-open');
-    await picker.waitFor();
-    await photograph('picker',picker);
-    const menu = await picker.boundingBox(), parent = await pane.boundingBox();
-    assert(menu.x>=parent.x && menu.x+menu.width<=parent.x+parent.width+1,prefix+' picker stays in pane');
-    await page.keyboard.press('Escape');
-
     await page.evaluate(()=>{
       const project=__ws.ui.view, session=[...__ws.records.sessions.values()].find(s=>__ws.records.terminals.get(s.terminal_id)?.project_id===project);
       const thought=[...__ws.records.thoughts.values()].find(t=>t.session_id===session.id);
       const failed={...thought,status:'failed',reason:'turn_failed',workdir:null,read:false,rev:900};
       __fake.push({t:'change',rev:900,sets:[{c:'thoughts',put:[failed]},{c:'sessions',put:[{...session,activity:['Started on the prompt'],rev:900}]}]});
-      __fake.emit({do:'focus',at:'report:'+thought.id});
+      __fake.emit({do:'focus',at:'result:'+thought.id});
     });
     const result=page.locator('.result-pane');
     await result.waitFor();
@@ -183,16 +169,6 @@ async function sample(browser, url, width, size) {
     }
     await result.getByRole('button',{name:'Open terminal'}).click();
     assert(await page.locator('.pane.focus .surface').isVisible());
-    if (width === 720 && size === 'default') {
-      await bar.getByRole('button',{name:'Draw',exact:true}).click();
-      const draw = page.locator('.tab[data-id="draw"]');
-      await draw.hover();
-      assert.equal(await draw.locator('.st').evaluate(el=>getComputedStyle(el).visibility),'hidden');
-      assert(!await draw.evaluate(el=>el.parentElement.classList.contains('shl')));
-      await draw.click();
-      await page.mouse.move(10,600);
-      assert.equal(await draw.locator('.st').evaluate(el=>getComputedStyle(el).visibility),'visible');
-    }
   } finally { await page.context().close(); }
 }
 
@@ -214,7 +190,6 @@ async function main() {
       try {
         await page.setViewportSize({width:360,height:760});
         const result = page.locator('.result-pane');
-        await result.getByRole('button',{name:'Changes',exact:true}).click();
         await result.locator('.code').waitFor({state:'attached'});
         if (empty) assert.equal(await result.locator('.files').count(),0);
         else {
@@ -223,6 +198,30 @@ async function main() {
           assert(Math.abs((await code.boundingBox()).x-(await result.locator('.file').first().boundingBox()).x)<2);
           assert(await result.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'Diff stays inside the Result pane');
         }
+      } finally {await page.context().close();}
+    }
+    // A tab whose terminal has ended offers only the tab's own entries; a running session's tab keeps the terminal's.
+    {
+      const records = scene('busy');
+      const ended = records.sessions.find(s=>s.state==='ended' && records.terminals.find(t=>t.id===s.terminal_id)?.state==='exited');
+      const running = records.sessions.find(s=>s.state==='working' && s.project_id===ended.project_id);
+      ended.resume = 'resume-of-the-ended-session';
+      const page = await open(browser,{label:'workspace',records,url:server.url,viewport:{width:1280,height:760}});
+      try {
+        await page.waitForFunction(()=>window.__ws?.ui.ready);
+        await page.evaluate(p=>{__ws.show(p); __ws.menu.dry=true;},ended.project_id);
+        const menu = async s => {
+          await page.evaluate(id=>__ws.focusSession(id),s.id);
+          const tab = page.locator('.tab[data-id="'+s.terminal_id+'"]').first();
+          await tab.waitFor();
+          await tab.dispatchEvent('contextmenu');
+          return page.evaluate(()=>__ws.menu.items.flatMap(i=>i.text ? [i.text] : []));
+        };
+        const gone = await menu(ended);
+        assert.deepEqual(gone.filter(t=>!t.startsWith('Move ')),['Resume session','Session details','Close tab'],gone.join(', '));
+        assert(gone.some(t=>/^Move .* to new window$/.test(t)),gone.join(', '));
+        const live = await menu(running);
+        for (const t of ['Find in terminal','Copy','Paste','Increase terminal text size','Release mouse capture','Stop session']) assert(live.includes(t),t+': '+live.join(', '));
       } finally {await page.context().close();}
     }
     const scrollback = await visit(browser,server.url,'terminal','one',({records})=>{

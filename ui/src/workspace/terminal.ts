@@ -66,6 +66,7 @@ export class Engine {
   readonly search = new SearchAddon();
   private stream: Stream | null = null;
   private opening = false;
+  private ended = false;
   /** Bytes this stream carried, and where in the terminal's output they start. */
   private received = 0;
   private base = { offset: 0, at: 0 };
@@ -236,11 +237,16 @@ export class Engine {
     return !!this.stream;
   }
 
+  get exited() {
+    return this.ended;
+  }
+
   /** Opens the stream: from where this engine left off, else from the start of the ring; with
    *  `start`, the terminal is started first (the id is the attempt, so a repeat only attaches). */
   async attach(start?: StartTerminal) {
     if (this.stream || this.opening) return;
     this.opening = true;
+    this.ended = false;
     const row = records.terminals.get(this.id);
     const dims = this.measure();
     const cols = dims?.cols ?? row?.cols ?? this.term.cols;
@@ -306,7 +312,10 @@ export class Engine {
         this.queued = '';
         if (text) this.write(encoder.encode(text));
       });
-    if (m.exit !== undefined) redraw();
+    if (m.exit !== undefined) {
+      this.ended = true;
+      redraw();
+    }
   }
 
   write(bytes: Uint8Array) {

@@ -1559,3 +1559,74 @@ fn the_persons_words_follow_the_brief_as_each_agent_takes_them() {
         assert_eq!(argv.last().map(String::as_str), Some(words));
     }
 }
+
+#[test]
+fn synthetic_prompts_start_a_turn_without_a_prompt_for_every_adapter() {
+    let synthetic = [
+        "<task-notification>\n<task-id>1</task-id>\n</task-notification>",
+        "  <command-name>/clear</command-name>",
+        "<command-message>compact</command-message>",
+        "<command-args>--all</command-args>",
+        "<local-command-stdout>ok</local-command-stdout>",
+        "<local-command-stderr>warn</local-command-stderr>",
+        "<local-command-caveat>note</local-command-caveat>",
+        "<system-reminder>keep going</system-reminder>",
+        "<bash-input>ls</bash-input>",
+        "<bash-stdout>a.txt</bash-stdout>",
+        "<bash-stderr>err</bash-stderr>",
+        "<new-diagnostics>none</new-diagnostics>",
+        "[Request interrupted by user for tool use]",
+        "<environment_context>\n<cwd>/tmp</cwd>\n</environment_context>",
+        "<user_instructions>be brief</user_instructions>",
+        "<turn_aborted>cancelled</turn_aborted>",
+        "   \n\t ",
+    ];
+
+    for text in synthetic {
+        let claude = changed("claude", "user-prompt-submit", json!({ "prompt": text }));
+        let Some(Heard::Event(e)) = heard("claude", &claude) else {
+            panic!("claude {text:?}");
+        };
+        assert_eq!(
+            e.event,
+            Event::TurnStarted { prompt: None },
+            "claude {text:?}"
+        );
+
+        let codex = changed("codex", "user-prompt-submit", json!({ "prompt": text }));
+        let Some(Heard::Event(e)) = heard("codex", &codex) else {
+            panic!("codex {text:?}");
+        };
+        assert_eq!(
+            e.event,
+            Event::TurnStarted { prompt: None },
+            "codex {text:?}"
+        );
+
+        let pi = json!({
+            "event": "before_agent_start",
+            "session": SESSION,
+            "at": "t.1",
+            "prompt": text,
+        })
+        .to_string()
+        .into_bytes();
+        let Some(Heard::Event(e)) = heard("pi", &pi) else {
+            panic!("pi {text:?}");
+        };
+        assert_eq!(e.event, Event::TurnStarted { prompt: None }, "pi {text:?}");
+    }
+
+    // Real prompts — even mentioning a synthetic tag mid-sentence — are kept.
+    let real = "Fix why <task-notification> shows up in the sidebar";
+    let claude = changed("claude", "user-prompt-submit", json!({ "prompt": real }));
+    let Some(Heard::Event(e)) = heard("claude", &claude) else {
+        panic!();
+    };
+    assert_eq!(
+        e.event,
+        Event::TurnStarted {
+            prompt: Some(real.into())
+        }
+    );
+}

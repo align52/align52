@@ -78,7 +78,3 @@ export function markHref(href: string): string {
 
 /** Whether a normalised product id has an official mark (file or path) rather than fallback letters. */
 export const hasMark = (product: string) => product in MARK_FILES || product in MARKS;
-
-/** The model servers the marks above know: an address whose host or path names one (a word of it, as `ollama.lan` or
- *  `/ollama/v1`) shows its mark, and so does Ollama's own port. */
-export const SERVERS = ['ollama'];

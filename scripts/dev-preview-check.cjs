@@ -117,8 +117,11 @@ async function check(browser, server, width, pictures) {
     );
     await shot('project-settings');
     if (width === 1440) {
+      // The board in a tab window of its own: the Project tab moved out of the main window, and back after.
+      await page.evaluate((p) => __ws.setLayout(p, __ws.L.takeOut(__ws.layout(p), 'project', 'w1')), f.project);
+      assert.deepEqual(await page.evaluate((p) => __ws.L.tabs(__ws.layout(p).windows.w1), f.project), ['project']);
       const detached = await context.newPage();
-      await connectPage(detached, f.core, server.url, '?project=' + f.project + '&tab=project', true);
+      await connectPage(detached, f.core, server.url, '?project=' + f.project + '&window=w1', true);
       await detached.getByRole('button', { name: 'Start dev server' }).click();
       await button('Open preview').waitFor();
       await page.getByRole('textbox', { name: 'Dev server command' }).waitFor({ state: 'detached' });
@@ -128,6 +131,7 @@ async function check(browser, server, width, pictures) {
       await request(restarted[0].address, '/__end');
       await button('Open preview').waitFor({ state: 'detached' });
       await detached.close();
+      await page.evaluate((p) => __ws.setLayout(p, __ws.L.putBackWindow(__ws.layout(p), 'w1')), f.project);
     }
   } catch (error) {
     console.error('Service preview:', (await f.index()).preview);

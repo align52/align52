@@ -10,7 +10,7 @@
 #     terminal: a program running in it named in the countdown, an idle shell closed without a question;
 #   - New session (Ctrl+N): choosing a project starts an agent whose tab and sidebar row carry its mark from the start,
 #     waiting at Idle ("Waiting for a prompt") until its first prompt starts a turn;
-#   - a thought end to end: typed in the project Composer and sent to the open folder, the fixture agent working in a
+#   - a thought end to end: sent to the open folder, the fixture agent working in a
 #     terminal of the workspace, its folder-trust prompt and its question in the pane's strip, the
 #     question answered as the global shortcut answers it, its result marked; then runs in a copy of the project
 #     of their own: clean idle changes automatically kept, Review changes in a result pane, and Discard reversing them;
@@ -362,7 +362,7 @@ try {
         # ——— New session (Ctrl+N): choosing a project starts an agent whose tab and sidebar row carry its mark,
         # waiting at Idle ("Waiting for a prompt") until its first prompt starts a turn.
         $null = Js "(window.smokePriorTerminals = new Set(__ws.records.terminals.keys()), __ws.command('new-task'), 1)"
-        if ((Has "String(!!document.activeElement?.closest('#session-menu:popover-open') && !document.querySelector('.sheet'))" 'true' 6) -and (Has (Text '#session-menu') 'Fixture agent' 5)) {
+        if ((Has "String(!!document.activeElement?.closest('#session-menu:popover-open') && __ws.ui.sheet === null && !document.querySelector('.popup-layer:not([inert]) .sheet'))" 'true' 6) -and (Has (Text '#session-menu') 'Fixture agent' 5)) {
             Pass 'New session opens the project and agent menu above the workspace'
             Shot 'new-session-menu'
         } else { Fail 'New session opens' $last }
@@ -397,50 +397,10 @@ try {
             }
         } else { Fail 'New session opens a terminal for the agent' $last }
 
-        # Open the task field in the fixture project.
-        $null = Js "(() => { if (__ws.ui.sheet) __ws.dismiss(); __ws.show('$project'); __ws.open({kind:'capture',session:''}); return true; })()"
-        $field = "document.querySelector('.sheet #capture-input')"
-        if (-not (Has "String(!!$($field)?.offsetWidth)" 'true' 8)) { Fail 'the task Composer opens' $last }
-        # Project Composer agent control: focus Composer first so its foot shows, then check chip & picker.
-        $null = Js "(document.querySelector('.sheet textarea')?.focus(), 1)"
-        $capCheck = "(a => String(!!a && a.dataset.agent === 'fixture' && !!a.querySelector('.amark') && a.title === 'Agent for the next task: Fixture agent' && a.getAttribute('aria-label') === 'Choose agent, Fixture agent' && !document.querySelector('.hx .list, .rail .off, .home .rings, .sheet .cap-row select, .sheet .cap-weight')))(document.querySelector('.sheet .cap-agent'))"
-        if (Has $capCheck 'true' 5) {
-            Pass 'who runs a thought is one control with the agent mark and name, no weight control and no row of rings'
-        } else { Fail 'the Composer agent control' $last }
-        $null = Js "(document.querySelector('.sheet .cap-agent')?.click(), 1)"
-        if (Has "String(!!document.querySelector('.sheet .agent-list:popover-open'))" 'true' 4) {
-            $other = Js "document.querySelector('.sheet .agent-list [role=option][data-agent^=fixture-]:not([data-s=off])')?.dataset.agent ?? ''" 2
-            if ($other) {
-                $null = Js "(document.querySelector('.sheet .agent-list [data-agent=$other]')?.click(), 1)"
-                if ((Has "document.querySelector('.sheet .cap-agent')?.dataset.agent ?? ''" $other 4) -and "$(Js "__ws.records.prefs.get('agent')?.value + ' ' + __speech.cap.agent" 2)" -eq "fixture $other") {
-                    Pass 'picking another agent from the Composer list keeps the default preference unchanged'
-                } else { Fail 'picking another agent from the Composer list' $last }
-                $null = Js "(document.querySelector('.sheet .cap-agent')?.click(), 1)"
-                $null = Has "String(!!document.querySelector('.sheet .agent-list [data-agent=fixture]'))" 'true' 3
-                $null = Js "(document.querySelector('.sheet .agent-list [data-agent=fixture]')?.click(), 1)"
-                $null = Has "(document.querySelector('.sheet .cap-agent')?.dataset.agent ?? '') + ' ' + __speech.cap.agent" 'fixture undefined' 3
-            } else {
-                Fail 'the Composer lists a second fixture agent' (Js (Text '.sheet .agent-list') 2)
-                Press '.sheet .agent-list' 'Escape'
-            }
-        } else { Fail 'the Composer agent control opens its list' $last }
-        Press '.sheet .cap-agent' 'Tab'
-        $emptyField = Js 'document.activeElement.id' 2
-        Press '.sheet #capture-input' 'Tab'
-        $emptyTalk = Js "document.activeElement.getAttribute('aria-label')" 2
-        $null = Js "($field.focus(), document.execCommand('selectAll'), document.execCommand('insertText', false, 'Hello from the smoke'), 1)"
-        Press '.sheet .cap-agent' 'Tab'
-        $draftField = Js 'document.activeElement.id' 2
-        Press '.sheet #capture-input' 'Tab'
-        $draftTalk = Js "document.activeElement.getAttribute('aria-label')" 2
-        Press '.sheet .mic' 'Tab'
-        $draftAction = Js "document.activeElement.querySelector('.capture-action')?.textContent" 2
-        if ("$emptyField $emptyTalk / $draftField $draftTalk $draftAction" -eq 'capture-input Talk / capture-input Talk Start') {
-            Pass 'Tab from the agent reaches the field, Talk and, with a draft, Start'
-        } else { Fail 'Tab through the task sheet' "$emptyField $emptyTalk / $draftField $draftTalk $draftAction" }
-        $null = Js "($field.focus(), 1)"
-        Send 'key workspace Enter'
-        if (Has (Thought 'Hello from the smoke' 'phase') 'working' 20) { Pass 'a thought typed in the project Composer starts in its project' } else { Fail 'a thought typed in the project Composer starts in its project' "its phase: $last; the field: $(Js "$($field)?.value ?? ''" 2)" }
+        # Start a thought in the fixture project.
+        $null = Js "(__ws.show('$project'), 1)"
+        Run 'Hello from the smoke'
+        if (Has (Thought 'Hello from the smoke' 'phase') 'working' 20) { Pass 'a thought starts in its project' } else { Fail 'a thought starts in its project' "its phase: $last" }
         $session = Js "[...__ws.records.thoughts.values()].find(t => t.text === 'Hello from the smoke')?.session_id ?? ''" 2
         $null = Has "String(__ws.focusSession('$session'))" 'true' 10
         if (FixtureReady 'Hello from the smoke') { Pass 'the fixture agent runs in a terminal of the workspace, which shows its reply' } else { Fail 'the agent''s terminal shows' (Js '__ws.text()' 2) }
@@ -703,29 +663,6 @@ try {
             } else { Fail 'align52 preview from terminal' $last }
             $null = Js "(__ws.call('terminal.stop', { id: '$wsShell' }), 1)"
         }
-
-        # Composer field growth + Ctrl+K destination list (no For later) + refused agent
-        $null = Js "(() => { const p='$project'; if (__ws.ui.sheet) __ws.dismiss(); __ws.show(p); __ws.open({kind:'capture',session:''}); return true; })()"
-        if (Has "String(!!document.querySelector('.sheet #capture-input')?.offsetWidth)" 'true' 6) {
-            $shortH = [int](Js "document.querySelector('.sheet #capture-input').clientHeight" 2)
-            $null = Js "(document.querySelector('.sheet #capture-input').focus(), document.execCommand('selectAll'), document.execCommand('insertText', false, 'A thought typed in the composer needs room for a second line. '.repeat(4)), 1)"
-            if (Has "String(document.querySelector('.sheet #capture-input').clientHeight > $shortH)" 'true' 4) {
-                Pass 'the project Composer grows to fit a longer thought'
-            } else { Fail 'Composer field growth' $last }
-            Press '.sheet #capture-input' 'K' 'true' 'true'
-            if ((Has (Text '.sheet .places-list') 'project' 4) -and "$(Js "String(!document.querySelector('.places-list [data-to=later]'))" 2)" -eq 'true') {
-                Press '.sheet #cap-find' 'Escape'
-                if (Has "String(!document.querySelector('.places-list:popover-open:not([inert])') && document.activeElement?.id === 'capture-input')" 'true' 4) {
-                    Pass 'the Ctrl+Shift+K destination list omits For later and Escape returns to the Composer'
-                } else { Fail 'Escape from destination list' $last }
-            } else { Fail 'Ctrl+Shift+K destination list' $last }
-            $null = Js "(__speech.cap.agent = 'nobody', document.querySelector('.sheet #capture-input').focus(), document.execCommand('selectAll'), document.execCommand('insertText', false, 'Nobody can run this'), 1)"
-            Send 'key workspace Enter'
-            if ((Has (Text '.sheet .capture [role=alert]') 'Align52 has no agent nobody' 6) -and "$(Js "document.querySelector('.sheet #capture-input').value" 2)" -eq 'Nobody can run this') {
-                Pass 'a refused agent says why under the Composer and keeps the typed words'
-            } else { Fail 'refused agent in Composer' $last }
-            $null = Js "(__speech.cap.agent = undefined, document.querySelector('.sheet #capture-input').focus(), document.execCommand('selectAll'), document.execCommand('delete'), 1)"
-        } else { Fail 'the task sheet opens for the destination and refusal checks' $last }
 
         # Scrolling without scrollbars + Settings checks (centered, Ctrl+2/ArrowDown, login refusal, About, Terminal switches, Text size, Models)
         $bars = "[...document.querySelectorAll('*')].filter(e => { const s = getComputedStyle(e); return /auto|scroll/.test(s.overflowY + s.overflowX) && (s.scrollbarWidth !== 'none' || e.offsetWidth - e.clientWidth - parseFloat(s.borderLeftWidth) - parseFloat(s.borderRightWidth) > 0.5); }).map(e => e.tagName + '.' + e.className).join(' ')"

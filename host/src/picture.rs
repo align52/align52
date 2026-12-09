@@ -92,41 +92,6 @@ pub fn thumbnail(out: &mut impl Write, path: &Path) -> io::Result<()> {
     result
 }
 
-/// System load is battery-controller telemetry in milliwatts. It includes the
-/// whole Mac. Sample off the event thread and only while a live view asks.
-pub fn watts() -> Option<f64> {
-    #[cfg(target_os = "macos")]
-    {
-        use std::sync::{Mutex, OnceLock};
-        use std::time::{Duration, Instant};
-        static SAMPLE: OnceLock<Mutex<(Instant, Option<f64>)>> = OnceLock::new();
-        let cache = SAMPLE.get_or_init(|| Mutex::new((Instant::now() - Duration::from_secs(6), None)));
-        let mut sample = cache.lock().ok()?;
-        if sample.0.elapsed() >= Duration::from_secs(5) {
-            sample.0 = Instant::now();
-            std::thread::spawn(move || {
-                let value = std::process::Command::new("/usr/sbin/ioreg")
-                    .args(["-r", "-c", "AppleSmartBattery", "-l"])
-                    .output()
-                    .ok()
-                    .and_then(|o| String::from_utf8(o.stdout).ok())
-                    .and_then(|s| {
-                        s.split_once("\"SystemLoad\"=")
-                            .and_then(|(_, tail)| tail.split(|c: char| !c.is_ascii_digit()).next()?.parse::<u32>().ok())
-                    });
-                if let Ok(mut s) = cache.lock() {
-                    s.1 = value.map(|mw| f64::from(mw) / 1000.0);
-                }
-            });
-        }
-        sample.1
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        None
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

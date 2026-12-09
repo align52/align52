@@ -19,7 +19,6 @@ export function keepStep<T>(steps: T[], step: T) {
   steps.push(step);
   if (steps.length > 200) steps.shift();
 }
-type Recovery = { draft: ScratchPad; writing?: string };
 export type PadSnapshot = Pick<ScratchPad, 'strokes' | 'labels' | 'shapes'>;
 export class PadStore {
   private history = {drawing:'', past:[] as PadSnapshot[], future:[] as PadSnapshot[]};

@@ -50,6 +50,10 @@ pub enum HostUpdate {
     Available {
         version: String,
         notes: String,
+        /// Short first line of the release notes for the sidebar notice, when it fits on one line.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        headline: Option<String>,
     },
     Downloading {
         version: String,
@@ -59,17 +63,29 @@ pub enum HostUpdate {
     Installing {
         version: String,
     },
+    /// Put in place on disk; waiting for the person to restart (macOS two-step update).
+    Installed {
+        version: String,
+    },
     Restarting {
         version: String,
     },
     RestartFailed {
         operation: RestartOperation,
         version: String,
+        /// Short failure label for the one-line sidebar failed row.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        kind: Option<String>,
         why: String,
         details: String,
     },
     Failed {
         operation: UpdateFailureOperation,
+        /// Short failure label for the one-line sidebar failed row.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        kind: Option<String>,
         details: String,
         why: String,
         version: Option<String>,

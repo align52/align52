@@ -2,6 +2,7 @@
 // hint (name and key) stands beside the rail while the pointer or the keyboard is on the key, never under the pointer.
 // And the idea bin's count, for a board's header line.
 import type { JSX } from 'preact';
+import { Mark } from './mark.tsx';
 import { StateSign } from './state.tsx';
 
 export type Tool = 'select' | 'draw' | 'write';
@@ -34,12 +35,44 @@ export function ToolRail({ tool, onTool, hint }: { tool: Tool; onTool: (tool: To
 /** How many pages and pieces rest in the idea bin. Its usual form is `line`: a quiet count with the idea bin's sign
  *  that stands in a board's header line beside the project's counts. `floating` is the second form, on a ground of
  *  its own, for a place over the board that has no header line. */
-export function BinCount({ count, form = 'line', onPress, show }: { count: number; form?: 'line' | 'floating'; onPress?: () => void; show?: 'hover' | 'pressed' | 'focus' }) {
+export function BinCount({
+  count,
+  arrived = 0,
+  arrivedBy = [],
+  active,
+  form = 'line',
+  onPress,
+  show,
+}: {
+  count: number;
+  arrived?: number;
+  arrivedBy?: readonly string[];
+  active?: boolean;
+  form?: 'line' | 'floating';
+  onPress?: () => void;
+  show?: 'hover' | 'pressed' | 'focus';
+}) {
+  const label = `Idea bin, ${count} ${count === 1 ? 'item' : 'items'}${arrived > 0 ? `, ${arrived} new` : ''}`;
   return (
-    <button type="button" class="kit-bin kit-key" data-rank={form === 'line' ? 'quiet' : 'ordinary'} data-form={form} aria-label={`Idea bin, ${count} ${count === 1 ? 'page' : 'pages'}`} data-show={show} onClick={onPress}>
+    <button
+      type="button"
+      class="kit-bin kit-key"
+      data-rank={form === 'line' ? 'quiet' : 'ordinary'}
+      data-form={form}
+      aria-label={label}
+      aria-pressed={active}
+      data-show={show}
+      onClick={onPress}
+    >
       <StateSign state="bin" />
       <span>Idea bin</span>
       <b>{count}</b>
+      {arrived > 0 && (
+        <span class="kit-bin-new">
+          {arrivedBy.map((agent) => <Mark key={agent} maker={agent} size={12} />)}
+          +{arrived}
+        </span>
+      )}
     </button>
   );
 }

@@ -16,7 +16,7 @@ async function main() {
   const supported = startup ? ['waiting','incompatible','draining','restarting'].includes(state)
     : screens.includes(screen) && states.includes(state);
   if (!supported || !['small','default','large'].includes(size) || !Number.isInteger(width) || width <= 0)
-    throw Error('Use a screen and state from docs/build/close-up-map.md, a positive width and small, default or large text.');
+    throw Error('Use a screen (' + screens.join(', ') + ') and state (' + states.join(', ') + '), a positive width and small, default or large text.');
   const still = option('--still'), film = option('--film');
   for (const file of [still,film].filter(Boolean)) fs.mkdirSync(path.dirname(path.resolve(file)),{recursive:true});
   const engine = args.includes('--webkit') ? webkit : chromium;
@@ -35,7 +35,7 @@ async function main() {
     };
     let page;
     if (startup) {
-      const scene=fixture('many','home');
+      const scene=fixture('many','startup');
       prepare(scene);
       Object.assign(scene.records,state==='waiting' ? {holdWelcome:true} : {protocolVersion:0,coreStatus:{v:[0,0],build:'earlier build',terminals:2}});
       page=await open(browser,{label:'workspace',records:scene.records,url:server.url,viewport:{width,height:760},dpr:1,video});

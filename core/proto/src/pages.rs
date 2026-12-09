@@ -15,6 +15,33 @@ fields!(PageMaker {
     agent: String,
     session: Option<SessionId>,
 });
+fields!(BinInfo {
+    by: PageMaker,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    at: Time,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    automatic: Option<bool>,
+});
+fields!(BinFile {
+    version: u32,
+    digest: String,
+    #[cfg_attr(test, ts(type = "number"))]
+    bytes: u64,
+    shared: bool,
+});
+fields!(BinEntryDisk {
+    address: String,
+    files: Vec<BinFile>,
+    #[cfg_attr(test, ts(type = "number"))]
+    bytes: u64,
+});
+fields!(BinDisk {
+    entries: Vec<BinEntryDisk>,
+    file_count: u32,
+    #[cfg_attr(test, ts(type = "number"))]
+    total_bytes: u64,
+});
 fields!(PieceSource {
     file: PageFile,
     form: String,
@@ -24,6 +51,8 @@ fields!(PagePiece {
     name: String,
     state: PageState,
     source: Option<PieceSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    binned: Option<BinInfo>,
 });
 fields!(PageAnchor {
     path: String,
@@ -41,6 +70,22 @@ fields!(AnchorWatch {
     file: Option<String>, located: bool, acknowledgments: u8, notified: Option<String>
 });
 fields!(PagePlace { x: i32, y: i32 });
+// A note is a piece of text whose first line is its title. `on` names the page or piece the
+// note is attached to; then `place` is the note's offset from that page's tile, otherwise its
+// place on the board. Neither set: the board chooses a place.
+fields!(BoardNote {
+    id: String,
+    text: String,
+    maker: PageMaker,
+    time: Time,
+    version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    place: Option<PagePlace>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    on: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    binned: Option<BinInfo>,
+});
 fields!(BoardPage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     kept_on_board: Option<bool>,
@@ -60,6 +105,8 @@ fields!(BoardPage {
     threads: Vec<String>,
     anchors: Vec<PageAnchor>,
     described_files_changed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    binned: Option<BinInfo>,
 });
 fields!(PageCursor {
     version: String,
@@ -72,7 +119,11 @@ fields!(PageIndex {
     version: String,
     areas: Vec<String>,
     pages: Vec<BoardPage>,
+    #[serde(default)]
+    notes: Vec<BoardNote>,
     next: Option<PageCursor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bin_disk: Option<BinDisk>,
 });
 fields!(ListPages {
     project_id: Option<ProjectId>,
@@ -162,6 +213,41 @@ pub enum PageEdit {
     },
     StillTrue {
         name: String,
+    },
+    Bin {
+        names: Vec<String>,
+        reason: Option<String>,
+    },
+    EmptyBin {
+        versions: std::collections::BTreeMap<String, String>,
+    },
+    SaveNote {
+        id: Option<String>,
+        version: Option<String>,
+        text: String,
+        place: Option<PagePlace>,
+        on: Option<String>,
+    },
+    Note {
+        target: String,
+        text: String,
+    },
+    PlaceNote {
+        id: String,
+        place: PagePlace,
+        on: Option<String>,
+    },
+    BinNote {
+        id: String,
+        version: String,
+    },
+    RestoreNote {
+        id: String,
+        version: String,
+    },
+    DeleteNote {
+        id: String,
+        version: String,
     },
 }
 fields!(GivePage {

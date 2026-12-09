@@ -74,24 +74,18 @@ export function usePicker(trigger: (menu: HTMLElement) => HTMLElement | null, cl
     openPickers.add(entry);
     menu.showPopover();
     const gap = parseFloat(token('--sp1'));
-    // “The workspace”. A project Composer's menus stay in the pane that owns the draft.
-    const pane = key.closest('.project-composer')?.closest('.pane,.main');
     let above: boolean;
     const position = (resize = false) => {
       const at = key.getBoundingClientRect();
       if (!at.width) { handler.current(false); return; }
-      const bounds = pane?.getBoundingClientRect();
-      const leftEdge = Math.max(0,bounds?.left ?? 0);
-      const rightEdge = Math.min(innerWidth,bounds?.right ?? innerWidth);
-      if (pane) menu.style.setProperty('--picker-width',Math.max(0,rightEdge-leftEdge-2*gap)+'px');
-      const upper = at.top - Math.max(0,bounds?.top ?? 0) - gap * 2;
-      const lower = Math.min(innerHeight,bounds?.bottom ?? innerHeight) - at.bottom - gap * 2;
+      const upper = at.top - gap * 2;
+      const lower = innerHeight - at.bottom - gap * 2;
       if (above === undefined || resize) {
         const height = menu.scrollHeight + menu.offsetHeight - menu.clientHeight;
         above = preferAbove && upper >= height || lower < height && upper > lower;
       }
       menu.style.maxHeight = Math.max(0,above ? upper : lower) + 'px';
-      const left = Math.max(leftEdge+gap,Math.min(at.left,rightEdge - menu.offsetWidth - gap));
+      const left = Math.max(gap,Math.min(at.left,innerWidth - menu.offsetWidth - gap));
       menu.style.left = left + 'px';
       menu.style.top = (above ? at.top - gap - menu.offsetHeight : at.bottom + gap) + 'px';
       menu.style.transformOrigin = Math.min(menu.offsetWidth,Math.max(0,at.left + at.width / 2 - left)) + 'px ' + (above ? 'bottom' : 'top');
@@ -113,8 +107,7 @@ export function usePicker(trigger: (menu: HTMLElement) => HTMLElement | null, cl
       if (topPicker() === menu && !menu.contains(node) && !key.contains(node)) handler.current(false);
     };
     const placed = nextFrame(position), observer = new ResizeObserver(placed);
-    observer.observe(key); observer.observe(menu); if (pane) observer.observe(pane);
-    window.addEventListener('resize',resize);
+    observer.observe(key); observer.observe(menu);    window.addEventListener('resize',resize);
     document.addEventListener('scroll',scroll,true);
     document.addEventListener('keydown',keys,true);
     document.addEventListener('pointerdown',outside,true);

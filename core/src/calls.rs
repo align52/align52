@@ -14,12 +14,12 @@ use crate::store::AttemptKind;
 use crate::{questions, records, terminal};
 use align52_proto::call::{self, Call, Code, Error, Name};
 use align52_proto::{
-    AddProject, Agents, CallId, Collection, Control, CoreStatus, DetectAgents, DeviceId, Empty,
-    Identity, Isolate, MAX_LINE, NO_SHARED_VERSION, Outcome, PrefKey, PrefValue, Project,
-    ProjectId, ProjectKind, Ref, Reply, Request, Retire, Rev, Set, TerminalId, When, json_len,
+    AddProject, Agents, CallId, Control, CoreStatus, DetectAgents, DeviceId, Empty, Identity,
+    Isolate, MAX_LINE, NO_SHARED_VERSION, Outcome, PrefKey, PrefValue, Project, ProjectId,
+    ProjectKind, Ref, Reply, Request, Retire, Rev, TerminalId, When, json_len,
 };
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 /// Who made a call, as the handshake established it.
@@ -69,12 +69,7 @@ fn handler(name: Name) -> Option<Handler> {
         Name::ThoughtCapture => {
             |cx, args| now::<call::ThoughtCapture>(cx, args, |cx, c| capture(cx.core, c))
         }
-        Name::ThoughtStart => |cx, args| {
-            event::<call::ThoughtStart>(cx, args, |s| Event::Start {
-                thought: s.id,
-                attempt: s.attempt,
-            })
-        },
+        Name::ThoughtStart => return None,
         Name::ThoughtStop => {
             |cx, args| event::<call::ThoughtStop>(cx, args, |r| Event::Stop { thought: r.id })
         }
@@ -97,15 +92,13 @@ fn handler(name: Name) -> Option<Handler> {
                 crate::shim::full_permissions(cx.core)
             })
         },
-        Name::SessionWriteHint => |cx, args| {
-            now::<call::SessionWriteHint>(cx, args, |cx, _| {
-                let session = crate::plan_runs::session(cx)?;
-                Ok(cx.core.plan_runs.hinted.insert(session.id))
-            })
-        },
+        Name::SessionWriteHint => return None,
         Name::SessionAdopt => |cx, args| now::<call::SessionAdopt>(cx, args, crate::shim::adopt),
-        Name::RouteHint => |cx, args| now::<call::RouteHint>(cx, args, crate::route::hint),
-        Name::RouteGuess
+        Name::SessionResume => {
+            |cx, args| now::<call::SessionResume>(cx, args, terminal::resume_session)
+        }
+        Name::RouteHint
+        | Name::RouteGuess
         | Name::RoutePreview
         | Name::RouteTerms
         | Name::PlacingsCount
@@ -129,7 +122,7 @@ fn handler(name: Name) -> Option<Handler> {
         Name::SessionHookReceipt => {
             |cx, args| now::<call::SessionHookReceipt>(cx, args, questions::received)
         }
-        Name::QuestionFocus => |cx, args| now::<call::QuestionFocus>(cx, args, questions::focus),
+        Name::QuestionFocus => return None,
         Name::Input => |cx, args| now::<call::Input>(cx, args, questions::input),
         Name::DictationStart => {
             |cx, args| now::<call::DictationStart>(cx, args, crate::speech::start)
@@ -147,7 +140,7 @@ fn handler(name: Name) -> Option<Handler> {
         Name::KeySet => |cx, args| later::<call::KeySet>(cx, args, crate::speech::set_key),
         Name::KeyRemove => |cx, args| later::<call::KeyRemove>(cx, args, crate::speech::remove_key),
         Name::ProjectAdd => |cx, args| later::<call::ProjectAdd>(cx, args, add_project),
-        Name::ProjectScan => |cx, args| later::<call::ProjectScan>(cx, args, scan_projects),
+        Name::ProjectScan => return None,
         Name::ProjectClose => {
             |cx, args| now::<call::ProjectClose>(cx, args, terminal::close_project)
         }
@@ -491,6 +484,7 @@ fn retire(cx: &mut Cx, args: Retire) -> Result<(), Error> {
     if cx.core.retire != Some(When::Now) {
         cx.core.retire = Some(args.when);
     }
+    let _ = args.relaunch;
     questions::refresh(cx.core);
     cx.core.events.notify_one();
     Ok(())
@@ -992,36 +986,4 @@ pub fn agents_at_start(core: &Core) {
     aside(core, look, |core, found| {
         let _ = core.put_agents(found.unwrap_or_default(), false);
     });
-}
-
-/// `project.scan`: whether each project's folder is still there, and still
-/// a git repository. Projects are looked at when a client asks, never watched.
-fn scan_projects(cx: &mut Cx, _: Empty) -> Option<Control> {
-    let live = effects::read(cx.core, |tx| tx.live(Collection::Projects));
-    let folders: Vec<_> = match live {
-        Ok(Some(Set::Projects(rows))) => rows.put.into_iter().map(|p| (p.id, p.folder)).collect(),
-        Ok(_) => Vec::new(),
-        Err(e) => return Some(call::ProjectScan::reply(cx.id, Err(e))),
-    };
-    let look = move || {
-        let found = folders.into_iter().map(|(id, folder)| {
-            let folder = Path::new(&folder);
-            (id, (folder.is_dir(), folder.join(".git").exists()))
-        });
-        found.collect::<Vec<_>>()
-    };
-    off_thread::<call::ProjectScan, _>(cx, look, |core, found| {
-        effects::write(core, |tx| {
-            for (id, now) in found {
-                let Some(mut p) = tx.project(id).map_err(stored)? else {
-                    continue;
-                };
-                if (p.available, p.git) != now {
-                    (p.available, p.git) = now;
-                    tx.update_project(&p).map_err(stored)?;
-                }
-            }
-            Ok(())
-        })
-    })
 }

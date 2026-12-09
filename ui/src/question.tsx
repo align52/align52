@@ -1,4 +1,4 @@
-// A question, the same wherever it is shown in a pane or sheet: stated once and in full, its
+// A question under its terminal: stated once and in full, its
 // answers as key caps on 1 to 9, a reply in the person's own words on T. One only its terminal can answer offers the
 // way there instead. The keys act only while the question's own element has the keyboard, never the terminal's.
 import { useState } from 'preact/hooks';
@@ -6,7 +6,7 @@ import type { AnswerQuestion, Question } from '../../core/proto/protocol.ts';
 import { agentName, records } from './page.ts';
 import { call, fail, focus, pref } from './page.ts';
 import { control, mine, talk } from './speech/record.ts';
-import { Answer, I, Key, Level, Mark } from './ui.tsx';
+import { Answer, I, Key, Level } from './ui.tsx';
 
 type Response = AnswerQuestion extends infer A ? (A extends { id: string } ? Omit<A, 'id'> : never) : never;
 
@@ -41,8 +41,8 @@ export function keys(q: Question, e: KeyboardEvent, terminal?: () => void): bool
   return true;
 }
 
-/** The answers and the reply field. `cls` is the answer's look: key cap and label, or a ruled row in the reply sheet. */
-export function Answers({ q, terminal, who, on }: { q: Question; terminal?: () => void; who?: string; on?: number }) {
+/** The answers and the reply field. */
+function Answers({ q, terminal, who }: { q: Question; terminal?: () => void; who?: string }) {
   const agent = who ?? agentName(records.sessions.get(q.session_id ?? '')?.agent ?? records.thoughts.get(q.thought_id ?? '')?.agent);
   if (q.reply_via === 'terminal')
     return (
@@ -81,17 +81,11 @@ export function Answers({ q, terminal, who, on }: { q: Question; terminal?: () =
   );
 }
 
-export function Ask({ q, size, terminal, who, class: cls = '', on }: { q: Question; size: 'sheet' | 'pane' | 'cap'; terminal?: () => void; who?: string; class?: string; on?: number }) {
+export function Ask({ q, terminal, who }: { q: Question; terminal?: () => void; who?: string }) {
   const [expanded, expand] = useState(false);
-  return size === 'cap' ? (
-    <div class={`ask-cap ${cls}`} data-question={q.id} data-keys="field">
-      <p class="qp"><Mark s="asks" label="" />{q.prompt}</p>
-      {q.detail && <p class="q-detail">{q.detail}</p>}
-      <Answers q={q} on={on} />
-    </div>
-  ) : (
-    <div class={`ask-${size} ${cls}`} data-question={q.id} data-keys tabIndex={-1} onKeyDown={(e) => keys(q, e, terminal)}>
-      {size === 'pane' ? <p class="qp"><button type="button" class="question-toggle" title={q.prompt} aria-expanded={expanded} onClick={()=>expand(!expanded)}><span>{q.prompt}</span></button></p> : <p class="qp">{q.prompt}</p>}
+  return (
+    <div class="ask-pane" data-question={q.id} data-keys tabIndex={-1} onKeyDown={(e) => keys(q, e, terminal)}>
+      <p class="qp"><button type="button" class="question-toggle" title={q.prompt} aria-expanded={expanded} onClick={()=>expand(!expanded)}><span>{q.prompt}</span></button></p>
       {q.detail && <p class="q-detail">{q.detail}</p>}
       <Answers q={q} terminal={terminal} who={who} />
     </div>

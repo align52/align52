@@ -6,8 +6,9 @@
 #   ALIGN52_VERSION=2.1.0 ALIGN52_UPDATES=1 ALIGN52_UPDATE_KEY="$(cat <scratch>/throwaway.key.pub)" host/scripts/build.sh
 #   host/scripts/sign-mac.sh host/target/bundles.noindex/release/bundle/macos/Align52.app
 # A copy of that app runs passive on a temporary data folder; a second copy, called 2.2.0 and signed with the key, is
-# what the feed offers. Then: a look finds 2.2.0 and the rail says so; nothing is installed until install is asked;
-# asked, the download is checked and the copy is replaced in place, and the new version starts. PASS or FAIL lines.
+# what the feed offers. Then: a look finds 2.2.0 and the sidebar's notice says so; nothing is installed until install is
+# asked; asked, the download is checked and the copy is replaced in place, and the notice waits with its restart key;
+# asked to restart, the new version starts. PASS or FAIL lines.
 set -u
 host="$(cd "$(dirname "$0")/.." && pwd)"
 root="$(cd "$host/.." && pwd)"
@@ -75,6 +76,8 @@ ask() {
   done
 }
 host_update() { ask "window.__TAURI_INTERNALS__.invoke('bridge_host',{frame:JSON.stringify({id:1,name:'host.update',args:$1})})"; }
+host_restart() { ask "window.__TAURI_INTERNALS__.invoke('bridge_host',{frame:JSON.stringify({id:1,name:'host.restart',args:{}})})"; }
+notice_key() { ask "document.querySelector('.side-update .key')?.textContent ?? null"; }
 
 waitfor '"event":"ready"' 100 && pass "the app started" || fail "the app did not start: $(tail -3 "$log")"
 waitfor '"event":"window"' 100
@@ -85,17 +88,25 @@ case "$said" in *'"state":"unknown"'*) pass "before a look it knows nothing ($sa
 host_update '{"look":true}' > /dev/null
 for _ in $(seq 1 50); do said="$(host_update '{}')"; case "$said" in *available*|*failed*|*current*) break ;; esac; sleep 0.2; done
 case "$said" in *'"state":"available"'*'"version":"2.2.0"'*) pass "a look finds 2.2.0" ;; *) fail "after a look: $said" ;; esac
-line="$(ask "document.querySelector('.rail .newer')?.textContent ?? null")"
-[ "$line" = "Version 2.2.0 is ready" ] && pass "the rail says so in one line: $line" || fail "the rail says: $line"
+line="$(notice_key)"
+[ "$line" = "Install Align52 2.2.0" ] && pass "the sidebar's notice says so: $line" || fail "the notice's key says: $line"
 sleep 3
 grep -q 'GET /Align52_2.2.0' "$tmp/server.log" && fail "it downloaded before it was asked" || pass "nothing is downloaded until install is asked"
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$tmp/apps/Align52.app/Contents/Info.plist")" = 2.1.0 ] && pass "the app is still 2.1.0" || fail "the app changed before it was asked"
 host_update '{"install":true}' > /dev/null
-# The new version starts in the old one's place and says it is ready a second time.
-for _ in $(seq 1 150); do [ "$(grep -c '"event":"ready"' "$log")" -ge 2 ] && break; sleep 0.2; done
+# Installed in place, the old version keeps running until the person restarts it.
+for _ in $(seq 1 150); do said="$(host_update '{}')"; case "$said" in *installed*|*failed*) break ;; esac; sleep 0.2; done
+case "$said" in *'"state":"installed"'*'"version":"2.2.0"'*) pass "installed, it waits for the restart" ;; *) fail "after install: $said" ;; esac
 grep -q 'GET /Align52_2.2.0_aarch64.app.tar.gz' "$tmp/server.log" && pass "asked, it downloaded the pack" || fail "nothing was downloaded"
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$tmp/apps/Align52.app/Contents/Info.plist")" = 2.2.0 ] && pass "the app in its place is now 2.2.0" || fail "the app was not replaced"
-[ "$(grep -c '"event":"ready"' "$log")" -ge 2 ] && pass "the new version started by itself" || fail "the new version did not start: $(tail -3 "$log")"
+sleep 2
+[ "$(grep -c '"event":"ready"' "$log")" = 1 ] && pass "nothing restarted by itself" || fail "it restarted without being asked"
+line="$(notice_key)"
+[ "$line" = "Restart Align52 2.2.0" ] && pass "the notice offers the restart: $line" || fail "the notice's key says: $line"
+# Asked, the new version starts in the old one's place and says it is ready a second time.
+host_restart > /dev/null
+for _ in $(seq 1 150); do [ "$(grep -c '"event":"ready"' "$log")" -ge 2 ] && break; sleep 0.2; done
+[ "$(grep -c '"event":"ready"' "$log")" -ge 2 ] && pass "asked, the new version started" || fail "the new version did not start: $(tail -3 "$log")"
 codesign --verify --deep --strict "$tmp/apps/Align52.app" 2>/dev/null && pass "the app in its place verifies" || fail "the app in its place does not verify"
 send quit
 sleep 2

@@ -7,21 +7,11 @@
 # app on a temporary data folder, passive (it never takes the keyboard) and driven by its debug
 # channel, then quits it and its core. Then, as 1.2 was measured, launch to window again after
 # that full quit, on the same data folder.
-#
-# MOTION=1 host/scripts/measure.sh measures the effects instead (scripts/cost-check.cjs): the whole app at rest behind
-# other windows and in front (nothing may move, and it must cost nothing), then, held through the debug channel as it
-# is in the window in use, agents working on Home (the loop, over a minute), a question waiting, the same behind other
-# windows, at Still and at Off, and beside a terminal (the sidebar's glyphs alone, over a minute); then the app's
-# memory started at each level of the effects, and that Off makes no canvas and no WebGL context.
-# Each says which display its window is on and that display's refresh rate, and refuses a sleeping, locked or
-# covered screen; DISPLAY_HZ=144 puts the window on the display of that rate.
 set -u
 host="$(cd "$(dirname "$0")/.." && pwd)"
 exe="$host/target/bundles.noindex/release/align52-app"
 [ -x "$exe" ] || { echo "Build the app first: host/scripts/build.sh"; exit 1; }
 root="$(cd "$host/.." && pwd)"
-on=${DISPLAY_HZ:+--display $DISPLAY_HZ}
-[ -n "${MOTION:-}" ] && exec node "$root/scripts/cost-check.cjs" $on
 webkit() { pgrep -f 'com.apple.WebKit' | sort; }
 . "$root/scripts/test-folder.sh"
 fixture_folder align52-measure
@@ -52,8 +42,6 @@ for run in $(seq 1 "${1:-3}"); do
   window=$(grep '"event":"window"' "$tmp/log" | sed 's/.*"ms":\([0-9]*\).*/\1/')
   sleep 1
   ask "(__ws.command('open-workspace'), 1)" >/dev/null
-  sleep 0.5
-  echo "click workspace .sheet .sh-f .key" >&3
   for _ in $(seq 1 100); do case "$(ask "__ws.text()")" in *project*) break ;; esac; sleep 0.2; done
   sleep 20
   core=$(pgrep -f "$tmp/data/bin/" | head -1)

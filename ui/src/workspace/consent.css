@@ -14,27 +14,6 @@
 .sends{display:grid;gap:var(--sp1);margin:0 var(--sp4);list-style:none;font:var(--f-small);color:var(--fg2)}
 .sends li{display:grid;grid-template-columns:16px minmax(0,1fr);text-wrap:pretty}
 .sends li::before{content:"";width:6px;height:1px;margin-top:var(--sp2);background:var(--fg3)}
-/* The agents that place thoughts, in the order they are asked: a row each, its place among those on at the left, its
-   switch at the right. One switched off is quieter and has no place; the one picked up by the pointer is lifted. */
-.ranks{display:grid;margin-top:var(--sp3);border-top:1px solid var(--line)}
-.line.rank{grid-template-columns:16px 28px 112px 150px minmax(0,1fr) auto;width:100%;padding:0 var(--sp4) 0 var(--sp3);cursor:grab;touch-action:none;-webkit-user-select:none;user-select:none}
-.line.rank:hover{background:var(--hover)}
-.line.rank .n{font:var(--f-num);color:var(--fg2);text-align:center}
-.line.rank .x{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.line.rank .x.warn{color:var(--asks)}
-.line.rank .x.m{color:var(--fg3)}
-.line.rank .switch{margin-left:var(--sp2)}
-.line.rank.off :is(.t,.amark,.x){opacity:.55}
-.line.rank.sign{cursor:default}
-.line.rank.held{cursor:grabbing;background:var(--sel);box-shadow:0 1px 0 var(--line2),0 -1px 0 var(--line2)}
-.line.rank .t.wide{grid-column:span 2}
-.line.rank .x.says{grid-column:3/-1;padding-bottom:var(--sp2)}
-/* Package 31, Lit edges. A single line marks keyboard focus on the local model. */
-.line.rank.mine{position:relative;cursor:pointer}
-.line.rank.mine::after{content:"";position:absolute;inset:auto var(--sp3) 0;height:var(--hairline);background:var(--field-focus);opacity:0;transition:opacity var(--t-sheet) var(--ease);pointer-events:none}
-.line.rank.mine:focus-within::after{opacity:.9}
-.line.rank.mine:is(:hover,:focus-within){background:var(--hover)}
-.line.rank .x:has(.btn){overflow:visible}
 .own{display:grid;grid-template-columns:max-content minmax(0,1fr);align-items:center;gap:var(--sp2) var(--sp3);padding:var(--sp3) var(--sp4) var(--sp3) var(--sp3);border-bottom:1px solid var(--line)}
 .own label{font:var(--f-small);color:var(--fg3)}
 .own :is(input,select){width:100%;min-width:0;height:var(--ctl-h);padding:0 var(--sp2);border-radius:var(--r1);background:var(--fill);font:var(--f-small);color:var(--fg)}
@@ -42,11 +21,6 @@
 .rank-f{display:flex;align-items:center;gap:var(--sp3);margin:var(--sp3) var(--sp4) 0}
 .rank-f .hint{margin:0;font:var(--f-small);color:var(--fg3)}
 .terms>p.hint{margin-top:var(--sp2);font:var(--f-small);color:var(--fg2)}
-/* In Settings the group is the row's fact, its lines under it; where the row is narrow, why an agent stands where it
-   does takes a second line rather than being cut. */
-.set .c>.ranks{flex-basis:100%;margin-top:0}
-.set .c>.ranks .line.rank{height:auto;min-height:var(--settings-row);padding:var(--sp2) 0}
-.set .c>.ranks .line.rank .x{white-space:normal;text-wrap:pretty}
 .disc{display:flex;align-items:center;gap:var(--sp1);height:var(--row-h);margin:var(--sp3) var(--sp3) 0;padding:0 var(--sp2);border-radius:var(--r1);font:var(--f-small);color:var(--fg2)}
 .set .c>:is(.disc,.terms,.instr,.hint){flex-basis:100%;min-width:0}
 .set .c>.disc{margin:0}

@@ -62,7 +62,7 @@ for (const file of files.filter((f) => /\.tsx?$/.test(f))) {
 }
 const colour = /#[0-9a-f]{3,8}\b|\b(?:rgba?|hsla?|oklch|oklab)\(/i;
 assert(colour.test('fill:#9bcba7') && colour.test('rgb(0 0 0/.5)') && !colour.test('color-mix(in oklch,var(--patina),var(--bloom-ice))') && !colour.test('url(#prism-glow)'.replace(/url\(#[\w-]+\)/g, '')));
-for (const file of files.filter((f) => /^(?:prism|drawings|signs)[\\/]|tool-tray\.css$/.test(f))) {
+for (const file of files.filter((f) => /^(?:prism|signs)[\\/]/.test(f))) {
   source(file)
     .split('\n')
     .forEach((line, n) => {

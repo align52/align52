@@ -49,6 +49,12 @@ use super::{
 
 pub struct OpenCode;
 
+impl OpenCode {
+    fn resume_args(handle: &str) -> [String; 2] {
+        ["--session".into(), handle.into()]
+    }
+}
+
 #[rustfmt::skip]
 pub const RULES: Rules = Rules {
     agent: "opencode",
@@ -169,13 +175,19 @@ impl Agent for OpenCode {
     fn launch(&self, run: &Run) -> Vec<String> {
         let mut argv = vec![self.program().to_owned(), "--standalone".into()];
         if let Some(handle) = run.resume {
-            argv.extend(["--session".into(), handle.into()]);
+            argv.extend(Self::resume_args(handle));
         }
         // As one argument, so that a prompt may begin with a dash.
         if !run.prompt.is_empty() {
             argv.push(format!("--prompt={}", run.told(self)));
         }
         argv
+    }
+
+    fn resume_argv(&self, handle: &str, _model: Option<&str>) -> Option<Vec<String>> {
+        let mut argv = vec![self.program().to_owned()];
+        argv.extend(Self::resume_args(handle));
+        Some(argv)
     }
 
     /// Nothing: the plugin is named by a variable.

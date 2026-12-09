@@ -19,7 +19,7 @@ use std::rc::Rc;
 use align52_proto::call::{self, Call, Code, Error};
 use align52_proto::{
     Action, AnswerQuestion, Ask, AskKey, CallId, Change, Collection, Control, Glance, Input,
-    Question, QuestionId, QuestionSource, QuestionState as Q, Ref, ReplyVia, Response, Rev, Rows,
+    Question, QuestionId, QuestionSource, QuestionState as Q, ReplyVia, Response, Rev, Rows,
     Session, Set, Status, TerminalId, Thought, ThoughtId, When,
 };
 use serde_json::Value;
@@ -40,8 +40,6 @@ pub struct Questions {
     /// Each open question with the revision it opened at: `glance` shows the
     /// oldest, whichever clock minted its id.
     open: BTreeMap<QuestionId, Rev>,
-    /// Chosen with `question.focus`; while it is open it is the one affirm and deny act on.
-    focus: Option<QuestionId>,
 }
 
 /// A pending `session.hook_prompt`.
@@ -240,17 +238,6 @@ pub fn received(cx: &mut Cx, args: AskKey) -> Result<(), Error> {
     }
 }
 
-/// `question.focus`: the open question affirm and deny act on.
-pub fn focus(cx: &mut Cx, args: Ref<QuestionId>) -> Result<(), Error> {
-    let q = &mut cx.core.questions;
-    if !q.open.contains_key(&args.id) {
-        return Err(Error::new(Code::Gone, "the question is not open"));
-    }
-    q.focus = Some(args.id);
-    refresh(cx.core);
-    Ok(())
-}
-
 /// The session running in a token's terminal.
 pub fn session(core: &mut Core, terminal: TerminalId) -> Result<Session, Error> {
     let session = effects::read(core, |tx| tx.terminal_session(terminal))?;
@@ -378,10 +365,7 @@ pub fn absorb(core: &mut Core, change: &Change) -> Vec<QuestionId> {
 
 /// Sets `glance` from the counts; an unchanged value sends nothing.
 pub fn refresh(core: &mut Core) {
-    let q = &mut core.questions;
-    if q.focus.is_some_and(|f| !q.open.contains_key(&f)) {
-        q.focus = None;
-    }
+    let q = &core.questions;
     let [working, needs_you, done, failed] = q.counts;
     let glance = Glance {
         rev: Rev::ZERO,
@@ -389,12 +373,11 @@ pub fn refresh(core: &mut Core) {
         needs_you,
         done,
         failed,
-        question: (q.focus).or_else(|| {
-            q.open
-                .iter()
-                .min_by_key(|(_, rev)| **rev)
-                .map(|(id, _)| *id)
-        }),
+        question: q
+            .open
+            .iter()
+            .min_by_key(|(_, rev)| **rev)
+            .map(|(id, _)| *id),
         retiring: core.retire == Some(When::Idle),
         usage: core.usage.changed,
     };

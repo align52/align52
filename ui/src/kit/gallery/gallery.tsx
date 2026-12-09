@@ -300,7 +300,7 @@ function DrawingPieces() {
     <Piece id="drawing" title="Drawing surface"><Case label="Sketch" width={560} fill>
       <DrawingSurface project="gallery" pad={pad} update={patch => setPad(previous => ({...previous, ...patch}))} />
     </Case></Piece>
-    <Piece id="outline" title="Pointed piece"><Case label="Selected piece"><div class="g-box" style={{width: 180, height: 96}}>
+    <Piece id="outline" title="Pointed piece"><Case label="Selected piece"><div class="g-box" style={{width: '180px', height: '96px'}}>
       <PieceOutline rect={{left:12,top:12,width:156,height:72}} address="start-button/paper" selected={selected} onPoint={() => select(!selected)} />
     </div></Case></Piece>
   </>;

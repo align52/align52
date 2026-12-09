@@ -28,6 +28,7 @@ pub(crate) fn line(who: &str, tool: &str, action: &str, thing: &str, place: &str
         replaces: None,
         session: None,
         terminal: None,
+        reason: None,
     }
 }
 

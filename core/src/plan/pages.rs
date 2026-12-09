@@ -5,10 +5,12 @@ use dom_query::Document;
 use std::collections::BTreeSet;
 
 pub(crate) mod anchors;
+mod bin_disk;
 mod changed;
 mod code;
 mod content;
 mod follow;
+pub(crate) mod notes;
 #[path = "pages_run.rs"]
 pub(crate) mod run;
 pub(crate) mod service;
@@ -216,13 +218,18 @@ fn resolve_saved(
 pub(crate) fn index(root: &Path) -> Result<PageIndex, Error> {
     let raw = files::document(root, INDEX)?;
     let mut index = decode(raw.as_deref())?;
+    let notes_raw = files::document(root, notes::NOTES)?;
+    let notes = notes::decode(notes_raw.as_deref())?;
     run::include_saved_cells(root, &mut index, None);
+    let bin_disk = bin_disk::summarize(root, &index)?;
     Ok(PageIndex {
         preview: None,
         areas: areas(&index).into_iter().map(str::to_owned).collect(),
-        version: agreement::digest(raw.as_deref().unwrap_or("").as_bytes()),
+        version: notes::version_digest(raw.as_deref(), notes_raw.as_deref()),
         pages: index.into_values().collect(),
+        notes: notes.into_values().collect(),
         next: None,
+        bin_disk,
     })
 }
 
@@ -257,9 +264,10 @@ fn area_members(
     }
     Ok(members.into_keys().collect())
 }
-fn bin_page(page: &mut BoardPage, record: &str) {
+fn bin_page(page: &mut BoardPage, record: &str, info: BinInfo) {
     page.state = PageState::IdeaBin;
     page.version = record.to_owned();
+    page.binned = Some(info);
     for piece in &mut page.pieces {
         piece.state = PageState::IdeaBin;
     }
@@ -334,6 +342,7 @@ fn remove_page(index: &mut Index, name: &str) {
 
 impl Plan {
     pub(crate) fn current_pages(&self) -> Result<PageIndex, Error> {
+        notes::convert(self)?;
         anchors::observe(self, &self.root, None, |_| false)?;
         index(&self.root)
     }
@@ -344,6 +353,38 @@ impl Plan {
         fetch(&self.root, args)
     }
 
+    fn write_delete_forever(
+        &self,
+        before: Option<String>,
+        index: &Index,
+        rows: Vec<ProjectRecord>,
+    ) -> Result<(), Error> {
+        let mut writes = vec![files::Replacement {
+            path: self.document(INDEX)?,
+            before,
+            after: encode(index)?,
+        }];
+        for row in &rows {
+            writes.push(record::replacement(&self.root, row)?);
+        }
+        transaction::commit(self, &writes)
+    }
+    fn sync_areas_if_changed(&self, old_areas: &BTreeSet<String>, index: &Index) {
+        if old_areas.iter().map(String::as_str).ne(areas(index))
+            && Self::INSTRUCTIONS.iter().any(|file| {
+                files::path(&self.root, file)
+                    .ok()
+                    .and_then(|path| fs::read_to_string(path).ok())
+                    .is_some_and(|text| text.lines().any(|line| line == "<!-- align52:project -->"))
+            })
+            && let Err(error) = Self::sync_block(&self.root, true)
+        {
+            crate::serve::say(format_args!(
+                "Could not refresh the board areas in AGENTS.md: {}",
+                error.message
+            ));
+        }
+    }
     fn write_page_action(
         &self,
         before: Option<String>,
@@ -379,9 +420,48 @@ impl Plan {
         maker: PageMaker,
         turn: Option<&mut turns::Active>,
     ) -> Result<String, Error> {
+        notes::convert(self)?;
+        let edit = match edit {
+            PageEdit::SaveNote { .. }
+            | PageEdit::Note { .. }
+            | PageEdit::PlaceNote { .. }
+            | PageEdit::BinNote { .. }
+            | PageEdit::RestoreNote { .. }
+            | PageEdit::DeleteNote { .. } => return self.edit_note(edit, &maker),
+            PageEdit::Bin { names, reason } => {
+                let notes = notes::decode(files::document(&self.root, notes::NOTES)?.as_deref())?;
+                let index = decode(files::document(&self.root, INDEX)?.as_deref())?;
+                let (noted, names): (Vec<_>, Vec<_>) = names
+                    .into_iter()
+                    .partition(|n| exact(&index, n).is_none() && notes.contains_key(n));
+                let reason = reason
+                    .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+                    .filter(|s| !s.is_empty());
+                if noted.is_empty() {
+                    PageEdit::Bin { names, reason }
+                } else {
+                    let mut reply = self.bin_notes(&noted, reason.as_deref(), &maker)?;
+                    if !names.is_empty() {
+                        reply.insert(
+                            0,
+                            self.edit_pages_from(
+                                checkout,
+                                PageEdit::Bin { names, reason },
+                                input,
+                                maker,
+                                turn,
+                            )?,
+                        );
+                    }
+                    return Ok(reply.join("\n"));
+                }
+            }
+            edit => edit,
+        };
         let before = files::document(&self.root, INDEX)?;
         let mut index = decode(before.as_deref())?;
         let old_areas: BTreeSet<String> = areas(&index).into_iter().map(str::to_owned).collect();
+        let mut note_links = BTreeMap::new();
         let (action, place, answer) = match edit {
             PageEdit::Show(show) => self.show_page(checkout, &mut index, show, input, &maker)?,
             PageEdit::Paper {
@@ -390,8 +470,14 @@ impl Plan {
                 original,
                 version,
             } => {
-                if maker.agent != "you" || maker.session.is_some() || show.files.len() != 1 {
-                    return Err(invalid("Canvas paper needs a single file from the person."));
+                if maker.agent != "you"
+                    || maker.session.is_some()
+                    || show.files.len() != 1
+                    || !show.files[0].ends_with(".svg")
+                {
+                    return Err(invalid(
+                        "Canvas paper needs a single sketch from the person.",
+                    ));
                 }
                 let destination = show
                     .area
@@ -435,6 +521,7 @@ impl Plan {
                             }
                             addresses.insert(format!("{old}/{}", piece.name), next);
                         }
+                        note_links.clone_from(&addresses);
                         for p in index.values_mut().chain(std::iter::once(&mut page)) {
                             for link in &mut p.threads {
                                 if let Some(next) = addresses.get(link) {
@@ -504,15 +591,22 @@ impl Plan {
                         }
                     }
                 }
+                note_links.clone_from(&links);
                 ("renamed area", area, dest)
             }
             PageEdit::BinArea { area, versions } => {
                 let members = area_members(&index, &maker, &area, &versions)?;
                 let row = record::line("you", "Page", "moved area to the idea bin", &area, &area);
+                let info = BinInfo {
+                    by: maker.clone(),
+                    reason: None,
+                    at: crate::effects::wall(),
+                    automatic: None,
+                };
                 for name in members {
                     let page = index.get_mut(&name).unwrap();
                     if page.state != PageState::IdeaBin {
-                        bin_page(page, &row.id);
+                        bin_page(page, &row.id, info.clone());
                     }
                 }
                 return self.write_page_action(before, &index, row);
@@ -530,6 +624,7 @@ impl Plan {
                     .find(|p| p.name == leaf && p.state == PageState::IdeaBin)
                     .ok_or_else(conflict)?;
                 piece.state = PageState::Draft;
+                piece.binned = None;
                 let piece = piece.clone();
                 page.version = Uuid::now_v7().to_string();
                 // Give the recovered material a tile without replacing the parent's selected truth.
@@ -547,6 +642,7 @@ impl Plan {
                 tile.followed_file = None;
                 tile.generation = None;
                 tile.kept_on_board = Some(true);
+                tile.binned = None;
                 tile.version = Uuid::now_v7().to_string();
                 while occupied(&index, &key(&tile)) {
                     tile.name.push_str("-option");
@@ -585,7 +681,16 @@ impl Plan {
                     ("deleted", name, String::new())
                 } else {
                     let row = record::line("you", "Page", "moved to the idea bin", &name, &name);
-                    bin_page(page, &row.id);
+                    bin_page(
+                        page,
+                        &row.id,
+                        BinInfo {
+                            by: maker.clone(),
+                            reason: None,
+                            at: crate::effects::wall(),
+                            automatic: None,
+                        },
+                    );
                     return self.write_page_action(before, &index, row);
                 }
             }
@@ -599,6 +704,13 @@ impl Plan {
                     for piece in &mut page.pieces {
                         if let Some(prior) = old.pieces.iter().find(|p| p.name == piece.name) {
                             piece.state = prior.state;
+                            piece.binned = if prior.state == PageState::IdeaBin {
+                                prior.binned.clone()
+                            } else {
+                                None
+                            };
+                        } else {
+                            piece.binned = None;
                         }
                     }
                 } else {
@@ -610,9 +722,11 @@ impl Plan {
                             .is_none_or(|s| page.files.first() == Some(&s.file))
                         {
                             piece.state = PageState::Draft;
+                            piece.binned = None;
                         }
                     }
                 }
+                page.binned = None;
                 page.version = Uuid::now_v7().to_string();
                 if page.state == PageState::Draft && page.maker.session.is_some() {
                     page.kept_on_board = Some(true);
@@ -620,12 +734,293 @@ impl Plan {
                 ("restored", name.clone(), name)
             }
             PageEdit::DeleteForever { name, version } => {
-                if personal_action(&mut index, &maker, &name, &version)?.state != PageState::IdeaBin
-                {
+                let (parent, leaf) = exact(&index, &name).ok_or_else(conflict)?;
+                let hist = bin_disk::history(&self.root, &index)?;
+                let candidates = if let Some(leaf) = leaf {
+                    let page = personal_action(&mut index, &maker, &parent, &version)?;
+                    if page.state == PageState::IdeaBin {
+                        return Err(conflict());
+                    }
+                    let pos = page
+                        .pieces
+                        .iter()
+                        .position(|p| p.name == leaf && p.state == PageState::IdeaBin)
+                        .ok_or_else(conflict)?;
+                    let removed = page.pieces.remove(pos);
+                    page.version = Uuid::now_v7().to_string();
+                    if !index.contains_key(&name) {
+                        for other in index.values_mut() {
+                            other.threads.retain(|to| to != &name);
+                        }
+                    }
+                    removed
+                        .source
+                        .map(|s| s.file.digest)
+                        .into_iter()
+                        .collect::<BTreeSet<_>>()
+                } else {
+                    if personal_action(&mut index, &maker, &parent, &version)?.state
+                        != PageState::IdeaBin
+                    {
+                        return Err(conflict());
+                    }
+                    remove_page(&mut index, &parent);
+                    hist.get(&parent).map(|h| h.all.clone()).unwrap_or_default()
+                };
+                let mut kept = BTreeSet::new();
+                for (key, page) in &index {
+                    kept.extend(bin_disk::page_digests(page));
+                    if let Some(h) = hist.get(key) {
+                        kept.extend(h.all.iter().cloned());
+                    }
+                }
+                let row = record::line(&maker.agent, "Page", "deleted for good", &name, &name);
+                self.write_delete_forever(before, &index, vec![row])?;
+                self.notes_follow(
+                    &maker.agent,
+                    &BTreeMap::new(),
+                    &BTreeSet::from([name.clone()]),
+                )?;
+                bin_disk::remove_unused_files(&self.root, &candidates, &kept);
+                self.sync_areas_if_changed(&old_areas, &index);
+                return Ok(name);
+            }
+            PageEdit::EmptyBin { versions } => {
+                if maker.agent != "you" || maker.session.is_some() {
                     return Err(conflict());
                 }
-                remove_page(&mut index, &name);
-                ("deleted for good", name.clone(), name)
+                let notes_before = files::document(&self.root, notes::NOTES)?;
+                let mut note_index = notes::decode(notes_before.as_deref())?;
+                let mut current: BTreeMap<String, String> = index
+                    .iter()
+                    .filter(|(_, p)| {
+                        p.state == PageState::IdeaBin
+                            || p.pieces
+                                .iter()
+                                .any(|piece| piece.state == PageState::IdeaBin)
+                    })
+                    .map(|(k, p)| (k.clone(), p.version.clone()))
+                    .collect();
+                current.extend(
+                    note_index
+                        .values()
+                        .filter(|n| n.binned.is_some())
+                        .map(|n| (format!("note:{}", n.id), n.version.clone())),
+                );
+                if current.is_empty() || current != versions {
+                    return Err(conflict());
+                }
+                let hist = bin_disk::history(&self.root, &index)?;
+                let binned_pages: Vec<String> = index
+                    .iter()
+                    .filter(|(_, p)| p.state == PageState::IdeaBin)
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                let mut binned_pieces = Vec::new();
+                for (k, p) in &index {
+                    if p.state == PageState::IdeaBin {
+                        continue;
+                    }
+                    for piece in &p.pieces {
+                        if piece.state == PageState::IdeaBin {
+                            binned_pieces.push((k.clone(), piece.name.clone()));
+                        }
+                    }
+                }
+                let mut candidates = BTreeSet::new();
+                for key in &binned_pages {
+                    if let Some(h) = hist.get(key) {
+                        candidates.extend(h.all.iter().cloned());
+                    }
+                }
+                let mut piece_addrs = BTreeSet::new();
+                for (parent, leaf) in &binned_pieces {
+                    if let Some(page) = index.get(parent)
+                        && let Some(piece) = page.pieces.iter().find(|p| p.name == *leaf)
+                        && let Some(source) = &piece.source
+                    {
+                        candidates.insert(source.file.digest.clone());
+                    }
+                    piece_addrs.insert(format!("{parent}/{leaf}"));
+                }
+                for key in &binned_pages {
+                    remove_page(&mut index, key);
+                }
+                for (parent, _) in &binned_pieces {
+                    if let Some(page) = index.get_mut(parent) {
+                        page.pieces.retain(|p| p.state != PageState::IdeaBin);
+                        page.version = Uuid::now_v7().to_string();
+                    }
+                }
+                let stale_pieces: BTreeSet<String> = piece_addrs
+                    .iter()
+                    .filter(|addr| !index.contains_key(addr.as_str()))
+                    .cloned()
+                    .collect();
+                if !stale_pieces.is_empty() {
+                    for page in index.values_mut() {
+                        page.threads.retain(|to| !stale_pieces.contains(to));
+                    }
+                }
+                let mut kept = BTreeSet::new();
+                for (key, page) in &index {
+                    kept.extend(bin_disk::page_digests(page));
+                    if let Some(h) = hist.get(key) {
+                        kept.extend(h.all.iter().cloned());
+                    }
+                }
+                let mut rows = Vec::with_capacity(binned_pages.len() + binned_pieces.len());
+                for key in &binned_pages {
+                    rows.push(record::line(
+                        &maker.agent,
+                        "Page",
+                        "deleted for good",
+                        key,
+                        key,
+                    ));
+                }
+                for (parent, leaf) in &binned_pieces {
+                    let addr = format!("{parent}/{leaf}");
+                    rows.push(record::line(
+                        &maker.agent,
+                        "Page",
+                        "deleted for good",
+                        &addr,
+                        &addr,
+                    ));
+                }
+                if !rows.is_empty() {
+                    self.write_delete_forever(before, &index, rows)?;
+                    bin_disk::remove_unused_files(&self.root, &candidates, &kept);
+                    self.sync_areas_if_changed(&old_areas, &index);
+                }
+                let mut rows = Vec::new();
+                note_index.retain(|id, n| {
+                    let keep = n.binned.is_none();
+                    if !keep {
+                        rows.push(record::line(
+                            &maker.agent,
+                            "Note",
+                            "deleted note for good",
+                            id,
+                            id,
+                        ));
+                    }
+                    keep
+                });
+                let mut removed: BTreeSet<String> = binned_pages.iter().cloned().collect();
+                removed.extend(piece_addrs);
+                if notes::drop_on(&mut note_index, &removed) || !rows.is_empty() {
+                    rows.push(record::line(
+                        &maker.agent,
+                        "Note",
+                        "moved notes with their pages",
+                        "notes",
+                        "notes",
+                    ));
+                    self.write_notes(notes_before, &note_index, rows)?;
+                }
+                return Ok(format!(
+                    "Deleted {} {} and {} {} for good.",
+                    binned_pages.len(),
+                    if binned_pages.len() == 1 {
+                        "page"
+                    } else {
+                        "pages"
+                    },
+                    binned_pieces.len(),
+                    if binned_pieces.len() == 1 {
+                        "piece"
+                    } else {
+                        "pieces"
+                    }
+                ));
+            }
+            PageEdit::Bin { names, reason } => {
+                if names.is_empty() {
+                    return Err(invalid("Name at least one page or piece to bin."));
+                }
+                let reason = reason
+                    .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+                    .filter(|s| !s.is_empty());
+                let mut seen = BTreeSet::new();
+                let mut targets = Vec::new();
+                for raw_name in names {
+                    let (parent, piece) = resolve_saved(&self.root, &mut index, &raw_name)?;
+                    let addr = address(&parent, piece.as_deref());
+                    let page = &index[&parent];
+                    if page.maker.agent == "you" {
+                        return Err(Error::new(
+                            Code::Denied,
+                            format!("Refused {addr}: made by the person."),
+                        ));
+                    }
+                    let already = match &piece {
+                        None => page.state == PageState::IdeaBin,
+                        Some(leaf) => {
+                            page.state == PageState::IdeaBin
+                                || page
+                                    .pieces
+                                    .iter()
+                                    .find(|p| p.name == *leaf)
+                                    .is_some_and(|p| p.state == PageState::IdeaBin)
+                        }
+                    };
+                    if already {
+                        return Err(invalid(format!("{addr} is already in the idea bin.")));
+                    }
+                    if seen.insert(addr.clone()) {
+                        targets.push((parent, piece, addr));
+                    }
+                }
+                let info = BinInfo {
+                    by: maker.clone(),
+                    reason: reason.clone(),
+                    at: crate::effects::wall(),
+                    automatic: None,
+                };
+                let width = targets
+                    .iter()
+                    .map(|(_, _, addr)| addr.len())
+                    .max()
+                    .unwrap_or(0)
+                    + 4;
+                let mut rows = Vec::with_capacity(targets.len());
+                let mut reply = Vec::with_capacity(targets.len());
+                for (parent, piece, addr) in targets {
+                    let mut row =
+                        record::line(&maker.agent, "Page", "moved to the idea bin", &addr, &addr);
+                    row.reason.clone_from(&reason);
+                    match piece {
+                        None => {
+                            let page = index.get_mut(&parent).unwrap();
+                            bin_page(page, &row.id, info.clone());
+                            reply.push(format!("binned    {addr:<width$}page"));
+                        }
+                        Some(leaf) => {
+                            let page = index.get_mut(&parent).unwrap();
+                            if page.state != PageState::IdeaBin {
+                                if let Some(p) = page.pieces.iter_mut().find(|p| p.name == leaf) {
+                                    p.state = PageState::IdeaBin;
+                                    p.binned = Some(info.clone());
+                                }
+                                if page.selected.as_deref() == Some(leaf.as_str()) {
+                                    page.selected = None;
+                                }
+                                page.version = row.id.clone();
+                            }
+                            reply.push(format!("binned    {addr:<width$}piece"));
+                        }
+                    }
+                    rows.push(row);
+                }
+                let write = files::Replacement {
+                    path: self.document(INDEX)?,
+                    before,
+                    after: encode(&index)?,
+                };
+                self.record_changes(vec![write], rows)?;
+                return Ok(reply.join("\n"));
             }
             PageEdit::Place { name, place } => {
                 let page = index
@@ -646,6 +1041,7 @@ impl Plan {
                     anchors::derive(&self.root, checkout, page, paths);
                 }
                 page.state = PageState::Truth;
+                page.binned = None;
                 page.selected = piece.clone();
                 for p in &mut page.pieces {
                     let included = piece.as_ref().map_or_else(
@@ -656,11 +1052,12 @@ impl Plan {
                         },
                         |s| s == &p.name,
                     );
-                    p.state = if included {
-                        PageState::Truth
+                    if included {
+                        p.state = PageState::Truth;
+                        p.binned = None;
                     } else {
-                        PageState::IdeaBin
-                    };
+                        p.state = PageState::IdeaBin;
+                    }
                 }
                 page.version = Uuid::now_v7().to_string();
                 let paths: BTreeSet<_> = page.anchors.iter().map(|a| a.path.as_str()).collect();
@@ -673,6 +1070,12 @@ impl Plan {
                 }
                 ("built", place, reply)
             }
+            note @ (PageEdit::SaveNote { .. }
+            | PageEdit::Note { .. }
+            | PageEdit::PlaceNote { .. }
+            | PageEdit::BinNote { .. }
+            | PageEdit::RestoreNote { .. }
+            | PageEdit::DeleteNote { .. }) => return self.edit_note(note, &maker),
             PageEdit::StillTrue { name } => {
                 let (place, piece) = resolve_saved(&self.root, &mut index, &name)?;
                 let name = address(&place, piece.as_deref());
@@ -686,20 +1089,10 @@ impl Plan {
         };
         let row = record::line(&maker.agent, "Page", action, &place, &place);
         let id = self.write_page_action(before, &index, row)?;
-        if old_areas.iter().map(String::as_str).ne(areas(&index))
-            && Self::INSTRUCTIONS.iter().any(|file| {
-                files::path(&self.root, file)
-                    .ok()
-                    .and_then(|path| fs::read_to_string(path).ok())
-                    .is_some_and(|text| text.lines().any(|line| line == "<!-- align52:project -->"))
-            })
-            && let Err(error) = Self::sync_block(&self.root, true)
-        {
-            crate::serve::say(format_args!(
-                "Could not refresh the board areas in AGENTS.md: {}",
-                error.message
-            ));
+        if !note_links.is_empty() {
+            self.notes_follow(&maker.agent, &note_links, &BTreeSet::new())?;
         }
+        self.sync_areas_if_changed(&old_areas, &index);
         if let Some(turn) = turn {
             if action == "built" {
                 turn.finished_build(&place);
@@ -887,6 +1280,7 @@ impl Plan {
                     name,
                     state: PageState::Draft,
                     source,
+                    binned: None,
                 }
             })
             .collect();
@@ -899,6 +1293,7 @@ impl Plan {
                     form: form.clone(),
                     selector: None,
                 }),
+                binned: None,
             }];
         }
         if let Some(old) = index.get(&place) {
@@ -915,6 +1310,11 @@ impl Plan {
                         name: piece.name.clone(),
                         state: PageState::IdeaBin,
                         source: Some(source),
+                        binned: if piece.state == PageState::IdeaBin {
+                            piece.binned.clone()
+                        } else {
+                            None
+                        },
                     });
                 }
             }
@@ -954,6 +1354,7 @@ impl Plan {
             threads: show.threads,
             anchors,
             described_files_changed: false,
+            binned: None,
         };
         anchors::accept(checkout, &mut page, false);
         let renewed = index.insert(place.clone(), page).is_some();
@@ -989,10 +1390,24 @@ impl Plan {
             })
             .map(|(k, _)| k.clone())
             .collect::<Vec<_>>();
+        let now = crate::effects::wall();
         for k in drafts {
             let page = index.get_mut(&k).unwrap();
-            let row = record::line(agent, "Page", "moved to the idea bin", &k, &k);
-            bin_page(page, &row.id);
+            let mut row = record::line(agent, "Page", "moved to the idea bin", &k, &k);
+            row.reason = Some("Session ended".into());
+            bin_page(
+                page,
+                &row.id,
+                BinInfo {
+                    by: PageMaker {
+                        agent: agent.to_owned(),
+                        session: Some(session),
+                    },
+                    reason: Some("Session ended".into()),
+                    at: now,
+                    automatic: Some(true),
+                },
+            );
             self.write_page_action(before, &index, row)?;
             before = encode(&index)?;
         }
@@ -1244,7 +1659,7 @@ mod tests {
             })
         };
         let paper = |name, original: Option<&str>, version: Option<String>| {
-            let PageEdit::Show(show) = show("note.md", None, Some(name)) else {
+            let PageEdit::Show(show) = show("note.svg", None, Some(name)) else {
                 unreachable!()
             };
             PageEdit::Paper {
@@ -1254,7 +1669,11 @@ mod tests {
                 version,
             }
         };
-        edit(paper("note", None, None), b"# Splits").unwrap();
+        edit(
+            paper("note", None, None),
+            br#"<svg><g data-piece="splits"/></svg>"#,
+        )
+        .unwrap();
         let version = index(root).unwrap().pages[0].version.clone();
         let PageEdit::Show(mut linked) = show("work.md", None, Some("work")) else {
             unreachable!()
@@ -1264,23 +1683,26 @@ mod tests {
         assert!(
             edit(
                 paper("work", Some("note"), Some(version.clone())),
-                b"Collision"
+                b"<svg/>"
             )
             .is_err()
         );
         assert_eq!(text(root, "work"), "Training");
         edit(
             paper("rest", Some("note"), Some(version.clone())),
-            b"# Splits\nRest.",
+            br#"<svg><g data-piece="splits"/><text>Rest.</text></svg>"#,
         )
         .unwrap();
-        assert!(edit(paper("rest", Some("rest"), Some(version)), b"Stale").is_err());
+        assert!(edit(paper("rest", Some("rest"), Some(version)), b"<svg/>").is_err());
         let pages = index(root).unwrap().pages;
         assert_eq!(pages.len(), 2);
         let rest = pages.iter().find(|p| p.name == "rest").unwrap();
         assert_eq!(rest.place, Some(PagePlace { x: 73, y: -41 }));
         assert_eq!(rest.state, PageState::Draft);
-        assert_eq!(text(root, "rest"), "# Splits\nRest.");
+        assert_eq!(
+            text(root, "rest"),
+            r#"<svg><g data-piece="splits"/><text>Rest.</text></svg>"#
+        );
         assert_eq!(
             pages.iter().find(|p| p.name == "work").unwrap().threads,
             ["rest", "rest/splits"]
@@ -1299,7 +1721,7 @@ mod tests {
                 session: Some(SessionId::mint()),
             };
             let edit = |action| plan.edit_pages(action, vec![], person.clone());
-            let PageEdit::Show(mut note) = show("rest.md", None, Some("rest")) else {
+            let PageEdit::Show(mut note) = show("rest.svg", None, Some("rest")) else {
                 unreachable!()
             };
             note.threads = vec!["timer".into()];
@@ -1310,7 +1732,7 @@ mod tests {
                     original: None,
                     version: None,
                 },
-                vec![b"# Rest".to_vec()],
+                vec![br#"<svg><g data-piece="rest"/></svg>"#.to_vec()],
                 person.clone(),
             )?;
             let PageEdit::Show(mut timer) = show("timer.md", None, Some("timer")) else {
@@ -1684,5 +2106,316 @@ mod tests {
                 .unwrap();
             assert_eq!(page.files.len(), 1, "{name}");
         }
+    }
+
+    #[test]
+    fn agent_bin_records_who_and_why_for_pages_and_pieces_and_refuses_person_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let claude_session = SessionId::mint();
+        let codex_session = SessionId::mint();
+        let claude = PageMaker {
+            agent: "claude".into(),
+            session: Some(claude_session),
+        };
+        let codex = PageMaker {
+            agent: "codex".into(),
+            session: Some(codex_session),
+        };
+        let person = PageMaker {
+            agent: "you".into(),
+            session: None,
+        };
+        locked(root, |plan| {
+            plan.edit_pages(
+                show("login.html", None, Some("login-flow")),
+                vec![b"<h1>Login</h1>".to_vec()],
+                claude.clone(),
+            )?;
+            plan.edit_pages(
+                show("export.html", None, Some("export")),
+                vec![
+                    br#"<div data-piece="old-table">Old</div><div data-piece="timeline">New</div>"#
+                        .to_vec(),
+                ],
+                codex.clone(),
+            )?;
+            plan.edit_pages(
+                show("note.md", None, Some("note-colours")),
+                vec![b"# Colours\n## Palette\nDark".to_vec()],
+                person.clone(),
+            )?;
+
+            // Refusing a person-made page or piece leaves everything untouched.
+            let refused = plan
+                .edit_pages(
+                    PageEdit::Bin {
+                        names: vec!["login-flow".into(), "note-colours".into()],
+                        reason: Some("Cleanup".into()),
+                    },
+                    vec![],
+                    claude.clone(),
+                )
+                .unwrap_err();
+            assert_eq!(refused.code, Code::Denied);
+            assert!(refused.message.contains("note-colours"));
+            assert_eq!(
+                index(root)?
+                    .pages
+                    .iter()
+                    .find(|p| p.name == "login-flow")
+                    .unwrap()
+                    .state,
+                PageState::Draft
+            );
+
+            let refused_piece = plan
+                .edit_pages(
+                    PageEdit::Bin {
+                        names: vec!["note-colours/palette".into()],
+                        reason: None,
+                    },
+                    vec![],
+                    codex.clone(),
+                )
+                .unwrap_err();
+            assert_eq!(refused_piece.code, Code::Denied);
+            assert!(refused_piece.message.contains("note-colours/palette"));
+
+            // Claude can bin its own page and Codex's piece in one call with a reason.
+            let reply = plan.edit_pages(
+                PageEdit::Bin {
+                    names: vec!["login-flow".into(), "export/old-table".into()],
+                    reason: Some("Replaced by login-flow-2".into()),
+                },
+                vec![],
+                claude.clone(),
+            )?;
+            assert!(reply.contains("login-flow") && reply.contains("page"));
+            assert!(reply.contains("export/old-table") && reply.contains("piece"));
+
+            let snap = index(root)?;
+            let login = snap.pages.iter().find(|p| p.name == "login-flow").unwrap();
+            assert_eq!(login.state, PageState::IdeaBin);
+            let login_bin = login.binned.as_ref().unwrap();
+            assert_eq!(login_bin.by, claude);
+            assert_eq!(
+                login_bin.reason.as_deref(),
+                Some("Replaced by login-flow-2")
+            );
+            assert_eq!(login_bin.automatic, None);
+
+            let export = snap.pages.iter().find(|p| p.name == "export").unwrap();
+            assert_eq!(export.state, PageState::Draft);
+            let old_table = export
+                .pieces
+                .iter()
+                .find(|p| p.name == "old-table")
+                .unwrap();
+            assert_eq!(old_table.state, PageState::IdeaBin);
+            let piece_bin = old_table.binned.as_ref().unwrap();
+            assert_eq!(piece_bin.by, claude);
+            assert_eq!(
+                piece_bin.reason.as_deref(),
+                Some("Replaced by login-flow-2")
+            );
+
+            // Project record has lines with who, "moved to the idea bin", thing, and reason.
+            let rec = plan.record_page(&ReadRecord {
+                project_id: None,
+                before: None,
+                decisions: false,
+            })?;
+            let bin_lines: Vec<_> = rec
+                .lines
+                .iter()
+                .filter(|r| r.action == "moved to the idea bin")
+                .collect();
+            assert_eq!(bin_lines.len(), 2);
+            for line in bin_lines {
+                assert_eq!(line.who, "claude");
+                assert_eq!(line.reason.as_deref(), Some("Replaced by login-flow-2"));
+                assert!(line.thing == "login-flow" || line.thing == "export/old-table");
+            }
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn final_deletion_and_empty_bin_remove_unused_files_keep_shared_ones_and_delete_binned_pieces()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let claude = PageMaker {
+            agent: "claude".into(),
+            session: Some(SessionId::mint()),
+        };
+        let person = PageMaker {
+            agent: "you".into(),
+            session: None,
+        };
+        let blob_path = |bytes: &[u8]| root.join(stored_file(bytes));
+        let shared = b"<p>Shared bytes</p>";
+        let v1 = b"<p>Login v1</p>";
+        let v2 = b"<p>Login v2</p>";
+        let solo = b"<p>Solo page</p>";
+        let live_new = b"<p>Live renewed</p>";
+        let export_html =
+            br#"<div data-piece="old-table">Old table html</div><div data-piece="keep">Keep</div>"#;
+
+        locked(root, |plan| {
+            // Live page starts with `shared`, then renews to `live_new`, so `shared` stays in its history.
+            plan.edit_pages(
+                show("live.html", None, Some("live")),
+                vec![shared.to_vec()],
+                claude.clone(),
+            )?;
+            plan.edit_pages(
+                show("live.html", None, Some("live")),
+                vec![live_new.to_vec()],
+                claude.clone(),
+            )?;
+            // Page `login` has two unique versions (v1, v2) plus uses `shared` in a companion file.
+            plan.edit_pages(
+                show("login.html", None, Some("login")),
+                vec![v1.to_vec()],
+                claude.clone(),
+            )?;
+            plan.edit_pages(
+                PageEdit::Show(ShowPage {
+                    fresh_name: None,
+                    source_path: None,
+                    files: vec!["login.html".into(), "shared.html".into()],
+                    area: None,
+                    name: Some("login".into()),
+                    title: None,
+                    threads: vec![],
+                    anchors: vec![],
+                    pieces: vec![],
+                }),
+                vec![v2.to_vec(), shared.to_vec()],
+                claude.clone(),
+            )?;
+            // `solo` has its own file, and `export` stays live with one binned piece.
+            plan.edit_pages(
+                show("solo.html", None, Some("solo")),
+                vec![solo.to_vec()],
+                claude.clone(),
+            )?;
+            plan.edit_pages(
+                show("export.html", None, Some("export")),
+                vec![export_html.to_vec()],
+                claude.clone(),
+            )?;
+            plan.edit_pages(
+                PageEdit::Bin {
+                    names: vec!["login".into(), "solo".into(), "export/old-table".into()],
+                    reason: Some("Outdated".into()),
+                },
+                vec![],
+                claude.clone(),
+            )?;
+
+            // Check BinDisk summary before deletion: `shared` is excluded (held by live's v1).
+            let snap = index(root)?;
+            let disk = snap.bin_disk.as_ref().unwrap();
+            assert_eq!(disk.file_count, 3); // v1, v2, solo
+            assert_eq!(disk.total_bytes, (v1.len() + v2.len() + solo.len()) as u64);
+            let login_disk = disk.entries.iter().find(|e| e.address == "login").unwrap();
+            assert_eq!(login_disk.files.len(), 2);
+            assert_eq!(login_disk.files[0].version, 2);
+            assert_eq!(login_disk.files[1].version, 1);
+            assert_eq!(login_disk.bytes, (v1.len() + v2.len()) as u64);
+            let piece_disk = disk
+                .entries
+                .iter()
+                .find(|e| e.address == "export/old-table")
+                .unwrap();
+            assert!(piece_disk.files.is_empty());
+            assert!(piece_disk.bytes > 0);
+
+            // Delete binned piece `export/old-table` for good: leaves bin, parent file stays.
+            let export_ver = snap
+                .pages
+                .iter()
+                .find(|p| p.name == "export")
+                .unwrap()
+                .version
+                .clone();
+            plan.edit_pages(
+                PageEdit::DeleteForever {
+                    name: "export/old-table".into(),
+                    version: export_ver,
+                },
+                vec![],
+                person.clone(),
+            )?;
+            assert!(blob_path(export_html).is_file());
+            let after_piece = index(root)?;
+            let export_now = after_piece
+                .pages
+                .iter()
+                .find(|p| p.name == "export")
+                .unwrap();
+            assert!(!export_now.pieces.iter().any(|p| p.name == "old-table"));
+            assert!(export_now.pieces.iter().any(|p| p.name == "keep"));
+
+            // Empty the rest of the bin at once: stale versions refused, current versions accepted.
+            assert!(
+                plan.edit_pages(
+                    PageEdit::EmptyBin {
+                        versions: BTreeMap::from([("login".into(), "stale".into())]),
+                    },
+                    vec![],
+                    person.clone(),
+                )
+                .is_err()
+            );
+            let versions: BTreeMap<String, String> = after_piece
+                .pages
+                .iter()
+                .filter(|p| p.state == PageState::IdeaBin)
+                .map(|p| (key(p), p.version.clone()))
+                .collect();
+            plan.edit_pages(PageEdit::EmptyBin { versions }, vec![], person.clone())?;
+
+            // Unused files of binned pages are deleted; shared live-version file and live files stay.
+            assert!(!blob_path(v1).exists());
+            assert!(!blob_path(v2).exists());
+            assert!(!blob_path(solo).exists());
+            assert!(blob_path(shared).is_file());
+            assert!(blob_path(live_new).is_file());
+            assert!(blob_path(export_html).is_file());
+
+            // Record lines stay with both "moved to the idea bin" and "deleted for good".
+            let rec = plan.record_page(&ReadRecord {
+                project_id: None,
+                before: None,
+                decisions: false,
+            })?;
+            assert!(
+                rec.lines
+                    .iter()
+                    .any(|r| r.action == "deleted for good" && r.thing == "login")
+            );
+            assert!(
+                rec.lines
+                    .iter()
+                    .any(|r| r.action == "deleted for good" && r.thing == "solo")
+            );
+            assert!(
+                rec.lines
+                    .iter()
+                    .any(|r| r.action == "deleted for good" && r.thing == "export/old-table")
+            );
+            assert!(
+                rec.lines.iter().any(|r| r.action == "moved to the idea bin"
+                    && r.reason.as_deref() == Some("Outdated"))
+            );
+            assert!(index(root)?.bin_disk.is_none());
+            Ok(())
+        })
+        .unwrap();
     }
 }

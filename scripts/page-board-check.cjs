@@ -5,7 +5,7 @@ const path = require('node:path');
 const engine = require('./check-browser.cjs');
 const {temporaryFolder} = require('./test-folder.cjs');
 const {pageService} = require('./page-service.cjs');
-const {open,serve} = require('./motion-pages.cjs');
+const {open,serve,boardWindow} = require('./motion-pages.cjs');
 const {scene} = require('./instrument-fixtures.cjs');
 const {SUPPORTED_AGENTS} = require('../ui/src/pages/person/give.ts');
 const {seedPages, boardUsage} = require('./fixtures/twelve-pages.cjs');
@@ -31,8 +31,95 @@ async function sendSession(dialog) {
   await dialog.locator('[data-rank=primary]').click();
 }
 
+/** Every tab can go out into a window of its own and back. The tab's menu entry and the menu bar's command ask the host
+ *  for a tab window holding the tab, and so does a tab let go outside the window, at the drop point; the host saying
+ *  that window closed puts the tab back in its place. The tab window's page shows the tab in a tab bar of its own, with
+ *  no sidebar, and its menu takes the tab back, after which the window closes. */
+async function tabWindows(browser, page, records, project, url, out) {
+  const terminal = records.ids.cues.terminal, tab = page.locator('.tab[data-id="'+terminal+'"]');
+  const place = () => page.evaluate(({project,terminal}) => {
+    const pane = __ws.L.paneOf(__ws.layout(project), terminal);
+    return pane && {pane:pane.id, at:pane.tabs.indexOf(terminal)};
+  }, {project,terminal});
+  const before = await place();
+  assert.ok(before);
+  await page.evaluate(() => { __ws.menu.dry = true; __fake.windows = []; });
+  const popped = async () => {
+    await page.waitForFunction(() => __fake.windows?.some(a => a.do === 'pop'));
+    const calls = await page.evaluate(() => { const calls = __fake.windows; __fake.windows = []; return calls; });
+    const asked = calls.find(a => a.do === 'pop');
+    assert.equal(asked.project, project);
+    assert.match(asked.window, /^[A-Za-z0-9-]+$/);
+    const now = await page.evaluate(({project,terminal,window}) => {
+      const l = __ws.layout(project);
+      return {window:__ws.L.tabs(l.windows[window] ?? {tree:null}), main:__ws.L.tabs(l), from:l.from[terminal]};
+    }, {project,terminal,window:asked.window});
+    assert.deepEqual(now.window, [terminal], 'the tab is in its new window');
+    assert.ok(!now.main.includes(terminal), 'the tab left this window');
+    assert.equal(now.from.pane, before.pane, 'its place here is kept');
+    await tab.waitFor({state:'detached'});
+    return {asked, calls};
+  };
+  const closed = async window => {
+    await page.evaluate(back => __fake.emit({do:'windows', out:[], back}), project+'_'+window);
+    await tab.waitFor();
+    assert.deepEqual(await place(), before, 'the tab is back in its place');
+    assert.deepEqual(await page.evaluate(p => __ws.layout(p).windows, project), {});
+  };
+  // The tab's menu names the tab and its outcome.
+  await tab.click({button:'right'});
+  const entry = await page.evaluate(() => __ws.menu.items.find(i => i.text && /^Move .+ to new window$/.test(i.text))?.text);
+  assert.ok(entry, 'the tab menu moves the tab to a new window');
+  await page.evaluate(text => __ws.choose(text), entry);
+  let {asked} = await popped();
+  assert.ok(asked.w >= 200 && asked.h >= 200 && asked.x === undefined, 'the window takes the pane\'s size, aside from this one');
+  // The tab window's own page: the tab in a tab bar of its own, and the way back.
+  const root = await page.evaluate(p => JSON.parse(JSON.stringify(__ws.layout(p))), project);
+  const copy = JSON.parse(JSON.stringify(records));
+  copy.layouts.find(l => l.id === project).tree = root;
+  const aside = await open(browser,{label:'workspace',records:copy,url,query:'?project='+project+'&window='+asked.window,inContext:page.context()});
+  try {
+    aside.setDefaultTimeout(8000);
+    await aside.locator('.tab[data-id="'+terminal+'"]').waitFor();
+    if (out) await aside.screenshot({path:path.join(out,'tab-window.png')});
+    assert.equal(await aside.locator('.tabs').count(), 1);
+    assert.equal(await aside.locator('.side, .bar .newt').count(), 0, 'a tab window has no sidebar and no New session');
+    await aside.evaluate(() => { __ws.menu.dry = true; });
+    await aside.locator('.tab[data-id="'+terminal+'"]').click({button:'right'});
+    const items = await aside.evaluate(() => __ws.menu.items.flatMap(i => i.text ? [i.text] : []));
+    const back = items.find(t => /^Move .+ back to main window$/.test(t));
+    assert.ok(back && !items.some(t => /to new window$/.test(t)), 'a tab alone in its window only goes back');
+    await aside.evaluate(text => __ws.choose(text), back);
+    await aside.waitForFunction(() => __fake.windows?.some(a => a.do === 'close'));
+    assert.deepEqual(await aside.evaluate(p => __ws.layout(p).tree, project), null);
+    assert.equal(await aside.evaluate(() => __fake.shown?.at), 'tab:'+project+':'+terminal, 'the main window is asked to show the tab');
+  } finally { await aside.close(); }
+  await closed(asked.window);
+  // The menu bar's command, for the tab in front.
+  await tab.click();
+  await page.evaluate(() => __ws.command('pop-tab'));
+  ({asked} = await popped());
+  await closed(asked.window);
+  // A tab let go outside the window: the host is asked what is under the pointer, and a new window opens there.
+  const grip = await tab.evaluate(el => {
+    const r = el.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
+    const held = el.closest('.tabw').getBoundingClientRect(), bar = document.querySelector('.main > .bar').getBoundingClientRect().height;
+    const at = (type, cx, cy) => el.dispatchEvent(new PointerEvent(type, {bubbles:true, button:0, isPrimary:true, pointerId:7, clientX:cx, clientY:cy, screenX:cx + 500, screenY:cy + 300}));
+    at('pointerdown', x, y); at('pointermove', x + 20, y + 4); at('pointermove', -40, y + 60); at('pointerup', -40, y + 60);
+    return {x:x - held.left, y:y - held.top + bar};
+  });
+  let calls;
+  ({asked, calls} = await popped());
+  const under = calls.find(a => a.do === 'under');
+  assert.ok(under && under.x === 460, 'the host is asked which window is under the drop point');
+  assert.ok(Math.abs(asked.x - (under.x - grip.x)) <= 1 && Math.abs(asked.y - (under.y - grip.y)) <= 1,
+    'the new window opens with its tab, first in its tab bar, under the drop point');
+  await closed(asked.window);
+  await page.evaluate(() => { __ws.menu.dry = false; });
+}
+
 async function detachedGives(browser, to, records, project, core, url) {
-  const page=await open(browser,{label:'workspace',records,url,query:'?project='+project+'&tab=project',
+  const page=await open(browser,{label:'workspace',records:boardWindow(records, project),url,query:'?project='+project+'&window=w1',
     inContext:to.context(),projectFixture:await core.connect()});
   try {
     page.setDefaultTimeout(8000);
@@ -100,16 +187,161 @@ async function detachedGives(browser, to, records, project, core, url) {
     await to.getByRole('button',{name:'Send to agent',exact:true}).click();
     const local=to.getByRole('dialog',{name:'Send '+address+' to agent'});
     await newDestination(local,'Start here in this window.',null,100002);
+
+    // Running page in a detached Project window: clicking "Send to agent" while "Return to still" is active
+    // hides the native live surface, shows and focuses the composer in front, and Escape restores the surface and board.
+    await page.locator('[data-board-key="'+address+'"] .kit-tile').dblclick();
+    await page.getByRole('button',{name:'Run page',exact:true}).click();
+    await page.getByRole('button',{name:'Return to still',exact:true}).waitFor();
+    const liveFrame = page.locator('iframe[title="Closed page view"]');
+    await liveFrame.waitFor({state:'visible'});
+    await page.getByRole('button',{name:'Send to agent',exact:true}).click();
+    await give.waitFor({state:'visible'});
+    assert.equal(await give.getByPlaceholder('Note to the agent').evaluate(el => document.activeElement === el), true,
+      'Send to agent composer textarea is focused in the detached window');
+    await page.waitForFunction(() => document.querySelector('iframe[title="Closed page view"]')?.hidden === true);
+    await page.keyboard.press('Escape');
+    await give.waitFor({state:'detached'});
+    await page.waitForFunction(() => document.querySelector('iframe[title="Closed page view"]')?.hidden === false);
+    await page.keyboard.press('Escape');
+    await page.locator('.pb-workspace').waitFor({state:'visible'});
   } finally {await page.close();}
+}
+
+// A still whose page would make an engine composite it: a fixed bar with a backdrop blur, a sticky line, a code scroller,
+// a box raised with will-change and translateZ, and a paused animation.
+const raisedStill = '<!doctype html><html lang="en"><head><style>' +
+  '.top{position:fixed;top:0;left:0;right:0;padding:18px 32px;background:rgba(10,10,11,.86);backdrop-filter:blur(14px);font:600 30px system-ui;color:#f4f1ea}' +
+  'main{padding:100px 32px 32px;font:24px/1.5 system-ui;color:#d8d4cc}h1{font:700 52px/1.1 system-ui;color:#fff;margin:0 0 16px}' +
+  '.lift{will-change:transform;transform:translateZ(0)}.stick{position:sticky;top:0}' +
+  '.turn{display:inline-block;animation:turn 2s linear infinite}@keyframes turn{to{transform:rotate(1turn)}}' +
+  'pre{overflow-x:auto;white-space:pre;font:20px/1.4 ui-monospace,Menlo,monospace;background:#0c0d10;color:#9fd;padding:16px}' +
+  '</style></head><body style="margin:0;background:#16181d"><header class="top">Poolside</header><main>' +
+  '<h1 class="lift">Every split in view</h1><p class="stick">The wall clock and the lane pads agree on each <span class="turn">length</span>.</p>' +
+  '<pre>const splits = [31.2, 30.8, 31.0, 30.6, 30.9, 31.4, 30.7, 31.1, 30.5, 31.3, 30.8, 31.0, 30.6, 30.9, 31.2];</pre>' +
+  '<p>Rest intervals count down beside the split.</p><p>Recorded splits stay on the pads until the coach clears them.</p><p>Lane 4, set 2.</p></main></body></html>';
+
+/** The engine's own layer tree: the composited layers inside the board plane, stills included. WKWebView caches a
+ *  composited plane at 100 % and resamples it at every other zoom, so at rest there must be none. */
+async function compositedInPlane(page) {
+  const outside = 'function(){let e=this.nodeType===1?this:this.parentElement;' +
+    'while(e&&e.ownerDocument.defaultView.frameElement)e=e.ownerDocument.defaultView.frameElement;' +
+    'return e?.closest(".pb-port .board-plane")?(this.nodeName+" "+(this.getAttribute?.("class")??"")).trim():""}';
+  if (page.context().browser().browserType().name() === 'chromium') {
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      const tree = new Promise(resolve => cdp.on('LayerTree.layerTreeDidChange', e => { if (e.layers) resolve(e.layers); }));
+      await cdp.send('DOM.getDocument');
+      await cdp.send('LayerTree.enable');
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const inside = [];
+      for (const layer of await tree) {
+        if (!layer.backendNodeId) continue;
+        const {object} = await cdp.send('DOM.resolveNode',{backendNodeId:layer.backendNodeId});
+        const {result} = await cdp.send('Runtime.callFunctionOn',{objectId:object.objectId,functionDeclaration:outside,returnByValue:true});
+        if (result.value) inside.push(result.value);
+      }
+      return inside;
+    } finally { await cdp.detach(); }
+  }
+  // WebKit's inspector protocol has the same domain; Playwright reaches it only through its in-process page.
+  const own = page._connection?.toImpl?.(page), session = own?.delegate?._session ?? own?._delegate?._session;
+  assert.ok(session, "WebKit's layer tree is read through Playwright's in-process page session");
+  await session.send('LayerTree.enable');
+  const {root} = await session.send('DOM.getDocument');
+  const {nodeId} = await session.send('DOM.querySelector',{nodeId:root.nodeId,selector:'.pb-port .board-plane'});
+  const {layers} = await session.send('LayerTree.layersForNode',{nodeId});
+  const inside = [];
+  for (const layer of layers) {
+    const {object} = await session.send('DOM.resolveNode',{nodeId:layer.nodeId});
+    const {result} = await session.send('Runtime.callFunctionOn',{objectId:object.objectId,functionDeclaration:outside,returnByValue:true});
+    inside.push(result.value || 'layer ' + layer.layerId);
+  }
+  return inside;
+}
+
+/** “Zooming makes text blurry”: at rest after a zoom the plane is one painted transform, never CSS zoom or a cached
+ *  layer, so text, notes, marks and stills are drawn at the final scale. */
+async function checkSharpZoom(page, out) {
+  const port = page.locator('.pb-port'), raised = page.locator('[data-board-key="interface/raised"]');
+  await raised.waitFor();
+  await port.focus(); await page.keyboard.press('f');
+  for (const z of [.75,1.5,2.5]) {
+    await page.locator('.zoom-bar').evaluate((el,z)=>{el.value=String(Math.round(1000*Math.log(z/.1)/Math.log(50)));el.dispatchEvent(new Event('input',{bubbles:true}));},z);
+    await raised.evaluate(el=>{
+      const board=el.closest('.pb-port'), v=board.getBoundingClientRect(), b=el.getBoundingClientRect();
+      board.dispatchEvent(new WheelEvent('wheel',{deltaX:b.left+b.width/2-v.left-v.width/2,deltaY:b.top+b.height/2-v.top-v.height/2,bubbles:true,cancelable:true}));
+    });
+    // Stills load as they come into view.
+    await page.waitForFunction(() => {
+      const v=document.querySelector('.pb-port').getBoundingClientRect();
+      return [...document.querySelectorAll('.pb-port .kit-thumb-page iframe')].filter(f=>{const r=f.getBoundingClientRect();
+        return r.right>v.left&&r.left<v.right&&r.bottom>v.top&&r.top<v.bottom;}).every(f=>f.contentDocument?.body?.childElementCount);
+    });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const at = await page.evaluate(() => {
+      const v=document.querySelector('.pb-port').getBoundingClientRect();
+      const plane=document.querySelector('.pb-port .board-plane'), css=getComputedStyle(plane), m=new DOMMatrixReadOnly(css.transform);
+      const stills=[...plane.querySelectorAll('.kit-thumb-page iframe')].filter(f=>{const r=f.getBoundingClientRect();
+        return r.right>v.left&&r.left<v.right&&r.bottom>v.top&&r.top<v.bottom;});
+      const raised=stills.flatMap(f=>{
+        const doc=f.contentDocument, win=doc.defaultView, found=[];
+        const root=win.getComputedStyle(doc.documentElement);
+        if (!/hidden|clip/.test(root.overflow)) found.push(f.title+' scrolls');
+        // No scrollbar, overlay or classic: the frame never scrolls, the root keeps the whole viewport and bars are styled away.
+        if (f.getAttribute('scrolling')!=='no'||doc.documentElement.clientWidth!==win.innerWidth||doc.documentElement.clientHeight!==win.innerHeight||
+          root.getPropertyValue('scrollbar-width')!=='none') found.push(f.title+' can show a scrollbar');
+        if (doc.getAnimations().length) found.push(f.title+' animates');
+        for (const el of doc.querySelectorAll('body,body *')) {
+          const s=win.getComputedStyle(el), blur=s.getPropertyValue('backdrop-filter')||s.getPropertyValue('-webkit-backdrop-filter')||'none';
+          if (/auto|scroll/.test(s.overflowX+s.overflowY)||/fixed|sticky/.test(s.position)||s.willChange!=='auto'||blur!=='none')
+            found.push(f.title+': '+el.localName+' '+(el.getAttribute('class')??''));
+        }
+        return found;
+      });
+      return {zoom:css.zoom, scale:css.scale, willChange:css.willChange, matrix:[m.a,m.b,m.c,m.d,m.e,m.f], camera:Number(plane.dataset.zoom),
+        dpr:devicePixelRatio, stills:stills.map(f=>f.title), raised,
+        promoted:[...plane.querySelectorAll('*')].filter(el=>getComputedStyle(el).willChange!=='auto').map(el=>el.getAttribute('class'))};
+    });
+    const [a,b,c,d,e,f] = at.matrix, name = 'at ' + z;
+    assert.ok(Math.abs(at.camera/z-1) < .01, 'the zoom bar sets the zoom ' + name);
+    assert.deepEqual([at.zoom,at.scale,at.willChange],['1','none','auto'],'the plane is laid out at 100 % and promoted by nothing ' + name);
+    assert.ok(Math.abs(a-at.camera) < 1e-5 && Math.abs(d-at.camera) < 1e-5 && !b && !c,'the zoom is the plane\'s one transform ' + name);
+    for (const v of [e,f]) assert.ok(Math.abs(v*at.dpr-Math.round(v*at.dpr)) < 1e-3,'the plane stands on device pixels ' + name);
+    assert.ok(at.stills.includes('Raised still still'),'the raised still is in view ' + name);
+    assert.deepEqual(at.raised,[],'stills are flat documents ' + name);
+    assert.deepEqual(at.promoted,[],'nothing in the plane asks for a layer ' + name);
+    assert.deepEqual(await compositedInPlane(page),[],'nothing in the plane is a composited layer ' + name);
+    if (out) await page.screenshot({path:path.join(out,'zoom-'+z+'.png')});
+  }
 }
 
 async function checkPapers(page, width, core, project, take) {
   const button = name => page.getByRole('button',{name,exact:true});
-  const port = page.locator('.pb-port'), board = page.locator('.board-plane');
-  const paper = page.locator('.person-paper');
+  const port = page.locator('.pb-port');
   const note = page.getByRole('textbox',{name:'Note',exact:true});
+  const card = id => page.locator('.pb-note[data-note-id="'+id+'"]');
+  const tool = () => page.locator('.pb-tools button[aria-pressed=true]').getAttribute('aria-label');
   const title = 'Between sets', body = title + '\nKeep the last split visible while the swimmer rests.';
   const tile = name => page.locator('[data-board-key="'+name+'"]');
+  const read = async () => (await core.rpc('pages.list',{project_id:project})).pages;
+  const notes = async () => (await core.rpc('pages.list',{project_id:project})).notes;
+  // Waits for the service to hold what the board already shows.
+  const held = async (id, test) => {
+    for (let i = 0; ; i++) {
+      const found = (await notes()).find(n => n.id === id);
+      if (test(found)) return found;
+      assert.ok(i < 100, 'the service holds the change to ' + id);
+      await page.evaluate(() => new Promise(r => setTimeout(r, 20)));
+    }
+  };
+  // A point of bare board, clear of tiles, notes and keys, for clicking away.
+  const bare = () => page.evaluate(() => {
+    const port = document.querySelector('.pb-port').getBoundingClientRect();
+    for (let y = port.bottom - 32; y > port.top + 32; y -= 24) for (let x = port.right - 32; x > port.left + 120; x -= 24) {
+      if (document.elementFromPoint(x, y)?.matches('.pb-port,.board-plane')) return {x, y};
+    }
+  });
   const ground = await port.boundingBox();
   await tile('last-split').locator('iframe').waitFor();
   await tile('recovery').locator('.kit-note-paper').waitFor();
@@ -117,52 +349,108 @@ async function checkPapers(page, width, core, project, take) {
   const wide = ground.width > 1000;
   const spot = wide ? {x:second.x+second.width+64, y:first.y+16} :
     {x:first.x+16, y:first.y+first.height+88};
+  // A click with T opens a note at the click, at the tile column's width, with the caret in it. Escape on a new note
+  // left empty leaves nothing and hands the board back to Select.
   await button('Write').click();
   await page.mouse.click(spot.x,spot.y);
   await note.waitFor();
   assert.ok(await note.evaluate(el => el === document.activeElement));
+  const opened = await page.locator('.pb-note[data-writing]').boundingBox();
+  assert.ok(opened.x < spot.x && spot.x < opened.x + 32 && opened.y < spot.y && spot.y < opened.y + 40, 'the note opens at the click');
+  assert.ok(Math.abs(opened.width - first.width) < 1, 'a note is as wide as a tile');
   await note.press('Escape');
-  await paper.waitFor({state:'detached'});
+  await note.waitFor({state:'detached'});
+  assert.equal(await page.locator('.pb-note').count(),0);
+  assert.equal(await tool(),'Select');
+  assert.deepEqual(await notes(),[]);
+  // Written and ended with Escape, the note keeps its text and place; its first line is its title.
+  await button('Write').click();
   await page.mouse.click(spot.x,spot.y);
-  await note.pressSequentially(title);
-  await note.press('Enter');
-  await note.pressSequentially('Keep the last split visible while the swimmer rests.');
-  assert.equal(await note.inputValue(),body);
-  const position = await paper.locator('..').evaluate(el => ({x:el.offsetLeft,y:el.offsetTop}));
-  assert.equal(await paper.getByLabel('Page name').inputValue(),'between-sets');
+  await note.waitFor();
+  await page.keyboard.type(title);
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('Keep the last split visible while the swimmer rests.');
   await take(page,'note-typing',width);
-  await note.press('Meta+Enter');
-  const saved = tile('between-sets');
-  await saved.locator('.kit-note-paper').waitFor();
-  assert.equal(await saved.locator('.kit-note-paper').textContent(),body);
-  assert.equal(await saved.locator('.kit-mark').count(),0);
-  assert.equal(await saved.locator('.kit-tile-by').textContent(),'You');
-  const read = async () => (await core.rpc('pages.list',{project_id:project})).pages;
-  assert.deepEqual((await read()).find(p=>p.name==='between-sets').place,position);
-  await take(page,'note-saved',width);
-  await saved.locator('.kit-note-paper').click();
-  const long = body + '\n\n' + [
-    'At the wall, the coach needs one number: the split from the length just finished.',
-    'Leave it in view until the next push-off. Keep the rest clock below it.',
-    'On the next length, bring the live timer back to the same place.',
-  ].join('\n\n');
-  await note.fill(long);
+  const grown = await page.locator('.pb-note[data-writing]').boundingBox();
+  assert.ok(grown.height > opened.height && await note.evaluate(el => el.scrollHeight <= el.clientHeight), 'the note grows downward');
   await note.press('Escape');
-  await saved.locator('.kit-note-paper[data-overflow]').waitFor();
+  const saved = card('between-sets');
+  await saved.waitFor();
+  assert.equal(await tool(),'Select');
+  const made = (await notes()).find(n => n.id === 'between-sets');
+  assert.equal(made.text,body);
+  assert.equal(made.maker.agent,'you');
+  assert.ok(made.place && !made.on);
+  assert.equal(await saved.locator('.pb-note-line[data-kind=title]').textContent(),title);
+  assert.equal(await saved.locator('.kit-mark').count(),0);
+  assert.equal((await read()).length,2);
+  await take(page,'note-saved',width);
+  // Clicking away ends writing too, and the click makes no second note.
+  const below = await saved.boundingBox();
+  await button('Write').click();
+  await page.mouse.click(below.x+16,below.y+below.height+72);
+  await note.waitFor();
+  await page.keyboard.type('Before the meet');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('[ ] Book lanes 1 to 4');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('Charge the lane pads');
+  // A box ticked while the note is written toggles its line in the text, keeps the writer and its caret, and saves nothing.
+  const writing = page.locator('.pb-note[data-writing]');
+  const before = (await notes()).length;
+  for (const kind of ['done','check']) {
+    await writing.locator('.pb-note-box').first().click();
+    await writing.locator('.pb-note-line').nth(1).and(page.locator('[data-kind='+kind+']')).waitFor();
+    assert.ok(await note.evaluate(el => el === document.activeElement), 'the writer keeps the keyboard');
+    assert.deepEqual(await note.evaluate(el => { const s = getSelection(); return [s.anchorNode.textContent, s.anchorOffset, el.contains(s.anchorNode)]; }),
+      ['Charge the lane pads',20,true],'the caret stays where it was');
+    assert.equal((await notes()).length,before,'a tick in the writer saves nothing');
+  }
+  await page.keyboard.type('!');
+  assert.equal(await writing.locator('.pb-note-line').nth(2).textContent(),'Charge the lane pads!');
+  await page.keyboard.press('Backspace');
+  const away = await bare();
+  await page.mouse.click(away.x,away.y);
+  const meet = card('before-the-meet');
+  await meet.waitFor();
+  assert.equal(await note.count(),0);
+  assert.equal(await tool(),'Select');
+  assert.deepEqual((await notes()).map(n => n.text).sort(),['Before the meet\n[ ] Book lanes 1 to 4\n[ ] Charge the lane pads',body]);
+  // A box ticks in place at rest, and the ticked line goes quieter.
+  await meet.locator('.pb-note-box').first().click();
+  await meet.locator('.pb-note-line[data-kind=done]').waitFor();
+  await held('before-the-meet', n => n.text.includes('[x] Book lanes 1 to 4'));
+  assert.equal(await meet.locator('.pb-note-line[data-kind=check]').count(),1);
+  assert.equal(await page.locator('.pb-note[data-selected]').count(),0);
+  // An existing note emptied and ended with Escape goes to the idea bin, and comes back.
+  await meet.click({position:{x:12,y:12}});
+  await meet.click({position:{x:12,y:12}});
+  await note.waitFor();
+  await page.keyboard.press('Meta+a');
+  await page.keyboard.press('Backspace');
+  await note.press('Escape');
+  await meet.waitFor({state:'detached'});
+  await held('before-the-meet', n => n.binned);
+  await button('Bring back').click();
+  await meet.waitFor();
+  await held('before-the-meet', n => !n.binned);
+  // A long note shows its first fourteen lines at rest and opens in full when selected.
+  const long = [body, ...Array.from({length:16}, (_, i) => '- Length ' + (i + 1) + ' at the same pace')].join('\n');
+  await core.rpc('pages.edit',{project_id:project,edit:{kind:'save_note',id:'between-sets',version:made.version,text:long}});
+  await page.locator('.pb-note[data-note-id=between-sets][data-capped]').waitFor();
+  const capped = await saved.boundingBox();
+  await saved.click({position:{x:12,y:12}});
+  await page.locator('.pb-note[data-note-id=between-sets][data-selected]:not([data-capped])').waitFor();
+  assert.ok((await saved.boundingBox()).height > capped.height, 'a selected long note opens in full');
+  assert.deepEqual(await page.locator('.pb-selection button').allInnerTexts(),['Send to Codex','Move to idea bin']);
   await take(page,'note-long',width);
-  await button('Select').click();
-  await button('Edit name between-sets').click();
-  const name = paper.getByLabel('Page name');
-  await name.fill('recovery');
-  await name.press('Enter');
-  await paper.getByRole('alert').waitFor();
-  assert.equal(await note.inputValue(),long);
-  await name.fill('interval-notes');
-  await button('Select').click();
-  await tile('interval-notes').locator('.kit-note-paper').waitFor();
-  assert.equal(await saved.count(),0);
-  assert.equal((await read()).length,3);
-  assert.deepEqual((await read()).find(p=>p.name==='interval-notes').place,position);
+  // Move to idea bin, then Bring back.
+  await button('Move to idea bin').click();
+  await saved.waitFor({state:'detached'});
+  await held('between-sets', n => n.binned);
+  await button('Bring back').click();
+  await saved.waitFor();
+  await held('between-sets', n => !n.binned && n.text === long);
 
   await page.mouse.click(wide ? first.x+32 : second.x+16,first.y+first.height+60);
   await button('Draw').click();
@@ -233,12 +521,15 @@ async function checkPapers(page, width, core, project, take) {
   await take(page,'saved-drawing',width);
   await sketch.locator('.kit-tile').focus();await page.keyboard.press('Space');
   await button('Delete sketch').waitFor();
-  // A plain focus transfer also commits the on-board note.
+  // A plain focus transfer also ends writing and keeps the text.
   await button('Write').click();
-  await tile('interval-notes').locator('.kit-note-paper').click();
-  await note.fill(body + '\nSaved on blur.');
+  await saved.locator('.pb-note-line[data-kind=title]').click();
+  await note.waitFor();
+  await page.keyboard.press('End');
+  await page.keyboard.type(' at the pool');
   await button('Write').focus();
-  await tile('interval-notes').getByText(/Saved on blur/).waitFor();
+  await note.waitFor({state:'detached'});
+  await held('between-sets', n => n.text.startsWith(title + ' at the pool\n'));
   await button('Draw').click();
   await dialog.waitFor();
   await page.keyboard.press('Escape');
@@ -254,8 +545,8 @@ async function checkBoardActions(page, width, core, project, take, addPage) {
   const first='first-length', second='turn-at-the-wall', third='last-length';
   const position=el=>el.evaluate(n=>[n.offsetLeft,n.offsetTop]);
   const fit=async()=>{await port.focus();await port.press('f');};
-  await tile(first).locator('.kit-note-paper').waitFor();
-  await fit(); await tile(third).locator('.kit-note-paper').waitFor();
+  await tile(first).locator('.kit-tile-face').waitFor();
+  await fit(); await tile(third).locator('.kit-tile-face').waitFor();
   // Check pointer focus and keyboard focus on the region itself and inside it.
   const plain=()=>port.evaluate(el=>[el,el.closest('.pb-canvas'),el.closest('.pb-workspace'),el.querySelector('.board-plane')]
     .every(n=>getComputedStyle(n).outlineStyle==='none' && getComputedStyle(n).boxShadow==='none'));
@@ -286,7 +577,7 @@ async function checkBoardActions(page, width, core, project, take, addPage) {
   // Step-by-step drag: once the pointer moves past the 4 px threshold, the tile must stay under
   // the pointer and rest at the snapped drop place on release without jumping back to start.
   {
-    const handle = a.locator('.kit-note-paper');
+    const handle = a.locator('.kit-tile-face');
     const startRect = await a.boundingBox();
     const box = await handle.boundingBox();
     const sx = box.x + box.width * 0.5, sy = box.y + box.height * 0.5;
@@ -337,7 +628,7 @@ async function checkBoardActions(page, width, core, project, take, addPage) {
   const shadow = () => target.evaluate(el => getComputedStyle(el).boxShadow);
   const atRest = await shadow();
   await page.keyboard.press('Space');
-  await button('Delete note').waitFor();
+  await button('Delete sketch').waitFor();
   assert.equal(await target.getAttribute('aria-pressed'), 'true');
   assert.deepEqual(await tileBoxes(), boxes, 'selection preserves tile and neighbour bounds at ' + width);
   assert.notEqual(await shadow(), atRest, 'the selected tile has a glow');
@@ -346,7 +637,7 @@ async function checkBoardActions(page, width, core, project, take, addPage) {
   const field=page.getByPlaceholder('Note to the agent');
   await button('Send to agent').click();
   await field.fill('Keep');await field.press('Backspace');assert.equal(await field.inputValue(),'Kee'); await field.press('Escape');
-  await button('Delete note').click();await a.waitFor({state:'detached'});
+  await button('Delete sketch').click();await a.waitFor({state:'detached'});
   await button('Bring back').waitFor();await take(page,'deletion-reading',width);
   await port.click({position:{x:12,y:160}});await button('Bring back').waitFor({state:'detached'});
   await port.press('Meta+z');await a.waitFor();
@@ -364,18 +655,16 @@ async function checkBoardActions(page, width, core, project, take, addPage) {
   await button('Close idea bin').click();
   await tile(third).locator('.kit-tile').focus();await page.keyboard.press('Space');
   await button('Move to idea bin').click();await tile(third).waitFor({state:'detached'});
-  await page.getByRole('button',{name:/^Idea bin, 1/}).click();await page.locator('.pb-bin-entry .kit-bin-pick').first().click();await button('Delete for good').click();
-  await page.getByText('Last length (last-length) cannot be brought back.').waitFor();
-  assert.ok((await listed()).some(p=>p.name===third));
-  await button('Delete for good').click();await button('Delete for good').waitFor({state:'detached'});
+  await page.getByRole('button',{name:/^Idea bin, 1/}).click();await page.locator('.pb-bin-entry .kit-bin-pick').first().click();
+  await button(`Delete ${third} for good`).click();await button(`Delete ${third} for good`).waitFor({state:'detached'});
   assert.ok(!(await listed()).some(p=>p.name===third));
   await button('Close idea bin').click();
   await addPage('Relay start','Start at the signal.',0,390,'training');
   await addPage('Relay finish','Touch with both hands.',312,390,'training');
   await fit();const left=tile('training/relay-start'), right=tile('training/relay-finish');
-  await left.locator('.kit-note-paper').waitFor();await fit();
+  await left.locator('.kit-tile-face').waitFor();await fit();
   const fixed=await position(right),start=await position(left);
-  await drag(left.locator('.kit-note-paper'),16,42);await waitPlacement('training/relay-start',start);
+  await drag(left.locator('.kit-tile-face'),16,42);await waitPlacement('training/relay-start',start);
   assert.deepEqual(await position(right),fixed);
   const old=await position(left),other=await position(a);
   await drag(board.locator('[data-area=training] h2'),32,-32);await waitPlacement('training/relay-start',old);
@@ -411,7 +700,7 @@ async function check() {
       }});
       const subjects = {
         board:'[data-area=interface]', 'tile-actions':'.kit-tile[data-selected],.pb-selection',
-        'twelve-note':'.kit-tile[data-selected],.pb-selection','twelve-sketch':'.kit-tile[data-selected],.pb-selection',
+        'twelve-note':'.pb-note[data-selected],.pb-selection','twelve-sketch':'.kit-tile[data-selected],.pb-selection',
         overview:'.pb-region','area-selected':'[data-area=interface],.pb-selection',html:'.page-tab-view .kit-tab-head,.person-still',
         give:'.kit-compose','give-typed':'.kit-compose','give-menu':'.kit-compose,.kit-compose [role=menu]',
         bin:'.pb-side .kit-pane-head,.pb-bin-entry','settings-agents':'.sheet','settings-projects':'.sheet',
@@ -447,8 +736,17 @@ async function check() {
     await seedPages(core,project,folder,records.ids.cues.session);
     const fixtureIndex = path.join(folder,'.align52/project/pages/index.json');
     const twelve = fs.readFileSync(fixtureIndex,'utf8');
-    let papers;
+    // Notes live beside the index; each phase starts without the last one's notes.
+    const fixtureNotes = path.join(folder,'.align52/project/pages/notes.json');
+    let papers, kept;
+    await core.rpc('pages.upload',{name:'raised.html',offset:0,bytes:[...Buffer.from(raisedStill)]});
+    await core.rpc('pages.edit',{project_id:project,edit:{kind:'show',files:['raised.html'],area:'interface',name:'raised',title:'Raised still',anchors:[],pieces:[],threads:[]}});
+    await core.rpc('pages.edit',{project_id:project,edit:{kind:'place',name:'interface/raised',place:{x:384,y:696}}});
+    const zoomed = await windowAt(1440);
+    try { await checkSharpZoom(zoomed,out); } finally { await zoomed.close(); }
+    fs.writeFileSync(fixtureIndex,twelve);
     for (const width of [1440,720]) {
+      fs.rmSync(fixtureNotes,{force:true});
       const fixture = JSON.parse(twelve);
       const truth = {...fixture['interface/poolside-timer'],area:null,name:'last-split',place:{x:0,y:0},threads:[]};
       const draft = {...fixture['storage/device-sync'],area:null,name:'recovery',place:{x:312,y:0},threads:['last-split']};
@@ -460,13 +758,21 @@ async function check() {
       pair.recovery.maker = draft.maker;
       fs.writeFileSync(fixtureIndex,JSON.stringify(pair));
       const page = await windowAt(width);
-      try { await checkPapers(page,width,core,project,take); papers = JSON.parse(fs.readFileSync(fixtureIndex)); } finally { await page.close(); }
+      try {
+        await checkPapers(page,width,core,project,take);
+        papers = JSON.parse(fs.readFileSync(fixtureIndex));
+        kept = (await core.rpc('pages.list',{project_id:project})).notes.find(n=>n.id==='between-sets');
+      } finally { await page.close(); }
     }
     for(const width of [1440,720]) {
       fs.writeFileSync(fixtureIndex,'{}');
+      fs.rmSync(fixtureNotes,{force:true});
+      // The person's own pages are sketches.
       const add=async(title,body,x,y,area=null)=>{
-        const name=title.toLowerCase().replaceAll(' ','-'),file=name+'.txt';
-        await core.rpc('pages.upload',{name:file,offset:0,bytes:[...Buffer.from(body)]});
+        const name=title.toLowerCase().replaceAll(' ','-'),file=name+'.svg';
+        const sketch='<svg class="align52-sketch" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" fill="none"><title>'+title+'</title>'+
+          '<g stroke="#dfe4ec"><title>Ink</title><text x="40" y="200" stroke="none" fill="#dfe4ec" font-family="system-ui,sans-serif" font-size="20">'+body+'</text></g></svg>';
+        await core.rpc('pages.upload',{name:file,offset:0,bytes:[...Buffer.from(sketch)]});
         await core.rpc('pages.edit',{project_id:project,edit:{kind:'paper',original:null,version:null,place:{x,y},
           show:{title,files:[file],area,name,threads:[],anchors:[],pieces:[]}}});
       };
@@ -483,7 +789,7 @@ async function check() {
       try {
         const first=unplaced.locator('[data-board-key=first-length]'), second=unplaced.locator('[data-board-key=turn-at-the-wall]');
         await unplaced.locator('.pb-port').press('f');
-        const origin=await first.locator('.kit-note-paper').boundingBox();
+        const origin=await first.locator('.kit-tile-face').boundingBox();
         const coords=()=>second.evaluate(el=>[el.offsetLeft,el.offsetTop]);
         const before=await coords();
         const x=origin.x+origin.width/2,y=origin.y+origin.height/2;
@@ -498,6 +804,7 @@ async function check() {
       try {await checkBoardActions(page,width,core,project,take,add);} finally {await page.close();}
     }
     fs.writeFileSync(fixtureIndex,twelve);
+    fs.rmSync(fixtureNotes,{force:true});
     await checkPlacement(core,project);
     await core.rpc('fixture.usage',boardUsage(project,now));
     // Page facts are indexed asynchronously. Wait for the seed's three areas
@@ -516,12 +823,13 @@ async function check() {
       await page.getByText('12 pages',{exact:true}).waitFor();
       await page.evaluate(()=>{__ws.menu.dry=true;});
       await page.getByRole('tab',{name:'Project',exact:true}).first().click({button:'right'});
-      assert.deepEqual(await page.evaluate(()=>__ws.menu.items.map(i=>i.text)),['Open Project tab in new window']);
+      assert.deepEqual(await page.evaluate(()=>__ws.menu.items.map(i=>i.text)),['Move Project to new window']);
       const terminalTab=page.locator('.tab[data-id="'+records.ids.cues.terminal+'"]');
       await terminalTab.click({button:'right'});
       const terminalMenu=await page.evaluate(()=>__ws.menu.items.flatMap(i=>i.text ? [i.text] : []));
       assert.ok(terminalMenu.includes('Find in terminal'));
       assert.doesNotMatch(terminalMenu.join(' '),/plan|challenge|build package/i);
+      if (width === 1440) await tabWindows(browser, page, records, project, server.url, out);
       const lastTab = page.locator('.tabw').last().getByRole('tab');
       await lastTab.click();
       await lastTab.hover();
@@ -677,15 +985,22 @@ async function check() {
       const give=page.getByRole('dialog',{name:'Send '+pool+' to agent'});
       await give.getByPlaceholder('Note to the agent').fill('Keep the last split.');
       await take(page,'give-typed',width);
-      await give.getByRole('button',{name:'Destination'}).click();await give.getByRole('menu').waitFor();await take(page,'give-menu',width);await page.keyboard.press('Escape');
+      await give.getByRole('button',{name:'Destination'}).click();await give.getByRole('menu').waitFor();
+      // The open list hides the footer keys it lies over: the list is the element at their centres, and its face is whole once its entrance ends.
+      const cover=await give.getByRole('menu').evaluate(async menu=>{
+        await Promise.all(menu.getAnimations().map(a=>a.finished.catch(()=>{})));
+        const box=menu.getBoundingClientRect(),style=getComputedStyle(menu);
+        const keys=[...menu.closest('dialog').querySelectorAll('footer button')].map(key=>{const r=key.getBoundingClientRect();return {key:key.textContent,x:r.x+r.width/2,y:r.y+r.height/2};})
+          .filter(k=>k.x>box.left && k.x<box.right && k.y>box.top && k.y<box.bottom);
+        return {opacity:style.opacity,background:style.backgroundColor,under:keys.map(k=>k.key),through:keys.filter(k=>!menu.contains(document.elementFromPoint(k.x,k.y))).map(k=>k.key)};
+      });
+      assert.ok(cover.under.length && !cover.through.length && cover.opacity==='1' && /^rgb\(/.test(cover.background),JSON.stringify({width,cover}));
+      await take(page,'give-menu',width);await page.keyboard.press('Escape');
       await sendSession(give);
       await page.waitForFunction(({term,text})=>__fake.terminalInput.some(p=>p.term===term && p.text.includes(text)),
         {term:records.ids.cues.terminal,text:pool+': Keep the last split.'}).catch(async e=>{console.error(await page.evaluate(()=>({input:__fake.terminalInput,calls:__fake.calls.slice(-8),alert:document.querySelector('[role=alert]')?.textContent})));throw e;});
       const paste=await page.evaluate(id=>__fake.terminalInput.filter(p=>p.term===id).map(p=>p.text).join(''),records.ids.cues.terminal);
       assert.match(paste.slice(paste.indexOf(pool)),/\r$/);
-      const terminalRow = page.locator('[data-puts="'+records.ids.cues.terminal+'"]');
-      await terminalRow.getByRole('button',{name:'Open board beside'}).waitFor();
-      assert.match(await terminalRow.innerText(), /storage\/device-sync/);
       await page.getByRole('tab',{name:'Project',exact:true}).first().click();
       await tile(pool).focus();await page.keyboard.press('Space');
       await button('Statistics').click();
@@ -737,12 +1052,14 @@ async function check() {
       await page.close();
       if(out) {
         const fixture = JSON.parse(twelve);
-        for (const [source, replaced] of [['interval-notes','start-a-set'],['lap-rhythm','training-states']]) {
-          const slot='interface/'+replaced;
-          fixture['interface/'+source]={...papers[source], area:'interface',place:fixture[slot].place};
-          delete fixture[slot];
-        }
+        const slot='interface/training-states';
+        fixture['interface/lap-rhythm']={...papers['lap-rhythm'], area:'interface',place:fixture[slot].place};
+        delete fixture[slot];
+        // The note from the paper check stands where the start-a-set page stood.
+        const free=fixture['interface/start-a-set'].place;
+        delete fixture['interface/start-a-set'];
         fs.writeFileSync(fixtureIndex,JSON.stringify(fixture));
+        fs.writeFileSync(fixtureNotes,JSON.stringify({[kept.id]:{...kept,place:free}}));
         const photos=await windowAt(width);
         try {
           const focus=async(name)=>{
@@ -754,8 +1071,14 @@ async function check() {
             });
             await tile.focus();await tile.press('Space');return tile;
           };
-          await focus('interval-notes');
-          await photos.getByRole('button',{name:'Copy text',exact:true}).waitFor();
+          const kept=photos.locator('.pb-note[data-note-id=between-sets]');
+          await kept.waitFor();
+          await kept.evaluate(el=>{
+            const port=el.closest('.pb-port'), b=port.getBoundingClientRect(), r=el.getBoundingClientRect();
+            port.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,deltaX:r.left+r.width/2-b.left-b.width*.47,deltaY:r.top+r.height/2-b.top-b.height*.43}));
+          });
+          await kept.click({position:{x:12,y:12}});
+          await photos.getByRole('button',{name:'Move to idea bin',exact:true}).waitFor();
           await take(photos,'twelve-note',width);
           const sketch=await focus('lap-rhythm');
           await sketch.frameLocator('iframe').locator('svg path').first().waitFor({state:'attached'});
@@ -766,6 +1089,7 @@ async function check() {
         } finally {await photos.close();}
       }
       fs.writeFileSync(fixtureIndex,twelve);
+      fs.rmSync(fixtureNotes,{force:true});
     }
     const pageShotsIdx = process.argv.indexOf('--page-shots');
     const pageShotsDir = pageShotsIdx >= 0 ? process.argv[pageShotsIdx + 1] : null;
@@ -1051,14 +1375,13 @@ async function checkOpenedPageTabs(browser, server, core, project, folder, baseR
 
   try {
     fs.writeFileSync(fixtureIndex, '{}');
-    for (const [area, name, title, file, text, place] of [
-      ['data-model', 'streaks', 'Streak counting rules', 'streaks.md', STREAK_FIXTURE.source, { x: 48, y: 72 }],
-      ['data-model', 'habits-and-check-ins', 'Data model: habits and check-ins', 'habits.md', habitsMd, { x: 384, y: 72 }],
-      ['main-screen', 'main-screen-preview', 'Main screen: built preview (with demo data)', 'main-screen-preview.html', previewHtml, { x: 864, y: 72 }],
+    for (const [area, name, title, file, text] of [
+      ['data-model', 'streaks', 'Streak counting rules', 'streaks.md', STREAK_FIXTURE.source],
+      ['data-model', 'habits-and-check-ins', 'Data model: habits and check-ins', 'habits.md', habitsMd],
+      ['main-screen', 'main-screen-preview', 'Main screen: built preview (with demo data)', 'main-screen-preview.html', previewHtml],
     ]) {
       await core.rpc('pages.upload', { name: file, offset: 0, bytes: [...Buffer.from(text)] });
       await core.rpc('pages.edit', { project_id: project, edit: { kind: 'show', files: [file], area, name, title, anchors: [], pieces: [], threads: [] } });
-      await core.rpc('pages.edit', { project_id: project, edit: { kind: 'place', name: `${area}/${name}`, place } });
     }
     const idx = JSON.parse(fs.readFileSync(fixtureIndex, 'utf8'));
     idx['data-model/streaks'].maker = { agent: 'agy', session: null };
@@ -1069,6 +1392,10 @@ async function checkOpenedPageTabs(browser, server, core, project, folder, baseR
     idx['main-screen/main-screen-preview'].maker = { agent: 'claude', session: null };
     idx['main-screen/main-screen-preview'].time = Date.UTC(2026, 11, 7);
     fs.writeFileSync(fixtureIndex, JSON.stringify(idx, null, 2) + '\n');
+    // Placed only once their agents are recorded: a placed Markdown page of the person's own is a note.
+    for (const [name, place] of [['data-model/streaks', { x: 48, y: 72 }], ['data-model/habits-and-check-ins', { x: 384, y: 72 }], ['main-screen/main-screen-preview', { x: 864, y: 72 }]]) {
+      await core.rpc('pages.edit', { project_id: project, edit: { kind: 'place', name, place } });
+    }
 
     const records = structuredClone(baseRecords);
     let failNextPlace = false;

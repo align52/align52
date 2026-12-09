@@ -1,64 +1,21 @@
-/* “The workspace”: the Composer, its microphone and the session's saved brief. */
+/* The reply microphone, voice level meter, and session history briefs/answers. */
 
-/* Foundry changes 13–14. Keep the product mark and name beside the task.
-   Extra destinations yield space before the person's words do. */
-.cap{container:cap/inline-size}
-.capture .cap>.cap-agent{grid-column:1;grid-row:1;max-width:100%;height:var(--ctl-h);padding-inline:var(--sp1);gap:var(--sp1)}
-.capture .cap>.cap-agent+.cap-agent,.capture .cap>.cap-agent+textarea{grid-column:2;grid-row:1}
-.cap .agent-options{display:grid;min-width:0}
-.task-actions .board-task-chip{display:inline-flex;align-items:center;gap:var(--sp1);min-width:0}
-.board-task-chip .selection-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.board-task-chip span:last-child{flex:none}
-@container cap (max-width:540px){
-  .task-actions .mic kbd,.cap>.cap-agent .fix{display:none}
-  .task-actions .cap-to{min-width:0}
-}
-
-/* The microphone: quiet, its key beside it. Without a speech service it is dimmer, and says why when pressed. */
+/* The microphone: quiet; dimmer without a speech service. */
 .mic{display:inline-flex;align-items:center;gap:var(--sp1);flex:none;height:var(--row-h);padding:0 var(--sp2);border-radius:var(--r1);color:var(--fg2);touch-action:none}
 .mic[data-off] .i{opacity:.55}
-.capture.raised .mic{padding:0 var(--sp2);border-radius:var(--r-in)}
-.task-actions>.mic{margin-left:auto}
-.cap-row .mic+.key{margin-left:var(--sp1)}
 .reply .mic{height:var(--ctl-h);padding:0 var(--sp1);margin-right:calc(-1 * var(--optical-inset));color:var(--fg3)}
 
 /* The mark as loud as the voice (ui.tsx Level): the light behind the mark swells and brightens with the level;
    eased between the core's ten reports a second, and only opacity and scale, which the compositor carries. */
 .lvl>.halo{position:absolute;z-index:var(--layer-under);inset:-35%;border-radius:var(--r-round);background:radial-gradient(closest-side,rgb(214 228 255/.55),rgb(255 214 186/.22) 55%,transparent);opacity:calc(.1 + .9 * var(--l,0));transform:scale(calc(.45 + .55 * var(--l,0)));transition:opacity var(--t-switch) var(--ease-linear),transform var(--t-switch) var(--ease-linear)}
-.hear .lvl{margin-right:var(--optical-inset)}
 .reply .lvl{min-width:18px}
 
-/* The row while the person speaks, and while their words are written down. */
-.cap-row.hear{gap:var(--sp2);min-height:var(--row-h)}
-.hear b{font:var(--f-label);color:var(--fg)}
-.hear time{font:var(--f-num);color:var(--fg2)}
-.hear-x{margin-left:auto;font:var(--f-small);color:var(--fg3)}
-.hear-t{flex:1;min-width:0;overflow:hidden;white-space:nowrap;direction:rtl;text-align:left;text-overflow:ellipsis;font:var(--f-small);color:var(--fg2)}
-.hear-t+.hear-x{display:none}
-.hear .act{height:22px}
-.cap-row.hear .key{margin-left:var(--sp1)}
-.capture.raised .cap-row.hear{padding:0 0 0 var(--sp3)}
-
-/* Failed dictation keeps its words available for retry in this Composer. */
-.way{position:relative;min-width:0;padding:var(--sp2) 0 var(--sp2)}
-.way-h{display:flex;align-items:center;gap:var(--sp2);min-width:0;min-height:var(--row-h);font:var(--f-small);color:var(--fg2)}
-.way-h>.i,.way-h>.st{flex:none}
-.way-h>b{font:var(--f-label);color:var(--fg)}
-.way-h em{flex:none;font-style:normal;color:var(--fg3)}
-.way-h .act{flex:none;height:22px;margin-left:auto}
-.way-h .act+.act{margin-left:0}
-.way-h .btn{flex:none}
-.way-h .btn .i{width:14px;height:14px}
+/* Session history saved brief and answered-question block (session.tsx). */
 .way-b,.way-w{margin-top:var(--sp2);font:var(--f-text);color:var(--fg);text-wrap:pretty;overflow-wrap:anywhere;white-space:pre-wrap;-webkit-user-select:text;user-select:text}
 .way-w{padding-left:var(--sp3);border-left:1px solid var(--line2);font:var(--f-small);color:var(--fg2)}
 :is(.way-b,.way-w)>span{display:block;margin-bottom:var(--hairline);font:var(--f-cap);color:var(--fg3);-webkit-user-select:none;user-select:none}
 /* What a model called the work, beside the word Brief: the name its session will have. */
-.way-b>span b{color:var(--fg2)}
-.way-b>span b{margin-left:var(--sp3)}
-.way-n{margin-top:var(--sp2);font:var(--f-cap);color:var(--fg3);text-wrap:pretty}
-.way.failed .way-h>b{font:var(--f-text);text-wrap:pretty}
-.way.failed .way-h .btn{margin-left:auto}
-.way.failed .way-h .btn+.act{margin-left:0}
+.way-b>span b{color:var(--fg2);margin-left:var(--sp3)}
 .ans>.i{width:14px;height:14px;color:var(--fg2)}
-/* What a choice is, said quietly after its name: a session's agent and folder. */
+/* What a choice is, said quietly after its name. */
 .ans>i:not(.st){font:var(--f-small);font-style:normal;color:var(--fg3)}

@@ -553,8 +553,8 @@ export function Sessions({ view, zone, at, project }: { view: UsageView; zone: n
                       style={{
                         left: position(b.start) * 100 + '%',
                         width: Math.max(0.4, (position(b.end) - position(b.start)) * 100) + '%',
-                        top: s.track * 24 + 3,
-                        height: 21,
+                        top: s.track * 24 + 3 + 'px',
+                        height: '21px',
                       }}
                       data-read={[
                         name(g.agent),

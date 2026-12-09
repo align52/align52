@@ -164,6 +164,7 @@ fn session(
         cwd: "/work".into(),
         exit: None,
         error: None,
+        lost: false,
 
         activity: Vec::new(),
     }
@@ -506,6 +507,7 @@ fn existing_folders_drop_the_retired_placer_settings_and_keep_other_preferences(
         ("motion_hue", json!(280)),
         ("show_target", json!(false)),
         ("return_sends", json!(false)),
+        ("keep_days", json!(30)),
         ("before_ending", json!("ask")),
     ] {
         db.execute(
@@ -520,11 +522,11 @@ fn existing_folders_drop_the_retired_placer_settings_and_keep_other_preferences(
         store
             .begin()
             .unwrap()
-            .pref(PrefKey::ReturnSends)
+            .pref(PrefKey::KeepDays)
             .unwrap()
             .unwrap()
             .value,
-        PrefValue::ReturnSends(false)
+        PrefValue::KeepDays(30)
     );
     let db = rusqlite::Connection::open(dir.db()).unwrap();
     assert_eq!(
@@ -1055,10 +1057,12 @@ fn recovery_closes_exactly_what_an_earlier_boot_left_open() {
         sent(&s.working, |x| {
             x.rev = r;
             x.state = SessionState::Ended;
+            x.lost = true;
         }),
         sent(&s.starting, |x| {
             x.rev = r;
             x.state = SessionState::Ended;
+            x.lost = true;
         }),
     ];
     ended.sort_by_key(|x| x.id);

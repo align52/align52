@@ -81,8 +81,8 @@ export function heardWhere(w: Partial<Where> | null | undefined) {
 export const sentence = (s: string) => s.replace(/^./, (c) => c.toUpperCase()).replace(/([^.!?…])$/, '$1.');
 
 /** A focus move made by script never shows the keyboard ring. A sheet of the window
- *  is over all else and holds the keyboard: what is named is the one in it (the New Task sheet's field, not Home's
- *  behind it), and nothing behind it is given the keyboard by name while it is up. */
+ *  is over all else and holds the keyboard: what is named is inside it, and nothing
+ *  behind it is given the keyboard by name while it is up. */
 const visibleFocus = (node: HTMLElement) => node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible';
 export function focus(target: FocusTarget | null | undefined) {
   const sheet = typeof target === 'string' || typeof target === 'function' ? document.querySelector('.sheet[role=dialog]') : null;
@@ -113,9 +113,7 @@ export function settleFocus() {
 export function markHeld() {
   const at = document.activeElement;
   for (const el of document.querySelectorAll<HTMLElement>('[data-keys]'))
-    el.toggleAttribute('data-held', el.dataset.keys === 'window' ? true : !!at && at !== document.body && (el.contains(at)
-      // `field`: the keys act from the Composer's field it stands under too (a question asked at the Composer).
-      || (el.dataset.keys === 'field' && at.id === 'capture-input' && !!el.closest('form')?.contains(at))));
+    el.toggleAttribute('data-held', el.dataset.keys === 'window' ? true : !!at && at !== document.body && el.contains(at));
 }
 
 /** When keys were pressed in this page, anywhere: `last` is the key being handled now, `prev` the one before it. A
@@ -137,8 +135,6 @@ export function watchHeld() {
   addEventListener('focus', soon);
   addEventListener('blur', soon);
 }
-/** Whether this workspace has the keyboard. */
-export const inFront = () => document.hasFocus() && where.front;
 
 /** The agent a new run uses: the `agent` preference, else the first the core lists. */
 export function agent(): AgentHealth | undefined {
@@ -209,3 +205,23 @@ const reasons: Record<string, string> = {
   stopped: 'The task was stopped',
 };
 export const why = (t: Thought) => t.reason === 'launch' ? `${agentName(t.agent)} could not start the task` : reasons[t.reason ?? ''] ?? 'The task failed';
+
+/** Consumes a one-use JSON request handed across workspace windows via localStorage. */
+export async function takeWindowRequest<T>(key: string): Promise<T> {
+  // The host can raise the other web view before WebKit delivers its storage change.
+  const stored = localStorage.getItem(key) ?? await new Promise<string>((resolve, reject) => {
+    const changed = (event: StorageEvent) => {
+      if (event.key !== key || event.newValue === null) return;
+      clearTimeout(timer);
+      removeEventListener('storage', changed);
+      resolve(event.newValue);
+    };
+    const timer = setTimeout(() => {
+      removeEventListener('storage', changed);
+      reject(new Error('The request could not be opened in the other window.'));
+    }, 10000);
+    addEventListener('storage', changed);
+  });
+  localStorage.removeItem(key);
+  return JSON.parse(stored);
+}

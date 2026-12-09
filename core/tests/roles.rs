@@ -1548,3 +1548,1453 @@ fn managed_guide_kit_and_dialect_blocks_over_wire() {
     assert!(dir.join(".align52/kit.css").is_file());
     scene.core.stop();
 }
+
+#[cfg(unix)]
+#[test]
+fn retiring_the_core_keeps_draft_pages_while_a_normal_exit_bins_them() {
+    use align52_proto::{ListPages, PageState};
+
+    let data = Folder::new("retire-drafts");
+    let real = data.0.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::copy(EXE, real.join("fixture")).unwrap();
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path =
+        std::env::join_paths([real].into_iter().chain(std::env::split_paths(&inherited))).unwrap();
+    let env = [("SHELL", "/bin/sh"), ("PATH", path.to_str().unwrap())];
+
+    let mut s = Scene::on(Core::start_env(&data.0, &[], &env), data);
+    let project = s.project;
+    let dir = s.data.0.join("app");
+
+    let open_shell = |c: &mut Client| {
+        let open = OpenTerminal {
+            id: TerminalId::mint(),
+            start: Some(StartTerminal {
+                project: Some(project),
+                argv: Vec::new(),
+                title: None,
+                agent: None,
+            }),
+            cols: 80,
+            rows: 24,
+            from: None,
+            credit: 1 << 20,
+        };
+        c.opened::<call::TerminalOpen>(&open, 1 << 20, true)
+            .unwrap()
+            .unwrap()
+            .s
+    };
+    let page_state = |w: &mut Watch, name: &str| {
+        let listed = w.ok::<call::PagesList>(&ListPages {
+            project_id: Some(project),
+            since: None,
+            cursor: None,
+        });
+        listed
+            .pages
+            .into_iter()
+            .find(|p| p.name == name)
+            .unwrap_or_else(|| panic!("missing page {name}"))
+            .state
+    };
+    let parse_token = |path: &Path| -> Secret {
+        let raw = std::fs::read_to_string(path).unwrap();
+        serde_json::from_value(serde_json::Value::String(raw)).unwrap()
+    };
+
+    // An adopted fixture session shows a draft page while running.
+    let mut c = s.core.device();
+    let shell = open_shell(&mut c);
+    c.write(
+        shell,
+        b"printf '%s' \"$ALIGN52_TOKEN\" > tok1 && fixture event:ready event:turn_started:draft-work wait\r",
+    )
+    .unwrap();
+    s.w.until("first adopted session", |m| {
+        m.sessions
+            .values()
+            .any(|sess| sess.adopted && sess.state != SessionState::Ended)
+    });
+    let tok1 = parse_token(&dir.join("tok1"));
+    let mut show = role(&s.data.0, &tok1, &["show", "-", "--as", "plan"]);
+    show.current_dir(&dir);
+    let out = run(show, "# Draft plan\n");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(page_state(&mut s.w, "plan"), PageState::Draft);
+
+    // Retiring the core with When::Now stops the shell and shim, but must not
+    // bin the session's draft page on shutdown or on subsequent restarts.
+    let data = s.data;
+    drop(c);
+    drop(s.w);
+    s.core.stop();
+
+    let core2 = Core::start_env(&data.0, &[], &env);
+    let mut w2 = core2.watch();
+    assert_eq!(page_state(&mut w2, "plan"), PageState::Draft);
+    drop(w2);
+    core2.stop();
+
+    // A second restart still remembers the session was lost, not exited.
+    let core3 = Core::start_env(&data.0, &[], &env);
+    let mut w3 = core3.watch();
+    assert_eq!(page_state(&mut w3, "plan"), PageState::Draft);
+
+    // A normal exit of an adopted session still moves its draft to the idea bin.
+    let mut c3 = core3.device();
+    let shell2 = open_shell(&mut c3);
+    c3.write(
+        shell2,
+        b"printf '%s' \"$ALIGN52_TOKEN\" > tok2 && fixture event:ready event:turn_started:ephemeral-work wait\r",
+    )
+    .unwrap();
+    w3.until("second adopted session", |m| {
+        m.sessions
+            .values()
+            .any(|sess| sess.adopted && sess.state != SessionState::Ended)
+    });
+    let sess2 = w3
+        .model
+        .sessions
+        .values()
+        .find(|sess| sess.adopted && sess.state != SessionState::Ended)
+        .unwrap()
+        .id;
+    let tok2 = parse_token(&dir.join("tok2"));
+    let mut show2 = role(&data.0, &tok2, &["show", "-", "--as", "ephemeral"]);
+    show2.current_dir(&dir);
+    let out2 = run(show2, "# Ephemeral draft\n");
+    assert!(out2.status.success(), "{}", text(&out2.stderr));
+    assert_eq!(page_state(&mut w3, "ephemeral"), PageState::Draft);
+
+    c3.write(shell2, b"done\r").unwrap();
+    w3.until("second adopted session ends", |m| {
+        m.sessions
+            .get(&sess2)
+            .is_none_or(|sess| sess.state == SessionState::Ended)
+    });
+    assert_eq!(page_state(&mut w3, "ephemeral"), PageState::IdeaBin);
+    assert_eq!(page_state(&mut w3, "plan"), PageState::Draft);
+
+    drop(c3);
+    drop(w3);
+    core3.stop();
+}
+
+#[cfg(unix)]
+#[test]
+fn retire_with_relaunch_reopens_adopted_agent_and_plain_shell_preserving_ids_scrollback_and_drafts()
+{
+    use align52_proto::{Empty, ListPages, PageState, Retire, When};
+
+    let data = Folder::new("relaunch-adopted");
+    let real = data.0.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::copy(EXE, real.join("fixture")).unwrap();
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path =
+        std::env::join_paths([real].into_iter().chain(std::env::split_paths(&inherited))).unwrap();
+    let env = [("SHELL", "/bin/sh"), ("PATH", path.to_str().unwrap())];
+
+    let mut s = Scene::on(Core::start_env(&data.0, &[], &env), data);
+    let project = s.project;
+    let dir = s.data.0.join("app");
+    let sub = dir.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    let sub_canonical = std::fs::canonicalize(&sub).unwrap();
+
+    let start_shell = |title: Option<&str>| StartTerminal {
+        project: Some(project),
+        argv: Vec::new(),
+        title: title.map(str::to_owned),
+        agent: None,
+    };
+    let page_state = |w: &mut Watch, name: &str| {
+        let listed = w.ok::<call::PagesList>(&ListPages {
+            project_id: Some(project),
+            since: None,
+            cursor: None,
+        });
+        listed
+            .pages
+            .into_iter()
+            .find(|p| p.name == name)
+            .unwrap_or_else(|| panic!("missing page {name}"))
+            .state
+    };
+    let parse_token = |path: &Path| -> Secret {
+        let raw = std::fs::read_to_string(path).unwrap();
+        serde_json::from_value(serde_json::Value::String(raw)).unwrap()
+    };
+
+    // 1. Adopted fixture agent with a resume handle, scrollback, and a draft page.
+    let agent_tid = TerminalId::mint();
+    let mut agent_screen = Screen::start(&s.core, agent_tid, Some(start_shell(None)));
+    agent_screen.line(
+        "echo scrollback-before-update && printf '%s' \"$ALIGN52_TOKEN\" > tok && fixture event:ready:handle-adopted-1 event:turn_started:keep-this-name wait",
+    );
+    agent_screen.until("scrollback-before-update");
+    s.w.until("adopted agent with resume handle", |m| {
+        m.sessions.values().any(|sess| {
+            sess.terminal_id == Some(agent_tid)
+                && sess.adopted
+                && sess.resume.as_deref() == Some("handle-adopted-1")
+                && sess.state == SessionState::Working
+        })
+    });
+    let sess_id =
+        s.w.model
+            .sessions
+            .values()
+            .find(|sess| sess.terminal_id == Some(agent_tid))
+            .unwrap()
+            .id;
+    let tok = parse_token(&dir.join("tok"));
+    let mut show = role(&s.data.0, &tok, &["show", "-", "--as", "plan"]);
+    show.current_dir(&dir);
+    let out = run(show, "# Draft kept across update\n");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(page_state(&mut s.w, "plan"), PageState::Draft);
+
+    // 2. Plain shell that cd'd into a subfolder and wrote scrollback.
+    let plain_tid = TerminalId::mint();
+    let mut plain_screen = Screen::start(&s.core, plain_tid, Some(start_shell(Some("dev server"))));
+    plain_screen.line("cd sub && echo plain-scrollback");
+    plain_screen.until("plain-scrollback");
+
+    // 3. Adopted agent without a resume handle: must stay exited, not relaunched.
+    let no_handle_tid = TerminalId::mint();
+    let mut no_handle_screen = Screen::start(&s.core, no_handle_tid, Some(start_shell(None)));
+    no_handle_screen.line("fixture event:ready event:turn_started:no-handle-work wait");
+    s.w.until("adopted agent without handle", |m| {
+        m.sessions.values().any(|sess| {
+            sess.terminal_id == Some(no_handle_tid)
+                && sess.adopted
+                && sess.resume.is_none()
+                && sess.state == SessionState::Working
+        })
+    });
+    let no_handle_sid =
+        s.w.model
+            .sessions
+            .values()
+            .find(|sess| sess.terminal_id == Some(no_handle_tid))
+            .unwrap()
+            .id;
+
+    // Retire with relaunch: true.
+    let status = s.w.ok::<call::CoreStatus>(&Empty {});
+    assert_eq!(status.terminals, 3);
+    s.w.ok::<call::CoreRetire>(&Retire {
+        when: When::Now,
+        expected_terminal_set: status.terminal_set,
+        relaunch: true,
+    });
+    let data = s.data;
+    drop(agent_screen);
+    drop(plain_screen);
+    drop(no_handle_screen);
+    drop(s.w);
+    assert!(s.core.exit().success());
+
+    // Boot a new core on the same data folder.
+    let core2 = Core::start_env(&data.0, &[], &env);
+    let mut w2 = core2.watch();
+    w2.until("resumed session is live and no longer lost", |m| {
+        m.sessions.get(&sess_id).is_some_and(|sess| {
+            sess.state == SessionState::Idle
+                && !sess.lost
+                && sess.terminal_id == Some(agent_tid)
+                && sess.resume.as_deref() == Some("handle-adopted-1")
+        })
+    });
+    let resumed_sess = w2.model.session(sess_id).clone();
+    assert_eq!(resumed_sess.name.as_deref(), Some("keep-this-name"));
+    assert_eq!(w2.model.terminals[&agent_tid].state, TerminalState::Running);
+    assert_eq!(w2.model.terminals[&agent_tid].kind, TerminalKind::Shell);
+    assert_eq!(page_state(&mut w2, "plan"), PageState::Draft);
+
+    // Saved scrollback stays above, and the resume command carried the handle.
+    let mut resumed_screen = Screen::open(&core2, agent_tid);
+    resumed_screen.until("scrollback-before-update");
+    resumed_screen.until("--resume handle-adopted-1");
+
+    // Exiting the resumed agent leaves the shell alive and retires its draft normally.
+    resumed_screen.line("exit:0");
+    w2.until("resumed session ends cleanly", |m| {
+        m.sessions
+            .get(&sess_id)
+            .is_some_and(|sess| sess.state == SessionState::Ended && !sess.lost)
+    });
+    assert_eq!(page_state(&mut w2, "plan"), PageState::IdeaBin);
+    resumed_screen.line("echo shell-still-alive");
+    resumed_screen.until("shell-still-alive");
+
+    // Plain shell reopened under the same id in its subfolder with scrollback intact.
+    assert_eq!(w2.model.terminals[&plain_tid].state, TerminalState::Running);
+    assert_eq!(w2.model.terminals[&plain_tid].title, "dev server");
+    let mut reopened_plain = Screen::open(&core2, plain_tid);
+    reopened_plain.until("plain-scrollback");
+    reopened_plain.line("pwd");
+    reopened_plain.until(&sub_canonical.to_string_lossy());
+
+    // Agent without a resume handle was not relaunched.
+    assert_ne!(
+        w2.model.terminals[&no_handle_tid].state,
+        TerminalState::Running
+    );
+    let lost_sess = w2.model.session(no_handle_sid);
+    assert_eq!(lost_sess.state, SessionState::Ended);
+    assert!(lost_sess.lost);
+
+    drop(resumed_screen);
+    drop(reopened_plain);
+    drop(w2);
+    core2.stop();
+}
+
+#[cfg(unix)]
+#[test]
+fn retire_with_relaunch_resumes_an_app_launched_agent_under_the_same_terminal_id() {
+    use align52_proto::{Retire, When};
+
+    let data = Folder::new("relaunch-launched");
+    let real = data.0.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::copy(EXE, real.join("fixture")).unwrap();
+    std::fs::copy(EXE, real.join("fixture-agent")).unwrap();
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path =
+        std::env::join_paths([real].into_iter().chain(std::env::split_paths(&inherited))).unwrap();
+    let env = [("SHELL", "/bin/sh"), ("PATH", path.to_str().unwrap())];
+
+    let mut s = Scene::on(Core::start_env(&data.0, &[], &env), data).running("fixture");
+    let thought = s.capture("Fix the flaky export test");
+    s.w.until("launched terminal exists", |m| {
+        m.thoughts[&thought]
+            .session_id
+            .and_then(|sid| m.sessions.get(&sid))
+            .is_some_and(|sess| sess.terminal_id.is_some())
+    });
+    let sess_id = s.w.model.thought(thought).session_id.unwrap();
+    let tid = s.w.model.session(sess_id).terminal_id.unwrap();
+    assert_eq!(s.w.model.terminals[&tid].kind, TerminalKind::Agent);
+
+    let mut screen = Screen::open(&s.core, tid);
+    screen.until("Fix the flaky export test");
+    screen.line("event:ready:handle-launched-2");
+    s.w.until("launched session reports resume handle", |m| {
+        m.session(sess_id).resume.as_deref() == Some("handle-launched-2")
+            && m.session(sess_id).state == SessionState::Idle
+    });
+
+    s.w.ok::<call::CoreRetire>(&Retire {
+        when: When::Now,
+        expected_terminal_set: None,
+        relaunch: true,
+    });
+    let data = s.data;
+    drop(screen);
+    drop(s.w);
+    assert!(s.core.exit().success());
+
+    let core2 = Core::start_env(&data.0, &[], &env);
+    let mut w2 = core2.watch();
+    w2.until("launched session resumed under same id", |m| {
+        m.sessions.get(&sess_id).is_some_and(|sess| {
+            sess.state == SessionState::Idle
+                && !sess.lost
+                && sess.terminal_id == Some(tid)
+                && sess.resume.as_deref() == Some("handle-launched-2")
+        })
+    });
+    assert_eq!(w2.model.terminals[&tid].state, TerminalState::Running);
+    assert_eq!(w2.model.terminals[&tid].kind, TerminalKind::Shell);
+    assert_eq!(
+        w2.model.session(sess_id).name.as_deref(),
+        Some("Fix the flaky export test")
+    );
+    let mut resumed = Screen::open(&core2, tid);
+    resumed.until("Fix the flaky export test");
+    resumed.until("--resume handle-launched-2");
+
+    drop(resumed);
+    drop(w2);
+    core2.stop();
+}
+
+#[cfg(unix)]
+#[test]
+fn retire_with_relaunch_false_is_accepted_and_still_reopens_live_terminals() {
+    use align52_proto::{Retire, When};
+
+    let data = Folder::new("retire-no-relaunch");
+    let real = data.0.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::copy(EXE, real.join("fixture")).unwrap();
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path =
+        std::env::join_paths([real].into_iter().chain(std::env::split_paths(&inherited))).unwrap();
+    let env = [("SHELL", "/bin/sh"), ("PATH", path.to_str().unwrap())];
+
+    let mut s = Scene::on(Core::start_env(&data.0, &[], &env), data);
+    let project = s.project;
+    let start_shell = || StartTerminal {
+        project: Some(project),
+        argv: Vec::new(),
+        title: None,
+        agent: None,
+    };
+
+    let agent_tid = TerminalId::mint();
+    let mut agent_screen = Screen::start(&s.core, agent_tid, Some(start_shell()));
+    agent_screen
+        .line("fixture event:ready:handle-no-relaunch event:turn_started:no-relaunch-work wait");
+    s.w.until("agent with handle running", |m| {
+        m.sessions.values().any(|sess| {
+            sess.terminal_id == Some(agent_tid)
+                && sess.resume.as_deref() == Some("handle-no-relaunch")
+                && sess.state == SessionState::Working
+        })
+    });
+    let sess_id =
+        s.w.model
+            .sessions
+            .values()
+            .find(|sess| sess.terminal_id == Some(agent_tid))
+            .unwrap()
+            .id;
+
+    let plain_tid = TerminalId::mint();
+    let mut plain_screen = Screen::start(&s.core, plain_tid, Some(start_shell()));
+    plain_screen.line("echo plain-live");
+    plain_screen.until("plain-live");
+
+    // Retire with relaunch: false is still accepted, and relaunch is implied.
+    s.w.ok::<call::CoreRetire>(&Retire {
+        when: When::Now,
+        expected_terminal_set: None,
+        relaunch: false,
+    });
+    let data = s.data;
+    drop(agent_screen);
+    drop(plain_screen);
+    drop(s.w);
+    assert!(s.core.exit().success());
+
+    let core2 = Core::start_env(&data.0, &[], &env);
+    let mut w2 = core2.watch();
+    w2.until("agent resumed even with relaunch: false", |m| {
+        m.sessions.get(&sess_id).is_some_and(|sess| {
+            sess.state == SessionState::Idle
+                && !sess.lost
+                && sess.terminal_id == Some(agent_tid)
+                && sess.resume.as_deref() == Some("handle-no-relaunch")
+        })
+    });
+    assert_eq!(w2.model.terminals[&agent_tid].state, TerminalState::Running);
+    assert_eq!(w2.model.terminals[&plain_tid].state, TerminalState::Running);
+    let mut resumed_screen = Screen::open(&core2, agent_tid);
+    resumed_screen.until("--resume handle-no-relaunch");
+
+    drop(resumed_screen);
+    drop(w2);
+    core2.stop();
+}
+
+#[cfg(unix)]
+#[test]
+fn sigkill_relaunches_running_agent_with_latest_resume_handle_and_keeps_drafts() {
+    use align52_proto::{ListPages, PageState};
+
+    let data = Folder::new("relaunch-sigkill");
+    let real = data.0.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::copy(EXE, real.join("fixture")).unwrap();
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path =
+        std::env::join_paths([real].into_iter().chain(std::env::split_paths(&inherited))).unwrap();
+    let env = [("SHELL", "/bin/sh"), ("PATH", path.to_str().unwrap())];
+
+    let mut s = Scene::on(Core::start_env(&data.0, &[], &env), data);
+    let project = s.project;
+    let dir = s.data.0.join("app");
+    let start_shell = || StartTerminal {
+        project: Some(project),
+        argv: Vec::new(),
+        title: None,
+        agent: None,
+    };
+    let page_state = |w: &mut Watch, name: &str| {
+        let listed = w.ok::<call::PagesList>(&ListPages {
+            project_id: Some(project),
+            since: None,
+            cursor: None,
+        });
+        listed
+            .pages
+            .into_iter()
+            .find(|p| p.name == name)
+            .unwrap_or_else(|| panic!("missing page {name}"))
+            .state
+    };
+    let parse_token = |path: &Path| -> Secret {
+        let raw = std::fs::read_to_string(path).unwrap();
+        serde_json::from_value(serde_json::Value::String(raw)).unwrap()
+    };
+
+    let agent_tid = TerminalId::mint();
+    let mut agent_screen = Screen::start(&s.core, agent_tid, Some(start_shell()));
+    agent_screen.line("printf '%s' \"$ALIGN52_TOKEN\" > tok && fixture");
+    s.w.until("adopted interactive fixture session", |m| {
+        m.sessions
+            .values()
+            .any(|sess| sess.terminal_id == Some(agent_tid) && sess.adopted)
+    });
+    let sess_id =
+        s.w.model
+            .sessions
+            .values()
+            .find(|sess| sess.terminal_id == Some(agent_tid))
+            .unwrap()
+            .id;
+
+    // First handle appears, then changes: the manifest must carry the latest handle.
+    agent_screen.line("event:ready:handle-sigkill-1");
+    s.w.until("first resume handle recorded", |m| {
+        m.session(sess_id).resume.as_deref() == Some("handle-sigkill-1")
+    });
+    agent_screen.line("event:ready:handle-sigkill-2");
+    s.w.until("updated resume handle recorded", |m| {
+        m.session(sess_id).resume.as_deref() == Some("handle-sigkill-2")
+    });
+    let tok = parse_token(&dir.join("tok"));
+    let mut show = role(&s.data.0, &tok, &["show", "-", "--as", "plan"]);
+    show.current_dir(&dir);
+    let out = run(show, "# Draft kept across SIGKILL\n");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(page_state(&mut s.w, "plan"), PageState::Draft);
+
+    // Kill the core abruptly with SIGKILL (no shutdown hook runs).
+    let pid = i32::try_from(s.core.pid()).unwrap();
+    let data = s.data;
+    drop(agent_screen);
+    drop(s.w);
+    // SAFETY: `pid` is this test's own core child process.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    assert!(!s.core.exit().success());
+
+    // Start a new core on the same data folder: same terminal id resumes with updated handle.
+    let mut core2 = Core::start_env(&data.0, &[], &env);
+    let mut w2 = core2.watch();
+    w2.until("session resumed after SIGKILL", |m| {
+        m.sessions.get(&sess_id).is_some_and(|sess| {
+            sess.state == SessionState::Idle
+                && !sess.lost
+                && sess.terminal_id == Some(agent_tid)
+                && sess.resume.as_deref() == Some("handle-sigkill-2")
+        })
+    });
+    assert_eq!(w2.model.terminals[&agent_tid].state, TerminalState::Running);
+    assert_eq!(page_state(&mut w2, "plan"), PageState::Draft);
+    let mut resumed = Screen::open(&core2, agent_tid);
+    resumed.until("--resume handle-sigkill-2");
+
+    // Once resumed and adopted, a subsequent SIGKILL also recovers it.
+    let pid2 = i32::try_from(core2.pid()).unwrap();
+    drop(resumed);
+    drop(w2);
+    // SAFETY: `pid2` is this test's own core child process.
+    assert_eq!(unsafe { libc::kill(pid2, libc::SIGKILL) }, 0);
+    assert!(!core2.exit().success());
+
+    let core3 = Core::start_env(&data.0, &[], &env);
+    let mut w3 = core3.watch();
+    w3.until("session resumed again after second SIGKILL", |m| {
+        m.sessions.get(&sess_id).is_some_and(|sess| {
+            sess.state == SessionState::Idle
+                && !sess.lost
+                && sess.terminal_id == Some(agent_tid)
+                && sess.resume.as_deref() == Some("handle-sigkill-2")
+        })
+    });
+    assert_eq!(w3.model.terminals[&agent_tid].state, TerminalState::Running);
+    let mut resumed3 = Screen::open(&core3, agent_tid);
+    resumed3.until("--resume handle-sigkill-2");
+
+    drop(resumed3);
+    drop(w3);
+    core3.stop();
+}
+
+#[cfg(unix)]
+#[test]
+fn sigterm_stops_orderly_and_relaunches_running_agent_preserving_scrollback_and_drafts() {
+    use align52_proto::{ListPages, PageState};
+
+    let data = Folder::new("relaunch-sigterm");
+    let real = data.0.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::copy(EXE, real.join("fixture")).unwrap();
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path =
+        std::env::join_paths([real].into_iter().chain(std::env::split_paths(&inherited))).unwrap();
+    let env = [("SHELL", "/bin/sh"), ("PATH", path.to_str().unwrap())];
+
+    let mut s = Scene::on(Core::start_env(&data.0, &[], &env), data);
+    let project = s.project;
+    let dir = s.data.0.join("app");
+    let start_shell = || StartTerminal {
+        project: Some(project),
+        argv: Vec::new(),
+        title: None,
+        agent: None,
+    };
+    let page_state = |w: &mut Watch, name: &str| {
+        let listed = w.ok::<call::PagesList>(&ListPages {
+            project_id: Some(project),
+            since: None,
+            cursor: None,
+        });
+        listed
+            .pages
+            .into_iter()
+            .find(|p| p.name == name)
+            .unwrap_or_else(|| panic!("missing page {name}"))
+            .state
+    };
+    let parse_token = |path: &Path| -> Secret {
+        let raw = std::fs::read_to_string(path).unwrap();
+        serde_json::from_value(serde_json::Value::String(raw)).unwrap()
+    };
+
+    // 1. Resumable agent with scrollback and a draft page.
+    let agent_tid = TerminalId::mint();
+    let mut agent_screen = Screen::start(&s.core, agent_tid, Some(start_shell()));
+    agent_screen.line(
+        "echo scrollback-before-sigterm && printf '%s' \"$ALIGN52_TOKEN\" > tok1 && fixture event:ready:handle-sigterm-1 event:turn_started:sigterm-work wait",
+    );
+    agent_screen.until("scrollback-before-sigterm");
+    s.w.until("agent with handle running", |m| {
+        m.sessions.values().any(|sess| {
+            sess.terminal_id == Some(agent_tid)
+                && sess.resume.as_deref() == Some("handle-sigterm-1")
+                && sess.state == SessionState::Working
+        })
+    });
+    let sess_id =
+        s.w.model
+            .sessions
+            .values()
+            .find(|sess| sess.terminal_id == Some(agent_tid))
+            .unwrap()
+            .id;
+    let tok1 = parse_token(&dir.join("tok1"));
+    let mut show1 = role(&s.data.0, &tok1, &["show", "-", "--as", "resumable"]);
+    show1.current_dir(&dir);
+    let out1 = run(show1, "# Resumable draft\n");
+    assert!(out1.status.success(), "{}", text(&out1.stderr));
+    assert_eq!(page_state(&mut s.w, "resumable"), PageState::Draft);
+
+    // 2. Agent without a resume handle and a draft page: SIGTERM must stop it
+    // orderly and recover it as lost so its draft stays unbinned.
+    let no_handle_tid = TerminalId::mint();
+    let mut no_handle_screen = Screen::start(&s.core, no_handle_tid, Some(start_shell()));
+    no_handle_screen.line(
+        "printf '%s' \"$ALIGN52_TOKEN\" > tok2 && fixture event:ready event:turn_started:unresumable-work wait",
+    );
+    s.w.until("agent without handle running", |m| {
+        m.sessions.values().any(|sess| {
+            sess.terminal_id == Some(no_handle_tid)
+                && sess.resume.is_none()
+                && sess.state == SessionState::Working
+        })
+    });
+    let no_handle_sid =
+        s.w.model
+            .sessions
+            .values()
+            .find(|sess| sess.terminal_id == Some(no_handle_tid))
+            .unwrap()
+            .id;
+    let tok2 = parse_token(&dir.join("tok2"));
+    let mut show2 = role(&s.data.0, &tok2, &["show", "-", "--as", "lost-draft"]);
+    show2.current_dir(&dir);
+    let out2 = run(show2, "# Draft of lost session\n");
+    assert!(out2.status.success(), "{}", text(&out2.stderr));
+    assert_eq!(page_state(&mut s.w, "lost-draft"), PageState::Draft);
+
+    // Stop the core via SIGTERM (the way an install/service stop terminates it).
+    let pid = i32::try_from(s.core.pid()).unwrap();
+    let data = s.data;
+    drop(agent_screen);
+    drop(no_handle_screen);
+    drop(s.w);
+    // SAFETY: `pid` is this test's own core child process.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
+    assert!(
+        s.core.exit().success(),
+        "SIGTERM must stop the core cleanly"
+    );
+
+    let core2 = Core::start_env(&data.0, &[], &env);
+    let mut w2 = core2.watch();
+    w2.until("session resumed after SIGTERM", |m| {
+        m.sessions.get(&sess_id).is_some_and(|sess| {
+            sess.state == SessionState::Idle
+                && !sess.lost
+                && sess.terminal_id == Some(agent_tid)
+                && sess.resume.as_deref() == Some("handle-sigterm-1")
+        })
+    });
+    assert_eq!(w2.model.terminals[&agent_tid].state, TerminalState::Running);
+    assert_eq!(page_state(&mut w2, "resumable"), PageState::Draft);
+    let mut resumed = Screen::open(&core2, agent_tid);
+    resumed.until("scrollback-before-sigterm");
+    resumed.until("--resume handle-sigterm-1");
+
+    // Unresumable session was recovered as lost and kept its draft.
+    assert_ne!(
+        w2.model.terminals[&no_handle_tid].state,
+        TerminalState::Running
+    );
+    let lost = w2.model.session(no_handle_sid);
+    assert_eq!(lost.state, SessionState::Ended);
+    assert!(lost.lost);
+    assert_eq!(page_state(&mut w2, "lost-draft"), PageState::Draft);
+
+    drop(resumed);
+    drop(w2);
+    core2.stop();
+}
+
+#[cfg(unix)]
+#[test]
+fn closed_and_exited_terminals_are_not_relaunched() {
+    use align52_proto::Empty;
+
+    let data = Folder::new("relaunch-closed");
+    let real = data.0.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::copy(EXE, real.join("fixture")).unwrap();
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path =
+        std::env::join_paths([real].into_iter().chain(std::env::split_paths(&inherited))).unwrap();
+    let env = [("SHELL", "/bin/sh"), ("PATH", path.to_str().unwrap())];
+
+    let mut s = Scene::on(Core::start_env(&data.0, &[], &env), data);
+    let project = s.project;
+    let start_shell = || StartTerminal {
+        project: Some(project),
+        argv: Vec::new(),
+        title: None,
+        agent: None,
+    };
+
+    // 1. Live agent with handle that stays open.
+    let kept_tid = TerminalId::mint();
+    let mut kept_screen = Screen::start(&s.core, kept_tid, Some(start_shell()));
+    kept_screen.line("fixture event:ready:handle-stay-1 event:turn_started:stay-work wait");
+    s.w.until("kept agent running", |m| {
+        m.sessions.values().any(|sess| {
+            sess.terminal_id == Some(kept_tid)
+                && sess.resume.as_deref() == Some("handle-stay-1")
+                && sess.state == SessionState::Working
+        })
+    });
+    let kept_sid =
+        s.w.model
+            .sessions
+            .values()
+            .find(|sess| sess.terminal_id == Some(kept_tid))
+            .unwrap()
+            .id;
+
+    // 2. Agent with handle that the person explicitly closes via terminal.stop.
+    let stopped_tid = TerminalId::mint();
+    let mut stopped_screen = Screen::start(&s.core, stopped_tid, Some(start_shell()));
+    stopped_screen.line("fixture event:ready:handle-stopped-2 event:turn_started:stop-work wait");
+    s.w.until("stopped agent running", |m| {
+        m.sessions.values().any(|sess| {
+            sess.terminal_id == Some(stopped_tid)
+                && sess.resume.as_deref() == Some("handle-stopped-2")
+                && sess.state == SessionState::Working
+        })
+    });
+
+    // 3. Plain shell whose shell exits on its own.
+    let exited_tid = TerminalId::mint();
+    let mut exited_screen = Screen::start(&s.core, exited_tid, Some(start_shell()));
+    exited_screen.line("echo bye && exit 0");
+    s.w.until("exited shell ended", |m| {
+        m.terminals
+            .get(&exited_tid)
+            .is_some_and(|t| t.state == TerminalState::Exited)
+    });
+
+    // Person closes stopped_tid, then core is immediately killed with SIGKILL.
+    s.w.ok::<call::TerminalStop>(&Ref { id: stopped_tid });
+    let pid = i32::try_from(s.core.pid()).unwrap();
+    let data = s.data;
+    drop(kept_screen);
+    drop(stopped_screen);
+    drop(exited_screen);
+    drop(s.w);
+    // SAFETY: `pid` is this test's own core child process.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+    assert!(!s.core.exit().success());
+
+    let core2 = Core::start_env(&data.0, &[], &env);
+    let mut w2 = core2.watch();
+    w2.until("only kept agent resumed", |m| {
+        m.sessions.get(&kept_sid).is_some_and(|sess| {
+            sess.state == SessionState::Idle
+                && !sess.lost
+                && sess.terminal_id == Some(kept_tid)
+                && sess.resume.as_deref() == Some("handle-stay-1")
+        })
+    });
+    assert_eq!(w2.ok::<call::CoreStatus>(&Empty {}).terminals, 1);
+    assert_eq!(w2.model.terminals[&kept_tid].state, TerminalState::Running);
+    assert_ne!(
+        w2.model.terminals[&stopped_tid].state,
+        TerminalState::Running
+    );
+    assert_eq!(w2.model.terminals[&exited_tid].state, TerminalState::Exited);
+
+    drop(w2);
+    core2.stop();
+}
+
+#[cfg(unix)]
+#[test]
+fn core_dying_during_relaunch_does_not_relaunch_a_second_time() {
+    use align52_proto::Empty;
+
+    let data = Folder::new("relaunch-loop-guard");
+    let real = data.0.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::copy(EXE, real.join("fixture")).unwrap();
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path =
+        std::env::join_paths([real].into_iter().chain(std::env::split_paths(&inherited))).unwrap();
+    let env = [("SHELL", "/bin/sh"), ("PATH", path.to_str().unwrap())];
+
+    let mut s = Scene::on(Core::start_env(&data.0, &[], &env), data);
+    let project = s.project;
+    let start_shell = || StartTerminal {
+        project: Some(project),
+        argv: Vec::new(),
+        title: None,
+        agent: None,
+    };
+
+    let agent_tid = TerminalId::mint();
+    let mut agent_screen = Screen::start(&s.core, agent_tid, Some(start_shell()));
+    agent_screen.line("fixture event:ready:handle-loop-1 event:turn_started:loop-work wait");
+    s.w.until("agent with handle running", |m| {
+        m.sessions.values().any(|sess| {
+            sess.terminal_id == Some(agent_tid)
+                && sess.resume.as_deref() == Some("handle-loop-1")
+                && sess.state == SessionState::Working
+        })
+    });
+    let sess_id =
+        s.w.model
+            .sessions
+            .values()
+            .find(|sess| sess.terminal_id == Some(agent_tid))
+            .unwrap()
+            .id;
+
+    let plain_tid = TerminalId::mint();
+    let mut plain_screen = Screen::start(&s.core, plain_tid, Some(start_shell()));
+    plain_screen.line("echo plain-before-loop");
+    plain_screen.until("plain-before-loop");
+
+    // Kill Core 1 with SIGKILL while both terminals are live.
+    let pid1 = i32::try_from(s.core.pid()).unwrap();
+    let data = s.data;
+    drop(agent_screen);
+    drop(plain_screen);
+    drop(s.w);
+    // SAFETY: `pid1` is this test's own core child process.
+    assert_eq!(unsafe { libc::kill(pid1, libc::SIGKILL) }, 0);
+    assert!(!s.core.exit().success());
+
+    // Start Core 2 with a relaunch gate so we can kill it mid-relaunch
+    // (after marking the attempt and reopening, before clearing the manifest).
+    let gate_path = data.0.join("relaunch.gate");
+    let ready_path = gate_path.with_extension("ready");
+    let gate_file = std::fs::File::create(&gate_path).unwrap();
+    gate_file.lock().unwrap();
+    let gate_str = gate_path.to_str().unwrap();
+    let env2 = [
+        ("SHELL", "/bin/sh"),
+        ("PATH", path.to_str().unwrap()),
+        ("ALIGN52_FIXTURE_RELAUNCH_GATE", gate_str),
+    ];
+    let mut core2 = Core::start_env(&data.0, &[], &env2);
+    let waited = Instant::now();
+    while !ready_path.exists() {
+        assert!(
+            waited.elapsed() < watchdog::PATIENCE,
+            "core2 never reached relaunch gate"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let pid2 = i32::try_from(core2.pid()).unwrap();
+    // SAFETY: `pid2` is this test's own core child process.
+    assert_eq!(unsafe { libc::kill(pid2, libc::SIGKILL) }, 0);
+    assert!(!core2.exit().success());
+    drop(gate_file);
+
+    // Core 3 must see the marked attempt, clear the manifest, and relaunch nothing.
+    let core3 = Core::start_env(&data.0, &[], &env);
+    let mut w3 = core3.watch();
+    w3.sync();
+    assert_eq!(w3.ok::<call::CoreStatus>(&Empty {}).terminals, 0);
+    assert_eq!(w3.model.terminals[&agent_tid].state, TerminalState::Lost);
+    assert_eq!(w3.model.terminals[&plain_tid].state, TerminalState::Lost);
+    let sess = w3.model.session(sess_id);
+    assert_eq!(sess.state, SessionState::Ended);
+    assert!(sess.lost);
+    assert!(!data.0.join("relaunch.json").exists());
+
+    drop(w3);
+    core3.stop();
+}
+
+#[test]
+fn align52_bin_bins_agent_pages_and_pieces_with_reason_and_refuses_person_pages() {
+    use align52_proto::{EditPage, ListPages, PageEdit, PagePlace, PageState, ReadRecord};
+
+    let mut s = Scene::new("agent-bin");
+    let dir = PathBuf::from(&s.w.model.projects[&s.project].folder);
+    let (_, _, key) = started(&mut s, "Clean up board");
+    let mut c = s.core.device();
+
+    // The person writes a note on the board.
+    let id = c
+        .call::<call::PagesEdit>(&EditPage {
+            project_id: Some(s.project),
+            edit: PageEdit::SaveNote {
+                id: None,
+                version: None,
+                text: "Note colours\nDark ink.".into(),
+                place: Some(PagePlace { x: 0, y: 0 }),
+                on: None,
+            },
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(id, "note-colours");
+
+    // An agent shows two pages (one with pieces).
+    let mut show1 = role(&s.data.0, &key, &["show", "-", "--as", "login-flow"]);
+    show1.current_dir(&dir);
+    let out = run(show1, "<h1>Login flow</h1>");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+
+    let mut show2 = role(&s.data.0, &key, &["show", "-", "--as", "export.html"]);
+    show2.current_dir(&dir);
+    let out = run(
+        show2,
+        r#"<div data-piece="old-table">Old</div><div data-piece="timeline">New</div>"#,
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+
+    // The agent cannot bin or change the person's note; the refusal names it.
+    for args in [
+        &["bin", "note-colours"][..],
+        &["note", "note-colours", "Mine now"],
+    ] {
+        let mut refuse = role(&s.data.0, &key, args);
+        refuse.current_dir(&dir);
+        let out = run(refuse, "");
+        assert_eq!(out.status.code(), Some(1));
+        assert!(
+            text(&out.stderr).contains("Refused note-colours: made by the person."),
+            "expected refusal naming note-colours, got: {}",
+            text(&out.stderr)
+        );
+    }
+
+    // The agent notes a decision on a piece; the note records its maker and sits on that piece.
+    let mut note = role(
+        &s.data.0,
+        &key,
+        &[
+            "note",
+            "export-html/timeline",
+            "Timeline first\nThe table stays below it.",
+        ],
+    );
+    note.current_dir(&dir);
+    let out = run(note, "");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert_eq!(
+        text(&out.stdout),
+        "Noted timeline-first on export-html/timeline.\n"
+    );
+    let listed = s.w.ok::<call::PagesList>(&ListPages {
+        project_id: Some(s.project),
+        since: None,
+        cursor: None,
+    });
+    let noted = listed
+        .notes
+        .iter()
+        .find(|n| n.id == "timeline-first")
+        .unwrap();
+    assert_eq!(noted.maker.agent, "claude");
+    assert!(noted.maker.session.is_some());
+    assert_eq!(noted.on.as_deref(), Some("export-html/timeline"));
+    // The next agent reads the note with what it is on.
+    let mut read = role(&s.data.0, &key, &["read", "export-html"]);
+    read.current_dir(&dir);
+    let out = run(read, "");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stdout).contains(
+            r#"timeline-first (note by claude, on export-html/timeline): "Timeline first\nThe table stays below it.""#
+        ),
+        "{}",
+        text(&out.stdout)
+    );
+
+    // Agent bins an agent page and an agent piece with --why.
+    let mut bin = role(
+        &s.data.0,
+        &key,
+        &[
+            "bin",
+            "login-flow",
+            "export-html/old-table",
+            "--why",
+            "Replaced by login-flow-2",
+        ],
+    );
+    bin.current_dir(&dir);
+    let out = run(bin, "");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    assert!(
+        stdout.contains("login-flow") && stdout.contains("page"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("export-html/old-table") && stdout.contains("piece"),
+        "{stdout}"
+    );
+
+    // Device sees binned metadata (who, session, reason) and bin_disk; agent's read hides them.
+    let listed = s.w.ok::<call::PagesList>(&ListPages {
+        project_id: Some(s.project),
+        since: None,
+        cursor: None,
+    });
+    let login = listed
+        .pages
+        .iter()
+        .find(|p| p.name == "login-flow")
+        .unwrap();
+    assert_eq!(login.state, PageState::IdeaBin);
+    let info = login.binned.as_ref().unwrap();
+    assert_eq!(info.by.agent, "claude");
+    assert!(info.by.session.is_some());
+    assert_eq!(info.reason.as_deref(), Some("Replaced by login-flow-2"));
+    assert!(listed.bin_disk.is_some());
+
+    let export = listed
+        .pages
+        .iter()
+        .find(|p| p.name == "export-html")
+        .unwrap();
+    let old = export
+        .pieces
+        .iter()
+        .find(|p| p.name == "old-table")
+        .unwrap();
+    assert_eq!(old.state, PageState::IdeaBin);
+    assert_eq!(
+        old.binned.as_ref().unwrap().reason.as_deref(),
+        Some("Replaced by login-flow-2")
+    );
+
+    let mut read = role(&s.data.0, &key, &["read"]);
+    read.current_dir(&dir);
+    let out = run(read, "");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(!text(&out.stdout).contains("login-flow"));
+
+    // Record lines carry who, "moved to the idea bin", thing, and reason.
+    let rec = s.w.ok::<call::PagesRecord>(&ReadRecord {
+        project_id: Some(s.project),
+        before: None,
+        decisions: false,
+    });
+    assert!(rec.lines.iter().any(|r| {
+        r.who == "claude"
+            && r.action == "moved to the idea bin"
+            && r.thing == "login-flow"
+            && r.reason.as_deref() == Some("Replaced by login-flow-2")
+    }));
+    s.core.stop();
+}
+
+#[cfg(unix)]
+#[test]
+fn session_resume_reopens_exited_terminal_and_mints_new_one_when_shell_is_running_or_missing() {
+    use align52_proto::{Ref, Rev, Session, Time};
+
+    let data = Folder::new("session-resume-ok");
+    let real = data.0.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::copy(EXE, real.join("fixture")).unwrap();
+    std::fs::copy(EXE, real.join("fixture-agent")).unwrap();
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path =
+        std::env::join_paths([real].into_iter().chain(std::env::split_paths(&inherited))).unwrap();
+    let env = [("SHELL", "/bin/sh"), ("PATH", path.to_str().unwrap())];
+
+    let mut s = Scene::on(Core::start_env(&data.0, &[], &env), data);
+    let project = s.project;
+    let dir = s.data.0.join("app");
+    let sub = dir.join("nested");
+    std::fs::create_dir_all(&sub).unwrap();
+    let sub_canonical = std::fs::canonicalize(&sub).unwrap();
+
+    let start_shell = StartTerminal {
+        project: Some(project),
+        argv: Vec::new(),
+        title: None,
+        agent: None,
+    };
+
+    // 1. Adopted agent in a subfolder exits, then its shell exits: session.resume reopens the same terminal id.
+    let t1 = TerminalId::mint();
+    let mut screen1 = Screen::start(&s.core, t1, Some(start_shell.clone()));
+    screen1.line(
+        "cd nested && echo kept-scrollback && fixture event:ready:handle-resume-1 event:turn_started:nested-task wait",
+    );
+    screen1.until("kept-scrollback");
+    s.w.until("first session active with handle", |m| {
+        m.sessions.values().any(|sess| {
+            sess.terminal_id == Some(t1)
+                && sess.resume.as_deref() == Some("handle-resume-1")
+                && sess.state == SessionState::Working
+        })
+    });
+    let s1 =
+        s.w.model
+            .sessions
+            .values()
+            .find(|sess| sess.terminal_id == Some(t1))
+            .unwrap()
+            .id;
+    screen1.line("exit:0");
+    s.w.until("first session exited cleanly", |m| {
+        m.session(s1).state == SessionState::Ended && !m.session(s1).lost
+    });
+    screen1.line("exit");
+    s.w.until("first terminal exited", |m| {
+        m.terminals[&t1].state == TerminalState::Exited
+    });
+    drop(screen1);
+
+    let resumed_t1 = s.w.ok::<call::SessionResume>(&Ref { id: s1 });
+    assert_eq!(resumed_t1, t1, "reopens exited terminal in place");
+    // A second resume while the first is still awaiting adoption or already live is refused.
+    let dup = s.w.refused::<call::SessionResume>(&Ref { id: s1 });
+    assert_eq!(dup.code, Code::Conflict);
+
+    s.w.until("first session resumed as same id", |m| {
+        m.sessions.get(&s1).is_some_and(|sess| {
+            sess.state == SessionState::Idle
+                && sess.terminal_id == Some(t1)
+                && sess.resume.as_deref() == Some("handle-resume-1")
+                && sess.name.as_deref() == Some("nested-task")
+                && sess.turn == 1
+                && sess.adopted
+        })
+    });
+    assert_eq!(
+        std::fs::canonicalize(&s.w.model.session(s1).cwd).unwrap(),
+        sub_canonical
+    );
+    let mut reopened1 = Screen::open(&s.core, t1);
+    reopened1.until("kept-scrollback");
+    reopened1.until("--resume handle-resume-1");
+
+    // 2. Exit the agent while leaving its shell running: session.resume mints a fresh terminal id.
+    reopened1.line("exit:0");
+    s.w.until("first session ended with shell still alive", |m| {
+        m.session(s1).state == SessionState::Ended
+            && m.terminals[&t1].state == TerminalState::Running
+    });
+    let t2 = s.w.ok::<call::SessionResume>(&Ref { id: s1 });
+    assert_ne!(t2, t1, "must not hijack a still-running shell");
+    s.w.until("first session adopted into fresh terminal", |m| {
+        m.sessions.get(&s1).is_some_and(|sess| {
+            sess.state == SessionState::Idle
+                && sess.terminal_id == Some(t2)
+                && sess.resume.as_deref() == Some("handle-resume-1")
+        })
+    });
+    // Original shell stayed alive and untouched.
+    reopened1.line("echo original-shell-ok");
+    reopened1.until("original-shell-ok");
+    let mut screen2 = Screen::open(&s.core, t2);
+    screen2.until("--resume handle-resume-1");
+    drop(reopened1);
+    drop(screen2);
+    let data = s.data;
+    drop(s.w);
+    s.core.stop();
+
+    // 3. Ended session whose terminal_id is None: opens a new terminal and resumes as the same session.
+    let detached = SessionId::mint();
+    {
+        let (mut store, _) = align52_core::store::Store::open(
+            &data.0.join("core.db"),
+            Time::new(1_000_000).unwrap(),
+        )
+        .unwrap();
+        let mut tx = store.begin().unwrap();
+        tx.insert_session(&Session {
+            id: detached,
+            rev: Rev::ZERO,
+            project_id: project,
+            agent: "fixture".into(),
+            terminal_id: None,
+            adopted: false,
+            state: SessionState::Ended,
+            thought_id: None,
+            turn: 2,
+            resume: Some("handle-detached-3".into()),
+            name: Some("detached-work".into()),
+            named_at: None,
+            local_server: None,
+            model: None,
+            cwd: dir.to_string_lossy().into_owned(),
+            exit: Some(0),
+            error: None,
+            lost: false,
+            activity: Vec::new(),
+        })
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    let core2 = Core::start_env(&data.0, &[], &env);
+    let mut w2 = core2.watch();
+    let t3 = w2.ok::<call::SessionResume>(&Ref { id: detached });
+    w2.until("detached session adopted into new terminal", |m| {
+        m.sessions.get(&detached).is_some_and(|sess| {
+            sess.state == SessionState::Idle
+                && sess.terminal_id == Some(t3)
+                && sess.resume.as_deref() == Some("handle-detached-3")
+                && sess.name.as_deref() == Some("detached-work")
+                && sess.turn == 2
+        })
+    });
+    let mut screen3 = Screen::open(&core2, t3);
+    screen3.until("--resume handle-detached-3");
+    drop(screen3);
+    drop(w2);
+    core2.stop();
+}
+
+#[cfg(unix)]
+#[test]
+fn session_resume_refuses_unresumable_sessions_clearly() {
+    use align52_proto::{CloseProject, Ref, Rev, Session, Time};
+
+    let data = Folder::new("session-resume-refuse");
+    let real = data.0.join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::copy(EXE, real.join("fixture")).unwrap();
+    std::fs::copy(EXE, real.join("fixture-agent")).unwrap();
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path =
+        std::env::join_paths([real].into_iter().chain(std::env::split_paths(&inherited))).unwrap();
+    let env = [("SHELL", "/bin/sh"), ("PATH", path.to_str().unwrap())];
+
+    let s = Scene::on(Core::start_env(&data.0, &[], &env), data);
+    let project = s.project;
+    let dir = s.data.0.join("app").to_string_lossy().into_owned();
+    let data = s.data;
+    drop(s.w);
+    s.core.stop();
+
+    let make = |agent: &str, resume: Option<&str>, local: Option<&str>| Session {
+        id: SessionId::mint(),
+        rev: Rev::ZERO,
+        project_id: project,
+        agent: agent.into(),
+        terminal_id: None,
+        adopted: false,
+        state: SessionState::Ended,
+        thought_id: None,
+        turn: 1,
+        resume: resume.map(str::to_owned),
+        name: Some("test".into()),
+        named_at: None,
+        local_server: local.map(str::to_owned),
+        model: None,
+        cwd: dir.clone(),
+        exit: Some(0),
+        error: None,
+        lost: false,
+        activity: Vec::new(),
+    };
+
+    let no_handle = make("fixture", None, None);
+    let blank_handle = make("fixture", Some("   "), None);
+    let silent = make("fixture-silent", Some("h-silent"), None);
+    let local = make("fixture", Some("h-local"), Some("http://127.0.0.1:11434"));
+    let valid = make("fixture", Some("h-valid"), None);
+    let unknown_agent = make("no-such-agent", Some("h-x"), None);
+    {
+        let (mut store, _) = align52_core::store::Store::open(
+            &data.0.join("core.db"),
+            Time::new(1_000_000).unwrap(),
+        )
+        .unwrap();
+        let mut tx = store.begin().unwrap();
+        for row in [
+            &no_handle,
+            &blank_handle,
+            &silent,
+            &local,
+            &valid,
+            &unknown_agent,
+        ] {
+            tx.insert_session(row).unwrap();
+        }
+        tx.commit().unwrap();
+    }
+
+    let core = Core::start_env(&data.0, &[], &env);
+    let mut w = core.watch();
+
+    // Start a real running session to verify Conflict on live sessions.
+    let run_tid = TerminalId::mint();
+    let mut run_screen = Screen::start(
+        &core,
+        run_tid,
+        Some(StartTerminal {
+            project: Some(project),
+            argv: Vec::new(),
+            title: None,
+            agent: None,
+        }),
+    );
+    run_screen.line("fixture event:ready:h-run wait");
+    w.until("running session ready", |m| {
+        m.sessions
+            .values()
+            .any(|sess| sess.terminal_id == Some(run_tid) && sess.state == SessionState::Idle)
+    });
+    let running_id = w
+        .model
+        .sessions
+        .values()
+        .find(|sess| sess.terminal_id == Some(run_tid))
+        .unwrap()
+        .id;
+
+    assert_eq!(
+        w.refused::<call::SessionResume>(&Ref {
+            id: SessionId::mint()
+        })
+        .code,
+        Code::Gone
+    );
+    let err = w.refused::<call::SessionResume>(&Ref { id: running_id });
+    assert_eq!(err.code, Code::Conflict);
+    assert!(err.message.contains("already running"), "{}", err.message);
+
+    for sid in [no_handle.id, blank_handle.id] {
+        let err = w.refused::<call::SessionResume>(&Ref { id: sid });
+        assert_eq!(err.code, Code::Failed);
+        assert!(err.message.contains("resume handle"), "{}", err.message);
+    }
+
+    let err = w.refused::<call::SessionResume>(&Ref { id: silent.id });
+    assert_eq!(err.code, Code::Failed);
+    assert!(err.message.contains("cannot resume"), "{}", err.message);
+
+    let err = w.refused::<call::SessionResume>(&Ref { id: local.id });
+    assert_eq!(err.code, Code::Invalid);
+    assert!(err.message.contains("local server"), "{}", err.message);
+
+    let err = w.refused::<call::SessionResume>(&Ref {
+        id: unknown_agent.id,
+    });
+    assert_eq!(err.code, Code::Failed);
+
+    // Closing the project refuses resume with Conflict.
+    drop(run_screen);
+    w.ok::<call::ProjectClose>(&CloseProject {
+        id: project,
+        stop: true,
+    });
+    let err = w.refused::<call::SessionResume>(&Ref { id: valid.id });
+    assert_eq!(err.code, Code::Conflict);
+    assert!(err.message.contains("closed"), "{}", err.message);
+    drop(w);
+    core.stop();
+
+    // Uninstalled agent (PATH without fixture-agent) is refused clearly.
+    let data2 = Folder::new("session-resume-uninstalled");
+    let empty_bin = data2.0.join("empty");
+    std::fs::create_dir_all(&empty_bin).unwrap();
+    let env2 = [("SHELL", "/bin/sh"), ("PATH", empty_bin.to_str().unwrap())];
+    let s2 = Scene::on(Core::start_env(&data2.0, &[], &env2), data2);
+    let project2 = s2.project;
+    let dir2 = s2.data.0.join("app").to_string_lossy().into_owned();
+    let data2 = s2.data;
+    drop(s2.w);
+    s2.core.stop();
+    let uninstalled = Session {
+        id: SessionId::mint(),
+        rev: Rev::ZERO,
+        project_id: project2,
+        agent: "fixture".into(),
+        terminal_id: None,
+        adopted: false,
+        state: SessionState::Ended,
+        thought_id: None,
+        turn: 1,
+        resume: Some("h-uninstalled".into()),
+        name: Some("test".into()),
+        named_at: None,
+        local_server: None,
+        model: None,
+        cwd: dir2,
+        exit: Some(0),
+        error: None,
+        lost: false,
+        activity: Vec::new(),
+    };
+    {
+        let (mut store, _) = align52_core::store::Store::open(
+            &data2.0.join("core.db"),
+            Time::new(1_000_000).unwrap(),
+        )
+        .unwrap();
+        let mut tx = store.begin().unwrap();
+        tx.insert_session(&uninstalled).unwrap();
+        tx.commit().unwrap();
+    }
+    let core2 = Core::start_env(&data2.0, &[], &env2);
+    let mut w2 = core2.watch();
+    let err = w2.refused::<call::SessionResume>(&Ref { id: uninstalled.id });
+    assert_eq!(err.code, Code::Failed);
+    assert!(err.message.contains("not installed"), "{}", err.message);
+    drop(w2);
+    core2.stop();
+}

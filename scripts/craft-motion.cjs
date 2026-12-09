@@ -1,5 +1,5 @@
 // Build a disposable page against the actual UI components. It is never bundled
-// into either window. Rule 11's seven signs keep exactly the same resting DOM.
+// into either window. Rule 11's signs keep exactly the same resting DOM.
 const { temporaryFolder } = require('./test-folder.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -37,7 +37,7 @@ async function specimen() {
       path.join(dir, 'index.html'),
       '<!doctype html><meta charset="utf-8">' +
         css +
-        '<style>body{background:var(--bg);color:var(--fg);display:grid;place-items:center;min-height:100vh;font:var(--f-text)}main{min-width:14rem;padding:var(--sp3)}main>span{display:inline-flex;align-items:center;gap:var(--sp3)}.tool-drawing{width:48px;height:48px}</style><main></main><script type="module" src="/sample.js"></script>',
+        '<style>body{background:var(--bg);color:var(--fg);display:grid;place-items:center;min-height:100vh;font:var(--f-text)}main{min-width:14rem;padding:var(--sp3)}main>span{display:inline-flex;align-items:center;gap:var(--sp3)}</style><main></main><script type="module" src="/sample.js"></script>',
     );
     const server = await serve(dir);
     return {
@@ -52,18 +52,5 @@ async function specimen() {
     throw e;
   }
 }
-const tools = [
-  'select',
-  'note',
-  'pen',
-  'picture',
-  'connection',
-  'flow',
-  'states',
-  'look',
-  'decision',
-  'package',
-  'challenge',
-];
-const signs = ['working', 'loading', 'loading-spin', 'arrived', 'refused', 'done'];
-module.exports = { specimen, tools, signs };
+const signs = ['working', 'loading', 'loading-spin', 'refused'];
+module.exports = { specimen, signs };

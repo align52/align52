@@ -67,8 +67,11 @@ async function check() {
     await page.getByRole('button', {name:'Open a folder…',exact:true}).click();
     await page.locator('.pb-port').waitFor();
     const projectId = await page.evaluate(() => __ws.ui.view);
+    // The board in a tab window of its own: the Project tab moved out of the main window.
+    await page.evaluate(p => __ws.setLayout(p, __ws.L.takeOut(__ws.layout(p), 'project', 'w1')), projectId);
+    assert.deepEqual(await page.evaluate(p => __ws.L.tabs(__ws.layout(p).windows.w1), projectId), ['project']);
     const second = await context.newPage();
-    await connectPage(second,core,site.url,'?project='+projectId+'&tab=project');
+    await connectPage(second,core,site.url,'?project='+projectId+'&window=w1');
     await second.waitForFunction(()=>window.__ws?.ui.ready);
     await page.bringToFront();
     const launch = (title, axis) => page.evaluate(({title,axis}) => __ws.newTerminal(__ws.ui.view, {title,axis}), {title,axis});
@@ -178,8 +181,10 @@ async function check() {
     const confirm = await launch('Cue log');
     await run(confirm,'tail -f cues.log');
     await page.evaluate(() => __ws.open({kind:'settings',at:'terminal'}));
-    await page.getByText('Told to every agent at its start').waitFor();
-    assert.equal(await page.getByRole('radiogroup').count(),0);
+    await page.getByText('Font in terminals').waitFor();
+    assert.equal(await page.getByRole('tab', {name:/^Behaviour\b/}).count(), 0);
+    assert.equal(await page.getByRole('radiogroup', {name:'Before ending a running session'}).count(), 0);
+    assert.equal(await page.locator('.set-pane').getByText(/Count down 10 s|End at once|Before ending/).count(), 0);
     await page.keyboard.press('Escape');
     await tab(confirm).click();
     await page.keyboard.press('Meta+w');

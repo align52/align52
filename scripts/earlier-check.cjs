@@ -16,24 +16,13 @@ async function at(browser, url, earlier) {
 const asked = (page) => page.evaluate((newer) => window.__fake.calls.filter((c) => newer.includes(c)), NEWER);
 const said = (page) => page.evaluate(() => [...document.querySelectorAll('.err, .error, [role=alert]')].map((e) => e.textContent.trim()).filter(Boolean));
 const settings = (page, at) => page.evaluate((s) => ((window.__ws.ui.sheet = { kind: 'settings', at: s }), window.__motion.redraw()), at).then(() => page.waitForTimeout(400));
-const text = (page) => page.evaluate(() => document.querySelector('.settings')?.textContent ?? '');
 
 async function run(browser, url, earlier) {
   const of = earlier ? '2.0.0' : 'this build';
   const page = await at(browser, url, earlier);
-  if (earlier) {
-    // The delayed loading sign belongs only to a read the connected core can make.
-    await page.waitForTimeout(1200);
-    expect(!(await page.getByLabel('Reading usage').count()), 'Startup leaves agent usage in Settings');
-  }
-  await page.evaluate(() => __ws.open({kind:'capture',session:[...__ws.records.sessions.keys()][0]}));
-  await page.locator('#capture-input').fill('fix the flaky export');
-  await page.waitForTimeout(350);
-  expect(!(await asked(page)).includes('route.preview'), `${of}: typing never requests model placing`);
   await settings(page, 'projects');
   expect((await asked(page)).includes('settings.project') === !earlier, `${of}: per-project options follow the core's capabilities`);
   await settings(page, 'models');
-  expect(await page.locator('#set-tab-placing').count() === 0, `${of}: Placing is gone`);
   expect((await asked(page)).includes('settings.models') === !earlier, `${of}: models match the core's capabilities`);
   // Settings › Agents: Claude Code's inline start command field appears only where the core names its program.
   await settings(page, 'agents');

@@ -8,7 +8,6 @@ export const SKETCH_WIDTH = 640;
 export const SKETCH_HEIGHT = 400;
 export const INK_NAMES = ['violet', 'green', 'pink', 'blue'] as const;
 
-
 export interface SketchStroke {
   color: number;
   points: [number, number][];
@@ -57,14 +56,6 @@ export const blankSketch = (): SketchDraft => ({
   names: [],
 });
 
-export function sketchHasContent(draft: SketchSnapshot): boolean {
-  return (
-    draft.strokes.some((s) => s.points.length > 0) ||
-    draft.shapes.length > 0 ||
-    draft.labels.some((l) => l.text.trim().length > 0)
-  );
-}
-
 /** First words inside a sketch, used to build its default readable page name (top-to-bottom, left-to-right). */
 export function sketchFirstWords(draft: SketchDraft): string {
   const entries: { y: number; x: number; text: string }[] = [];
@@ -98,11 +89,6 @@ export function strokePath(s: SketchStroke): string {
     d += `Q${at(i)} ${(p[i]![0] + p[i + 1]![0]) / 2} ${(p[i]![1] + p[i + 1]![1]) / 2}`;
   }
   return `${d}L${at(n - 1)}`;
-}
-
-/** Default token references for live canvas display. */
-export function tokenPalette(extra: readonly string[]): string[] {
-  return [...INK_NAMES.map((name) => `var(--sketch-${name})`), ...extra];
 }
 
 /** Resolve `--sketch-*` CSS custom properties to concrete values so exported SVGs work inside isolated frames. */

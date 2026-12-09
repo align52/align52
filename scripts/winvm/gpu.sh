@@ -27,7 +27,7 @@ while (($#)); do
     --effects) [[ $# -ge 2 && $2 =~ ^(full|still|off)(,(full|still|off))*$ ]] || usage; args+=" -Effects ${2//,/:}"; shift ;;
     --states) [[ $# -ge 2 && $2 =~ ^[a-z,-]+$ ]] || usage; args+=" -States ${2//,/:}"; shift ;;
     --seconds) [[ $# -ge 2 && $2 =~ ^[0-9]+$ ]] || usage; args+=" -Seconds $2"; shift ;;
-    --rest) args+=' -States rest:rest-unfocused:rest-behind:tab-rest' ;;
+    --rest) args+=' -States rest:rest-unfocused:rest-behind' ;;
     --no-build) build=0 ;;
     --dry-run) dry=1 ;;
     --rehearse) rehearse=1 ;;

@@ -24,7 +24,7 @@ async function capture(browser, url, screen, state) {
         await page.evaluate(() => new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
         if(process.env.LOOK_MEASURES && state==='many') {
           const fonts=await page.evaluate(()=>{
-            const root=document.querySelector('.sheet,.welcome,.project-page,.dashboard') ?? document.body;
+            const root=document.querySelector('.sheet,.welcome,.dashboard') ?? document.body;
             const tree=document.createTreeWalker(root,NodeFilter.SHOW_TEXT), sizes=new Set();
             for(let n; (n=tree.nextNode());) {
               if(!n.textContent.trim() || n.parentElement.closest('style,script,.sr-only,.visually-hidden')) continue;

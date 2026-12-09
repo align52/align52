@@ -342,6 +342,7 @@ fn every_call_round_trips() {
     round_trip::<call::SessionFullPermissions>(Empty {}, false, seen);
     round_trip::<call::SessionWriteHint>(Empty {}, true, seen);
     round_trip::<call::SessionAdopt>(adopt, id(3), seen);
+    round_trip::<call::SessionResume>(Ref { id: id(3) }, id(4), seen);
     let hint = Hint {
         text: "fix the header in folio".into(),
         current: Some(id(3)),
@@ -664,6 +665,16 @@ fn every_call_round_trips() {
         Retire {
             expected_terminal_set: None,
             when: When::Now,
+            relaunch: false,
+        },
+        (),
+        seen,
+    );
+    round_trip::<call::CoreRetire>(
+        Retire {
+            expected_terminal_set: None,
+            when: When::Now,
+            relaunch: true,
         },
         (),
         seen,
@@ -794,7 +805,7 @@ fn every_call_round_trips() {
 
     seen.dedup();
     assert_eq!(seen.as_slice(), Name::ALL, "every call in table order");
-    assert_eq!(Name::ALL.len(), 81);
+    assert_eq!(Name::ALL.len(), 82);
 }
 
 #[test]
@@ -802,7 +813,7 @@ fn names_parse_back_and_unknown_names_do_not() {
     for &name in Name::ALL {
         assert_eq!(Name::parse(name.as_str()), Some(name));
     }
-    assert_eq!(Name::parse("session.resume"), None);
+    assert_eq!(Name::parse("result.export"), None);
     assert_eq!(Name::parse(""), None);
 }
 
@@ -834,6 +845,7 @@ fn access_follows_the_authorization_table() {
             "thought.changes",
             "question.answer",
             "question.focus",
+            "session.resume",
             "route.hint",
             "route.guess",
             "route.preview",
@@ -1198,11 +1210,6 @@ fn the_keys_the_history_and_the_text_preferences_put_as_the_wire_says() {
         json!({"control": false, "alt": true, "shift": true, "meta": false, "code": "KeyK"});
     let cases = [
         (
-            json!({"c": "prefs", "id": "return_sends", "patch": false}),
-            PrefPatch::ReturnSends(false),
-            PrefKey::ReturnSends,
-        ),
-        (
             json!({"c": "prefs", "id": "capture_key", "patch": wire_key}),
             PrefPatch::CaptureKey(Some(key(false, true, true, false, "KeyK"))),
             PrefKey::CaptureKey,
@@ -1251,7 +1258,6 @@ fn the_keys_the_history_and_the_text_preferences_put_as_the_wire_says() {
     }
     // Each default keeps what the app did before the preference existed.
     for (key, default) in [
-        (PrefKey::ReturnSends, json!(true)),
         (PrefKey::CaptureKey, json!(null)),
         (PrefKey::TalkKey, json!(null)),
         (PrefKey::KeepDays, json!(0)),
@@ -1266,7 +1272,6 @@ fn the_keys_the_history_and_the_text_preferences_put_as_the_wire_says() {
         );
     }
     for bad in [
-        json!({"c": "prefs", "id": "return_sends", "patch": "yes"}),
         json!({"c": "prefs", "id": "capture_key", "patch": "Control+Space"}),
         json!({"c": "prefs", "id": "capture_key", "patch": {"alt": true, "code": "Space"}}),
         json!({"c": "prefs", "id": "talk_key", "patch":
@@ -1454,8 +1459,12 @@ fn ambient_and_terminal_preferences_put_as_the_wire_says_within_their_bounds() {
 }
 
 #[test]
-fn retired_placer_preferences_have_no_key_default_or_write() {
-    for (id, patch) in [("route_by", json!(null)), ("show_target", json!(false))] {
+fn retired_preferences_have_no_key_default_or_write() {
+    for (id, patch) in [
+        ("route_by", json!(null)),
+        ("show_target", json!(false)),
+        ("return_sends", json!(true)),
+    ] {
         assert!(serde_json::from_value::<PrefKey>(json!(id)).is_err());
         assert!(
             serde_json::from_value::<PutTarget>(json!({"c":"prefs","id":id,"patch":patch}))
@@ -1773,16 +1782,21 @@ fn no_recorded_key_is_a_key_of_align52s_own_window_nor_one_every_app_has() {
     ] {
         assert_eq!(keys::spell(key, mac), says, "{key}");
     }
-    let agents = keys::shortcut("⌘J", true).unwrap();
-    assert_eq!(agents, k(false, false, false, true, "KeyJ"));
+    let tasks = keys::shortcut("⌘1", true).unwrap();
+    assert_eq!(tasks, k(false, false, false, true, "Digit1"));
     assert_eq!(
-        own_key(PrefKey::CaptureKey, &agents, true).as_deref(),
-        Some("Align52 uses ⌘J for Choose agent")
+        own_key(PrefKey::CaptureKey, &tasks, true).as_deref(),
+        Some("Align52 uses ⌘1 for Tasks in Settings")
     );
     assert_eq!(
-        keys::shortcut("⌘J", false).unwrap(),
-        k(true, false, true, false, "KeyJ")
+        keys::shortcut("⌘1", false).unwrap(),
+        k(true, false, false, false, "Digit1")
     );
+    // Retired with the Composer: ⌘J and ⌘K are no keys of Align52's window.
+    for gone in ["⌘J", "⌘K"] {
+        let key = keys::shortcut(gone, true).unwrap();
+        assert_eq!(own_key(PrefKey::CaptureKey, &key, true), None, "{gone}");
+    }
 }
 
 /// A page of this build is connected to a core of 2.0.0 while the terminals it keeps run on (an update). What that

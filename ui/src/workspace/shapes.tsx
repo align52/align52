@@ -17,7 +17,6 @@ export function penShortcut(e: KeyboardEvent): PenTool | undefined {
   if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || e.repeat || e.isComposing) return;
   return penTools.find((t) => t.key === e.key.toUpperCase())?.tool;
 }
-export const shapeColor = (color: string) => color.startsWith('#') ? color : 'var(--sketch-' + color + ')';
 /** Three line weights, thin to bold: the width of a stroke in the canvas's own units. */
 export const weights = [1, 2, 3] as const;
 export const strokeWidth = (weight = 2) => (weight === 1 ? 1.5 : weight === 3 ? 4.5 : 2.5);
@@ -122,5 +121,3 @@ export function WeightGlyph({ weight }: { weight: number }) {
     </svg>
   );
 }
-/** The noun a shape goes by on screen: the kind's name, or its words. */
-export const shapeName = (kind: ShapeKind) => penTools.find((t) => t.tool === kind)!.name;

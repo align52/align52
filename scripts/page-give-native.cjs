@@ -166,24 +166,26 @@ async function main() {
       `(()=>{const e=document.querySelector('.pb-port'),r=e.getBoundingClientRect();e.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,clientX:r.x+r.width*.61,clientY:r.y+r.height*.30}));})()`,
     );
     const words = 'Between sets\nKeep the rest clock visible.';
-    await host.fill('.person-paper textarea', words);
+    const note = q('.pb-note[data-note-id="between-sets"]');
+    const notes = async () => (await f.core.rpc('pages.list', { project_id: project })).notes;
+    await has(q('.pb-note-text[role=textbox]'));
     await js(
-      q('.person-paper textarea') +
-        '.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",metaKey:true,bubbles:true}))',
+      `(()=>{const e=${q('.pb-note-text[role=textbox]')};e.focus();document.execCommand('insertText',false,'Between sets');
+      document.execCommand('insertParagraph');document.execCommand('insertText',false,'Keep the rest clock visible.');
+      e.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));})()`,
     );
-    await has(q(tile('between-sets') + ' .kit-note-paper'));
-    assert.equal(await content('between-sets'), words);
-    const saved = await stored('between-sets');
-    await key('Select');
-    await click(face('between-sets'));
-    await key('Delete note');
-    await has('!' + face('between-sets'));
-    assert.equal(await stored('between-sets'), undefined);
+    await has(note);
+    assert.equal((await notes()).find((n) => n.id === 'between-sets').text, words);
+    await js(`(()=>{const e=${note},r=e.getBoundingClientRect();
+      for(const type of ['pointerdown','pointerup']) e.dispatchEvent(new PointerEvent(type,{bubbles:true,button:0,clientX:r.x+12,clientY:r.y+12}));})()`);
+    await key('Move to idea bin');
+    await has('!' + note);
+    assert.ok((await notes()).find((n) => n.id === 'between-sets').binned);
     await has(b('Bring back'));
     await host.photo('04-bring-back');
     await key('Bring back');
-    await has(face('between-sets'));
-    assert.deepEqual(await stored('between-sets'), saved);
+    await has(note);
+    assert.equal((await notes()).find((n) => n.id === 'between-sets').binned ?? null, null);
     pass('04 in-place note deleted and restored');
 
     await js(`(()=>{const e=document.querySelector('.pb-port'),r=e.getBoundingClientRect();

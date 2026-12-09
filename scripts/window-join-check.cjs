@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const engine = require('./check-browser.cjs');
 const { open, serve } = require('./motion-pages.cjs');
-const { fixture } = require('./craft-scenes.cjs');
+const { fixture, now } = require('./craft-scenes.cjs');
 const { visit } = require('./state-pictures.cjs');
 const viewport = {width:360,height:760};
 const button = (page, name) => page.getByRole('button',{name,exact:true});
@@ -88,12 +88,15 @@ async function run(browser, url) {
     assert.deepEqual(await p.evaluate(()=>__fake.retirements),['idle','now']);
     console.log('passed incompatible welcome, wait, changed count and explicit restart');
   } finally {await p.context().close();}
+  // A compatible core that waits to take over is the sidebar's update notice (update.tsx), never a banner over the deck.
   p=await boot({records:{...records,glance:{...records.glance,retiring:true},coreStatus:{v:[1,1],build:'compatible build',terminals:2}}});
   try {
-    await p.getByText('Running core compatible build',{exact:true}).waitFor();
+    await p.locator('.deck').waitFor();
+    assert.equal(await p.locator('.core-update').count(),0,'No banner stands over the deck');
     assert((await p.locator('.deck').boundingBox()).height>400);
     assert.deepEqual(await p.evaluate(()=>__fake.retirements ?? []),[]);
   } finally {await p.context().close();}
+  await updateNotice(browser,url);
   p=await boot({records:{...records,protocolVersion:0,coreStatus:{v:[4,5],build:'newer build',terminals:2}}});
   try {
     await p.getByText('The running core needs a newer version of Align52').waitFor();
@@ -104,27 +107,6 @@ async function run(browser, url) {
     assert.equal(await p.locator('.tree > :last-child .name .lbl').innerText(),'My loose sessions');
     assert.equal(await p.getByRole('button',{name:'For later',exact:true}).count(),0);
   },({records})=>{records.projects.find(r=>r.kind==='scratch').name='My loose sessions';});
-  await screen('part','many',async p=>{
-    const heading=p.locator('.path-heading h1');
-    for (const [value,size] of [['small',12],['default',13],['large',15]]) {
-      await p.evaluate(value=>__ws.call('put',{c:'prefs',id:'text_size',patch:value}),value);
-      await p.waitForFunction(size=>getComputedStyle(document.querySelector('.path-heading h1')).fontSize===size+'px',size);
-      assert(await heading.isVisible());
-    }
-  });
-  for (const [route,state,selector] of [['vision','longest','.vision-line'],['package','failing','.brief-line']]) {
-    await screen(route,state,async page=>{
-      const rows=page.locator(selector);
-      assert.equal(await rows.count(),4);
-      for (const row of await rows.all()) {
-        assert(await row.evaluate(el=>{
-          const style=getComputedStyle(el), value=el.querySelector('button').getBoundingClientRect();
-          const top=el.getBoundingClientRect().top+parseFloat(style.borderTopWidth)+parseFloat(style.paddingTop);
-          return Math.abs(top-value.top)<1;
-        }), 'A multiline control starts at its row’s inset');
-      }
-    });
-  }
   await screen('terminal','longest',async page=>{
     const question=page.locator('.question-toggle').first();
     const collapsed=await question.evaluate(el=>el.offsetHeight/parseFloat(getComputedStyle(el).lineHeight));
@@ -141,11 +123,7 @@ async function run(browser, url) {
     assert(await fits(),'The focused answer wraps inside its pane');
     assert(await answer.locator('span').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   });
-  await screen('result','one',async page=>{
-    const image=page.getByRole('region',{name:'Package result'}).locator('.package-picture img');
-    assert(await image.evaluate(el=>el.complete && el.naturalWidth>0),'A delayed picture stream follows its open reply');
-  },({records})=>{records.lateMs=75;});
-  for (const [route,state,selector] of [['session','longest','.tn-t'],['reply','one','.sheet .qp']]) {
+  for (const [route,state,selector] of [['session','longest','.tn-t']]) {
     await screen(route,state,async page=>{
       const paragraphs=page.locator(selector);
       await paragraphs.first().waitFor();
@@ -178,8 +156,13 @@ async function run(browser, url) {
       __fake.records.faults['host.restart']='This host has no restart operation';
       __fake.emit({do:'update',state:'restart_failed',operation:'restart',version:'4.2',details:'Could not start the installed app.',why:'The update was installed, but Align52 could not restart.'});
     });
-    await button(p,'Restart Align52').click();
-    await p.getByText('Quit Align52 and open Align52 again to finish the update.').waitFor();
+    // About says what the sidebar says: its key opens the same restart window, whose key restarts the core with its
+    // terminals remembered and then asks the host again; a host that cannot start the new version says so in About.
+    await button(p,'Restart Align52 4.2').click();
+    const restart=p.getByRole('dialog',{name:'Align52 4.2'});
+    await restart.getByRole('button',{name:'Restart Align52 4.2'}).click();
+    await restart.waitFor({state:'detached'});
+    assert.deepEqual(await p.evaluate(()=>__fake.retireArgs.at(-1)),{when:'now',relaunch:true});
     assert.equal(await p.evaluate(()=>__fake.updates.filter(a=>a.install).length),0);
   },({records})=>{records.faults={'host.update':'Update service unavailable'};});
   await screen('capture','empty',async p=>{
@@ -211,19 +194,6 @@ async function run(browser, url) {
     await p.getByRole('textbox',{name:'Model',exact:true}).fill('rehearsal');
     await picture(p,'speech');
   });
-  await screen('agent-menu','many',async p=>{
-    const option=p.locator('.agent-options [data-agent="codex"]').first();
-    await insideWindow(option);
-    await option.focus();
-    assert((await option.getAttribute('title')).includes('Codex'));
-    assert.equal(await option.locator('.agent-name').evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
-    for (const reading of await p.locator('.agent-options em').all())
-      assert(await reading.evaluate(el=>el.closest('button').offsetHeight===parseFloat(getComputedStyle(el).getPropertyValue('--row-h')) && el.closest('button').title.includes(el.textContent)),
-        'An agent reading keeps one row and its full text is available on hover');
-    await picture(p,'agents');
-    await option.press('Enter');
-    await p.locator('.cap>.cap-agent').filter({hasText:'Codex'}).waitFor();
-  });
   await screen('settle','empty',async p=>{
     await p.getByText('No changes to discard').waitFor();
     await picture(p,'settle');
@@ -238,7 +208,7 @@ async function run(browser, url) {
     assert(await key.isDisabled());
     assert.equal(await p.locator('.empty-window,.side .new-project').count(),0);
     await p.keyboard.press('Meta+n');
-    assert.equal(await p.locator('#capture-input').count(),0);
+    assert.equal(await p.locator('#session-menu:popover-open').count(),0);
     await p.evaluate(()=>__fake.welcome());
     await p.waitForFunction(()=>__ws.ui.ready);
     await ground(p);
@@ -299,7 +269,112 @@ async function run(browser, url) {
     if (!background) await tab.waitFor({state:'detached'});
   });
 }
-(async()=>{
+/** The update notice at the sidebar's foot (update.tsx) and the restart window behind its key (restart.tsx), in a
+ *  window wide enough for the sidebar: each state of a new version as drawn (.align52/drafts/update-notice.html, B), what
+ *  stops and what comes back, Escape, and the restart's calls. `ALIGN52_JOIN_PICTURES` keeps a picture of each. */
+async function updateNotice(browser, url) {
+  const scene=fixture('many','startup'), r=scene.records;
+  // The drawing's window: two agents with a resume handle, one without, a shell running a dev server and a quiet one.
+  const keep=new Set(['Fix the flaky export test','Add search to the notes list','Bump the logging library','zsh','dev server']);
+  for (const t of r.terminals) if (t.state==='running' && !keep.has(t.title)) {
+    t.state='exited';
+    for (const s of r.sessions) if (s.terminal_id===t.id) s.state='ended';
+  }
+  const terminal=title=>r.terminals.find(t=>t.title===title);
+  const session=title=>r.sessions.find(s=>s.terminal_id===terminal(title).id);
+  Object.assign(session('Fix the flaky export test'),{resume:'fixture-claude-1'});
+  Object.assign(session('Add search to the notes list'),{resume:'fixture-codex-1',activity:['Read: src/notes.ts','exec_command: npm test']});
+  r.runs={[terminal('dev server').id]:{state:'running',what:['npm run dev'],session:null}};
+  r.coreStatus={v:[1,1],build:'fixture build',terminals:5,terminal_set:'fixture-set-5'};
+  r.update={state:'available',version:'4.0.2',notes:'Statistics for every agent\n\nUsage and tokens of every agent in one view.'};
+  const shots=process.env.ALIGN52_JOIN_PICTURES;
+  const page=await open(browser,{label:'workspace',records:r,url,dpr:2,fixed:new Date(now),viewport:{width:1100,height:760}});
+  /** The sidebar's lower part with its foot and the rail under it. */
+  const foot=async name=>{
+    if (!shots) return;
+    fs.mkdirSync(shots,{recursive:true});
+    const side=await page.locator('.side').boundingBox(), notice=await page.locator('.side-update').boundingBox();
+    const top=Math.max(side.y,notice.y-160);
+    await page.screenshot({path:path.join(shots,engine.name()+'-notice-'+name+'.png'),animations:'disabled',clip:{x:0,y:top,width:side.x+side.width+40,height:760-top}});
+  };
+  /** Every word in it stands on one line: nothing in a column wraps. */
+  const oneLine=async locator=>assert(await locator.evaluate(root=>[...root.querySelectorAll('*')]
+    .filter(el=>[...el.childNodes].some(n=>n.nodeType===3 && n.textContent.trim()))
+    .every(el=>getComputedStyle(el).whiteSpace==='nowrap')),'Text in the notice and its window never wraps');
+  try {
+    await page.emulateMedia({reducedMotion:'reduce'});
+    const notice=page.locator('.side-update');
+    // Ready: the version and its notes one press away, the release's first line, the key that installs.
+    await button(page,'Install Align52 4.0.2').waitFor();
+    assert.equal(await notice.locator('.un-v').innerText(),'4.0.2');
+    assert.equal(await notice.locator('.un-line').innerText(),'Statistics for every agent');
+    assert(await notice.getByRole('button',{name:'Notes'}).isVisible());
+    const side=await page.locator('.side').boundingBox(), box=await notice.boundingBox();
+    assert(Math.abs(box.y+box.height-(side.y+side.height))<1 && Math.abs(box.x-side.x)<1,'The notice is the foot of the sidebar, bottom left');
+    assert.equal(await page.locator('.rail .newer').count(),0,'The rail keeps no line of its own about a new version');
+    await oneLine(notice);
+    await foot('ready');
+    await button(page,'Install Align52 4.0.2').click();
+    assert.deepEqual(await page.evaluate(()=>__fake.updates.filter(a=>a.install)),[{install:true}]);
+    // Downloading, then installing: the hairline above the foot fills, no key.
+    await page.evaluate(()=>__fake.emit({do:'update',state:'downloading',version:'4.0.2',percent:62}));
+    await notice.getByText('62%',{exact:true}).waitFor();
+    assert.equal(await notice.locator('.un-bar').evaluate(el=>Math.round(el.offsetWidth/el.parentElement.offsetWidth*100)),62);
+    assert.equal(await notice.locator('button').count(),0);
+    await foot('installing');
+    await page.evaluate(()=>__fake.emit({do:'update',state:'installing',version:'4.0.2'}));
+    await notice.getByText('Installing',{exact:true}).waitFor();
+    // Installed: the version row and one key, nothing about what ends.
+    await page.evaluate(()=>__fake.emit({do:'update',state:'installed',version:'4.0.2'}));
+    await button(page,'Restart Align52 4.0.2').waitFor();
+    assert.equal((await notice.innerText()).replace(/\s+/g,' ').trim(),'Align52 4.0.2 Restart Align52 4.0.2');
+    await foot('restart');
+    // Failed: the step and its short cause, the version that keeps running, the key that tries again.
+    await page.evaluate(()=>__fake.emit({do:'update',state:'failed',operation:'download',kind:'GitHub not reached',why:'Align52 could not reach GitHub, where new versions are published',details:'timeout',version:'4.0.2'}));
+    await notice.getByText('GitHub not reached',{exact:true}).waitFor();
+    assert.deepEqual(await notice.locator('.un-kv').evaluateAll(rows=>rows.map(r=>r.innerText.replace(/\s+/g,' '))),['Download GitHub not reached','Running 0.1.0']);
+    assert(await button(page,'Install Align52 4.0.2').isVisible());
+    await oneLine(notice);
+    await foot('failed');
+    // The restart window: what stops, the agents that resume in their panes, the shells that reopen in their folder.
+    await page.evaluate(()=>__fake.emit({do:'update',state:'installed',version:'4.0.2'}));
+    await button(page,'Restart Align52 4.0.2').click();
+    const dialog=page.getByRole('dialog',{name:'Align52 4.0.2'});
+    await dialog.waitFor();
+    const group=name=>dialog.getByRole('region',{name}).locator('.rs-row').evaluateAll(rows=>rows.map(r=>[...r.children].map(c=>c.innerText.trim())));
+    // What runs in a shell comes from the core (terminal.runs) a moment after the window opens.
+    await dialog.locator('.rs-row code',{hasText:'npm run dev'}).waitFor();
+    const stops=await group('Commands that stop');
+    assert(stops.some(s=>s[0]==='npm test' && /^\d+ (s|min|h)$/.test(s[2])),'A working agent’s command stops, with its running time');
+    assert(stops.some(s=>s[0]==='npm run dev' && s[1]==='dev server'),'A shell’s command stops, named by its terminal');
+    assert(stops.some(s=>s.join(' ').includes('Bump the logging library')),'An agent without a resume handle stops: '+JSON.stringify(stops));
+    assert.equal(await dialog.locator('.rs-row code',{hasText:'npm test'}).count(),1);
+    const resumed=await group('Agents that resume in their panes');
+    assert.equal(resumed.length,2);
+    assert.equal(await dialog.getByRole('region',{name:'Agents that resume in their panes'}).locator('.amark').count(),2,'Each agent by its own mark');
+    assert.deepEqual((await group('Shells that reopen in their folder')).map(s=>s[0]).sort(),['dev server','zsh']);
+    await oneLine(dialog);
+    if (shots) await page.screenshot({path:path.join(shots,engine.name()+'-restart-window.png'),animations:'disabled'});
+    // Not now, and Escape, end nothing.
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({state:'detached'});
+    assert.deepEqual(await page.evaluate(()=>__fake.retirements ?? []),[]);
+    await button(page,'Restart Align52 4.0.2').click();
+    await dialog.getByRole('button',{name:'Not now'}).click();
+    await dialog.waitFor({state:'detached'});
+    assert.deepEqual(await page.evaluate(()=>__fake.retirements ?? []),[]);
+    // Restart: the core remembers the terminals shown and ends, then the host starts the installed version.
+    await button(page,'Restart Align52 4.0.2').click();
+    await dialog.getByRole('button',{name:'Restart Align52 4.0.2'}).click();
+    await dialog.waitFor({state:'detached'});
+    assert.deepEqual(await page.evaluate(()=>__fake.retireArgs),[{when:'now',relaunch:true,expected_terminal_set:'fixture-set-5'}]);
+    assert.deepEqual(await page.evaluate(()=>__fake.restarts),[{}]);
+    assert.deepEqual(page.errors,[]);
+    console.log('passed update notice states and restart window');
+  } finally {await page.context().close();}
+}
+module.exports={updateNotice};
+if (require.main===module) (async()=>{
   const site=await serve(path.resolve('ui/dist'));
   let browser;
   // Home went with the realignment of 2026-11-28 (docs/rebuild-plan.md, "Terminals first"), and its layout check with it.

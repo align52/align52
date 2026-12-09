@@ -1,7 +1,7 @@
 // Device writes and prompt delivery use the workspace's existing connection and terminal engines.
 import type { Session, Terminal, Thought } from '../../../../core/proto/protocol.ts';
 import { uuid7 } from '../../client.ts';
-import { isSupportedAgent, sanitizePaste, toGiveSessions, type SessionPromptBridge, type SupportedAgentId } from './give.ts';
+import { isSupportedAgent, sanitizePaste, toGiveSessions, type SendableThing, type SessionPromptBridge, type SupportedAgentId } from './give.ts';
 import type { PagesCaller } from './store.ts';
 
 export function createWorkspacePagesCaller(): PagesCaller {
@@ -11,7 +11,7 @@ export function createWorkspacePagesCaller(): PagesCaller {
   };
 }
 
-type Destination = { session: string } | { agent: SupportedAgentId };
+type Destination = { session: string } | { resume: string } | { agent: SupportedAgentId };
 type GiveRequest = { project: string; to: Destination; text: string };
 type Target = { project: string; text: string } & ({ session: string } | { launch: string; agent: SupportedAgentId });
 type SessionRow = Pick<Session, 'id' | 'project_id' | 'terminal_id' | 'state' | 'agent'>;
@@ -43,8 +43,13 @@ const pending = new Set<Target>();
 const prefix = 'align52.personGive.';
 type Model = typeof import('../../workspace/model.ts');
 
-function elsewhere(model: Model, project: string) {
-  return model.projectWindow || model.ui.out.has(project) || (!!model.ui.only && model.ui.only !== project);
+/** The terminal a request goes to, when it names a session that has one. */
+function terminalOf(model: Model, request: GiveRequest) {
+  return 'session' in request.to ? model.records.sessions.get(request.to.session)?.terminal_id ?? undefined : undefined;
+}
+/** Whether the window that shows the request's terminal, or the project's main window for a new session, is another. */
+function elsewhere(model: Model, request: GiveRequest) {
+  return model.shownElsewhere(request.project, terminalOf(model, request));
 }
 
 // Mirror the one-use window request used by new-session.tsx. Only a random key crosses the host focus route.
@@ -52,8 +57,7 @@ async function handoff(model: Model, request: GiveRequest) {
   const id = uuid7(), key = prefix + id, at = 'person-give:' + id;
   localStorage.setItem(key, JSON.stringify(request));
   try {
-    if (model.ui.out.has(request.project)) await model.call('host.window', { do: 'front', project: request.project, at });
-    else await model.call('host.show', { surface: 'workspace', at });
+    await model.sendTo(request.project, terminalOf(model, request), at);
   } catch (error) {
     localStorage.removeItem(key);
     throw error;
@@ -63,7 +67,7 @@ async function handoff(model: Model, request: GiveRequest) {
 /** Mount on the workspace arrive(at) route, after the window's initial snapshot. */
 export async function receivePersonGive(id: string) {
   if (!/^[\da-f-]{36}$/i.test(id)) throw Error('Unknown session request.');
-  const { takeWindowRequest } = await import('../../capture.tsx');
+  const { takeWindowRequest } = await import('../../page.ts');
   const request = await takeWindowRequest<GiveRequest>(prefix + id);
   await deliverRequest(request);
 }
@@ -110,7 +114,7 @@ async function deliverRequest(request: GiveRequest): Promise<'queued' | 'pasted'
   const model = await import('../../workspace/model.ts');
   const { project, to } = request;
   if (!model.records.projects.get(project)?.open) throw Error('The project has closed.');
-  if (elsewhere(model, project)) {
+  if (elsewhere(model, request)) {
     await handoff(model, request);
     return 'queued';
   }
@@ -120,6 +124,24 @@ async function deliverRequest(request: GiveRequest): Promise<'queued' | 'pasted'
     target = { project, session: to.session, text };
     promptTarget(target, model.records);
     model.focusSession(to.session);
+  } else if ('resume' in to) {
+    const session = model.records.sessions.get(to.resume);
+    const agent = session?.agent.trim().toLowerCase();
+    const health = agent ? model.records.agents.get(agent) : undefined;
+    if (!session || session.project_id !== project || session.state !== 'ended' || !session.resume?.trim() ||
+      !agent || !isSupportedAgent(agent) || !health?.resume || !model.runs(health)) {
+      throw Error('That session can no longer be resumed.');
+    }
+    const launch = uuid7();
+    model.show(project);
+    const cancel = model.awaitAgentTab(launch, project);
+    try {
+      await model.call('thought.capture', { id: launch, project_id: project, session_id: to.resume, source: 'typed', text, strokes: [] });
+    } catch (error) {
+      cancel();
+      throw error;
+    }
+    return 'queued';
   } else {
     if (!isSupportedAgent(to.agent) || !model.runs(model.records.agents.get(to.agent))) {
       throw Error('This agent is unavailable in this project.');
@@ -144,6 +166,7 @@ async function deliverRequest(request: GiveRequest): Promise<'queued' | 'pasted'
 export function createWorkspacePromptBridge(project: string): SessionPromptBridge {
   return {
     pasteIntoSession: (session, text) => deliverRequest({ project, to: { session }, text }),
+    resumeSession: (projectId, session, text) => deliverRequest({ project: projectId, to: { resume: session }, text }),
     startSessionWithPaste: (projectId, agent, text) => deliverRequest({ project: projectId, to: { agent }, text }),
     async writeClipboard(text) {
       await (await import('../../page.ts')).call('host.clipboard', { text });
@@ -151,7 +174,10 @@ export function createWorkspacePromptBridge(project: string): SessionPromptBridg
   };
 }
 
-export async function readWorkspaceSessions(project: string) {
+export async function readWorkspaceSessions(project: string, thing?: SendableThing) {
   const { records, ui } = await import('../../workspace/model.ts');
-  return toGiveSessions(project, records.sessions.values(), records.terminals, records.thoughts, ui.stopping);
+  return toGiveSessions(project, records.sessions.values(), records.terminals, records.thoughts, ui.stopping, {
+    thing,
+    agents: records.agents,
+  });
 }

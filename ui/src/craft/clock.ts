@@ -5,11 +5,11 @@
 // least one clock is on screen and the window is shown; a clock's text is only written when it changes. With none on
 // screen the timer stops, and a clock that comes back into view is right at once.
 //
-// The signs: every motion of work (a sign's parts, a shimmering word, the light that crosses a working surface) starts
-// at the document timeline's origin, so any number of places stand at the same phase; and a sign, word or light that
-// is off screen holds still (`data-away` on its host) until it comes back, when it starts again in step.
-const NAMES = new Set(['craft-turn', 'craft-dot', 'craft-glint', 'craft-glint-text', 'craft-cross']);
-const HOSTS = 'svg, .craft-sign, .craft-shimmer, .craft-light';
+// The signs: every motion of work (a sign's parts, a shimmering word) starts at the document timeline's origin, so any
+// number of places stand at the same phase; and a sign or word that is off screen holds still (`data-away` on its
+// host) until it comes back, when it starts again in step.
+const NAMES = new Set(['craft-turn', 'craft-dot', 'craft-glint', 'craft-glint-text']);
+const HOSTS = 'svg, .craft-sign, .craft-shimmer';
 
 const QUARTER = 250;
 export type ClockForm = 'clock' | 'words';

@@ -5,20 +5,18 @@
 
 mod common;
 
-use align52_core::client::{self, Client};
+use align52_core::client::Client;
 use align52_proto::call::{self, Call, Code, Error};
 use align52_proto::{
     Action, AddProject, AnswerQuestion, Ask, AttemptId, CallId, Capture, Changes, Control,
     Event as Said, Frame, History, Input, Limit, Mode, Outcome, Phase, PrefPatch, ProjectId, Put,
     PutTarget, QuestionId, QuestionKind, QuestionSource, QuestionState, Reason, Ref, ReplyVia,
-    Response, ResultKind, Retire, Rev, Role, Route, Secret, SessionState, Settle, Source, Start,
-    Status, TerminalState, Thought, ThoughtId, VERSION, Versions, When, Workdir,
+    Response, ResultKind, Retire, Rev, Route, Secret, SessionState, Settle, Source, Status,
+    TerminalState, Thought, ThoughtId, When, Workdir,
 };
 use common::*;
 use serde_json::{Value, json};
 use std::fmt::Debug;
-#[cfg(unix)]
-use std::time::Duration;
 
 fn code<T: Debug>(result: Result<T, Error>) -> Code {
     match result {
@@ -41,10 +39,6 @@ fn set_hold(s: &mut Scene, seconds: u32) {
         target,
         if_rev: None,
     });
-}
-
-fn start(s: &mut Scene, id: ThoughtId, attempt: AttemptId) -> Result<(), Error> {
-    s.w.call::<call::ThoughtStart>(&Start { id, attempt })
 }
 
 /// The open question with this prompt.
@@ -113,14 +107,20 @@ fn a_capture_repeats_by_id_and_calls_that_do_not_fit_are_refused() {
         id: ThoughtId::mint(),
     };
     assert_eq!(code(s.w.call::<call::ThoughtStop>(&missing)), Code::Gone);
-    // Retry fits only a failed thought, start only a routed one.
+    // Retry fits only a failed thought; retired wire calls return unknown.
     assert_eq!(
         code(s.w.call::<call::ThoughtRetry>(&Ref { id })),
         Code::Conflict
     );
     s.script(Route::Unknown, None);
     let idea = s.capture("an idea");
-    assert_eq!(code(start(&mut s, idea, AttemptId::mint())), Code::Conflict);
+    assert_eq!(
+        code_of(s.w.raw(
+            "thought.start",
+            json!({ "id": idea, "attempt": AttemptId::mint() })
+        )),
+        Code::Unknown
+    );
     s.tick(HOLD_MS);
     assert_eq!(s.w.model.status(id), Status::Working);
 }
@@ -571,7 +571,6 @@ fn a_waited_question_needs_you_until_answered_and_its_waiter_gets_the_stored_ans
     assert_eq!(s.w.model.session(session).state, SessionState::Working);
     let g = s.w.model.glance();
     assert_eq!((g.working, g.needs_you), (0, 1));
-    assert_eq!(s.log().notified, [q]);
 
     answer(&mut s, q, Response::Affirm).unwrap();
     // Stored before it is sent: the receipt is there, not delivered yet.
@@ -627,7 +626,7 @@ fn the_same_key_reaches_the_same_question_and_other_content_is_a_conflict() {
 }
 
 #[test]
-fn several_open_questions_keep_needs_you_and_glance_shows_the_focused_one() {
+fn several_open_questions_keep_needs_you_and_glance_shows_the_oldest_one() {
     let mut s = Scene::new("qo");
     let (t, _, mut agent) = s.launch("migrate");
     for (key, prompt) in [("a", "A?"), ("b", "B?"), ("c", "C?")] {
@@ -643,14 +642,7 @@ fn several_open_questions_keep_needs_you_and_glance_shows_the_focused_one() {
     assert_eq!(s.w.model.status(t), Status::NeedsYou, "two still open");
     s.w.sync();
     assert_eq!(s.w.model.glance().question, Some(b));
-    s.w.ok::<call::QuestionFocus>(&Ref { id: c });
-    assert_eq!(s.w.model.glance().question, Some(c));
-    // Only an open question can be focused.
-    assert_eq!(
-        code(s.w.call::<call::QuestionFocus>(&Ref { id: a })),
-        Code::Gone
-    );
-    // Once the focused one is answered, the oldest open one is shown again.
+    // Answering a newer open question leaves the oldest open one shown.
     input(&mut s, c, Action::Deny).unwrap();
     s.w.sync();
     assert_eq!(s.w.model.glance().question, Some(b));
@@ -987,22 +979,33 @@ fn each_caller_reaches_only_its_own_calls_and_its_own_session() {
     let qa = s.shown();
 
     // A session token answers nothing and acts on no thought.
-    let calls: [(&str, Value); 6] = [
+    let calls: [(&str, Value); 4] = [
         ("question.answer", json!({ "id": qa, "kind": "affirm" })),
         (
             "input",
             json!({ "action": "answer.affirm", "question": qa }),
         ),
-        ("question.focus", json!({ "id": qa })),
         ("thought.capture", json!(typed(ThoughtId::mint(), "x"))),
         ("thought.stop", json!({ "id": ta })),
-        ("project.scan", json!({})),
     ];
     for (name, args) in calls {
         assert_eq!(code_of(b.raw(name, args)), Code::Denied, "{name}");
     }
-    for retired in ["question.ask", "question.withdraw", "question.received"] {
+    for retired in [
+        "question.ask",
+        "question.withdraw",
+        "question.received",
+        "session.write_hint",
+    ] {
         assert_eq!(code_of(b.raw(retired, json!({}))), Code::Unknown);
+    }
+    for retired in [
+        "route.hint",
+        "thought.start",
+        "question.focus",
+        "project.scan",
+    ] {
+        assert_eq!(code_of(s.w.raw(retired, json!({}))), Code::Unknown);
     }
     assert_eq!(
         code_of(b.raw("session.hook_prompt", json!(r#"{"prompt":"Which?"}"#))),
@@ -1080,6 +1083,7 @@ fn glance_counts_working_needs_you_and_done_and_shows_retiring() {
     let retire = Retire {
         expected_terminal_set: None,
         when: When::Idle,
+        relaunch: false,
     };
     s.w.ok::<call::CoreRetire>(&retire);
     assert!(s.w.model.glance().retiring);
@@ -1112,7 +1116,7 @@ fn glance_counts_failed_thoughts_until_they_are_read_or_retried() {
 }
 
 #[test]
-fn projects_are_added_once_per_folder_and_scanned_when_asked() {
+fn projects_are_added_once_per_folder() {
     let data = Folder::new("qj");
     let core = Core::start(&data.0);
     let mut w = core.watch();
@@ -1169,94 +1173,4 @@ fn projects_are_added_once_per_folder_and_scanned_when_asked() {
     let patch = json!({"c": "projects", "id": scratch.id, "patch": {"kind": "folder"}});
     assert_eq!(code_of(w.raw("put", patch)), Code::Invalid);
     assert_eq!(w.model.projects[&scratch.id], scratch);
-
-    // Scanning finds the folder gone, then back without git.
-    std::fs::remove_dir_all(&folder).unwrap();
-    w.ok::<call::ProjectScan>(&align52_proto::Empty {});
-    assert!(!w.model.projects[&id].available);
-    std::fs::create_dir_all(&folder).unwrap();
-    w.ok::<call::ProjectScan>(&align52_proto::Empty {});
-    let p = &w.model.projects[&id];
-    assert_eq!((p.available, p.git), (true, false));
-    // Nothing changed: the scan writes nothing.
-    let rev = w.model.rev;
-    w.ok::<call::ProjectScan>(&align52_proto::Empty {});
-    assert_eq!(w.model.rev, rev);
-}
-
-// Telling the person (design §12).
-
-/// A connection that says hello as `role`, offering `abilities`.
-fn offering(s: &Scene, role: Role, abilities: &[&str]) -> Client {
-    let stream = client::connect(&s.core.data).unwrap();
-    #[cfg(unix)]
-    stream
-        .set_read_timeout(Some(Duration::from_secs(20)))
-        .unwrap();
-    let hello = align52_proto::Hello {
-        v: Versions(VERSION, VERSION),
-        role,
-        client: "test host".into(),
-        auth: None,
-        abilities: abilities.iter().map(|a| a.to_string()).collect(),
-    };
-    let mut c = Client::hello(stream, hello).unwrap().unwrap();
-    // A host that shows notifications is told first what waits for the
-    // person as it comes: nothing here.
-    if role == Role::Host && abilities.contains(&"host.notify") {
-        let Frame::Control(Control::Call(request)) = c.recv().unwrap() else {
-            panic!("expected host.notify");
-        };
-        let came = call::HostNotify::args(request.args).unwrap();
-        assert_eq!(came.waiting, Some(Vec::new()));
-    }
-    c
-}
-
-/// The calls the core made on `c` before it answers a call of its own.
-fn calls_before_reply(c: &mut Client) -> Vec<align52_proto::Request> {
-    let id = CallId(7000);
-    let name = "core.status".to_owned();
-    let args = json!({});
-    c.send(&Control::Call(align52_proto::Request { id, name, args }))
-        .unwrap();
-    let mut made = Vec::new();
-    loop {
-        match c.recv().unwrap() {
-            Frame::Control(Control::Reply(reply)) if reply.id == id => return made,
-            Frame::Control(Control::Call(request)) => made.push(request),
-            _ => {}
-        }
-    }
-}
-
-#[test]
-fn a_host_that_offered_it_is_told_when_a_question_opens() {
-    let mut s = Scene::new("qn");
-    let mut host = offering(&s, Role::Host, &["host.notify"]);
-    let mut page = offering(&s, Role::Page, &["host.notify"]);
-    let mut bare = offering(&s, Role::Host, &[]);
-    let (_t, session, mut agent) = s.launch("deploy");
-    agent.ask_with(confirm("deploy", "Deploy to staging?"));
-    let q = s.shown();
-
-    let Frame::Control(Control::Call(request)) = host.recv().unwrap() else {
-        panic!("expected host.notify");
-    };
-    assert_eq!(request.name, "host.notify");
-    let told = call::HostNotify::args(request.args).unwrap();
-    assert_eq!(
-        (told.question, told.title.as_str(), told.body.as_str()),
-        (Some(q), "Claude Code asks", "Deploy to staging?")
-    );
-    assert_eq!(told.session, Some(session));
-    // The host answers late or never; neither matters.
-    host.send(&call::HostNotify::reply(request.id, Ok(())))
-        .unwrap();
-    assert!(calls_before_reply(&mut host).is_empty());
-
-    // Whoever did not offer it as a host is told nothing.
-    assert!(calls_before_reply(&mut page).is_empty());
-    assert!(calls_before_reply(&mut bare).is_empty());
-    assert_eq!(s.log().notified, [q]);
 }

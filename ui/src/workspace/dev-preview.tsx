@@ -6,8 +6,8 @@ import { Key, PreviewPane, PreviewSplit, ListRow, Name, RowList } from '../kit/i
 import { LiveSurface } from '../pages/pane.tsx';
 import { offersPageBoard, subscribeBoard } from '../pages/board/wire.ts';
 import { uuid7 } from '../client.ts';
-import { takeWindowRequest } from '../capture.tsx';
-import { call, dismiss, fail, newTerminal, projectWindow, records, ui } from './model.ts';
+import { takeWindowRequest } from '../page.ts';
+import { call, dismiss, fail, newTerminal, records, sendTo, shownElsewhere, ui } from './model.ts';
 
 const PreviewContext = createContext<{
   info?: DevPreview | null;
@@ -93,15 +93,12 @@ export function ServerRows({ terminal }: { terminal: string }) {
 }
 
 export function startDevServer(project: string, argv: string[]) {
-  if (projectWindow || ui.out.has(project)) {
+  if (shownElsewhere(project)) {
     const id = uuid7(),
       key = 'align52.devStart.' + id,
       at = 'start-dev-server:' + id;
     localStorage.setItem(key, JSON.stringify({ project, argv }));
-    const dest = ui.out.has(project)
-      ? call('host.window', { do: 'front', project, at })
-      : call('host.show', { surface: 'workspace', at });
-    void dest.catch((e) => {
+    void sendTo(project, undefined, at).catch((e) => {
       localStorage.removeItem(key);
       fail(e);
     });

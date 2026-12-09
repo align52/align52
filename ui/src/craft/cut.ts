@@ -87,7 +87,7 @@ function show(host: Element) {
   const full = name && host.isConnected ? cut(name) : null;
   if (!name || !full) return;
   const look = getComputedStyle(name), at = name.getBoundingClientRect();
-  const pane = (host.closest('.project-page, .pane') ?? document.documentElement).getBoundingClientRect();
+  const pane = (host.closest('.pane') ?? document.documentElement).getBoundingClientRect();
   const layer = document.createElement('div');
   layer.className = 'name-reveal';
   layer.setAttribute('aria-hidden', 'true');

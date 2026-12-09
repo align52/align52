@@ -11,16 +11,6 @@ fn open_projects_start_once_unassigned_words_wait_and_only_sidebar_names_switch(
     s.w.ok::<call::ThoughtCapture>(&typed(note, "Sort the photos"));
     assert_eq!(s.w.model.thought(note).mode, Mode::Note);
     assert!(s.log().launched.is_empty());
-    let name = Hint {
-        text: "harbour clock".into(),
-        current: None,
-        view: Some(s.project),
-    };
-    let hint = s.w.ok::<call::RouteHint>(&name);
-    assert!(
-        matches!(hint,Route::Clear{to:Place::Project(id),brief,..} if id==clock && brief.is_empty())
-    );
-    assert!(s.log().launched.is_empty());
     let id = ThoughtId::mint();
     let capture = Capture {
         project_id: Some(clock),
@@ -39,14 +29,22 @@ fn open_projects_start_once_unassigned_words_wait_and_only_sidebar_names_switch(
         id: clock,
         stop: true,
     });
-    assert_eq!(s.w.ok::<call::RouteHint>(&name), Route::Unknown);
+    let after_close = ThoughtId::mint();
+    s.w.ok::<call::ThoughtCapture>(&typed(after_close, "harbour clock fix it"));
+    assert_eq!(s.w.model.thought(after_close).mode, Mode::Note);
+    assert_eq!(s.log().launched.len(), 1);
     let calls = &s.w.c.welcome.calls;
     for retired in [
+        "route.hint",
         "route.preview",
         "route.guess",
         "route.terms",
         "placings.count",
         "placings.clear",
+        "thought.start",
+        "question.focus",
+        "session.write_hint",
+        "project.scan",
         "projects.find",
         "projects.look",
         "projects.offer",

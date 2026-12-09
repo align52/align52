@@ -5,6 +5,7 @@ import test from 'node:test';
 import {
   type Layout, background, beside, close, empty, geometry, isPageTab, move, normalize, open, openPage, pageTab, pageTabAddress, paneOf, panes, ratioAt, reconcile, resize, select,
   selectedPane, PROJECT, withProject, split, tabs, textSize, toggleFocus, besideTerminal, BESIDE_RATIO,
+  intoWindow, putBack, putBackWindow, settle, takeOut, windowView,
 } from './layout.ts';
 
 /** Ids in order, so a test can name the panes and splits it makes. */
@@ -268,4 +269,104 @@ test('page tabs open right after Project, focus without duplicating, split besid
   const restored = normalize(JSON.parse(JSON.stringify(l)));
   const known = new Set([PROJECT, 'claude', ...tabs(restored).filter(isPageTab)]);
   assert.deepEqual(tabs(reconcile(restored, ['claude'], known, id)), tabs(l));
+});
+
+// ——— Tab windows ———
+
+test('a tab moved to a new window goes back to its place: its pane, before the tab it stood before', () => {
+  const id = ids();
+  let l = open(open(open(empty(), 'a', undefined, id), 'b', undefined, id), 'c', undefined, id);
+  const pane = paneOf(l, 'b')!.id;
+  l = takeOut(l, 'b', 'w1', id);
+  assert.deepEqual(shape(l), 'a,c');
+  assert.deepEqual(tabs(l.windows.w1!), ['b']);
+  assert.deepEqual(l.from.b, { pane, at: 1, before: 'c' });
+  // The main window keeps no second place for it, and gives the running terminal none.
+  assert.deepEqual(shape(reconcile(l, ['a', 'b', 'c'], new Set(['a', 'b', 'c']), id)), 'a,c');
+  l = putBack(l, 'b', id);
+  assert.deepEqual(shape(l), 'a,b,c');
+  assert.equal(paneOf(l, 'b')?.active, 'b');
+  assert.deepEqual(l.windows, {});
+  assert.deepEqual(l.from, {});
+});
+
+test('a tab that had its pane alone goes back into a pane of its own beside the same panes, at the same ratio', () => {
+  const id = ids();
+  let l = open(empty(), 'a', undefined, id);
+  l = split(l, l.selected!, 'x', 'b', false, id);
+  l = split(l, paneOf(l, 'b')!.id, 'y', 'c', false, id);
+  l = resize(l, (l.tree as { id: string }).id, 30);
+  assert.deepEqual(shape(l), ['x', 30, 'a', ['y', 50, 'b', 'c']]);
+  l = takeOut(l, 'a', 'w1', id);
+  assert.deepEqual(shape(l), ['y', 50, 'b', 'c']);
+  l = putBack(l, 'a', id);
+  assert.deepEqual(shape(l), ['x', 30, 'a', ['y', 50, 'b', 'c']]);
+  // The same from the other side, with a neighbour that has gone meanwhile: the tab stands beside what is left.
+  l = takeOut(l, 'c', 'w2', id);
+  l = close(l, 'b');
+  l = putBack(l, 'c', id);
+  assert.deepEqual(shape(l), 'a,c');
+});
+
+test('closing a tab window gives every tab back, those that left one pane in their order', () => {
+  const id = ids();
+  let l = open(empty(), 'a', undefined, id);
+  l = split(l, l.selected!, 'x', 'b', false, id);
+  l = open(l, 'c', paneOf(l, 'b')!.id, id);
+  l = takeOut(l, 'b', 'w1', id);
+  l = takeOut(l, 'c', 'w1', id);
+  assert.deepEqual(shape(l), 'a');
+  assert.deepEqual(tabs(l.windows.w1!), ['b', 'c']);
+  l = putBackWindow(l, 'w1', id);
+  assert.deepEqual(shape(l), ['x', 50, 'a', 'b,c']);
+  assert.deepEqual(l.windows, {});
+});
+
+test('a tab moved on from one tab window to another keeps its place in the main window', () => {
+  const id = ids();
+  let l = open(open(empty(), 'a', undefined, id), 'b', undefined, id);
+  l = takeOut(l, 'a', 'w1', id);
+  l = takeOut(l, 'b', 'w1', id);
+  l = takeOut(l, 'a', 'w2', id);
+  assert.deepEqual(tabs(l.windows.w1!), ['b']);
+  assert.deepEqual(tabs(l.windows.w2!), ['a']);
+  l = putBackWindow(putBackWindow(l, 'w2', id), 'w1', id);
+  assert.deepEqual(shape(l), 'a,b');
+});
+
+test('a tab window works on its own arrangement; what it takes leaves the main window, and a window left empty goes', () => {
+  const id = ids();
+  let l = open(open(open(empty(), 'a', undefined, id), 'b', undefined, id), 'p1', undefined, id);
+  l = takeOut(l, 'b', 'w1', id);
+  let v = windowView(l, 'w1');
+  assert.deepEqual(shape(v), 'b');
+  assert.deepEqual(v.windows, {});
+  // A terminal opened in the tab window, and a preview the main window had that the tab window takes.
+  v = open(open(v, 'n', undefined, id), 'p1', undefined, id);
+  l = intoWindow(l, 'w1', v);
+  assert.deepEqual(shape(l), 'a');
+  assert.deepEqual(tabs(l.windows.w1!), ['b', 'n', 'p1']);
+  assert.ok(l.from.b && !l.from.n);
+  // Closing the window's tabs there: the window goes, and so do the places kept for them.
+  v = close(close(close(windowView(l, 'w1'), 'b'), 'n'), 'p1');
+  l = intoWindow(l, 'w1', v);
+  assert.deepEqual(l.windows, {});
+  assert.deepEqual(l.from, {});
+});
+
+test('a stored arrangement keeps its tab windows and places; a tab in both stays in the main window', () => {
+  const id = ids();
+  const l = takeOut(open(open(empty(), 'a', undefined, id), 'b', undefined, id), 'b', 'w1', id);
+  const back = normalize(JSON.parse(JSON.stringify(l)));
+  assert.deepEqual(back.windows, l.windows);
+  assert.deepEqual(back.from, l.from);
+  const both = normalize({ ...JSON.parse(JSON.stringify(l)), tree: { id: 'm', tabs: ['a', 'b'], active: 'a' } });
+  assert.deepEqual(both.windows, {});
+  assert.deepEqual(both.from, {});
+  // A window with a name the host cannot give a window is dropped.
+  assert.deepEqual(normalize({ windows: { 'w 1': { tree: { id: 'x', tabs: ['c'] } } } }).windows, {});
+  // A tab the main window shows again leaves its tab window.
+  assert.deepEqual(settle(open(l, 'b', undefined, id)).windows, {});
+  // A terminal the core no longer knows leaves its tab window, which goes with it.
+  assert.deepEqual(reconcile(l, ['a'], new Set(['a']), id).windows, {});
 });

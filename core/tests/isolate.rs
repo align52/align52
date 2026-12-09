@@ -19,8 +19,8 @@ use align52_proto::call::{self, Error};
 use align52_proto::{
     AttemptId, Changes, Code, Control, Data, Diff, Empty, FileChange, Frame, Isolate, MAX_DIFF,
     Mode, Outcome, Phase, Place, ProjectPatch, Put, PutTarget, ReadChanges, Reason, Ref,
-    ResultKind, Rev, Route, SessionState, Settle, Source, Start, StartTerminal, Status, TerminalId,
-    Thought, ThoughtId, Uuid, Workdir,
+    ResultKind, Rev, Route, SessionState, Settle, Source, StartTerminal, Status, TerminalId,
+    Thought, ThoughtId, Workdir,
 };
 use common::*;
 use std::path::{Path, PathBuf};
@@ -286,6 +286,29 @@ fn capture(s: &mut Scene, step: &str) -> ThoughtId {
     let t = s.capture(step);
     s.tick(HOLD_MS);
     t
+}
+
+/// Captures `id` directly into `s.project` so its worktree name is predictable.
+fn capture_as(s: &mut Scene, id: ThoughtId, step: &str) {
+    let mut c = typed(id, step);
+    c.project_id = Some(s.project);
+    s.w.ok::<call::ThoughtCapture>(&c);
+}
+
+/// The 12-hex-digit worktree name the core gives a direct capture of `id`.
+fn worktree_name(id: ThoughtId) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for part in [
+        b"direct".as_slice(),
+        id.uuid().as_bytes().as_slice(),
+        &0u64.to_le_bytes(),
+    ] {
+        h.update((part.len() as u64).to_le_bytes());
+        h.update(part);
+    }
+    let rest = h.finalize();
+    rest[4..10].iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// A failed turn retains its copy. Exercise explicit settlement and Git recovery
@@ -1307,23 +1330,12 @@ fn a_run_that_cannot_have_its_worktree_fails_and_leaves_nothing_behind() {
     let repo = work.repo("app");
     let mut s = scene("in2", &work, &repo, SILENT);
     isolate(&mut s, Isolate::Always);
-    let attempt = AttemptId::mint();
-    let hex = attempt.uuid().simple().to_string();
-    let theirs = format!("align52/{}", &hex[hex.len() - 12..]);
+    let t = ThoughtId::mint();
+    let theirs = format!("align52/{}", worktree_name(t));
     let mine = work.commit(&repo, "mine.txt", "mine", "mine");
     work.git(&repo, &["branch", &theirs]);
     work.git(&repo, &["reset", "-q", "--hard", "HEAD^"]);
-    let to = Place::Project(s.project);
-    s.script(
-        Route::Clear {
-            said: None,
-            to,
-            brief: "write:a.txt:x".into(),
-        },
-        None,
-    );
-    let t = s.legacy_startable("write:a.txt:x");
-    s.w.ok::<call::ThoughtStart>(&Start { id: t, attempt });
+    capture_as(&mut s, t, "write:a.txt:x");
     s.w.until("it failed", |m| m.thoughts[&t].status == Status::Failed);
     let why = &s.w.model.results_of(t)[0];
     assert!(why.summary.contains("exists already"), "{}", why.summary);
@@ -1551,11 +1563,9 @@ fn the_start_sweep_removes_what_a_stopped_launch_left_and_keeps_anything_else() 
     s.log();
     let names: Vec<String> = (0..2)
         .map(|_| {
-            let t = s.legacy_startable("one");
-            let attempt = AttemptId::mint();
-            s.w.ok::<call::ThoughtStart>(&Start { id: t, attempt });
-            let hex = attempt.uuid().simple().to_string();
-            hex[hex.len() - 12..].to_owned()
+            let t = ThoughtId::mint();
+            capture_as(&mut s, t, "one");
+            worktree_name(t)
         })
         .collect();
     let Scene { core, data, w, .. } = s;
@@ -1748,13 +1758,6 @@ fn review_2_keep_never_writes_over_an_ignored_file_that_appears_after_its_check(
 
 /// Another attempt id that names the same worktree: the same last twelve
 /// hex digits.
-fn twin(a: AttemptId) -> AttemptId {
-    let text = a.uuid().to_string();
-    let first = u32::from_str_radix(&text[..8], 16).unwrap().wrapping_add(1);
-    let other = format!("{first:08x}{}", &text[8..]);
-    AttemptId::try_from(Uuid::parse_str(&other).unwrap()).unwrap()
-}
-
 #[test]
 fn review_3_two_starts_that_would_take_one_worktree_never_undo_each_other() {
     if !have_git() {
@@ -1763,48 +1766,34 @@ fn review_3_two_starts_that_would_take_one_worktree_never_undo_each_other() {
     let work = Work::new("r3");
     let repo = work.repo("app");
     let data = Folder::new("r3");
-    // Every job waits a little first, so both makings run at once.
-    let core = start(&data, &work, &["--check-ms", "1500"]);
-    let mut s = Scene::in_folder(core, data, &repo, TALKS);
-    isolate(&mut s, Isolate::Always);
-    let to = Place::Project(s.project);
-    s.script(
-        Route::Clear {
-            said: None,
-            to,
-            brief: "start".into(),
-        },
-        None,
-    );
-    let (a, b) = (s.legacy_startable("one"), s.legacy_startable("two"));
-    let first = AttemptId::mint();
-    for (t, attempt) in [(a, first), (b, twin(first))] {
-        s.w.ok::<call::ThoughtStart>(&Start { id: t, attempt });
-    }
-    s.w.until("one runs and the other failed", |m| {
-        let runs = |t| {
-            let th = &m.thoughts[&t];
-            let session = th.session_id.map(|id| &m.sessions[&id]);
-            th.workdir.is_some() && session.is_some_and(|s| s.terminal_id.is_some())
-        };
-        let failed = |t| m.thoughts[&t].status == Status::Failed;
-        (runs(a) && failed(b)) || (runs(b) && failed(a))
+    let name = worktree_name(ThoughtId::mint());
+    let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let mut results = Vec::new();
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let data = &data.0;
+            let repo = &repo;
+            let name = name.clone();
+            let gate = std::sync::Arc::clone(&gate);
+            handles.push(scope.spawn(move || {
+                let git = align52_core::FixtureGit::new(data, Vec::new()).unwrap();
+                gate.wait();
+                git.prepare(repo, &align52_core::state::Worktree::New { name })
+            }));
+        }
+        for h in handles {
+            results.push(h.join().unwrap());
+        }
     });
-    let winner = if s.w.model.thought(a).status == Status::Failed {
-        b
-    } else {
-        a
-    };
-    let w = workdir(&s, winner);
+    let mut ok = results.iter().filter_map(|r| r.as_ref().ok());
+    let mut err = results.iter().filter_map(|r| r.as_ref().err());
+    let w = ok.next().expect("one start succeeded");
+    assert!(ok.next().is_none(), "at most one succeeds: {results:?}");
+    let why = err.next().expect("the second start failed");
+    assert!(why.contains("exists already"), "{why}");
     assert!(Path::new(&w.path).join(".git").exists(), "{w:?}");
     assert!(work.branch(&repo, &w.branch).is_some());
-    let session = s.w.model.thought(winner).session_id.unwrap();
-    let terminal = s.w.model.session(session).terminal_id.unwrap();
-    assert_eq!(
-        s.w.model.terminals[&terminal].state,
-        align52_proto::TerminalState::Running
-    );
-    s.w.ok::<call::ThoughtStop>(&Ref { id: winner });
 }
 
 #[test]
@@ -2316,21 +2305,10 @@ fn review3_1_a_runs_branch_made_a_symbolic_ref_never_leads_to_the_branch_it_name
 
     // And a launch does not make its branch through a symbolic ref that
     // has its name: the branch that names is not made, and the launch fails.
-    let attempt = AttemptId::mint();
-    let hex = attempt.uuid().simple().to_string();
-    let taken = format!("refs/heads/align52/{}", &hex[hex.len() - 12..]);
+    let v = ThoughtId::mint();
+    let taken = format!("refs/heads/align52/{}", worktree_name(v));
     work.git(&repo, &["symbolic-ref", &taken, "refs/heads/unborn"]);
-    let to = Place::Project(s.project);
-    s.script(
-        Route::Clear {
-            said: None,
-            to,
-            brief: "write:a.txt:x".into(),
-        },
-        None,
-    );
-    let v = s.legacy_startable("write:a.txt:x");
-    s.w.ok::<call::ThoughtStart>(&Start { id: v, attempt });
+    capture_as(&mut s, v, "write:a.txt:x");
     s.w.until("it failed", |m| m.thoughts[&v].status == Status::Failed);
     let why = &s.w.model.results_of(v)[0];
     assert!(why.summary.contains("symbolic ref"), "{}", why.summary);

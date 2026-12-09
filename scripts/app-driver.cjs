@@ -275,15 +275,11 @@ async function launch({ exe = RELEASE, fixture = false, isolated = false, fixtur
     if (!(await until('workspace', `!!document.querySelector('.deck') && __ws.records.projects.get(__ws.ui.view)?.folder === ${folder}`, 'true', 8)))
       throw new Error('The open fixture folder did not show its workspace');
   };
-  /** Home at rest again: the Composer empty and every result read (a result is a thought that finished; one still going has none to read). */
-  const rest = async () => {
-    await ask('workspace', `(__speech.cap.draft='', document.querySelector('.bar .newt').focus(), Promise.all([...__ws.records.thoughts.values()].filter(t => !t.read && (t.status === 'done' || t.status === 'failed')).map(t => __ws.call('thought.read', { id: t.id }).catch(() => 0))).then(() => 1))`);
-  };
   try {
     const shown = await event((x) => x.event === 'window');
     await event((x) => x.event === 'ready');
     if (front) (send('front'), await sleep(300));
-    return { tmp, project, pid: child.pid, window: shown.ms, send, state, rpc, ask, until, snapshot, closeHost, quit, seen, prepare, rest, cost, memory, events };
+    return { tmp, project, pid: child.pid, window: shown.ms, send, state, rpc, ask, until, snapshot, closeHost, quit, seen, prepare, cost, memory, events };
   } catch (e) {
     await quit();
     throw e;
@@ -302,11 +298,4 @@ function table(head, rows) {
   return all.map((r) => r.map((c, i) => (i ? c.padStart(w[i]) : c.padEnd(w[i]))).join('  ')).join('\n');
 }
 
-// Open the task sheet for a project in the native fixture.
-async function openProjectComposer(app) {
-  const id = await app.ask('workspace', "[...__ws.records.projects.values()].find(p=>p.kind==='folder' && p.open).id");
-  const project = JSON.stringify(id);
-  await app.ask('workspace', `(__ws.dismiss(), __ws.show(${project}), __ws.open({kind:'capture',session:''}), true)`);
-  if (!await app.until('workspace',"!!document.querySelector('#capture-input')?.offsetWidth",'true',8)) throw Error('The task composer did not open');
-}
-module.exports = { openProjectComposer, launch, awake, screens, sleep, table, THOUGHT, RELEASE, DEBUG, root };
+module.exports = { launch, awake, screens, sleep, table, THOUGHT, RELEASE, DEBUG, root };

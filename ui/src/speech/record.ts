@@ -1,5 +1,5 @@
 // Voice, recorded by the page so it is the same on every system (design §8, "What the recorder does"). The person holds
-// the talk key (⌥Space, or the `talk_key` preference) in the Composer or a reply field, or presses and holds the microphone control; a short click on the control
+// the talk key (⌥Space, or the `talk_key` preference) in a reply field, or presses and holds the microphone control; a short click on the control
 // keeps it on until the next click or Return. The microphone is asked for then and never before, heard through an
 // audio worklet, turned into 16 kHz mono 16-bit samples (pcm.ts) and sent on the stream `dictation.start` opens, within
 // its credit. It is stopped at once on release, when the stream is closed by the core, on any error and when the page
@@ -10,12 +10,10 @@
 // (local.ts), the page reports the level and the transcript as it grows (`dictation.report`), and when the person has
 // let go, the whole transcript: the core does with it exactly what it does with a service's answer.
 //
-// A dictation is one of two things (the core's targets): a new thought, captured as typing and Return would have, or
-// words for a field, which arrive in the dictation's row and are put at the field's caret for the person to send. A
-// new thought can still end as words: E while it records ("Edit first") ends it there and then, and its words arrive
-// in the field with nothing captured (`dictation.finish` with `as: "text"`).
+// A dictation is one of two things (the core's targets): a new thought (via the background hold-to-talk shortcut), or
+// words for a reply field, which arrive in the dictation's row and are put at the field's caret for the person to send.
 import type { DictationTarget } from '../../../core/proto/protocol.ts';
-import { type Stream, uuid7 } from '../client.ts';
+import { uuid7 } from '../client.ts';
 import { holds, isModifier, recorder } from '../keys.ts';
 import { talkKey } from '../page.ts';
 import { call, client, focus, pref, records, redraw } from '../page.ts';
@@ -26,7 +24,7 @@ import { BYTES, Pcm } from './pcm.ts';
 import { HERE, MICROPHONE } from '../system.ts';
 
 export type Field = HTMLTextAreaElement | HTMLInputElement;
-const FIELDS = '#capture-input, .reply input';
+const FIELDS = '.reply input';
 /** A key held shorter than this starts nothing, as in 1.2. */
 const HOLD = 150;
 /** A press of the control shorter than this is a click: it stays on. */
@@ -42,8 +40,6 @@ export const talk = {
   asking: false,
   /** Kept on by a click, until the next click or Return; else it ends with the hold. */
   latched: false,
-  /** A spoken new thought was ended with E: its words go to the field, to be edited before they are sent. */
-  edit: false,
   /** Why voice could not start: `service` for nothing set up to write it down, else the words to show. */
   said: '',
   /** It is written down on this machine, not by a speech service. */
@@ -57,7 +53,7 @@ export const talk = {
 /** Whether voice can be turned into text: by the speech service the person chose, or on this machine. */
 export const voiced = () => !!pref('speech_by') || ready();
 /** Why not, in words. */
-export const needs = () =>
+const needs = () =>
   local.now?.model === 'fetching' ? `Speech on ${HERE} is still downloading (${Math.floor((100 * local.now.have) / local.now.of)}%).` : `Voice needs setting up first: on ${HERE}, or with a speech service.`;
 /** What the host says when its helper cannot write a dictation down. */
 const WHY: Record<string, string> = {
@@ -85,9 +81,6 @@ let frames = 0;
 export const audio = () => (ear ? { state: ear.ctx.state, time: ear.ctx.currentTime, frames, rate: ear.rate } : null);
 /** This page's dictation, as the core has it. */
 export const mine = () => (talk.id ? records.dictations.get(talk.id) : undefined);
-/** The loudest recording under way, 0 to 1, whichever page records it: what the motion listens to. */
-export const loudness = () => Math.max(0, ...[...records.dictations.values()].filter((d) => d.phase === 'recording').map((d) => d.level)) / 100;
-export const recording = () => [...records.dictations.values()].some((d) => d.phase === 'recording');
 
 async function open(): Promise<Ear> {
   // Validate the stand-in or acquire the microphone stream BEFORE creating an AudioContext, so refused permissions or
@@ -160,7 +153,7 @@ function shut() {
   ending = 0;
 }
 function reset() {
-  Object.assign(talk, { id: '', kind: '', field: null, asking: false, latched: false, edit: false, local: false });
+  Object.assign(talk, { id: '', kind: '', field: null, asking: false, latched: false, local: false });
 }
 
 /** A line from the host's helper for the dictation `id`: the transcript as it grows goes into the dictation's row
@@ -277,7 +270,7 @@ function finish() {
   const id = talk.id;
   // The helper's input ends with the last samples: it writes down what is left and is gone.
   if (talk.local) stop(id, false);
-  void call('dictation.finish', { id, ...(talk.edit && { as: 'text' as const }) }).catch((e) => {
+  void call('dictation.finish', { id }).catch((e) => {
     if (talk.id !== id) return;
     reset();
     talk.said = e instanceof Error ? e.message : String(e);
@@ -287,12 +280,10 @@ function finish() {
   redraw();
 }
 
-/** Letting go: the microphone stops now, what the worklet still holds is handed over, and the core takes it from there.
- *  `edit`: a new thought ends as its words, in the field. */
-export function end(edit = false) {
+/** Letting go: the microphone stops now, what the worklet still holds is handed over, and the core takes it from there. */
+export function end() {
   if (talk.asking) return cancel();
   if (!ear || ending) return;
-  talk.edit = edit && talk.kind === 'thought';
   ear.deaf();
   ear.node.port.postMessage(0);
   ending = window.setTimeout(finish, 200);
@@ -311,9 +302,9 @@ export function cancel() {
   redraw();
 }
 
-/** Puts words into the field they were spoken for (else the Composer's) at its caret; nothing is sent. */
-export function place(words: string) {
-  const el = talk.field?.isConnected ? talk.field : document.querySelector<Field>('#capture-input');
+/** Puts words into the reply field they were spoken for at its caret; nothing is sent. */
+function place(words: string) {
+  const el = talk.field?.isConnected ? talk.field : null;
   if (!el || !words.trim()) return;
   const { text, caret } = into(el.value, el.selectionStart ?? el.value.length, el.selectionEnd ?? el.value.length, words);
   el.value = text;
@@ -341,28 +332,13 @@ export function follow() {
 
 // ——— The gestures ———
 
-let aim: (field: Field | null) => DictationTarget = () => ({ kind: 'text' });
-/** The Composer says what a dictation into `field` is for. */
-export const setAim = (f: typeof aim) => (aim = f);
-const speak = (field: Field | null) => void begin(aim(field), field);
+const speak = (field: Field | null) => void begin({ kind: 'text' }, field);
 
-export const voiceRecovery = () => talk.said === WHY.model ? 'Download model' : talk.said === WHY.engine ? 'Try again' : '';
-export function recoverVoice(field: Field | null) {
-  if (talk.said === WHY.model) {
-    cancel();
-    void model('install').catch(reason => { talk.said = reason instanceof Error ? reason.message : String(reason); redraw(); });
-  } else if (talk.said === WHY.engine) {
-    cancel();
-    talk.latched = true;
-    speak(field);
-  }
-}
-
-/** The field speech goes to: the one with the keyboard, else the Composer's; none inside a terminal. */
+/** The reply field speech goes to when it has the keyboard; none inside a terminal. */
 function fieldNow(): Field | null {
   const at = document.activeElement;
   if (at instanceof Element && at.closest('.xterm')) return null;
-  return at instanceof Element && at.matches(FIELDS) ? (at as Field) : document.querySelector<Field>('#capture-input');
+  return at instanceof Element && at.matches(FIELDS) ? (at as Field) : null;
 }
 
 let wait = 0, held = false, pressed = 0;
@@ -371,8 +347,6 @@ document.addEventListener('keydown', (e) => {
   // Escape cancels at any point; Return ends a recording that a click keeps on.
   if (e.key === 'Escape' && (busy || talk.said)) cancel();
   else if (e.key === 'Enter' && ear && talk.latched) end();
-  // E while a new thought records: its words go to the field instead. By the key's place, since ⌥ is held with it.
-  else if (e.code === 'KeyE' && ear && talk.kind === 'thought' && e.metaKey === talkKey().meta && e.ctrlKey === talkKey().control && !e.repeat && fieldNow()) end(true);
   else if (!recorder.on && holds(e, talkKey()) && fieldNow()) {
     if (!e.repeat && !wait && !held && !busy) {
       const field = fieldNow();

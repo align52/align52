@@ -285,7 +285,7 @@ pub fn writing_tools_state(view: *mut std::ffi::c_void) -> serde_json::Value {
 
 /// Tab reaches every control of the app's own pages, its buttons too, and not only its fields: a WKWebView leaves
 /// buttons and links out of Tab's reach unless the person turned on the system's keyboard navigation, and every
-/// control of the pages is a button (the review found the Composer's chip, agent control and microphone out of reach).
+/// control of the pages is a button (a review found buttons out of reach).
 /// WKPreferences `tabFocusesLinks` is the web view's own word for it; the page's preferences follow it at once.
 pub fn tab_to_controls(webview: *mut std::ffi::c_void) {
     use objc2::runtime::AnyObject;

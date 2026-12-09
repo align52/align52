@@ -35,6 +35,12 @@ static ALLOWED: AtomicBool = AtomicBool::new(false);
 /// The longest a look or a download may stall before it is given up.
 const STALL: Duration = Duration::from_secs(60);
 
+/// Whether install stops in `Installed` and waits for an explicit restart (macOS);
+/// on Windows the passive installer closes the app itself, so install and restart stay one step.
+const TWO_STEP_INSTALL: bool = cfg!(target_os = "macos");
+/// Longest first line of release notes kept as a one-line sidebar headline.
+const MAX_HEADLINE_CHARS: usize = 32;
+
 struct Updates<T = Update> {
     state: State,
     found: Option<T>,
@@ -44,7 +50,8 @@ impl<T> Updates<T> {
     fn begin_look(&mut self) -> bool {
         if matches!(
             self.state,
-            State::RestartFailed { .. }
+            State::Installed { .. }
+                | State::RestartFailed { .. }
                 | State::Restarting { .. }
                 | State::Looking
                 | State::Downloading { .. }
@@ -57,23 +64,56 @@ impl<T> Updates<T> {
         true
     }
 
-    fn retry_restart(&mut self) -> Result<String, String> {
-        let State::RestartFailed { version, .. } = &self.state else {
-            return Err("Align52 has no installed update waiting for a restart.".into());
+    fn begin_restart(&mut self) -> Result<String, String> {
+        let version = match &self.state {
+            State::Installed { version } | State::RestartFailed { version, .. } => version.clone(),
+            _ => return Err("Align52 has no installed update waiting for a restart.".into()),
         };
-        let version = version.clone();
         self.state = State::Restarting { version: version.clone() };
         Ok(version)
     }
+
     fn begin_install(&mut self) -> Result<Option<T>, String> {
         if matches!(self.state, State::Downloading { .. } | State::Installing { .. }) {
             return Ok(None);
         }
-        let (State::Available { version, .. }, Some(update)) = (&self.state, self.found.take()) else {
+        let version = match &self.state {
+            State::Available { version, .. } => version.clone(),
+            State::Failed { operation: Operation::Download | Operation::Install, version: Some(version), .. } => {
+                version.clone()
+            }
+            _ => return Err("There is no new version to install".into()),
+        };
+        let Some(update) = self.found.take() else {
             return Err("There is no new version to install".into());
         };
-        self.state = State::Downloading { version: version.clone(), percent: None };
+        self.state = State::Downloading { version, percent: None };
         Ok(Some(update))
+    }
+
+    fn fail_install(
+        &mut self,
+        update: T,
+        operation: Operation,
+        version: String,
+        kind: String,
+        why: String,
+        details: String,
+    ) {
+        self.found = Some(update);
+        self.state = State::Failed { operation, kind: Some(kind), details, why, version: Some(version) };
+    }
+
+    /// Completes an install on disk. Returns `true` when the host should restart immediately (Windows).
+    fn finish_install(&mut self, version: String, two_step: bool) -> bool {
+        self.found = None;
+        if two_step {
+            self.state = State::Installed { version };
+            false
+        } else {
+            self.state = State::Restarting { version };
+            true
+        }
     }
 }
 
@@ -209,18 +249,21 @@ fn look(app: &AppHandle) {
         let mut u = UPDATES.lock().unwrap();
         u.state = match checked {
             Ok(Some(update)) => {
-                let state = State::Available {
-                    version: update.version.clone(),
-                    notes: update.body.clone().unwrap_or_default(),
-                };
+                let notes = update.body.clone().unwrap_or_default();
+                let headline = headline_from_notes(&notes, &update.version);
+                let state = State::Available { version: update.version.clone(), notes, headline };
                 u.found = Some(update);
                 state
             }
             // No release names a version yet (the newest has no feed): nothing newer.
             Ok(None) | Err(Error::ReleaseNotFound) => State::Current { version: current },
-            Err(e) => {
-                State::Failed { operation: Operation::Check, details: e.to_string(), why: plain(&e), version: None }
-            }
+            Err(e) => State::Failed {
+                operation: Operation::Check,
+                kind: Some(failure_kind(&e).into()),
+                details: e.to_string(),
+                why: plain(&e),
+                version: None,
+            },
         };
         announce(&app, &u.state);
     });
@@ -251,21 +294,28 @@ fn install(app: &AppHandle) -> Result<(), String> {
                 || (),
             )
             .await;
-        let failure = |operation, e: Error| State::Failed {
-            operation,
-            details: e.to_string(),
-            why: plain(&e),
-            version: Some(version.clone()),
+        let fail = |update: Update, operation: Operation, e: Error| {
+            let mut u = UPDATES.lock().unwrap();
+            u.fail_install(update, operation, version.clone(), failure_kind(&e).into(), plain(&e), e.to_string());
+            announce(&app, &u.state);
         };
         let bytes = match downloaded {
             Ok(bytes) => bytes,
-            Err(e) => return set(&app, failure(Operation::Download, e)),
+            Err(e) => return fail(update, Operation::Download, e),
         };
         set(&app, State::Installing { version: version.clone() });
         if let Err(e) = update.install(bytes) {
-            return set(&app, failure(Operation::Install, e));
+            return fail(update, Operation::Install, e);
         }
-        restart(&app, version);
+        let restart_now = {
+            let mut u = UPDATES.lock().unwrap();
+            let now = u.finish_install(version.clone(), TWO_STEP_INSTALL);
+            announce(&app, &u.state);
+            now
+        };
+        if restart_now {
+            launch_installed(&app, version);
+        }
     });
     Ok(())
 }
@@ -274,16 +324,21 @@ fn install(app: &AppHandle) -> Result<(), String> {
 /// it none of this run's environment: right for a person, wrong for a check (`ALIGN52_PASSIVE`), whose run would then
 /// start on the person's own data folder, in front. A check's run is started again as it was started.
 pub(crate) fn restart_installed(app: &AppHandle) -> Result<Value, String> {
-    let version = UPDATES.lock().unwrap().retry_restart()?;
-    restart(app, version);
+    let version = {
+        let mut u = UPDATES.lock().unwrap();
+        let version = u.begin_restart()?;
+        announce(app, &u.state);
+        version
+    };
+    launch_installed(app, version);
     Ok(Value::Null)
 }
 
-fn restart(app: &AppHandle, version: String) {
-    set(app, State::Restarting { version: version.clone() });
+fn launch_installed(app: &AppHandle, version: String) {
     let result = start_installed();
     match result {
         Ok(()) => {
+            crate::core::abandon();
             crate::log(json!({"event":"updated"}));
             app.exit(0);
         }
@@ -292,6 +347,7 @@ fn restart(app: &AppHandle, version: String) {
             State::RestartFailed {
                 operation: RestartOperation::Restart,
                 version,
+                kind: Some("Could not start".into()),
                 details: e.to_string(),
                 why: "The update was installed, but Align52 could not restart.".into(),
             },
@@ -315,13 +371,64 @@ fn start_installed() -> io::Result<()> {
     std::process::Command::new(exe).args(std::env::args_os().skip(1)).spawn().map(drop)
 }
 
+/// First non-empty line of the release notes when it is short enough to stand as one sidebar headline.
+fn headline_from_notes(notes: &str, version: &str) -> Option<String> {
+    let first = notes.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let cleaned = first.trim_start_matches('#').trim_start();
+    if cleaned.is_empty() || cleaned.starts_with("- ") || cleaned.starts_with("* ") {
+        return None;
+    }
+    if cleaned.trim_start_matches('v') == version {
+        return None;
+    }
+    if cleaned.chars().count() > MAX_HEADLINE_CHARS {
+        return None;
+    }
+    Some(cleaned.to_owned())
+}
+
+/// Short label for the sidebar's one-line failed row, beside the full sentence from [`plain`].
+fn failure_kind(e: &Error) -> &'static str {
+    match e {
+        Error::Reqwest(_) | Error::Network(_) | Error::Http(_) => "GitHub not reached",
+        Error::Minisign(_)
+        | Error::Base64(_)
+        | Error::SignatureUtf8(_)
+        | Error::SignedVersionMismatch { .. }
+        | Error::MissingSignedVersion => "Bad signature",
+        Error::TargetNotFound(_) | Error::TargetsNotFound(_) | Error::UnsupportedArch | Error::UnsupportedOs => {
+            "No installer"
+        }
+        Error::Io(io) if io.kind() == io::ErrorKind::PermissionDenied => "Not permitted",
+        Error::Io(_) => "Could not write",
+        Error::AuthenticationFailed => "Not permitted",
+        Error::BinaryNotFoundInArchive
+        | Error::InvalidUpdaterFormat
+        | Error::FailedToDetermineExtractPath
+        | Error::TempDirNotFound
+        | Error::TempDirNotOnSameMountPoint => "Could not unpack",
+        Error::PreviousAppNotRestored(_) => "Could not replace",
+        Error::Semver(_)
+        | Error::Serialization(_)
+        | Error::UrlParse(_)
+        | Error::EmptyEndpoints
+        | Error::InsecureTransportProtocol
+        | Error::FormatDate => "Bad release feed",
+        _ => "Failed",
+    }
+}
+
 /// What went wrong, as a person would say it.
 fn plain(e: &Error) -> String {
     match e {
-        Error::Reqwest(_) | Error::Network(_) => {
+        Error::Reqwest(_) | Error::Network(_) | Error::Http(_) => {
             "Align52 could not reach GitHub, where new versions are published".into()
         }
-        Error::Minisign(_) | Error::Base64(_) | Error::SignatureUtf8(_) => {
+        Error::Minisign(_)
+        | Error::Base64(_)
+        | Error::SignatureUtf8(_)
+        | Error::SignedVersionMismatch { .. }
+        | Error::MissingSignedVersion => {
             "The new version's signature does not match Align52's, so it was not installed".into()
         }
         Error::TargetNotFound(_) | Error::TargetsNotFound(_) => {
@@ -342,6 +449,7 @@ mod tests {
             state: State::RestartFailed {
                 operation: RestartOperation::Restart,
                 version: "2.2".into(),
+                kind: Some("Could not start".into()),
                 why: "Restart failed.".into(),
                 details: "OS reason".into(),
             },
@@ -349,16 +457,121 @@ mod tests {
         let wire = serde_json::to_value(&updates.state).unwrap();
         assert_eq!(wire["state"], "restart_failed");
         assert_eq!(wire["operation"], "restart");
+        assert_eq!(wire["kind"], "Could not start");
         assert!(!updates.begin_look());
         assert!(updates.begin_install().is_err());
-        assert_eq!(updates.retry_restart().unwrap(), "2.2");
-        assert!(updates.retry_restart().is_err());
+        assert_eq!(updates.begin_restart().unwrap(), "2.2");
+        assert!(updates.begin_restart().is_err());
+    }
+
+    #[test]
+    fn two_step_install_waits_for_restart_while_one_step_restarts_immediately() {
+        let mut mac_updates = Updates {
+            state: State::Available { version: "4.0.2".into(), notes: String::new(), headline: None },
+            found: Some(1u8),
+        };
+        assert_eq!(mac_updates.begin_install().unwrap(), Some(1));
+        assert!(!mac_updates.finish_install("4.0.2".into(), true));
+        let wire = serde_json::to_value(&mac_updates.state).unwrap();
+        assert_eq!(wire["state"], "installed");
+        assert_eq!(wire["version"], "4.0.2");
+        assert!(!mac_updates.begin_look());
+        assert!(mac_updates.begin_install().is_err());
+        assert_eq!(mac_updates.begin_restart().unwrap(), "4.0.2");
+        assert_eq!(mac_updates.state, State::Restarting { version: "4.0.2".into() });
+        assert!(mac_updates.begin_restart().is_err());
+
+        let mut win_updates = Updates {
+            state: State::Available { version: "4.0.2".into(), notes: String::new(), headline: None },
+            found: Some(2u8),
+        };
+        assert_eq!(win_updates.begin_install().unwrap(), Some(2));
+        assert!(win_updates.finish_install("4.0.2".into(), false));
+        assert_eq!(win_updates.state, State::Restarting { version: "4.0.2".into() });
+    }
+
+    #[test]
+    fn failed_download_or_install_keeps_offer_so_install_can_be_retried() {
+        let mut updates = Updates {
+            state: State::Available { version: "4.0.2".into(), notes: String::new(), headline: None },
+            found: Some(9u8),
+        };
+        let offer = updates.begin_install().unwrap().unwrap();
+        updates.fail_install(
+            offer,
+            Operation::Download,
+            "4.0.2".into(),
+            "GitHub not reached".into(),
+            "Align52 could not reach GitHub, where new versions are published".into(),
+            "timeout".into(),
+        );
+        let wire = serde_json::to_value(&updates.state).unwrap();
+        assert_eq!(wire["state"], "failed");
+        assert_eq!(wire["operation"], "download");
+        assert_eq!(wire["kind"], "GitHub not reached");
+        assert_eq!(wire["version"], "4.0.2");
+        let retry = updates.begin_install().unwrap().unwrap();
+        assert_eq!(retry, 9);
+        updates.fail_install(
+            retry,
+            Operation::Install,
+            "4.0.2".into(),
+            "Not permitted".into(),
+            "permission denied".into(),
+            "EACCES".into(),
+        );
+        assert_eq!(updates.begin_install().unwrap(), Some(9));
+    }
+
+    #[test]
+    fn failure_kind_names_short_causes_for_updater_errors() {
+        assert_eq!(failure_kind(&Error::Network("dns".into())), "GitHub not reached");
+        assert_eq!(failure_kind(&Error::SignatureUtf8("bad".into())), "Bad signature");
+        assert_eq!(
+            failure_kind(&Error::SignedVersionMismatch { signed: "4.0.1".into(), announced: "4.0.2".into() }),
+            "Bad signature"
+        );
+        assert_eq!(failure_kind(&Error::MissingSignedVersion), "Bad signature");
+        assert_eq!(failure_kind(&Error::TargetNotFound("darwin-aarch64".into())), "No installer");
+        assert_eq!(failure_kind(&Error::Io(io::Error::new(io::ErrorKind::PermissionDenied, "ro"))), "Not permitted");
+        assert_eq!(failure_kind(&Error::Io(io::Error::other("disk full"))), "Could not write");
+        assert_eq!(failure_kind(&Error::AuthenticationFailed), "Not permitted");
+        assert_eq!(failure_kind(&Error::BinaryNotFoundInArchive), "Could not unpack");
+        assert_eq!(failure_kind(&Error::PreviousAppNotRestored("/tmp/old".into())), "Could not replace");
+        assert_eq!(failure_kind(&Error::EmptyEndpoints), "Bad release feed");
+        assert_eq!(failure_kind(&Error::InsecureTransportProtocol), "Bad release feed");
+    }
+
+    #[test]
+    fn headline_from_notes_keeps_short_first_line_and_omits_long_ones() {
+        assert_eq!(
+            headline_from_notes("Statistics for every agent", "4.0.2").as_deref(),
+            Some("Statistics for every agent")
+        );
+        assert_eq!(
+            headline_from_notes("\n\n# Page tabs beside the board\n\nLonger release description.", "4.0.2").as_deref(),
+            Some("Page tabs beside the board")
+        );
+        assert_eq!(headline_from_notes("", "4.0.2"), None);
+        assert_eq!(headline_from_notes("   \n  ", "4.0.2"), None);
+        assert_eq!(headline_from_notes("- Fixed a bug", "4.0.2"), None);
+        assert_eq!(headline_from_notes("v4.0.2\nMore details", "4.0.2"), None);
+        assert_eq!(headline_from_notes("4.0.2", "4.0.2"), None);
+        // One sidebar line: 32 characters fit beside the notice's indent, 33 do not.
+        assert_eq!(headline_from_notes(&"é".repeat(32), "4.0.2").map(|h| h.chars().count()), Some(32));
+        assert_eq!(headline_from_notes(&"é".repeat(33), "4.0.2"), None);
+        assert_eq!(
+            headline_from_notes("Align52 4.0.1 opens a page from the board as a tab beside the Project tab.", "4.0.1"),
+            None
+        );
     }
 
     #[test]
     fn two_windows_cannot_install_twice_or_install_an_offer_under_review() {
-        let offer =
-            || Updates { state: State::Available { version: "2.0.1".into(), notes: String::new() }, found: Some(7) };
+        let offer = || Updates {
+            state: State::Available { version: "2.0.1".into(), notes: String::new(), headline: None },
+            found: Some(7),
+        };
         let mut u = offer();
         assert!(u.begin_look());
         assert!(!u.begin_look());

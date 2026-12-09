@@ -1933,6 +1933,7 @@ fn an_immediate_restart_compares_which_terminal_is_running_even_at_the_same_coun
     let stale = Retire {
         when: When::Now,
         expected_terminal_set: before.terminal_set,
+        relaunch: false,
     };
     assert_eq!(
         client
@@ -1986,6 +1987,7 @@ fn the_core_stays_while_a_terminal_lives_and_retires_after_it() {
     let idle = Retire {
         expected_terminal_set: None,
         when: When::Idle,
+        relaunch: false,
     };
     c.call::<call::CoreRetire>(&idle).unwrap().unwrap();
     std::thread::sleep(Duration::from_millis(500));

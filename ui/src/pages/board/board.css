@@ -4,8 +4,10 @@
 .pb-line { display:flex; flex:none; flex-wrap:wrap; align-items:center; gap:var(--sp2); min-height:calc(var(--row-h) + var(--sp4)); padding:var(--sp1) var(--sp3); border-bottom:var(--hairline) solid var(--line2); background:var(--bg); font:var(--f-small); color:var(--fg2); }
 .pb-line > span > b { margin-right:var(--sp1); font:var(--f-code); color:var(--fg); }
 .pb-line .kit-view-switch { margin-left:auto; }
-.pb-port { flex:1; position:relative; overflow:clip; isolation:isolate; touch-action:none; overscroll-behavior:contain; background-size:var(--grid-size,var(--sp5)) var(--grid-size,var(--sp5)); }
-.pb-tile,.pb-region,.pb-cell,.pb-selection,.pb-paper { position:absolute; }
+/* The port is a layer of its own at 100 %, so marks animating elsewhere in the window (a working agent's sign in a tab)
+   never make the zoomed plane in it a composited layer through overlap; the plane is painted into the port at its zoom. */
+.pb-port { flex:1; position:relative; overflow:clip; isolation:isolate; will-change:opacity; touch-action:none; overscroll-behavior:contain; background-size:var(--grid-size,var(--sp5)) var(--grid-size,var(--sp5)); }
+.pb-tile,.pb-region,.pb-cell,.pb-selection { position:absolute; }
 .pb-region { border-radius:var(--craft-radius); background:var(--flow-fill); box-shadow:var(--ring-plane); }
 .pb-region[data-selected] { box-shadow:var(--craft-selection); }
 .pb-region h2 { display:flex; align-items:baseline; gap:var(--sp2); width:max-content; margin:var(--sp2) var(--sp3); font:var(--f-label); color:var(--fg2); transform:scale(var(--connection-scale)); transform-origin:top left; }
@@ -17,14 +19,52 @@
 .pb-cell[data-state=draft] .pb-mini-ink { background:repeating-conic-gradient(var(--page-ink,var(--draw-line)) 0 25%,transparent 0 50%) 0 0 / var(--sp5) var(--sp5); }
 .pb-thumbnail,.pb-thumbnail iframe { width:100%; height:100%; border:0; display:block; pointer-events:none; }
 .pb-side { border-inline-start:var(--hairline) solid var(--line2); background:var(--raised); }
-.pb-scroll,.pb-pieces { overflow:auto; min-width:0; }
-.pb-document.page-pane { flex:1; padding:0; overflow:hidden; }
+.pb-side > .pb-scroll { flex:1; min-height:0; }
+.pb-scroll { overflow:auto; min-width:0; }
 .pb-tools { position:absolute; z-index:var(--layer-bar); top:var(--sp3); left:var(--sp3); }
-.pb-paper,.pb-selection { z-index:var(--layer-row); }
+.pb-selection { z-index:var(--layer-row); }
 .pb-selection { min-width:min-content; max-width:calc(100% - var(--sp3)); }
 .pb-selection form,.pb-receipt { display:flex; gap:var(--sp2); align-items:center; }
 .pb-workspace:is(:focus,:focus-visible,:focus-within),.pb-canvas,.pb-port,.pb-port .board-plane { outline:none; }
 @container (max-width:720px) { .pb-body:has(.pb-side) > .pb-main { flex:0 0 24%; } }
+
+/* A note: text in one tile at the tile column's width, growing line by line. The first line is its title. */
+.pb-note { position:absolute; box-sizing:border-box; width:264px; padding:13px 16px 15px; border-radius:var(--craft-radius);
+  background:var(--craft-fill); box-shadow:var(--ring-plane),var(--shadow-plane); font:var(--f-reading); color:var(--fg);
+  overflow-wrap:anywhere; cursor:default; }
+.pb-note[data-writing] { z-index:1; background:color-mix(in srgb,var(--craft-fill),#fff 3%); box-shadow:0 0 0 1px var(--field-focus),var(--shadow-plane); cursor:text; }
+.pb-note[data-selected] { box-shadow:var(--craft-selection); }
+.pb-note-text { display:block; outline:none; caret-color:var(--accent); white-space:pre-wrap; }
+.pb-note[data-capped] .pb-note-text { max-height:var(--cap); overflow:hidden;
+  mask-image:linear-gradient(#000 calc(var(--cap) - 22px),transparent var(--cap)); }
+.pb-note-line { position:relative; }
+.pb-note-line[data-gap="2"] { margin-top:2px; }
+.pb-note-line[data-gap="10"] { margin-top:10px; }
+.pb-note-line[data-kind=title] { font-weight:600; }
+.pb-note:not([data-maker=you]) .pb-note-line[data-kind=title] { padding-right:24px; }
+.pb-note-line:is([data-kind=item],[data-kind=check],[data-kind=done]) { padding-left:22px; }
+.pb-note-line[data-kind=item]::before { content:""; position:absolute; left:5px; top:9px; width:4px; height:4px; background:var(--fg2); }
+.pb-note-line[data-kind=done] { color:var(--hint); }
+.pb-note-box { position:absolute; left:0; top:4px; width:14px; height:14px; border-radius:4px; background:rgb(255 255 255/.03);
+  box-shadow:0 0 0 1px rgb(255 255 255/.26),inset 0 .5px 0 rgb(255 255 255/.12); cursor:pointer; user-select:none; }
+.pb-note-line[data-kind=done] .pb-note-box { background:#34353b; box-shadow:0 0 0 1px rgb(255 255 255/.16); }
+.pb-note-box svg { display:block; width:14px; height:14px; fill:none; stroke:var(--fg2); stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; }
+.pb-note-text[data-empty] .pb-note-line[data-kind=title]::before { content:"Title"; position:absolute; left:0; top:0; font-weight:400; color:var(--fg3); pointer-events:none; }
+.pb-note-mark { position:absolute; top:16px; right:14px; width:16px; height:16px; }
+.pb-note-mark .kit-mark { display:block; width:16px; height:16px; }
+/* The tie to the element a note is on: one thin still line; on a piece it ends inside the tile in a small square. */
+.pb-note-tie { position:absolute; height:1px; margin-top:-.5px; background:rgb(255 255 255/.3); transform-origin:0 50%; pointer-events:none; }
+.pb-note-tie b { position:absolute; right:-2px; top:-2px; width:5px; height:5px; background:var(--fg); box-shadow:0 0 0 1px var(--bg); }
+.pb-note-gone { position:absolute; width:264px; border-radius:var(--craft-radius); background:var(--line2); opacity:.75; pointer-events:none;
+  mask:repeating-conic-gradient(#000 0 25%,transparent 0 50%) 0 0/8px 8px; animation:pb-note-gone .9s ease-out forwards; }
+@keyframes pb-note-gone { to { opacity:0; } }
+/* A binned note in the idea bin: its first lines at the row's small sizes, the title in the row and the next line under it. */
+.pb-note-mini { position:absolute; inset:0; box-sizing:border-box; padding:4px 6px; overflow:hidden; background:var(--craft-fill);
+  font:400 round(11px*var(--ts),1px)/round(14px*var(--ts),1px) var(--ui); color:var(--fg); overflow-wrap:anywhere; }
+.pb-note-mini .pb-note-line:is([data-gap="2"],[data-gap="10"]) { margin-top:0; }
+.pb-note-mini .pb-note-line:is([data-kind=item],[data-kind=check],[data-kind=done]) { padding-left:0; }
+.pb-note-mini .pb-note-box,.pb-note-mini .pb-note-line[data-kind=item]::before { display:none; }
+.pb-bin-note-line { grid-column:3 / 5; grid-row:2; min-width:0; font:var(--f-small); color:var(--fg2); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 
 @container (max-width:760px) {
   .pb-line { gap:var(--sp1); padding-inline:var(--sp2); }

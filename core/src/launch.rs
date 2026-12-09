@@ -68,6 +68,9 @@ pub fn prepare(
     if let Some(why) = agents::removed(&l.agent) {
         return Err(why);
     }
+    if l.resume.is_some() && !agent.caps().resume {
+        return Err(format!("{} cannot resume a conversation", agent.name()));
+    }
     let hook =
         crate::roles::program().map_err(|e| format!("Align52 cannot find its own program: {e}"))?;
     let channel = Channel::of(agent);

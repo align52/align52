@@ -1,7 +1,8 @@
 // Pure types and projections over the portable pages wire types (docs/build/pages-contract.md).
 // Nothing here touches the DOM, Tauri, or workspace singletons, so unit tests run directly under Node.
-import type { BoardPage, PagePiece, PageState as WirePageState } from '../../../../core/proto/protocol.ts';
+import type { BinDisk, BinFile, BoardNote, BoardPage, PageState as WirePageState } from '../../../../core/proto/protocol.ts';
 import type { PageState as KitPageState } from '../../kit/state.tsx';
+import { noteTitle } from './note-text.ts';
 
 /** The five supported agents of Align52 4.0 plus device writes (`you`). */
 const MAKER_NAMES: Readonly<Record<string, string>> = {
@@ -28,16 +29,6 @@ export function pieceAddress(page: Pick<BoardPage, 'area' | 'name'>, piece: stri
 /** Map wire state (`idea_bin`) to the kit's state word (`bin`). */
 export function toKitState(state: WirePageState): KitPageState {
   return state === 'idea_bin' ? 'bin' : state;
-}
-
-/** Normalize one address segment per docs/build/pages-contract.md: lowercase Unicode letters and digits,
- *  runs of other characters joined by one hyphen, leading and trailing hyphens dropped, empty -> `element`. */
-export function normalizeSegment(raw: string): string {
-  const clean = raw
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, '-')
-    .replace(/^-+|-+$/g, '');
-  return clean || 'element';
 }
 
 /** Resolve only published addresses. Forward references acquire an edge on their next snapshot. */
@@ -88,7 +79,7 @@ export function formatPageDate(timeMs: number, nowMs: number = Date.now(), utc =
 
 /** One entry listed in the idea bin pane: either a whole binned page or a binned piece of an active page. */
 export interface BinnedItem {
-  kind: 'page' | 'piece';
+  kind: 'page' | 'piece' | 'note';
   address: string;
   pageAddress: string;
   title: string;
@@ -97,15 +88,26 @@ export interface BinnedItem {
   maker: string;
   time: number;
   version: string;
-  page: BoardPage;
+  page?: BoardPage;
+  note?: BoardNote;
+  binnedBy?: string;
+  binnedSession?: string | null;
+  binnedReason?: string | null;
+  binnedAt?: number;
+  binnedAutomatic?: boolean;
+  files: BinFile[];
+  bytes: number;
 }
 
 /** Collect binned pages and archived/unselected pieces of visible pages, newest first then by address. */
-export function binnedItems(pages: readonly BoardPage[]): BinnedItem[] {
+export function binnedItems(pages: readonly BoardPage[], binDisk?: BinDisk | null, notes: readonly BoardNote[] = []): BinnedItem[] {
+  const diskByAddress = new Map(binDisk?.entries.map((entry) => [entry.address, entry]) ?? []);
   const out: BinnedItem[] = [];
   for (const page of pages) {
     const addr = pageAddress(page);
     if (page.state === 'idea_bin') {
+      const info = page.binned ?? undefined;
+      const disk = diskByAddress.get(addr);
       out.push({
         kind: 'page',
         address: addr,
@@ -113,30 +115,160 @@ export function binnedItems(pages: readonly BoardPage[]): BinnedItem[] {
         title: page.title,
         area: page.area ?? null,
         maker: page.maker.agent,
-        time: page.time,
+        time: info?.at ?? page.time,
         version: page.version,
         page,
+        ...(info ? {
+          binnedBy: info.by.agent,
+          binnedSession: info.by.session ?? null,
+          binnedReason: info.reason ?? null,
+          binnedAt: info.at,
+          binnedAutomatic: info.automatic ?? false,
+        } : {}),
+        files: disk?.files ?? [],
+        bytes: disk?.bytes ?? 0,
       });
       continue;
     }
     for (const piece of page.pieces) {
       if (piece.state !== 'idea_bin') continue;
+      const pieceAddr = pieceAddress(page, piece.name);
+      const info = piece.binned ?? undefined;
+      const disk = diskByAddress.get(pieceAddr);
       out.push({
         kind: 'piece',
-        address: pieceAddress(page, piece.name),
+        address: pieceAddr,
         pageAddress: addr,
         title: page.title,
         piece: piece.name,
         area: page.area ?? null,
         maker: page.maker.agent,
-        time: page.time,
+        time: info?.at ?? page.time,
         version: page.version,
         page,
+        ...(info ? {
+          binnedBy: info.by.agent,
+          binnedSession: info.by.session ?? null,
+          binnedReason: info.reason ?? null,
+          binnedAt: info.at,
+          binnedAutomatic: info.automatic ?? false,
+        } : {}),
+        files: disk?.files ?? [],
+        bytes: disk?.bytes ?? 0,
       });
     }
   }
+  for (const note of notes) {
+    const info = note.binned;
+    if (!info) continue;
+    out.push({
+      kind: 'note',
+      address: note.id,
+      pageAddress: 'note:' + note.id,
+      title: noteTitle(note.text),
+      area: null,
+      maker: note.maker.agent,
+      time: info.at,
+      version: note.version,
+      note,
+      binnedBy: info.by.agent,
+      binnedSession: info.by.session ?? null,
+      binnedReason: info.reason ?? null,
+      binnedAt: info.at,
+      binnedAutomatic: info.automatic ?? false,
+      files: [],
+      bytes: 0,
+    });
+  }
   out.sort((a, b) => b.time - a.time || a.address.localeCompare(b.address));
   return out;
+}
+
+/** Count entries binned by agents since the person last opened the idea bin, with their unique agent ids. */
+export function binArrivals(items: readonly BinnedItem[], seenAt: number): {
+  count: number;
+  agents: string[];
+  latest: number;
+} {
+  let count = 0;
+  let latest = 0;
+  const agents: string[] = [];
+  const seenAgents = new Set<string>();
+  for (const item of items) {
+    if (item.binnedAt !== undefined && item.binnedAt > latest) latest = item.binnedAt;
+    if (item.binnedAt === undefined || item.binnedAt <= seenAt) continue;
+    if (item.binnedBy === 'you') continue;
+    count++;
+    if (item.binnedBy && !seenAgents.has(item.binnedBy)) {
+      seenAgents.add(item.binnedBy);
+      agents.push(item.binnedBy);
+    }
+  }
+  return { count, agents, latest };
+}
+
+/** Format a byte count for the idea bin ("412 KB", "1.3 MB"). */
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+}
+
+/** Short display path for a content-addressed version file ("pages/files/3f9a…c21"). */
+export function formatDigestPath(digest: string): string {
+  return digest.length > 8 ? `pages/files/${digest.slice(0, 4)}…${digest.slice(-3)}` : `pages/files/${digest}`;
+}
+
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+
+/** Format a bin entry timestamp ("2 min", "9:12 AM", "Yesterday", "Mon", "2 Dec"). */
+export function formatBinTime(timeMs: number, nowMs: number = Date.now(), utc = false): string {
+  const d = new Date(timeMs);
+  const now = new Date(nowMs);
+  if (Number.isNaN(d.getTime())) return '';
+  const diffMs = nowMs - timeMs;
+  if (diffMs >= 0 && diffMs < 60 * 60 * 1000) {
+    return `${Math.max(1, Math.floor(diffMs / 60_000))} min`;
+  }
+  const year = utc ? d.getUTCFullYear() : d.getFullYear();
+  const month = utc ? d.getUTCMonth() : d.getMonth();
+  const day = utc ? d.getUTCDate() : d.getDate();
+  const nowYear = utc ? now.getUTCFullYear() : now.getFullYear();
+  const nowMonth = utc ? now.getUTCMonth() : now.getMonth();
+  const nowDay = utc ? now.getUTCDate() : now.getDate();
+  if (year === nowYear && month === nowMonth && day === nowDay) {
+    const hours24 = utc ? d.getUTCHours() : d.getHours();
+    const minutes = utc ? d.getUTCMinutes() : d.getMinutes();
+    const period = hours24 >= 12 ? 'PM' : 'AM';
+    const hours12 = hours24 % 12 || 12;
+    return `${hours12}:${String(minutes).padStart(2, '0')} ${period}`;
+  }
+  const startOfDay = (y: number, m: number, dt: number) => Date.UTC(y, m, dt);
+  const dayDiff = Math.round((startOfDay(nowYear, nowMonth, nowDay) - startOfDay(year, month, day)) / 86_400_000);
+  if (dayDiff === 1) return 'Yesterday';
+  if (dayDiff > 1 && dayDiff < 7) {
+    return WEEKDAYS[utc ? d.getUTCDay() : d.getDay()]!;
+  }
+  const short = `${day} ${MONTHS[month]!}`;
+  return year === nowYear ? short : `${short} ${year}`;
+}
+
+/** Label for the whole-bin final deletion key ("Delete 5 pages and 2 pieces for good"). */
+export function emptyBinLabel(pages: number, pieces: number, notes = 0): string {
+  const parts: string[] = [];
+  if (pages > 0) parts.push(`${pages} ${pages === 1 ? 'page' : 'pages'}`);
+  if (pieces > 0) parts.push(`${pieces} ${pieces === 1 ? 'piece' : 'pieces'}`);
+  if (notes > 0) parts.push(`${notes} ${notes === 1 ? 'note' : 'notes'}`);
+  return parts.length ? `Delete ${parts.join(' and ')} for good` : 'Delete for good';
+}
+
+/** Map of page addresses to versions guarding an EmptyBin edit against concurrent changes. */
+export function emptyBinVersions(items: readonly BinnedItem[]): Record<string, string> {
+  const versions: Record<string, string> = {};
+  for (const item of items) versions[item.pageAddress] = item.version;
+  return versions;
 }
 
 export interface BoardCounts {
@@ -149,7 +281,7 @@ export interface BoardCounts {
 }
 
 /** Summary counts for the board's header line. */
-export function boardCounts(pages: readonly BoardPage[]): BoardCounts {
+export function boardCounts(pages: readonly BoardPage[], notes: readonly BoardNote[] = []): BoardCounts {
   let truth = 0;
   let draft = 0;
   let changed = 0;
@@ -159,7 +291,7 @@ export function boardCounts(pages: readonly BoardPage[]): BoardCounts {
     else draft++;
     if (page.described_files_changed) changed++;
   }
-  const bin = binnedItems(pages).length;
+  const bin = binnedItems(pages, null, notes).length;
   return { truth, draft, changed, bin, visible: truth + draft, empty: pages.length === 0 };
 }
 
@@ -167,10 +299,4 @@ export function boardCounts(pages: readonly BoardPage[]): BoardCounts {
 export function findBoardPage(pages: readonly BoardPage[], address: string): BoardPage | undefined {
   return pages.find((p) => pageAddress(p) === address)
     ?? pages.find((p) => p.pieces.some((piece) => pieceAddress(p, piece.name) === address));
-}
-
-/** Pieces addressable when reading a page: non-binned pieces on an active page, or all pieces on a binned page. */
-export function addressablePieces(page: BoardPage): PagePiece[] {
-  if (page.state === 'idea_bin') return page.pieces;
-  return page.pieces.filter((p) => p.state !== 'idea_bin');
 }

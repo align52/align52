@@ -180,6 +180,31 @@ fn project_piece(form: &str, bytes: &[u8], name: &str) -> Option<Vec<u8>> {
     None
 }
 
+pub(super) fn piece_size(root: &Path, page: &BoardPage, piece: &PagePiece) -> u64 {
+    let source = piece.source.as_ref();
+    let form = source.map_or(page.form.as_str(), |s| s.form.as_str());
+    let file = source.map(|s| &s.file).or_else(|| page.files.first());
+    let Some(file) = file else {
+        return 0;
+    };
+    if file.digest.len() != 64 || !file.digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return 0;
+    }
+    let Ok(path) = files::path(root, &format!("{DIR}/pages/files/{}", file.digest)) else {
+        return 0;
+    };
+    let Ok(bytes) = fs::read(path) else {
+        return 0;
+    };
+    let selector = source.map_or(Some(piece.name.as_str()), |s| s.selector.as_deref());
+    let diagram = matches!(form, "dot" | "mermaid") && source.is_some();
+    if let Some(name) = selector.filter(|_| !diagram) {
+        project_piece(form, &bytes, name).map_or(piece.name.len() as u64, |p| p.len() as u64)
+    } else {
+        bytes.len() as u64
+    }
+}
+
 pub(crate) fn fetch(root: &Path, args: FetchPage) -> Result<PageContent, Error> {
     let mut index = decode(files::document(root, INDEX)?.as_deref())?;
     let (parent, piece) = resolve_saved(root, &mut index, &args.name)?;

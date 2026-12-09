@@ -1,11 +1,13 @@
-// Core design §3. A pending core update names the live work before offering restart.
+// Core design §3. The window while the running core speaks another version of the protocol than this Align52: what
+// runs, and the person's choice to wait for its sessions to end or to restart it now. A compatible core that waits to
+// take over is the sidebar's update notice instead (update.tsx).
 import { useEffect, useState } from 'preact/hooks';
 import { VERSION, type CoreStatus } from '../../../core/proto/protocol.ts';
 import { call, records } from '../page.ts';
 import { Failed } from '../signs/index.tsx';
 import { plural } from '../ui.tsx';
 
-export function CoreUpdate({ waiting = false }: { waiting?: boolean }) {
+export function CoreUpdate() {
   const [status, setStatus] = useState<CoreStatus | null>(null);
   const [readError, reportRead] = useState('');
   const [actionError, reportAction] = useState('');
@@ -27,14 +29,14 @@ export function CoreUpdate({ waiting = false }: { waiting?: boolean }) {
         if (alive) reportRead(e instanceof Error ? e.message : String(e));
       } finally {
         reading = false;
-        if (alive && waiting && !document.hidden) timer = window.setTimeout(read, 5000);
+        if (alive && !document.hidden) timer = window.setTimeout(read, 5000);
       }
     };
     const visible = () => { clearTimeout(timer); void read(); };
     visible();
     document.addEventListener('visibilitychange', visible);
     return () => { alive = false; clearTimeout(timer); document.removeEventListener('visibilitychange', visible); };
-  }, [waiting, live, attempt]);
+  }, [live, attempt]);
   async function retire(when: 'idle' | 'now') {
     if (busy) return;
     setBusy(true);
@@ -62,7 +64,7 @@ export function CoreUpdate({ waiting = false }: { waiting?: boolean }) {
     </div>
     {status && <><span>Running core {status.build}</span><span>{plural(status.terminals, 'live session', 'live sessions')}</span>
       {!newer && <div class="core-actions">
-        {waiting && <button class="btn" disabled={busy || !!accepted} onClick={() => void retire('idle')}>Wait for sessions to end</button>}
+        <button class="btn" disabled={busy || !!accepted} onClick={() => void retire('idle')}>Wait for sessions to end</button>
         <button aria-label={restart} title={restart} class={status.terminals ? 'btn danger' : 'btn'} disabled={busy || accepted === 'now'} onClick={() => void retire('now')}>Restart now{status.terminals > 0 && <span class="core-impact"> (ends {plural(status.terminals, 'session', 'sessions')})</span>}</button></div>}</>}
     {readError && <Failed>Align52 could not read the running core. {readError} <button class="btn" onClick={() => retry(n => n + 1)}>Read core status again</button></Failed>}
     {actionError && <Failed>Align52 could not change when the core restarts. {actionError}</Failed>}

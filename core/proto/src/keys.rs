@@ -29,12 +29,13 @@ const fn app(id: &'static str, key: &'static str, name: &'static str, menu: bool
 }
 
 /// Every key Align52's own window acts on with Command (Control on Windows): the menu's commands, Settings' sections,
-/// the field for a thought's lists, and the keys a terminal and a sheet take.
+/// and the keys a terminal and a sheet take.
 pub const APP_KEYS: &[AppKey] = &[
     app("new-task", "⌘N", "New session", true),
     app("new-terminal", "⌘T", "New terminal", true),
     app("open-workspace", "⌘O", "New project", true),
     app("pop-out", "⇧⌘N", "Open project in new window", true),
+    app("pop-tab", "⇧⌘T", "Move tab to new window", true),
     app("close-tab", "⌘W", "Close tab", true),
     app("find", "⌘F", "Find in terminal", true),
     app("sidebar", "⌃⌘S", "Show or hide sidebar", true),
@@ -68,8 +69,6 @@ pub const APP_KEYS: &[AppKey] = &[
     app("section-appearance", "⌘6", "Appearance in Settings", false),
     app("section-terminal", "⌘7", "Terminal in Settings", false),
     app("section-about", "⌘8", "About in Settings", false),
-    app("agents", "⌘J", "Choose agent", false),
-    app("places", "⌘K", "Choose destination", false),
     app("undo", "⌘Z", "Undo", false),
     app("copy", "⌘C", "Copy", false),
     app("paste", "⌘V", "Paste", false),
@@ -114,6 +113,8 @@ pub const WINDOWS_KEYS: &[(&str, &str)] = &[
     // Start a session with Control-N. Keep the existing pop-out shortcut.
     ("⌘N", "⌃N"),
     ("⇧⌘N", "⌃⇧M"),
+    // ⌘T is Ctrl+Shift+T already: moving a tab to a new window takes L on Windows, leaving B and H free.
+    ("⇧⌘T", "⌃⇧L"),
     // ⌘U is Ctrl+Shift+U already: the plan beside the terminal takes Y, beside U. No command, no text field and no
     // key a person records has Ctrl+Shift+Y, and a terminal's program never receives Control and Shift with a letter.
     ("⇧⌘U", "⌃⇧Y"),

@@ -46,7 +46,7 @@ The Mac build needs stable Rust, Node 22 and macOS 13 or later. Windows build in
 
 `smoke.sh` runs the app in passive mode during its checks. The smoke suite needs a desktop session and expects zsh. CI runs verification on pull requests, pushes to `main` and `rebuild*` branches, and manual dispatch.
 
-More, each described at the top of its file: `host/scripts/measure.sh` (idle cost, launch, typing delay), `core/scripts/measure.sh`, `core/scripts/live-agents.sh` (the real agents, on your own accounts; never part of CI), and under `scripts/` the page renderers `motion-pages.cjs`, `instrument-shots.cjs`, and `motion-fidelity.cjs`.
+More, each described at the top of its file: `host/scripts/measure.sh` (idle cost, launch, typing delay), `core/scripts/measure.sh`, `core/scripts/live-agents.sh` (the real agents, on your own accounts; never part of CI), and under `scripts/` the page renderers `motion-pages.cjs` and `instrument-shots.cjs`.
 
 ## Where things are decided
 

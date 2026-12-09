@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-const COMMANDS: &[&str] = &["show", "built", "read", "still-true"];
+const COMMANDS: &[&str] = &["show", "built", "read", "still-true", "bin", "note"];
 
 const PROBES: &[&str] = &[
     "align52",
@@ -487,7 +487,7 @@ mod tests {
                 .lines()
                 .filter(|l| l.starts_with("prefix_rule"))
                 .count(),
-            8
+            10
         );
         for agent in ["claude", "opencode"] {
             let mut doc = Document::new(None, false);
@@ -500,7 +500,7 @@ mod tests {
             };
             let rows = permissions.as_array().unwrap();
             let mut expected = Vec::new();
-            for verb in ["show", "built", "read", "still-true"] {
+            for verb in ["show", "built", "read", "still-true", "bin", "note"] {
                 assert!(rules.contains(&format!(r#"["align52","{verb}"]"#)));
                 if agent == "claude" {
                     expected.push(json!(format!("Bash(align52 {verb} *)")));

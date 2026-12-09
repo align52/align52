@@ -36,23 +36,26 @@ export type HostCalls = HostUpdateCalls & {
   'host.ready': { args: Record<string, never>; result: null };
   /** The window minimised, maximised or put back, or closed: for the page's own caption buttons and menu (Windows);
    *  `quit` ends the app, which closing its window does not. `pop` takes a workspace out into a window of its own, of
-   *  the size `w` by `h`; `front` brings that window forward, at `at`, and with `focus` false leaves the keyboard where
-   *  it is; `title` names this window; `out` says which
-   *  workspaces are out (their projects); `menu` is a command only the main window carries out. */
+   *  the size `w` by `h`, or with `window` opens the project's tab window of that id, at `x`, `y` on the screen when
+   *  given; `front` brings either forward, at `at`, and with `focus` false leaves the keyboard where it is; `title`
+   *  names this window; `out` says which workspaces are out (their projects) and which tab windows the host keeps
+   *  (`<project>_<window>`); `under` names the workspace windows under a point of the screen, this one aside, the one
+   *  most likely in front first;
+   *  `menu` is a command only the main window carries out. */
   'host.window': {
     args:
       | { do: 'minimize' | 'maximize' | 'close' | 'quit' | 'out' }
       | { do: 'title'; text: string }
       | { do: 'menu'; id: string }
-      | { do: 'pop'; project: string; tab?: 'project' | 'draw'; w: number; h: number }
-      | { do: 'front'; project: string; tab?: 'project' | 'draw'; at?: string; focus?: false };
+      | { do: 'under'; x: number; y: number }
+      | { do: 'pop'; project: string; window?: string; w: number; h: number; x?: number; y?: number }
+      | { do: 'front'; project: string; window?: string; at?: string; focus?: false };
     result: string[] | null;
   };
   /** Where Align52 shows itself (host presence rules), as the host decides it for both
    *  pages at once; the host says it again whenever it changes (the `ui` event `where`). With `shows`, the workspace
-   *  says what its window shows: the New task sheet, a workspace's visible terminals,
-   *  or anything else. */
-  'host.where': { args: { shows?: 'new-task' | 'terminals' | 'elsewhere'; terminals?: string[] }; result: Where };
+   *  says what its window shows: a workspace's visible terminals, or anything else. */
+  'host.where': { args: { shows?: 'terminals' | 'elsewhere'; terminals?: string[] }; result: Where };
   /** Has the system open a web address, or a path inside a folder the person opened (a file of text in the default
    *  text editor; anything else, and with `reveal`, shown in Finder). The host refuses everything else. `probe`:
    *  nothing is opened, and the reply is what would be, or null. A path is taken from `cwd` unless it is whole. */
@@ -74,7 +77,6 @@ export type HostCalls = HostUpdateCalls & {
   /** What a preview's frame is given (host/src/frames.rs): `base`, the address of this machine a file's whole path
    *  is added to for a frame to load it; and with `listens`, a local web address, whether anything answers there
    *  now. Refused, in a sentence, by a host that cannot hold a frame to this machine. */
-  'host.picture_power': { args: {}; result: number | null };
   'host.frame': { args: { listens?: string }; result: { base: string; listens?: boolean } };
   'host.login': { args: { on?: boolean; open?: boolean }; result: HostLogin };
 };
@@ -219,7 +221,7 @@ export class Stream {
 
 /** What a page asks of the host before the core has answered: the host answers these itself, and the window needs
  *  them at once (shown once the page has drawn, and its own buttons and menu; and whether it is in front, for what
- *  moves only then, such as the Composer's line). Every other call waits for the welcome. */
+ *  moves only then). Every other call waits for the welcome. */
 const UNWAITED: ReadonlySet<Name> = new Set<Name>(['host.ready', 'host.window', 'host.where']);
 
 export class Client {

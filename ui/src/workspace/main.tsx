@@ -1,13 +1,12 @@
 import { historySurface } from './board-keys.tsx';
 // The workspace window: the sidebar, the title bar, a workspace's panes, the rail at its foot, and
 // the sheet that hangs from the title bar. Instrument (design/ui-directions/NOTES.md §6).
-import { timing } from '../motion/timing.ts';
+import { effectsOf, power, timing } from '../motion/timing.ts';
 import { zoomFocusedBoard } from './board-view.ts';
 import { Failed, Loading } from '../signs/index.tsx';
 import '../tokens.css';
 import '../parts.css';
 import '@xterm/xterm/css/xterm.css';
-import '../motion/motion.css';
 import './fonts.css';
 import './window.css';
 import '../way.css';
@@ -17,36 +16,30 @@ import { listen } from '@tauri-apps/api/event';
 import { waitingTerminals } from '../terminal-notices.ts';
 import { render } from 'preact';
 import { useLayoutEffect, useState } from 'preact/hooks';
-import { cap, followSpeech } from '../capture.tsx';
 import { type HostUpdate, uuid7 } from '../client.ts';
-import { LevelVoice } from '../speech/level.ts';
-import { audio, begin, cancel, end, live, loudness, recording, talk } from '../speech/record.ts';
+import { audio, begin, cancel, end, follow as followSpeech, live, talk } from '../speech/record.ts';
 import { BrandMark, I, Key, Mark, plural } from '../ui.tsx';
 import { COMMANDS, commands, hit, keyName, recorder, tip, watchLayout } from '../keys.ts';
 import { mac, shownPath, titled } from '../system.ts';
 import { Caps, MenuButton, heard as captionSaid, openMenu } from './chrome.tsx';
 import { apply, fontsReady, look } from './appearance.ts';
-import { ProjectPage } from './project.tsx';
 import { CoreUpdate } from './core-update.tsx';
 import { EndingRows, endingAt } from './countdown.tsx';
 import { Deck, startAgent } from './deck.tsx';
 import { follow, refresh, reload, stop, swap } from './preview.tsx';
 import { Statistics } from './statistics.tsx';
 import { Welcome, firstStart, welcome } from './welcome.tsx';
-import { effectsOf, power } from '../motion/motion.tsx';
 const effects = () => effectsOf(pref('motion_ambient'));
-import { setVoice, stats } from '../motion/engine.ts';
-import { debug } from '../motion/motion.tsx';
 import * as L from './layout.ts';
 import { burst, echo } from './measure.ts';
 import { choose, shown as menu } from './menu.ts';
 import {
-  LOOSE, cue, agentName, answerKey, applyOut, askGlobalKeys, call, client, cancelEnding, closeTerminal, countdowns, finishEnding, closeTab, copy, core, current, details, dismiss, fail, focus, focusSession, heardWhere, layout, loadTerms, newTerminal, onRedraw,
-  besideOf, open, openBeside, serves, page, paste, projectWindow, popOut, switchProject, pref, windowLabel, records, recordsFailed, recordsIn, redraw, reconcile, sessionOf, setLayout, settleFocus, show, showTerminals, watchHeld, textSize, textSizeBy, ui, where,
+  LOOSE, cue, agentName, answerKey, applyOut, askGlobalKeys, call, canResumeSession, client, cancelEnding, closeTerminal, countdowns, finishEnding, closeTab, copy, core, current, details, dismiss, fail, focus, focusSession, heardWhere, layout, loadTerms, newTerminal, onRedraw,
+  besideOf, open, openBeside, serves, page, paste, tabWindow, popOut, moveToWindow, arriveTab, windowSpent, switchProject, pref, windowLabel, records, recordsFailed, recordsIn, redraw, reconcile, resumeSession, sessionOf, setLayout, settleFocus, show, showTerminals, watchHeld, textSize, textSizeBy, ui, where,
 } from './model.ts';
 import type { Where } from '../client.ts';
 import { SECTIONS, shown } from './settings.tsx';
-import { askUpdate, heard as updateSaid, waiting } from './update.tsx';
+import { askUpdate, heard as updateSaid } from './update.tsx';
 import { NewSession, receiveSession } from './new-session.tsx';
 import { Sheets } from './sheets.tsx';
 import { Sidebar } from './sidebar.tsx';
@@ -62,10 +55,7 @@ export function command(id: string) {
   const pane = c?.pane;
   // Folder selection and Settings belong to the main window.
   if (ui.only && (id === 'open-workspace' || id === 'settings')) return void call('host.window', { do: 'menu', id }).catch(fail);
-  if ((projectWindow) && ['new-terminal', 'split-right', 'split-down', 'focus', 'pop-out'].includes(id)) return;
-  if ((projectWindow) && id === 'close-tab' && !ui.sheet) {
-    return void call('host.window',{do:'close'}).catch(fail);
-  }
+  if (tabWindow && id === 'pop-out') return;
   switch (id) {
     case 'undo':
     case 'redo': {
@@ -95,11 +85,15 @@ export function command(id: string) {
     case 'open-workspace':
       return open({ kind: 'open-workspace' });
     case 'pop-out':
-      return c && popOut(c.project,undefined);
+      return c && popOut(c.project);
+    // The tab in front goes out into a window of its own.
+    case 'pop-tab': {
+      const tab = c && (c.surface ?? c.preview ?? c.id ?? (c.projectTab ? L.PROJECT : undefined));
+      return c && tab && moveToWindow(c.project, tab);
+    }
     // Settings opens where it was last, and stays as it is when it is open already.
-    case 'appearance':
     case 'settings':
-      return (id === 'appearance' || ui.sheet?.kind !== 'settings') && open({ kind: 'settings', at: id === 'appearance' ? id : shown.at });
+      return ui.sheet?.kind !== 'settings' && open({ kind: 'settings', at: shown.at });
     // ⌘W closes what is in front: a sheet, when one is.
     case 'close-tab': {
       if (ui.sheet) return dismiss();
@@ -131,7 +125,9 @@ export function command(id: string) {
       const l = layout(c.project);
       const activePane = L.panes(l).find((p) => p.id === pane);
       if (c.surface && L.isPageTab(c.surface) && activePane && activePane.tabs.length > 1) {
-        setLayout(c.project, L.split(l, activePane.id, axis, c.surface));
+        const surface = c.surface;
+        const targetPane = activePane.id;
+        setLayout(c.project, (cur) => L.split(cur, targetPane, axis, surface));
         requestAnimationFrame(() => focus(`.tab[data-id="${CSS.escape(c.surface!)}"]`));
         return;
       }
@@ -146,7 +142,7 @@ export function command(id: string) {
     case 'sidebar':
       return !ui.only && toggleSidebar();
     case 'focus':
-      return c && setLayout(c.project, L.toggleFocus(layout(c.project)));
+      return c && setLayout(c.project, L.toggleFocus);
     case 'session':
       return void details(c?.id);
   }
@@ -301,7 +297,7 @@ function loadLook() {
 function Bar({ project }: { project: string | null }) {
   const p = project ? records.projects.get(project) : undefined;
   const side = ui.sidebar && !ui.narrow && !ui.slide;
-  const panes = project && !projectWindow ? L.panes(layout(project)).length : 0;
+  const panes = project ? L.panes(layout(project)).length : 0;
   const focused = !!project && panes > 1 && layout(project).focus;
   const focusLabel = focused ? 'Show all panes' : 'Focus pane';
 
@@ -318,12 +314,12 @@ function Bar({ project }: { project: string | null }) {
       {where.place === 'line' && ui.active && <AsksLine />}
 
       <span class="bar-r">
-          {project && !projectWindow && <><button type="button" class="ib" title={tip('Split right', '⌘D')} aria-label="Split right" onClick={() => command('split-right')}><I n="splitr" /></button>
+          {project && !tabWindow && <><button type="button" class="ib" title={tip('Split right', '⌘D')} aria-label="Split right" onClick={() => command('split-right')}><I n="splitr" /></button>
           <button type="button" class="ib" title={tip('Split down', '⇧⌘D')} aria-label="Split down" onClick={() => command('split-down')}><I n="splitd" /></button></>}
           {panes > 1 && <button type="button" class={focused ? 'btn pane-focus on' : 'ib pane-focus'} aria-pressed={focused}
             aria-label={focusLabel} title={focusLabel} onClick={()=>command('focus')}>
             <I n="bg"/>{focused && <><span class="focus-label">{focusLabel}</span><span class="focus-count" aria-hidden="true">1/{panes}</span></>}</button>}
-          <NewSession />
+          {!tabWindow && <NewSession />}
       </span>
       {titled && <Caps />}
     </header>
@@ -366,15 +362,12 @@ function Rail() {
     working > 0 && <span>{working} working</span>,
   ].filter(Boolean);
   const mark = prompts.size ? 'asks' : working ? 'working' : 'ended';
-  // A new version waiting for the person's word (update.tsx): one quiet line, which leads to About.
-  const newer = waiting();
   return (
     <footer class="rail">
       <span class="rail-l" role="status">
         {page.error ? <Failed as="span" class="err">{page.error}</Failed> : !core.in ? <span>Starting…</span> : <><Mark s={mark} label="" />{words.length ? words : <span>Nothing running</span>}</>}
       </span>
       <span class="rail-r">
-        {ui.ready && newer && <button type="button" class="newer" onClick={() => arrive('settings:about')}>Version {newer} is ready</button>}
         <button type="button" disabled={!ui.ready} title={tip('Settings', '⌘,')} onClick={() => command('settings')}>Settings</button>
       </span>
     </footer>
@@ -428,23 +421,14 @@ function App() {
     }
     tellShows(project);
   });
-  // “The workspace”: the Composer starts work in the visible project and
-  // leaves the terminal caret alone until the person clicks the field.
-  useLayoutEffect(() => {
-    if (!project) return;
-    cap.usual = records.projects.get(project)?.kind === 'folder' ? project : undefined;
-    cap.dest = undefined;
-    cap.current = null;
-    cap.hint = null;
-    redraw();
-  }, [project]);
   // A workspace's own window is named for its workspace, and goes when the workspace is closed.
   const name = ui.only ? records.projects.get(ui.only)?.name : undefined;
   useLayoutEffect(() => void (name && call('host.window', { do: 'title', text: name }).catch(() => {})), [name]);
-  useLayoutEffect(() => void (ui.only && ui.ready && !project && !leaving && ((leaving = true), call('host.window', { do: 'close' }).catch(() => {}))));
+  // A tab window with no tab left goes too.
+  useLayoutEffect(() => void (ui.only && ui.ready && (!project || windowSpent()) && !leaving && ((leaving = true), call('host.window', { do: 'close' }).catch(() => {}))));
   // The terminals follow their preferences at once and as they change, from this window or another.
   useLayoutEffect(loadLook, [pref('terminal_font'), pref('terminal_size'), pref('terminal_line_height'), pref('terminal_bold_bright'), pref('terminal_contrast')]);
-  if (client.incompatible) return <main class="main waiting-core"><CoreUpdate waiting /></main>;
+  if (client.incompatible) return <main class="main waiting-core"><CoreUpdate /></main>;
   // “The workspace”. The folder invitation and commands depend on the first set of records.
   if (!ui.ready) return <div class="win solo">
     <main class="main"><header class="bar" data-tauri-drag-region>
@@ -454,33 +438,24 @@ function App() {
       : <Loading label="Starting…" />}</div></main><Rail />
   </div>;
   const side = ui.sidebar && !ui.narrow;
+  // A tab window holds its tabs and nothing else; its rail comes back only to say what failed.
+  const lean = tabWindow && !page.error;
   return (
-    <div class={`win${side ? '' : ' solo'}${ui.sheet ? ' dimmed' : ''}${ui.narrow && ui.peek ? ' peek' : ''}`} data-slide={ui.slide || undefined} data-greet={ui.greet || undefined}>
+    <div class={`win${side ? '' : ' solo'}${lean ? ' lean' : ''}${ui.sheet ? ' dimmed' : ''}${ui.narrow && ui.peek ? ' peek' : ''}`} data-slide={ui.slide || undefined} data-greet={ui.greet || undefined}>
       {(side || (ui.narrow && ui.peek)) && <Sidebar />}
       <main class="main">
         <Bar project={project} />
-        {records.glance?.retiring && <CoreUpdate />}
-        {(!project || projectWindow) && <EndingRows />}
-        {project && projectWindow ? <PreviewWorkspace key={project} project={project}><ProjectPage project={project}/></PreviewWorkspace> : project ? <Deck key={project} project={project} /> : ui.view === 'statistics' ? <Statistics /> : welcome.on ? <Welcome /> : <EmptyWindow />}
+        {!project && <EndingRows />}
+        {project ? <Deck key={project} project={project} /> : ui.view === 'statistics' ? <Statistics /> : welcome.on ? <Welcome /> : <EmptyWindow />}
       </main>
-      <Rail />
+      {!lean && <Rail />}
       <Sheets />
     </div>
   );
 }
 
-/** While a dictation records, whichever page records it, the motion listens: its form answers the level the core
- *  reports for the recording (speech/level.ts), which stands in for a voice of the motion's own. */
-const heard = new LevelVoice(loudness);
-let hears = false;
-function listenToSpeech() {
-  if (recording() === hears) return;
-  hears = ui.voice = !hears;
-  setVoice(hears ? heard : null);
-}
 records.onchange = () => {
   followSpeech();
-  listenToSpeech();
   if (ui.ready && !ui.only && !['empty','statistics',LOOSE].includes(ui.view) && !records.projects.get(ui.view)?.open) {
     const next = [...records.projects.values()].filter(p => p.kind === 'folder' && p.open && !ui.out.has(p.id));
     show(next.map(p => p.id).sort().at(-1) ?? 'empty');
@@ -488,13 +463,9 @@ records.onchange = () => {
   reconcile();
   redraw();
 };
-/** A tap opens the session menu. A follow-up already in progress keeps its draft. */
+/** A tap opens the session menu. */
 function captureKey() {
   if (!ui.ready) { pendingDestination = 'capture:new-task'; return; }
-  if (ui.sheet?.kind === 'capture') {
-    page.focus = '#capture-input';
-    return redraw();
-  }
   command('new-task');
 }
 /** The window at a waiting question: ⌃⌥J with the window in front, J, Y or N on a question only its terminal
@@ -515,9 +486,9 @@ function toQuestion(id: string) {
 
 }
 /** Where the host sends the window: a session's terminal, a part of Settings, a waiting
- *  question, or the capture key's field for a window made for it. */
+ *  question, or the session menu the capture key opens. */
 let pendingDestination: string | undefined;
-import { PreviewWorkspace, receiveDevStart } from './dev-preview.tsx';
+import { receiveDevStart } from './dev-preview.tsx';
 import { receivePersonGive, flushPendingGives } from '../pages/person/workspace-bridge.ts';
 
 function arrive(at: string) {
@@ -527,7 +498,7 @@ function arrive(at: string) {
   else if (at.startsWith('start-dev-server:')) void receiveDevStart(at.slice('start-dev-server:'.length)).catch(fail);
   else if (at.startsWith('person-give:')) void receivePersonGive(at.slice('person-give:'.length)).catch(fail);
   else if (at.startsWith('new-session:')) void receiveSession(at.slice('new-session:'.length)).catch(fail);
-  else if (at.startsWith('result:') || at.startsWith('report:')) open({kind:'review',thought:at.slice(7),report:at.startsWith('report:')});
+  else if (at.startsWith('result:')) open({kind:'review',thought:at.slice(7)});
   else if (at.startsWith('terminal:')) {
     // “Terminals first”. The status menu can arrive while the window is covered.
     // Give an already attached terminal the caret even before its next animation frame.
@@ -536,17 +507,18 @@ function arrive(at: string) {
     if (focusSession(id,at) && current()?.id === id) focus(engines.get(id)?.term.textarea);
   }
   else if (at.startsWith('question:')) toQuestion(at.slice('question:'.length));
+  else if (at.startsWith('tab:')) arriveTab(at.slice(4));
   else if (at.startsWith('capture:')) captureKey();
   else if (at.startsWith('project:') && records.projects.get(at.slice(8))?.open) {dismiss(); showTerminals(at.slice(8));}
   else if (records.projects.has(at)) showTerminals(at);
   else focusSession(at);
 }
-/** What the window shows, for the host's rule of where Align52 shows itself: the New Task
- *  sheet, a workspace's terminals (by the sessions shown in its panes, each with its strip), or anything else. Said
+/** What the window shows, for the host's rule of where Align52 shows itself: a workspace's terminals (by the
+ *  sessions shown in its panes, each with its strip), or anything else. Said
  *  to the host when it changes; the reply is where Align52 is. */
 let told = '';
 function tellShows(project: string | null) {
-  const shows = ui.sheet ? (ui.sheet.kind === 'capture' ? 'new-task' : 'elsewhere') : project && !projectWindow ? 'terminals' : 'elsewhere';
+  const shows = ui.sheet ? 'elsewhere' : project ? 'terminals' : 'elsewhere';
   const terminals = shows === 'terminals' && project
     ? L.panes(layout(project)).flatMap((p) => (p.active && p.active !== L.PROJECT && !L.isPageTab(p.active) ? [sessionOf(p.active)?.id ?? p.active] : []))
     : [];
@@ -604,9 +576,6 @@ void listen<{ do: string; talk?: boolean; at?: string; id?: string; low?: boolea
   // A preview's frame tried to leave this machine: the host stopped it, and the person is offered the address.
   else if (payload.do === 'stopped' && payload.url) stop(payload.url);
   else if (payload.do === 'menu' && payload.id) command(payload.id);
-  // The capture key, with this window in front or brought there: the caret goes where a thought is typed. (Its own
-  // The host sends the command to the selected workspace only.
-  else if (payload.do === 'capture-key') captureKey();
   // Where Align52 shows itself changed: the window came in front or went behind, or the question moved.
   else if (payload.do === 'where') followWhere(payload as unknown as Partial<Where>);
   // Effects follow Low Power Mode while it is active.
@@ -646,7 +615,7 @@ const settled = async () => {
   for (let waited = 0; id && !engines.get(id)?.attached && waited < 1000; waited += 25) await new Promise((done) => setTimeout(done, 25));
 };
 // Which workspaces are out, for the marks on their rows (the main window) and for a workspace to be let go of.
-if (!projectWindow) void call('host.window', { do: 'out' }).then((out) => applyOut(out ?? []), () => {});
+void call('host.window', { do: 'out' }).then((out) => applyOut(out ?? []), () => {});
 void client
   .sub(['glance', 'thoughts', 'projects', 'cards', 'looks', 'sessions', 'terminals', 'questions', 'results', 'layouts', 'prefs', 'agents', 'dictations', 'previews'], records)
   .then(async () => {
@@ -701,8 +670,8 @@ const slide = () => new Promise((done) => {
 /** Types a line into the terminal shown, as the keyboard would. */
 const type = (line: string) => (engines.get(current()?.id ?? '')?.term.input(line + '\r', true), !!current()?.id);
 Object.assign(window, {
-  __ws: { besideOf, setLayout, uuid7, ui, records, layout, command, greet, slide, engines, focusSession, show, newTerminal, startAgent, call, echo, burst, text, type, current, dismiss, open, menu, choose, LOOSE, L, follow, refresh },
-  __motion: { debug, stats, redraw },
-  __speech: { talk, live, cap, audio },
+  __ws: { besideOf, setLayout, uuid7, ui, records, layout, command, greet, slide, engines, focusSession, canResumeSession, resumeSession, show, newTerminal, startAgent, call, echo, burst, text, type, current, dismiss, open, menu, choose, LOOSE, L, follow, refresh },
+  __motion: { redraw },
+  __speech: { talk, live, audio },
   __where: where,
 });

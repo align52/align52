@@ -43,8 +43,17 @@ pub fn adopt(cx: &mut Cx, args: Adopt) -> Result<SessionId, Error> {
     if crate::agents::live(&args.agent).is_none() {
         return Err(Error::new(Code::Invalid, "This agent is unavailable."));
     }
-    let session = state::fresh(cx.core.seams.now()).map_err(effects::stored)?;
+    let resuming = cx.core.terminals.peek_resume(terminal, &args.agent);
+    let session = match resuming {
+        Some(id) => id,
+        None => state::fresh(cx.core.seams.now()).map_err(effects::stored)?,
+    };
     let project = effects::read(cx.core, |tx| {
+        if let Some(id) = resuming
+            && let Some(existing) = tx.session(id)?
+        {
+            return Ok(Some(existing.project_id));
+        }
         let shell = tx.terminal(terminal)?;
         match shell.and_then(|t| t.project_id) {
             Some(id) => Ok(Some(id)),
@@ -80,6 +89,8 @@ pub fn adopt(cx: &mut Cx, args: Adopt) -> Result<SessionId, Error> {
         let why = effects::refusal("session.adopt", r);
         return Err(why.unwrap_or_else(|| Error::new(Code::Conflict, "session.adopt repeated")));
     }
+    cx.core.terminals.clear_resume(terminal);
+    crate::terminal::schedule_relaunch(cx.core);
 
     cx.core.plan_runs.adopt(session, brief.into());
     cx.core.shims.adopted.push((session, cx.link.clone()));
@@ -99,7 +110,9 @@ pub(crate) fn full_permissions(core: &mut Core) -> Result<bool, Error> {
 }
 
 /// A connection ended: the sessions its shim adopted end with it. One whose
-/// exit the shim reported has ended already, and this changes nothing.
+/// exit the shim reported has ended already, and this changes nothing. Not
+/// while the core shuts down: the core ended it, not its agent, and the next
+/// start recovers it as lost without binning its draft pages.
 pub fn left(core: &mut Core, link: &Rc<Link>) {
     let mut ended = Vec::new();
     core.shims.adopted.retain(|(session, l)| {
@@ -109,6 +122,9 @@ pub fn left(core: &mut Core, link: &Rc<Link>) {
         }
         !mine
     });
+    if core.terminals.is_closing() {
+        return;
+    }
     for session in ended {
         let event = Event::Exited {
             session,

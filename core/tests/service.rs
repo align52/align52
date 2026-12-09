@@ -115,11 +115,16 @@ fn the_handshake_picks_the_highest_shared_version() {
             n.access() != Access::Ability
                 && !matches!(
                     n.as_str(),
-                    "route.guess"
+                    "thought.start"
+                        | "question.focus"
+                        | "session.write_hint"
+                        | "route.hint"
+                        | "route.guess"
                         | "route.preview"
                         | "route.terms"
                         | "placings.count"
                         | "placings.clear"
+                        | "project.scan"
                         | "look.add"
                         | "projects.offer"
                         | "projects.look"
@@ -161,6 +166,7 @@ fn without_a_shared_version_only_the_bootstrap_calls_work() {
     let stale = Retire {
         when: When::Now,
         expected_terminal_set: Some("a different set".into()),
+        relaunch: false,
     };
     assert_eq!(
         c.call::<call::CoreRetire>(&stale)
@@ -172,6 +178,7 @@ fn without_a_shared_version_only_the_bootstrap_calls_work() {
     let retire = Retire {
         when: When::Now,
         expected_terminal_set: Some(seen),
+        relaunch: false,
     };
     c.call::<call::CoreRetire>(&retire).unwrap().unwrap();
     assert!(core.exit().success());
@@ -316,6 +323,7 @@ fn each_caller_reaches_only_its_own_calls() {
     host.call::<call::CoreRetire>(&Retire {
         expected_terminal_set: None,
         when: When::Now,
+        relaunch: false,
     })
     .unwrap()
     .unwrap();
@@ -406,6 +414,7 @@ fn retire_now_exits_at_once_and_frees_the_folder() {
     let retire = Retire {
         expected_terminal_set: None,
         when: When::Now,
+        relaunch: false,
     };
     c.call::<call::CoreRetire>(&retire).unwrap().unwrap();
     dropped(&mut watcher);
@@ -425,6 +434,7 @@ fn retire_idle_exits_once_no_terminal_is_alive() {
     let retire = Retire {
         expected_terminal_set: None,
         when: When::Idle,
+        relaunch: false,
     };
     c.call::<call::CoreRetire>(&retire).unwrap().unwrap();
     dropped(&mut watcher);
@@ -524,20 +534,19 @@ fn a_slow_folder_check_holds_up_no_other_client() {
     // Each folder check takes ten minutes, as one on a stalled network mount may.
     let core = Core::start_with(&data, &["--check-ms", "600000"]);
     let mut a = core.device_as(DeviceId::mint(), 1, Some("a")).unwrap();
-    let add = AddProject {
+    let folder = data.0.to_str().unwrap().to_owned();
+    let add = || AddProject {
         id: ProjectId::mint(),
-        folder: data.0.to_str().unwrap().into(),
+        folder: folder.clone(),
         name: None,
         create: false,
     };
-    a.send(&call::ProjectAdd::request(CallId(100), &add))
-        .unwrap();
-    for id in 101..104 {
-        a.send(&call::ProjectScan::request(CallId(id), &Empty {}))
+    for id in 100..104 {
+        a.send(&call::ProjectAdd::request(CallId(id), &add()))
             .unwrap();
     }
     // Four run at once; a fifth is refused rather than queued.
-    let busy = a.call::<call::ProjectScan>(&Empty {}).unwrap().unwrap_err();
+    let busy = a.call::<call::ProjectAdd>(&add()).unwrap().unwrap_err();
     assert_eq!(busy.code, Code::Failed);
     // Meanwhile every other call is answered, from any client.
     let mut b = core.device_as(DeviceId::mint(), 2, Some("b")).unwrap();

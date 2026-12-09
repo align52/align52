@@ -302,6 +302,7 @@ impl Core {
         let retire = Retire {
             expected_terminal_set: None,
             when: When::Now,
+            relaunch: false,
         };
         c.call::<call::CoreRetire>(&retire).unwrap().unwrap();
         assert!(self.child.wait().unwrap().success());
@@ -825,6 +826,7 @@ pub fn retire_detached(c: &mut Client, data: &Path) -> std::io::Result<()> {
     c.call::<call::CoreRetire>(&Retire {
         expected_terminal_set: None,
         when: When::Now,
+        relaunch: false,
     })?
     .map_err(std::io::Error::other)?;
     #[cfg(windows)]
@@ -1292,25 +1294,6 @@ impl Scene {
         self.w.ok::<call::FixtureScript>(&script)
     }
 
-    /// Seeds the held row an old installation could leave. Isolation tests use this
-    /// to choose collision cases for the attempt UUID passed to thought.start.
-    pub fn legacy_startable(&mut self, text: &str) -> ThoughtId {
-        let id = ThoughtId::mint();
-        self.w.ok::<call::ThoughtCapture>(&typed(id, text));
-        let mut row = self.w.model.thought(id).clone();
-        row.phase = align52_proto::Phase::Routed;
-        row.status = Status::Routed;
-        row.mode = align52_proto::Mode::Ask;
-        row.project_id = Some(self.project);
-        row.agent = self.agent.clone().or(row.agent);
-        let sets = serde_json::json!([{"c":"thoughts","put":[row]}]);
-        assert!(matches!(
-            self.w
-                .raw("fixture.records", serde_json::json!({"sets":sets})),
-            Outcome::Ok(_)
-        ));
-        id
-    }
     pub fn capture(&mut self, text: &str) -> ThoughtId {
         let id = ThoughtId::mint();
         let mut capture = typed(id, text);

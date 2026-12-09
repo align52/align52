@@ -4,9 +4,9 @@ import assert from 'node:assert/strict';
 import { register } from 'node:module';
 const moduleUrl = code => 'data:text/javascript,' + encodeURIComponent(code);
 const mocks = {
-  '../../workspace/model.ts': moduleUrl('export const { records, ui, focusSession, focusTerminal, attach, runs, show, call, fail, awaitAgentTab } = globalThis.fixture; export const projectWindow = false, drawWindow = false;'),
+  '../../workspace/model.ts': moduleUrl('export const { records, ui, focusSession, focusTerminal, attach, runs, show, call, fail, awaitAgentTab, shownElsewhere, sendTo } = globalThis.fixture;'),
   '../../workspace/terminal.ts': moduleUrl('export const engines = globalThis.fixture.engines;'),
-  '../../capture.tsx': moduleUrl('export async function takeWindowRequest(key) { const raw = localStorage.getItem(key); localStorage.removeItem(key); return JSON.parse(raw); }'),
+  '../../page.ts': moduleUrl('export async function takeWindowRequest(key) { const raw = localStorage.getItem(key); localStorage.removeItem(key); return JSON.parse(raw); }'),
 };
 register(moduleUrl(`const mocks = ${JSON.stringify(mocks)};
 export async function resolve(specifier, context, next) {
@@ -15,18 +15,23 @@ export async function resolve(specifier, context, next) {
 }`));
 const data = new Map(), writes = [], launches = [], routes = [], attachments = [], failures = [];
 const records = {
-  sessions: new Map(), thoughts: new Map(), terminals: new Map(), agents: new Map([['pi', true]]),
+  sessions: new Map(), thoughts: new Map(), terminals: new Map(), agents: new Map([['pi', { resume: true, installed: true, supported: true }], ['claude', { resume: false, installed: true, supported: true }]]),
   projects: new Map([['p', { open: true }]]),
 };
 const ui = { out: new Set(), stopping: new Set(), openErrors: new Map(), full: new Map() };
+/** Terminals another of the project's windows shows, by that tab window's id (model.ts placeOf). */
+const shownIn = new Map();
+const windows = [];
 const engines = new Map();
 Object.assign(globalThis, {
   localStorage: { setItem: (k, v) => data.set(k, v), getItem: k => data.get(k), removeItem: k => data.delete(k) },
   fixture: { records, ui, engines, attach: id => { attachments.push(id); }, focusSession() {}, focusTerminal() {},
     fail: e => failures.push(e.message), runs: Boolean, show() {}, awaitAgentTab: () => () => {},
+    shownElsewhere: (project, tab) => ui.out.has(project) || shownIn.has(tab),
+    sendTo: (project, tab, at) => globalThis.fixture.call('host.window', { do: 'front', project, at, ...(shownIn.has(tab) ? { window: shownIn.get(tab) } : {}) }),
     async call(name, args) {
       if (name === 'pages.give') writes.push([args.session_id,args.text]);
-      else if (name === 'host.window') routes.push(args.at);
+      else if (name === 'host.window') (routes.push(args.at), windows.push(args.window));
       else if (name === 'thought.capture') launches.push(args);
       else throw Error('Unexpected call ' + name);
     } },
@@ -82,6 +87,19 @@ test('a detached project transfers a one-use request and the owner pastes into t
   assert.deepEqual(writes.at(-1), ['detached', 'lap-counter']);
 });
 
+test('a session whose terminal is in a tab window gets its draft in that window', async () => {
+  openSession('aside');
+  attached('aside');
+  shownIn.set('aside', 'w1');
+  const size = writes.length;
+  assert.equal(await bridge.pasteIntoSession('aside', 'Look at the lap'), 'queued');
+  assert.equal(writes.length, size);
+  assert.equal(windows.at(-1), 'w1');
+  shownIn.delete('aside');
+  await receivePersonGive(routes.at(-1).slice('person-give:'.length));
+  assert.deepEqual(writes.at(-1), ['aside', 'Look at the lap']);
+});
+
 test('a closed queued terminal reports failure and never pastes into the shell after exit', async () => {
   openSession('ending', 'starting');
   const size = writes.length;
@@ -90,4 +108,31 @@ test('a closed queued terminal reports failure and never pastes into the shell a
   await flushPendingGives();
   assert.equal(failures.length, 1);
   assert.equal(writes.length, size);
+});
+
+test('resuming an ended creator session captures with session_id and text and hands off from detached windows', async () => {
+  records.sessions.set('creator', { id: 'creator', agent: 'pi', project_id: 'p', state: 'ended', terminal_id: null, resume: 'conv-7' });
+  const writeCount = writes.length;
+  assert.equal(await bridge.resumeSession('p', 'creator', 'app/header: Keep this\r\nshape'), 'queued');
+  const capture = launches.at(-1);
+  assert.equal(capture.project_id, 'p');
+  assert.equal(capture.session_id, 'creator');
+  assert.equal(capture.text, 'app/header: Keep this shape');
+  assert.equal(writes.length, writeCount);
+
+  ui.out.add('p');
+  const launchCount = launches.length;
+  assert.equal(await bridge.resumeSession('p', 'creator', 'app/header'), 'queued');
+  assert.equal(launches.length, launchCount);
+  ui.out.delete('p');
+  const route = routes.at(-1);
+  assert.match(route, /^person-give:[0-9a-f-]+$/);
+  await receivePersonGive(route.slice('person-give:'.length));
+  assert.equal(launches.at(-1).session_id, 'creator');
+  assert.equal(launches.at(-1).text, 'app/header');
+
+  records.sessions.set('no-handle', { id: 'no-handle', agent: 'pi', project_id: 'p', state: 'ended', terminal_id: null, resume: null });
+  records.sessions.set('no-resume-agent', { id: 'no-resume-agent', agent: 'claude', project_id: 'p', state: 'ended', terminal_id: null, resume: 'conv-8' });
+  await assert.rejects(bridge.resumeSession('p', 'no-handle', 'app/header'), /resumed/);
+  await assert.rejects(bridge.resumeSession('p', 'no-resume-agent', 'app/header'), /resumed/);
 });

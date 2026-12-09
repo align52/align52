@@ -2,29 +2,22 @@
 // Layout and card rendering stay outside the pointer's hot path.
 import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { nextFrame } from '../frame.ts';
-import { duration, motionAllowed } from '../motion/timing.ts';
 
 export type XY = { x: number; y: number };
-export type Box = { x: number; y: number; w: number; h: number };
 /** The zoom a board can take: the zoom control's bar runs over this range on a logarithmic scale. */
 export const ZOOM = { min: 0.1, max: 5 };
 /** The zoom at which the camera frames one place (`fit(key)`: Show on board, a place reached with the keyboard): its
  *  words read comfortably, half again their size, while the room around shows its neighbours. A larger place takes the
  *  zoom that fits it. */
 export const READ_ZOOM = 1.5;
-/** The room of the board that nothing lies over, in the port's own coordinates: the tool tray at its left and the task
- *  field at its foot keep what stands under them. */
+/** The room of the board that nothing lies over, in the port's own coordinates: the tool tray at its left keeps what
+ *  stands under it. */
 export function freeRoom(port: HTMLElement) {
   const p = port.getBoundingClientRect(), gap = 8;
-  let left = 0, top = 0, right = port.clientWidth, bottom = port.clientHeight;
   const over = (r?: DOMRect) => !!r && r.width > 0 && r.height > 0 && r.right > p.left && r.left < p.right && r.bottom > p.top && r.top < p.bottom;
-  const tray = port.parentElement?.querySelector('.tool-tray, .pb-tools')?.getBoundingClientRect();
-  if (over(tray) && tray!.left < p.left + p.width / 2) left = Math.max(left, tray!.right - p.left + gap);
-  const path = port.parentElement?.querySelector('.canvas-controls .path-heading')?.getBoundingClientRect();
-  if (over(path)) top = path!.bottom - p.top + gap;
-  const task = port.closest('.pane, .project-page')?.querySelector('.project-composer')?.getBoundingClientRect();
-  if (over(task)) bottom = Math.min(bottom, task!.top - p.top - gap);
-  return { x: left, y: top, w: Math.max(1, right - left), h: Math.max(1, bottom - top) };
+  const tray = port.parentElement?.querySelector('.pb-tools')?.getBoundingClientRect();
+  const left = over(tray) && tray!.left < p.left + p.width / 2 ? Math.max(0, tray!.right - p.left + gap) : 0;
+  return { x: left, y: 0, w: Math.max(1, port.clientWidth - left), h: Math.max(1, port.clientHeight) };
 }
 /** The boards on screen, so the zoom shortcuts (⌘=, ⌘- and ⌘0, the window's own commands) reach the board in the
  *  focused project pane before they fall back to the terminal's text size. */
@@ -32,7 +25,7 @@ const boards = new Set<{ port: HTMLElement; scope: string; zoomBy: (factor: numb
 export function zoomFocusedBoard(step: 1 | -1 | 0) {
   const active = document.activeElement;
   for (const b of boards) {
-    const pane = b.port.closest('.project-page, .pane') ?? b.port;
+    const pane = b.port.closest('.pane') ?? b.port;
     if (!b.port.getClientRects().length || !(active === document.body ? pane.closest('.pane:not([hidden])') && !document.querySelector('.xterm-helper-textarea:focus') : pane.contains(active))) continue;
     b.zoomBy(step === 0 ? 0 : step > 0 ? Math.SQRT2 : Math.SQRT1_2);
     return true;
@@ -77,20 +70,12 @@ export function useBoardView(project: string, scope = '') {
     const x = Math.round(c.x * pixel) / pixel, y = Math.round(c.y * pixel) / pixel;
     const el = plane.current;
     if (!el) return;
-    // A scaled shared layer in WKWebView is resampled when a descendant animates. Above 100% its
-    // backing can paint at viewing density. Below 100%, layout zoom would change the intrinsic sizes
-    // of text and whole boards, so the native window projects the individual items instead.
-    if (el.dataset.zoom !== String(z)) {
-      const density = Math.max(1, z);
-      el.style.zoom = String(density);
-      el.style.scale = String(1 / density);
-      el.toggleAttribute('data-project-items', z < 1 && location.protocol === 'tauri:');
-      el.style.setProperty('--view-scale', String(z));
-    }
-    if (el.hasAttribute('data-project-items')) {
-      el.style.setProperty('--view-x', x + 'px');
-      el.style.setProperty('--view-y', y + 'px');
-    }
+    // The zoom is one transform on a plane that is painted, never cached: the engine draws text, notes, marks and the
+    // stills' documents at the final scale, as sharp at every zoom as at 100 %, during a gesture too. A composited plane
+    // would be cached at 100 % and resampled; WKWebView composites a transformed element as soon as anything in it is
+    // composited or overlaps a composited layer, so stills flatten their documents (thumbnail.tsx) and the port is a
+    // layer of its own (board.css). CSS zoom would lay the text out again (WebKit picks other optical sizes and keeps a
+    // 9 px floor), so words would change their width with the zoom.
     el.style.transform = 'translate(' + x + 'px,' + y + 'px) scale(' + z + ')';
     if (el.dataset.zoom !== String(z) || fitted) {
       el.dataset.zoom = String(z);
@@ -106,8 +91,6 @@ export function useBoardView(project: string, scope = '') {
     port.current!.dispatchEvent(new Event('boardview'));
     const origin = x + 'px ' + y + 'px';
     port.current!.style.backgroundPosition = origin;
-    // The grid and its pointer light move. Its origin need not invalidate every descendant's styles.
-    port.current!.querySelector<HTMLElement>(':scope > .board-lit-dots')?.style.setProperty('--grid-origin', origin);
     const spacing = 24 * z * Math.pow(2, -Math.round(Math.log2(z)));
     port.current!.style.setProperty('--grid-size', spacing + 'px');
   };
@@ -234,12 +217,7 @@ export function useBoardView(project: string, scope = '') {
       if (el.clientWidth !== width || el.clientHeight !== height) {
         width = el.clientWidth;
         height = el.clientHeight;
-        // “The board as a working surface”. Keep the field being edited in the
-        // window when its pane narrows, including after a manual camera move.
-        const editor = plane.current?.querySelector('.vision-edit');
-        const edited = editor?.closest<HTMLElement>('[data-board-key]')?.dataset.boardKey;
-        if (edited) fit(edited);
-        else if (framing.current !== 'manual') fit(focusedPlace.current, framing.current === 'opening', focusedReading.current);
+        if (framing.current !== 'manual') fit(focusedPlace.current, framing.current === 'opening', focusedReading.current);
       }
     });
     const resize = new ResizeObserver(fitResizedPane);

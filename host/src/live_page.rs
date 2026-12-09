@@ -11,6 +11,10 @@ pub(crate) struct Bounds {
     height: f64,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub(crate) enum Action {
@@ -19,13 +23,20 @@ pub(crate) enum Action {
         bounds: Bounds,
         #[serde(default)]
         preview: bool,
+        #[serde(default = "default_true")]
+        visible: bool,
     },
     Server {
         address: String,
         bounds: Bounds,
+        #[serde(default = "default_true")]
+        visible: bool,
     },
     Move {
         bounds: Bounds,
+    },
+    Visible {
+        visible: bool,
     },
     Reload,
     Close,
@@ -115,16 +126,16 @@ mod platform {
 
     pub(crate) fn apply(window: &WebviewWindow, run: String, action: Action) -> Result<(), String> {
         let label = window.label();
-        if let Action::Server { address, bounds } = action {
+        if let Action::Server { address, bounds, visible } = action {
             let address = align52_proto::dev_address(&address).ok_or("Enter a local preview address with a port.")?;
             let origin = tauri::Url::parse(&address).map_err(|e| e.to_string())?;
-            let view = server_view(window, origin, bounds.rect()?)?;
+            let view = server_view(window, origin, bounds.rect()?, visible)?;
             view.load_url(&address).map_err(|e| e.to_string())?;
             OPEN.with_borrow_mut(|views| views.insert((label.into(), run), view));
             return Ok(());
         }
-        if let Action::Open { document, bounds, preview } = action {
-            let view = create(window, document, bounds.rect()?, preview, &run)?;
+        if let Action::Open { document, bounds, preview, visible } = action {
+            let view = create(window, document, bounds.rect()?, preview, visible, &run)?;
             let shell = concat!(
                 include_str!("../../ui/src/pages/surface.html"),
                 "<style>",
@@ -138,22 +149,24 @@ mod platform {
         OPEN.with_borrow_mut(|views| {
             let key = (label.to_owned(), run);
             let Some(view) = views.get(&key) else { return Ok(()) };
-            if let Action::Move { bounds } = action {
-                view.set_bounds(bounds.rect()?).map_err(|e| e.to_string())?;
-            } else if let Action::Reload = action {
-                view.reload().map_err(|e| e.to_string())?;
-            } else {
-                views.remove(&key);
-                #[cfg(all(debug_assertions, feature = "review"))]
-                if std::env::var_os("ALIGN52_PAGE_FIXTURE").is_some() {
-                    crate::log(serde_json::json!({"event": "page-fixture-disposed"}));
+            match action {
+                Action::Move { bounds } => view.set_bounds(bounds.rect()?).map_err(|e| e.to_string())?,
+                Action::Visible { visible } => view.set_visible(visible).map_err(|e| e.to_string())?,
+                Action::Reload => view.reload().map_err(|e| e.to_string())?,
+                Action::Close => {
+                    views.remove(&key);
+                    #[cfg(all(debug_assertions, feature = "review"))]
+                    if std::env::var_os("ALIGN52_PAGE_FIXTURE").is_some() {
+                        crate::log(serde_json::json!({"event": "page-fixture-disposed"}));
+                    }
                 }
+                Action::Open { .. } | Action::Server { .. } => unreachable!(),
             }
             Ok(())
         })
     }
 
-    fn server_view(window: &WebviewWindow, origin: tauri::Url, rect: Rect) -> Result<WebView, String> {
+    fn server_view(window: &WebviewWindow, origin: tauri::Url, rect: Rect, visible: bool) -> Result<WebView, String> {
         #[cfg(target_os = "macos")]
         let builder = {
             use wry::{WebViewBuilderExtDarwin, WebViewBuilderExtMacos};
@@ -180,6 +193,7 @@ mod platform {
             .with_incognito(true)
             .with_devtools(false)
             .with_bounds(rect)
+            .with_visible(visible)
             .with_focused(false)
             .with_clipboard(false)
             .with_permission_handler(|_| wry::PermissionResponse::Deny)
@@ -202,6 +216,7 @@ mod platform {
         document: String,
         rect: Rect,
         preview: bool,
+        visible: bool,
         run: &str,
     ) -> Result<WebView, String> {
         let source = serde_json::to_string(&document).map_err(|e| e.to_string())?;
@@ -275,6 +290,7 @@ mod platform {
             .with_incognito(true)
             .with_devtools(false)
             .with_bounds(rect)
+            .with_visible(visible)
             .with_focused(false)
             .with_clipboard(false)
             .with_permission_handler(|_| wry::PermissionResponse::Deny)
@@ -336,5 +352,29 @@ mod server_tests {
         ] {
             assert!(!super::same_origin(&origin, url), "{url}");
         }
+    }
+
+    #[test]
+    fn surface_actions_decode_visibility() {
+        let open_default: super::Action = serde_json::from_str(
+            r#"{"kind":"open","document":"<p>hi</p>","bounds":{"x":0,"y":0,"width":100,"height":100}}"#,
+        )
+        .unwrap();
+        assert!(matches!(open_default, super::Action::Open { visible: true, .. }));
+
+        let open_hidden: super::Action = serde_json::from_str(
+            r#"{"kind":"open","document":"<p>hi</p>","bounds":{"x":0,"y":0,"width":100,"height":100},"visible":false}"#,
+        )
+        .unwrap();
+        assert!(matches!(open_hidden, super::Action::Open { visible: false, .. }));
+
+        let server_hidden: super::Action = serde_json::from_str(
+            r#"{"kind":"server","address":"http://127.0.0.1:5173","bounds":{"x":0,"y":0,"width":100,"height":100},"visible":false}"#,
+        )
+        .unwrap();
+        assert!(matches!(server_hidden, super::Action::Server { visible: false, .. }));
+
+        let hide: super::Action = serde_json::from_str(r#"{"kind":"visible","visible":false}"#).unwrap();
+        assert!(matches!(hide, super::Action::Visible { visible: false }));
     }
 }

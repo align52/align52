@@ -173,6 +173,7 @@ fn wave_one_notebook_cells_get_addresses_without_changing_the_index_on_read() {
         threads: vec![],
         anchors: vec![],
         described_files_changed: false,
+        binned: None,
     };
     let raw = encode(&BTreeMap::from([("laps".into(), p)]))
         .unwrap()

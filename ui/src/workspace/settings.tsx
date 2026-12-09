@@ -26,7 +26,7 @@ import { WelcomeRow } from './welcome.tsx';
 import { ModelsPane } from './models.tsx';
 import { Speech, serviceName } from './consent.tsx';
 import { Choice, FailedRow, Recorder, Row, Switch, setPref, unfoot } from './form.tsx';
-import { agent, agentName, call, closeSettings, fail, loadTerms, page, pref, records, redraw, sentence, ui } from './model.ts';
+import { agent, agentName, call, dismiss, fail, loadTerms, page, pref, redraw, sentence, ui } from './model.ts';
 
 export const SECTIONS = [['thoughts', 'Tasks'], ['agents', 'Agents'], ['models', 'Models'], ['projects', 'Projects'], ['voice', 'Voice'], ['appearance', 'Appearance'], ['terminal', 'Terminal'], ['about', 'About']] as const;
 export type Section = (typeof SECTIONS)[number][0];
@@ -48,7 +48,6 @@ const effects: [MotionAmbient, string][] = [['still', 'Still'], ['breathing', 'F
 const sizes: [number, string][] = [12, 14, 15, 16, 18].map((n) => [n, String(n)]);
 const heights: [number, string][] = [[100, '1.0'], [110, '1.1'], [120, '1.2'], [130, '1.3']];
 const FONTS = ['Hack Nerd Font Mono', 'JetBrains Mono', 'Fira Code', 'SF Mono', 'Menlo'];
-const returns: [boolean, string][] = [[true, 'Sends the task'], [false, 'Starts a new line']];
 const keeps: [number, string][] = [[0, 'Never'], [30, '30 days'], [90, '90 days'], [365, 'A year']];
 const texts: [TextSize, string][] = [['small', 'Small'], ['default', 'Default'], ['large', 'Large']];
 const sessionRows: [SessionRows, string][] = [['two_lines', 'Two lines'], ['one_line', 'One line']];
@@ -60,8 +59,6 @@ const daysName = (days: number) => keeps.find(([n]) => n === days)?.[1].toLowerC
 const USUAL: Shortcut = { control: mac, alt: true, shift: !mac, meta: false, code: 'Space' };
 /** Who else may hold a key: another app, or the system, in its own name. */
 const SYSTEM = mac ? 'macOS' : 'Windows';
-/** The key that takes a thought on its way back, and the key that ends a line. */
-const RETURN = mac ? 'Return' : 'Enter';
 
 /** Ignore replies from a section the person has left or a read they have retried. */
 function useSetting<T>(read: () => Promise<T>, available = true) {
@@ -123,12 +120,12 @@ const ANSWER_ROWS: [Answering, string, string][] = [
 ];
 const same = (a: Shortcut | null, b: Shortcut | null) => JSON.stringify(a && [a.control, a.alt, a.shift, a.meta, a.code]) === JSON.stringify(b && [b.control, b.alt, b.shift, b.meta, b.code]);
 
-/** How a thought gets in and what happens to it once it is sent: the key from any app first, whether Align52 opens when
- *  the computer starts (the key does nothing until it runs), the keys that answer a question from any app, then where
- *  the tab hangs (Windows), what Return does, how long a sent thought waits, and when finished ones are deleted. */
+/** How a session starts and what happens to a task once it is sent: the key from any app first, whether Align52 opens
+ *  when the computer starts (the key does nothing until it runs), the keys that answer a question from any app, and
+ *  when finished tasks are deleted. */
 function ThoughtsPane() {
 
-  const sends = pref('return_sends'), days = pref('keep_days'), stored = pref('capture_key');
+  const days = pref('keep_days'), stored = pref('capture_key');
   const globalKey = useSetting(readCapture), answerKeys = useSetting(readAnswers);
   const capture = globalKey.value?.key, takes = globalKey.value?.takes !== false;
   const answers = answerKeys.value;
@@ -136,7 +133,7 @@ function ThoughtsPane() {
   const setAnswer = (which: Answering) => (key: Shortcut | null) => call('host.answer_key', { which, key }).then(answerKeys.set);
   // The stored key is not the one in use: the system refused it when the app started.
   const lost = capture !== undefined && stored && !same(stored, capture);
-  const KEY = 'Key to start a session, from any app', ENDS = `${RETURN} key when writing a task`;
+  const KEY = 'Key to start a session, from any app';
   const DELETE = 'Delete finished tasks after';
 
   return (
@@ -155,9 +152,6 @@ function ThoughtsPane() {
           </Row>
         ) : <Row key={which} name={name} hint={NO_KEYS}><span class="v">None for this copy</span></Row>
       ))}
-      <Row name={ENDS} hint={`${sends ? `Shift${mac ? '-' : '+'}${RETURN} starts a new line instead` : `${mac ? 'Command-Return' : 'Ctrl+Enter'} sends it`}; in a reply to an agent, ${RETURN} always sends.`}>
-        <Choice name={ENDS} value={sends} all={returns} set={(v) => setPref({ id: 'return_sends', patch: v })} />
-      </Row>
       <Row name={DELETE} hint={days ? 'Tasks you have read go that long after they finish, with their answers and terminal history; anything waiting for you stays.'
         : 'Every finished task stays, with its answers and the history of the terminal its agent ran in.'}>
         <Choice name={DELETE} value={days} all={keeps.some(([n]) => n === days) ? keeps : [...keeps, [days, `${days} days`]]} set={(v) => setPref({ id: 'keep_days', patch: v })} />
@@ -321,7 +315,7 @@ export function Settings({ at: requested }: { at: Section }) {
     const keys = (e: KeyboardEvent) => {
       // A recorder owns every combination it hears, including the close key.
       if (recorder.on || e.isComposing) return;
-      if (hit('⌘W', e)) { e.preventDefault(); e.stopPropagation(); closeSettings(); return; }
+      if (hit('⌘W', e)) { e.preventDefault(); e.stopPropagation(); dismiss(); return; }
       const to = sections.find((_, i) => hit(`⌘${i + 1}`, e));
       if (to) (e.preventDefault(), go(to[0], true));
     };

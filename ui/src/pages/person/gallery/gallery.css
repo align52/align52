@@ -4,7 +4,6 @@
 .person-board-case { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: var(--sp5); padding: var(--sp4); }
 .person-case-body { display: grid; align-items: start; gap: var(--sp5); min-width: 0; }
 .person-case-body:has(.kit-tile) { grid-template-columns: repeat(auto-fit, minmax(min(100%,var(--kit-tile-w)), 1fr)); }
-.person-case-body:has(.kit-tile) > .person-fields, .person-gallery > .person-fields { padding: var(--sp3); background: var(--bg); }
 @media (max-width: 480px) {
   .person-gallery { padding: var(--sp2); }
   .person-board-case { gap: var(--sp3); padding: var(--sp2); }

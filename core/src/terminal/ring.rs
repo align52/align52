@@ -103,6 +103,44 @@ impl Term {
         }
     }
 
+    /// Starts a live terminal initialized with the scrollback saved on disk
+    /// from an earlier boot, continuing offsets monotonically so attached
+    /// clients replay the saved history above new output.
+    pub fn from_saved(
+        path: &Path,
+        size: Size,
+        input: plain::Sender<Input>,
+        fallback: Offset,
+        reset: &[u8],
+    ) -> Term {
+        let mut term = Term::new(size, input);
+        if let Ok((mut file, body, start, sizes, len)) = header(path) {
+            let skip = len.saturating_sub(RING as u64);
+            let keep = (len - skip) as usize;
+            let mut bytes = vec![0u8; keep];
+            if file.seek(SeekFrom::Start(body + skip)).is_ok()
+                && file.read_exact(&mut bytes).is_ok()
+            {
+                let start = start + skip;
+                let before = sizes.partition_point(|&(at, _)| at <= start);
+                let kept_sizes = sizes[before.saturating_sub(1)..].to_vec();
+                if !kept_sizes.is_empty() {
+                    term.start = start;
+                    term.sizes = kept_sizes;
+                    term.ring = VecDeque::from(bytes);
+                    term.resize(size);
+                    if !term.ring.is_empty() && !reset.is_empty() {
+                        term.push(reset);
+                    }
+                    return term;
+                }
+            }
+        }
+        term.start = fallback.get();
+        term.sizes = vec![(term.start, size)];
+        term
+    }
+
     pub fn end(&self) -> u64 {
         self.start + self.ring.len() as u64
     }

@@ -121,25 +121,40 @@ impl Core {
     /// and is queued at once for the links subscribed to its collections.
     pub fn publish(&mut self, change: Option<Change>) {
         if let Some(mut change) = change {
+            let mut relaunch = false;
             for set in &change.sets {
-                if let align52_proto::Set::Sessions(rows) = set {
-                    for s in &rows.put {
-                        self.plans.session(s);
-                    }
-                    for id in rows
-                        .put
-                        .iter()
-                        .filter(|s| s.state == align52_proto::SessionState::Ended)
-                        .map(|s| &s.id)
-                        .chain(&rows.del)
-                    {
-                        if let Some(s) = rows.put.iter().find(|s| s.id == *id) {
-                            crate::plan::pages::service::ended(self, s);
-                            self.plans.signal(s.project_id);
+                match set {
+                    align52_proto::Set::Sessions(rows) => {
+                        if crate::terminal::session_may_affect_relaunch(self, rows) {
+                            relaunch = true;
                         }
-                        self.plan_runs.forget(*id);
+                        for s in &rows.put {
+                            self.plans.session(s);
+                        }
+                        for id in rows
+                            .put
+                            .iter()
+                            .filter(|s| s.state == align52_proto::SessionState::Ended)
+                            .map(|s| &s.id)
+                            .chain(&rows.del)
+                        {
+                            if let Some(s) = rows.put.iter().find(|s| s.id == *id) {
+                                if !s.lost {
+                                    crate::plan::pages::service::ended(self, s);
+                                }
+                                self.plans.signal(s.project_id);
+                            }
+                            self.plan_runs.forget(*id);
+                        }
                     }
+                    align52_proto::Set::Projects(_) => {
+                        relaunch = true;
+                    }
+                    _ => {}
                 }
+            }
+            if relaunch {
+                crate::terminal::schedule_relaunch(self);
             }
             self.memory.overlay(&mut change.sets);
             crate::records::publish(&self.links, change);
@@ -271,13 +286,17 @@ async fn serve(opts: Options, limit_error: Option<io::Error>) -> io::Result<()> 
     crate::plan::watch::start(&mut core.borrow_mut());
     crate::questions::start(&mut core.borrow_mut()).map_err(io::Error::other)?;
     crate::chatgpt::start(&mut core.borrow_mut()).map_err(io::Error::other)?;
+    crate::calls::own_agents(&mut core.borrow_mut());
+    crate::calls::agent_commands(&mut core.borrow_mut(), false);
+    // Reopen terminals remembered from an update restart before sweeping
+    // worktrees or pruning old sessions, so active copies and resuming
+    // sessions stay intact.
+    crate::terminal::relaunch(&mut core.borrow_mut());
     // Before the first connection is taken, so no launch of this run is in it.
     crate::effects::sweep(&mut core.borrow_mut());
     // What the person keeps for a number of days and is older goes now,
     // and then once a day while this core runs.
     crate::effects::keep(&mut core.borrow_mut(), true);
-    crate::calls::own_agents(&mut core.borrow_mut());
-    crate::calls::agent_commands(&mut core.borrow_mut(), false);
     if opts.detect {
         crate::calls::agents_at_start(&core.borrow());
     }
@@ -331,6 +350,7 @@ async fn serve(opts: Options, limit_error: Option<io::Error>) -> io::Result<()> 
     // Nothing launches from here on: the holds end unfired, as a restart
     // would end them. Then the terminals end, so their clients see them end.
     crate::effects::close(&mut core.borrow_mut());
+    crate::terminal::remember_for_relaunch(&mut core.borrow_mut());
     crate::terminal::shutdown(&core).await;
     // What is queued, such as the reply to `core.retire`, gets one write.
     for link in &core.borrow().links {

@@ -1,6 +1,7 @@
 // The Instrument uses the same four-by-four ordered weave as the kit's dissolves.
 // Batch cells by pigment and arrival step, keeping the DOM independent of the cell count.
 import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { nextFrame } from '../frame.ts';
 import { CELL, weave } from './dither.ts';
 import type { ComponentChildren } from 'preact';
 
@@ -68,25 +69,32 @@ export function Raster({
 }) {
   const box = useRef<HTMLDivElement>(null);
   const [cols, resize] = useState(minCols);
+  // Square cells: the raster is its rows of cells tall, and less where it is asked for more columns than its width holds.
+  const [height, setHeight] = useState(rows * CELL);
   useLayoutEffect(() => {
     const host = box.current!;
     const size = () => {
       const next = Math.max(minCols, Math.floor(host.clientWidth / CELL));
       resize(next);
+      setHeight(Math.min(rows * CELL, (host.clientWidth * rows) / next));
       onCols?.(next);
     };
     size();
-    const ro = new ResizeObserver(size);
+    // The observer measures; the columns and height it finds are drawn in the next frame (frame.ts).
+    const later = nextFrame(size), ro = new ResizeObserver(later);
     ro.observe(host);
-    return () => ro.disconnect();
-  }, [minCols, onCols]);
+    return () => {
+      ro.disconnect();
+      later.cancel();
+    };
+  }, [minCols, rows, onCols]);
   const print = useMemo(() => {
     const p = new Print(cols, rows);
     draw(p);
     return p;
   }, [cols, rows, draw]);
   return (
-    <div ref={box} class="stat-raster" style={{ height: rows * CELL }}>
+    <div ref={box} class="stat-raster" style={{ height: height + 'px' }}>
       <svg aria-hidden="true" viewBox={'0 0 ' + cols * CELL + ' ' + rows * CELL} preserveAspectRatio="none">
         <Ink print={print} />
       </svg>

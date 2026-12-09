@@ -46,6 +46,8 @@ pub fn calls(seen: &mut Vec<Name>) {
             next: None,
             version: "first".into(),
             pages: vec![],
+            notes: vec![],
+            bin_disk: None,
         },
         seen,
     );
@@ -141,6 +143,7 @@ pub fn calls(seen: &mut Vec<Name>) {
                 replaces: None,
                 session: None,
                 terminal: None,
+                reason: None,
             }],
             next: None,
         },

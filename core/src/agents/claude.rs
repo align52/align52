@@ -33,13 +33,13 @@
 use std::ffi::OsString;
 use std::path::Path;
 
-use align52_proto::{Answer, Ask, Event, MAX_LINE, MAX_TEXT, QuestionKind, ReplyVia, Response};
+use align52_proto::{Answer, Ask, Event, MAX_LINE, QuestionKind, ReplyVia, Response};
 use serde_json::{Value, json};
 
 use super::rules::Rules;
 use super::{
     Agent, Caps, Detect, Heard, Payload, Prompt, Run, WORDS, activity, digest, fit, line,
-    permission, quoted, said,
+    permission, quoted, said, user_prompt,
 };
 
 pub struct Claude;
@@ -77,6 +77,10 @@ const HOOKS: &[(&str, u32)] = &[
 const QUESTION: &str = "AskUserQuestion";
 
 impl Claude {
+    fn resume_args(handle: &str) -> [String; 2] {
+        ["--resume".into(), handle.into()]
+    }
+
     /// `--settings` with the hooks. When Claude Code did not answer
     /// `get_usage` (`usage.rs`), also a status line that passes its limits
     /// on, unless the person has a status line of their own in their
@@ -209,13 +213,19 @@ impl Agent for Claude {
             Self::settings(run.hook, run.home, Some(run.cwd)),
         ]);
         match run.resume {
-            Some(handle) => argv.extend(["--resume".into(), handle.into()]),
+            Some(handle) => argv.extend(Self::resume_args(handle)),
             None => argv.extend(["--session-id".into(), run.session.uuid().to_string()]),
         }
         if !run.prompt.is_empty() {
             argv.extend(["--".into(), run.told(self)]);
         }
         argv
+    }
+
+    fn resume_argv(&self, handle: &str, _model: Option<&str>) -> Option<Vec<String>> {
+        let mut argv = vec![self.program().to_owned()];
+        argv.extend(Self::resume_args(handle));
+        Some(argv)
     }
 
     /// The run a shim adopts runs where the shim was started.
@@ -293,7 +303,7 @@ impl Agent for Claude {
                 said(id, subagent, resume, Event::Ready)
             }
             "UserPromptSubmit" => {
-                let prompt = p.str("prompt").map(|t| fit(t, MAX_TEXT));
+                let prompt = user_prompt(p.str("prompt"));
                 let id = format!("{name}:{turn}");
                 said(id, subagent, resume, Event::TurnStarted { prompt })
             }

@@ -1,6 +1,6 @@
-// Giving any selected tile, piece, sketch or note to an open session, a new session, or the clipboard.
+// Giving any selected tile, piece, sketch or note to an open session, a resumed creator session, a new session, or the clipboard.
 // Supported agents in 4.0: Claude Code, Antigravity (agy), Codex, OpenCode and Pi.
-import type { Session, Terminal, Thought } from '../../../../core/proto/protocol.ts';
+import type { AgentHealth, PageMaker, Session, Terminal, Thought } from '../../../../core/proto/protocol.ts';
 import type { GiveSession } from '../../kit/rows.tsx';
 
 export const SUPPORTED_AGENTS = [
@@ -23,6 +23,27 @@ export function supportedAgentName(id: string): string {
   return AGENT_MAP.get(id.trim().toLowerCase()) ?? id;
 }
 
+export type SendableThing = { maker?: PageMaker | null } | null | undefined;
+
+/** Read the maker recorded on whatever board thing is being sent (a page, a piece's page, or a note). */
+export function makerOf(thing: SendableThing): PageMaker | undefined {
+  return thing?.maker ?? undefined;
+}
+
+export type GiveSessionSource = Pick<
+  Session,
+  'id' | 'project_id' | 'agent' | 'terminal_id' | 'state' | 'name' | 'thought_id'
+> & { resume?: string | null };
+
+export type GiveAgentCapabilities = Pick<AgentHealth, 'resume'> & Partial<Pick<AgentHealth, 'installed' | 'supported'>>;
+
+export interface CreatorContext {
+  /** The board thing being sent (page, piece's page, or note); its maker is read through `makerOf`. */
+  thing?: SendableThing;
+  /** Detected agent capabilities on this machine (`records.agents`), checked for `.resume`. */
+  agents?: ReadonlyMap<string, GiveAgentCapabilities>;
+}
+
 const STATE_ORDER: Record<string, number> = { idle: 0, working: 1, starting: 2 };
 
 function firstLine(text: string | undefined): string | undefined {
@@ -30,32 +51,70 @@ function firstLine(text: string | undefined): string | undefined {
   return line || undefined;
 }
 
-/** Build the project's open GiveSession rows from live core records (only supported running agents). */
+function sessionWorks(
+  s: Pick<Session, 'name' | 'thought_id'>,
+  by: string,
+  thoughts?: ReadonlyMap<string, Pick<Thought, 'text'>>,
+): string | undefined {
+  const rawWorks = s.name?.trim() || firstLine(s.thought_id ? thoughts?.get(s.thought_id)?.text : undefined);
+  return rawWorks && rawWorks !== by ? rawWorks : undefined;
+}
+
+function canResumeAgent(health: GiveAgentCapabilities | undefined): boolean {
+  return Boolean(health?.resume) && health?.installed !== false && health?.supported !== false;
+}
+
+/** Build the project's GiveSession rows from core records: the thing's creator session first when live or resumable,
+ *  followed by the remaining open supported sessions. */
 export function toGiveSessions(
   projectId: string,
-  sessions: Iterable<Pick<Session, 'id' | 'project_id' | 'agent' | 'terminal_id' | 'state' | 'name' | 'thought_id'>>,
+  sessions: Iterable<GiveSessionSource>,
   terminals: ReadonlyMap<string, Pick<Terminal, 'state'>>,
   thoughts?: ReadonlyMap<string, Pick<Thought, 'text'>>,
   stopping?: ReadonlySet<string>,
+  creator?: CreatorContext,
 ): GiveSession[] {
+  const creatorId = makerOf(creator?.thing)?.session?.trim() || undefined;
+  let creatorRow: GiveSession | undefined;
   const live: { sort: number; id: string; row: GiveSession }[] = [];
   for (const s of sessions) {
-    if (s.project_id !== projectId || s.state === 'ended' || !s.terminal_id) continue;
+    if (s.project_id !== projectId) continue;
     const agent = s.agent.trim().toLowerCase();
     if (!isSupportedAgent(agent)) continue;
-    if (stopping?.has(s.terminal_id)) continue;
-    if (terminals.get(s.terminal_id)?.state !== 'running') continue;
     const by = supportedAgentName(agent);
-    const rawWorks = s.name?.trim() || firstLine(s.thought_id ? thoughts?.get(s.thought_id)?.text : undefined);
-    const works = rawWorks && rawWorks !== by ? rawWorks : undefined;
-    live.push({
-      sort: STATE_ORDER[s.state] ?? 3,
-      id: s.id,
-      row: { id: s.id, maker: agent, by, works, state: s.state },
-    });
+    const isCreator = creatorId !== undefined && s.id === creatorId;
+    const isLive =
+      s.state !== 'ended' &&
+      Boolean(s.terminal_id) &&
+      !stopping?.has(s.terminal_id!) &&
+      terminals.get(s.terminal_id!)?.state === 'running';
+    if (isLive) {
+      const works = sessionWorks(s, by, thoughts);
+      const row: GiveSession = isCreator
+        ? { id: s.id, maker: agent, by, works, state: s.state, creator: true }
+        : { id: s.id, maker: agent, by, works, state: s.state };
+      if (isCreator) {
+        creatorRow = row;
+      } else {
+        live.push({ sort: STATE_ORDER[s.state] ?? 3, id: s.id, row });
+      }
+      continue;
+    }
+    if (isCreator && s.state === 'ended' && Boolean(s.resume?.trim()) && canResumeAgent(creator?.agents?.get(agent))) {
+      creatorRow = {
+        id: s.id,
+        maker: agent,
+        by,
+        works: sessionWorks(s, by, thoughts),
+        state: 'Resumes',
+        creator: true,
+        resumes: true,
+      };
+    }
   }
   live.sort((a, b) => a.sort - b.sort || (b.id > a.id ? 1 : b.id < a.id ? -1 : 0));
-  return live.map((x) => x.row);
+  const rows = live.map((x) => x.row);
+  return creatorRow ? [creatorRow, ...rows] : rows;
 }
 
 /** Collapse newlines and control characters so pasted text can never accidentally submit a prompt. */
@@ -76,6 +135,8 @@ export const formatCopyPrompt = formatGiveText;
 export interface SessionPromptBridge {
   /** Paste `text` into the live terminal prompt of `sessionId` and press Enter. */
   pasteIntoSession(sessionId: string, text: string): Promise<'pasted' | 'queued'>;
+  /** Resume an ended session in `projectId` carrying `text`. */
+  resumeSession(projectId: string, sessionId: string, text: string): Promise<'pasted' | 'queued'>;
   /** Start a new session for `agent` in `projectId` and paste `text` once the session reaches its first prompt. */
   startSessionWithPaste(projectId: string, agent: SupportedAgentId, text: string): Promise<'pasted' | 'queued'>;
   /** Copy plain text to the system clipboard (host.clipboard or navigator.clipboard). */
@@ -109,6 +170,18 @@ export async function giveToSession(
   return { text, status };
 }
 
+export async function giveToResumedSession(
+  bridge: Pick<SessionPromptBridge, 'resumeSession'>,
+  projectId: string,
+  sessionId: string,
+  name: string,
+  sentence = '',
+): Promise<{ text: string; status: 'pasted' | 'queued' }> {
+  const text = formatGiveText(name, sentence);
+  const status = await bridge.resumeSession(projectId, sessionId, text);
+  return { text, status };
+}
+
 export async function giveToNewSession(
   bridge: Pick<SessionPromptBridge, 'startSessionWithPaste'>,
   projectId: string,
@@ -119,4 +192,74 @@ export async function giveToNewSession(
   const text = formatGiveText(name, sentence);
   const status = await bridge.startSessionWithPaste(projectId, agent, text);
   return { text, status };
+}
+
+export interface GiveDestination {
+  value: string;
+  label: string;
+  maker: string;
+  group: string;
+  state: string;
+  action: string;
+  creator?: boolean;
+  resumes?: boolean;
+  send: (name: string, sentence?: string) => Promise<{ text: string; status: 'pasted' | 'queued' }>;
+}
+
+/** Build the ordered destinations for Send to agent: the creator session first when eligible, then the remaining
+ *  live sessions sorted by agent and name, then New session entries per runnable agent. */
+export function giveDestinations(
+  project: string,
+  sessions: readonly GiveSession[],
+  agents: readonly SupportedAgentId[],
+  bridge: Pick<SessionPromptBridge, 'pasteIntoSession' | 'resumeSession' | 'startSessionWithPaste'>,
+): GiveDestination[] {
+  const ordered = [...sessions].sort(
+    (a, b) =>
+      Number(Boolean(b.creator)) - Number(Boolean(a.creator)) ||
+      a.by.localeCompare(b.by) ||
+      (a.works ?? a.by).localeCompare(b.works ?? b.by) ||
+      a.id.localeCompare(b.id),
+  );
+  return [
+    ...ordered.map((s): GiveDestination => ({
+      value: s.id,
+      label: s.works ?? s.by,
+      maker: s.maker,
+      group: s.by,
+      state: s.state,
+      action: s.resumes ? `Resume ${s.by} and send` : `Send to ${s.by}`,
+      ...(s.creator ? { creator: true } : {}),
+      ...(s.resumes ? { resumes: true } : {}),
+      send: (name, sentence = '') =>
+        s.resumes
+          ? giveToResumedSession(bridge, project, s.id, name, sentence)
+          : giveToSession(bridge, s.id, name, sentence),
+    })),
+    ...SUPPORTED_AGENTS
+      .filter((a) => agents.includes(a.id))
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((a): GiveDestination => ({
+        value: 'new:' + a.id,
+        label: a.name,
+        maker: a.id,
+        group: 'New session',
+        state: 'New session',
+        action: `Start ${a.name} and send`,
+        send: (name, sentence = '') => giveToNewSession(bridge, project, a.id, name, sentence),
+      })),
+  ];
+}
+
+/** Pick the active destination: the person's choice, else the creator session, else the first idle session, else the first option. */
+export function defaultGiveDestination(
+  options: readonly GiveDestination[],
+  choice = '',
+): GiveDestination | undefined {
+  return (
+    options.find((o) => o.value === choice) ??
+    options.find((o) => o.creator) ??
+    options.find((o) => o.state === 'idle') ??
+    options[0]
+  );
 }

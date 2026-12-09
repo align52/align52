@@ -9,8 +9,6 @@ pub enum Shows {
     /// There is no window.
     #[default]
     Closed,
-    /// The New Task sheet, over whatever is under it.
-    NewTask,
     /// A workspace's panes: the sessions whose terminals are shown, each with its strip.
     Terminals(Vec<String>),
     /// Anything else: Settings, another sheet, Earlier.
@@ -74,9 +72,7 @@ pub enum Key {
 /// What a key does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Goes {
-    /// The caret in the field of Home, or of New Task where that is open; the window in front.
-    Field,
-    /// New Task opens over what the window shows.
+    /// The New session menu opens over what the window shows.
     NewTask,
     /// The window comes forward at the question: its terminal, or Home for the router's.
     Question(String),
@@ -103,7 +99,6 @@ impl Situation {
             Some(q) => Goes::Question(q.id.clone()),
         };
         match key {
-            Key::Capture if self.shows == Shows::NewTask => Goes::Field,
             Key::Capture => Goes::NewTask,
             Key::Answer => ask(),
             Key::Yes => match &self.question {
@@ -350,7 +345,7 @@ pub fn question(app: &AppHandle, question: Option<Asks>) {
 }
 
 /// `host.where {shows?, terminals?}` from the page of the window `label`: with `shows`, what that window shows now
-/// ("home", "new-task", "terminals" with the sessions shown, or "elsewhere"). The reply is what the pages are told.
+/// ("terminals" with the sessions shown, or "elsewhere"). The reply is what the pages are told.
 pub fn call(app: &AppHandle, label: &str, args: &Value) -> Value {
     if let Some(word) = args.get("shows").and_then(Value::as_str) {
         let terminals = || {
@@ -361,7 +356,6 @@ pub fn call(app: &AppHandle, label: &str, args: &Value) -> Value {
             app,
             label,
             match word {
-                "new-task" => Shows::NewTask,
                 "terminals" => Shows::Terminals(terminals()),
                 _ => Shows::Elsewhere,
             },

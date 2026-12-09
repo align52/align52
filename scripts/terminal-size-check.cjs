@@ -39,9 +39,9 @@ async function main() {
     expect(own.length === 1 && own[0].cols === front.cols && own[0].rows === front.rows,
       `a workspace shown: the terminal in front was told ${own.map(said).join(', then ')}; its pane has room for ${front.cols}x${front.rows}, and that is the one size it is opened at`);
 
-    // A sheet over the terminal, as a person meets it: New Task, then Settings. The pane keeps its size and so does the terminal.
+    // A sheet over the terminal, as a person meets it: Settings. The pane keeps its size and so does the terminal.
     let before = all.length;
-    for (const sheet of ['new-task', 'settings']) {
+    for (const sheet of ['settings']) {
       await page.evaluate((s) => window.__ws.command(s), sheet);
       await page.waitForTimeout(500);
       expect(await page.evaluate(() => !!window.__ws.ui.sheet), `${sheet} opened no sheet`);

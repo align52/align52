@@ -90,9 +90,8 @@ async function popupChecks(browser,url) {
     assert(await trigger.evaluate(el=>el===document.activeElement),'Escape from a Settings choice restores its key');
   } finally {await settings.context().close();}
 
-  for (const screen of ['reply','session','move','speech','settle']) {
+  for (const screen of ['session','move','speech','settle']) {
     const page = await visit(browser,url,screen,'many',({records:r})=>{
-      if(screen==='reply')Object.assign(r.questions[0],{kind:'choice',choices:['Keep the rehearsal timer running through the interval. '.repeat(5),'Stop the timer']});
       if(screen==='session'){
         const turn=r.thoughts.find(t=>t.session_id===r.sessions[0].id);
         turn.workdir={...r.thoughts.find(t=>t.workdir).workdir,branch:'align52/rehearsal-timer',destination:'main'};
@@ -102,10 +101,6 @@ async function popupChecks(browser,url) {
       await page.setViewportSize({width:360,height:760});
       const dialog=page.getByRole('dialog');
       await cycle(page,dialog);
-      if(screen==='reply'){
-        assert(await dialog.locator('.sh-b').evaluate(el=>el.scrollWidth===el.clientWidth));
-        await dialog.locator('.reply input').focus();
-      }
       if(screen==='session'){
         const stat=dialog.locator('.sx-d .diff');
         assert(await stat.evaluate(el=>el.getBoundingClientRect().right<=el.parentElement.getBoundingClientRect().right+1),'The entire diffstat fits at 360 px');

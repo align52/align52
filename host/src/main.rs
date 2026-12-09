@@ -298,7 +298,6 @@ fn host_call(app: &AppHandle, page: &str, frame: &str) -> String {
         // Where a preview's frame loads a file from (frames.rs): given only once the web view is held to this
         // machine's own addresses.
         "host.frame" if !workspace::confined(page) => Err("The preview frame is unavailable.".into()),
-        "host.picture_power" => Ok(json!(picture::watts())),
         "host.frame" => {
             let Some((core, link)) = started(app) else { return reply_to(&id, Err(STARTING.into())) };
             let worktrees = core.data.join("worktrees");
@@ -401,8 +400,7 @@ fn pressed(app: &AppHandle, key: presence::Key) {
     let goes = presence::situation().key(key);
     log(json!({"event": "key", "key": format!("{key:?}"), "goes": format!("{goes:?}")}));
     match goes {
-        presence::Goes::Field => workspace::capture(app, "field"),
-        presence::Goes::NewTask => workspace::capture(app, "new-task"),
+        presence::Goes::NewTask => workspace::capture(app),
         presence::Goes::Question(id) => drop(workspace::show(app, Some(&format!("question:{id}")))),
         presence::Goes::Core(action) => input(app, action),
         presence::Goes::Nothing => {}

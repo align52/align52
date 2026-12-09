@@ -1,6 +1,6 @@
 //! The project command index, page stylesheet and example pieces agents can read.
 use crate::plan::files;
-use crate::roles::pages::{BUILT, READ, SHOW, STILL, VISUAL};
+use crate::roles::pages::{BIN, BUILT, READ, SHOW, STILL, VISUAL};
 use align52_proto::Error;
 use std::path::Path;
 
@@ -16,6 +16,7 @@ pub fn guide() -> String {
 {BUILT}
 {READ}
 {STILL}
+{BIN}
 ```
 
 {VISUAL}

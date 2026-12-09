@@ -12,12 +12,9 @@ function inspect() {
   // Exemptions: keys and chips (a pressable card is still a card), pictures
   // and their pixels, the window frame, and the terminal's own screen.
   const keys =
-    'button:not(.part-card),kbd,[role=switch],.surface-chip,.folder-evidence :is(code,span),.plan-status';
-  const pictures = 'img,video,canvas,iframe,svg,.ring-o,.glyph,.sw,.st,.brand,.plan-mark';
+    'button,kbd,[role=switch],.surface-chip,.plan-status';
+  const pictures = 'img,video,canvas,iframe,svg,.ring-o,.sw,.st,.brand,.plan-mark';
   const frame = '.win,.main,.side,.bar,.rail,.deck,.pane,.surface,.tabs,.tabw,.scrim,.pb-port.kit-ground';
-  // “Craft” (docs/build/craft-foundation.md): inside one surface, the tile that carries its state and the well that
-  // holds its material are that surface's own parts, not a second card.
-  const parts = '.craft-surface .craft-tile,.craft-surface .craft-well';
   const root = document.querySelector('dialog[open],[role=dialog]') || document.body;
   const boxes = new Set(),
     nested = [];
@@ -40,12 +37,12 @@ function inspect() {
     }
     // An editable field is a control. Only accept the approved tint, corner and one inset edge.
     const alpha = /^rgba\(255, 255, 255, ([\d.]+)\)$/.exec(s.backgroundColor);
-    const writing = el.matches('textarea,input,.cap,.cap-find,.find,.reply') && parseFloat(s.borderTopLeftRadius) === 6 &&
+    const writing = el.matches('textarea,input,.find,.reply') && parseFloat(s.borderTopLeftRadius) === 6 &&
       alpha && [0.045,0.06].some(value => Math.abs(Number(alpha[1])-value)<0.004) &&
       s.boxShadow.split('inset').length === 2 && s.boxShadow.includes('0px 0px 0px 1px') && s.outlineStyle === 'none';
     const kitPart = el.matches('.kit-maker-tile,.kit-miniature,.kit-tile-face,.kit-thumb,.kit-frame-page,.kit-token,.pb-cell,.kit-field,.kit-sketch-paper') ||
       (el.matches('.kit-selection,.drawing-bar,.kit-sketch-edits') && el.closest('.pb-workspace'));
-    if (kitPart || writing || el.closest(keys) || el.closest(pictures) || el.closest(parts) || el.matches(frame)) continue;
+    if (kitPart || writing || el.closest(keys) || el.closest(pictures) || el.matches(frame)) continue;
     const fill = ink(s.backgroundColor) || s.backgroundImage !== 'none';
     const rounded = ['TopLeft', 'TopRight', 'BottomLeft', 'BottomRight'].some(
       (k) => parseFloat(s['border' + k + 'Radius']) > 0,
@@ -66,11 +63,7 @@ function inspect() {
     for (let p = el; p !== root && p.parentElement && !p.matches(':popover-open');) {
       p = p.parentElement;
       if (boxes.has(p)) {
-        // “Craft” (docs/build/craft-foundation.md): the one inset the approved manner sets into a surface, the tile of its
-        // head and the well of its material, directly in that surface (or the floating keys' ground a change's preview
-        // opens on). Anything set into a tile or a well is still a box in a box.
-        const inset = el.matches('.craft-tile, .craft-well') && p.matches('.craft-surface, .selection-keys') && el.parentElement.closest('.craft-surface, .selection-keys, .craft-tile, .craft-well') === p;
-        if (!inset) nested.push([name(p), name(el)]);
+        nested.push([name(p), name(el)]);
         break;
       }
     }
@@ -114,7 +107,7 @@ async function checkpoint(page, name) {
     // into a new window arrangement. The active terminal and its pad stay paired.
     const constraint = await page.addStyleTag({
       content:
-        '.pane,.welcome,.main>.project-page,.main>.project-composer,.sheet,.result-pane {max-width:480px!important}',
+        '.pane,.welcome,.sheet,.result-pane {max-width:480px!important}',
     });
     try {
       await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
@@ -133,15 +126,12 @@ function sheetStates(ids) {
     ...[
       'capture',
       'move',
-      'reply',
       'session',
       'settle',
       'speech',
     ].map((kind) => ({
       kind,
       ...ids,
-      runs: { state: 'known', what: ['Shell'], session: true },
-      busy: [],
     })),
   ];
 }

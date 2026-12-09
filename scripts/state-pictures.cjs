@@ -4,7 +4,7 @@ const fs = require('node:fs'),
   path = require('node:path');
 const assert = require('node:assert/strict');
 const engine = require('./check-browser.cjs');
-const { open, serve } = require('./motion-pages.cjs');
+const { open, serve, boardWindow, emptyBoard } = require('./motion-pages.cjs');
 const { states, widths, screens, comparison, projectViews, now, fixture } = require('./craft-scenes.cjs');
 
 const root = path.resolve(__dirname, '..');
@@ -12,10 +12,12 @@ async function visit(browser, url, screen, state, prepare, video) {
   const scene = fixture(state, screen);
   prepare?.(scene);
   const { records, ids, id, project, result } = scene;
-  const query = screen === 'board' ? '?project='+id+'&tab=project' : '';
+  // The board on its own: the Project tab in a tab window.
+  const query = screen === 'board' ? '?project='+id+'&window=w1' : '';
   const page = await open(browser, {
     label: 'workspace',
-    records,
+    records: screen === 'board' ? boardWindow(records, id) : records,
+    ...(screen === 'board' ? { projectFixture: emptyBoard } : {}),
     url,
     query,
     video,
@@ -42,7 +44,7 @@ async function visit(browser, url, screen, state, prepare, video) {
           const target = project.folder + '/cues.md';
           await page.evaluate(
             ({ target, id, terminal, state }) => {
-              __fake.records.reads[target] =
+              (__fake.records.reads ??= {})[target] =
                 state === 'failing'
                   ? { err: { code: 'failed', message: 'The cue sheet could not be read.' } }
                   : {
@@ -73,7 +75,7 @@ async function visit(browser, url, screen, state, prepare, video) {
                 kind: 'file',
               };
               __fake.push({ t: 'change', rev: 120, sets: [{ c: 'previews', put: [p] }] });
-              const tree = { id: 'preview', tabs: [p.id], active: p.id };
+              const tree = { id: 'preview', tabs: [terminal, p.id], active: p.id };
               __fake.push({
                 t: 'change',
                 rev: 121,
@@ -88,7 +90,7 @@ async function visit(browser, url, screen, state, prepare, video) {
             { target, id, terminal: ids.id, state },
           );
         }
-      } else if (screen === 'result') await page.evaluate((t) => __ws.open({ kind: 'review', thought: t, report:true }), result.id);
+      } else if (screen === 'result') await page.evaluate((t) => __ws.open({ kind: 'review', thought: t }), result.id);
       else if (screen.startsWith('welcome-')) {
         await page.evaluate(() => __ws.open({ kind: 'settings', at: 'about' }));
         await page.getByRole('button', { name: 'Show again' }).click();
@@ -99,9 +101,6 @@ async function visit(browser, url, screen, state, prepare, video) {
       } else if (screen === 'capture') {
         await page.locator('.bar .newt').click();
         await page.locator('#session-menu').waitFor();
-      } else if (screen === 'agent-menu') {
-        await require('./motion-pages.cjs').projectComposer(page,id);
-        if (state !== 'empty') await page.locator('.cap>.cap-agent:visible').click();
       } else {
         const sheet = screen.startsWith('settings-')
           ? { kind: 'settings', at: screen.substring(9) }
@@ -117,7 +116,7 @@ async function visit(browser, url, screen, state, prepare, video) {
         await page.evaluate((s) => __ws.open(s), sheet);
         await page.locator('.sheet').waitFor();
       }
-    }
+    } else await page.locator('.tab[data-id="project"]').waitFor();
     if (screen === 'preview') {
       await page.locator('.tab[data-id="cue-preview"]').click();
       await page.locator('[data-preview="cue-preview"]:visible').first().waitFor();
@@ -160,17 +159,6 @@ async function matrix({ dist, out, selected = screens, variants = states, sizes 
                     }),
                     'Voice failure must fit its page',
                   );
-                }
-                // A resized Composer fits its draft after the resize observer runs. Photograph its final height.
-                if (screen === 'agent-menu') {
-                  await page.waitForFunction(()=>{
-                    const field=document.querySelector('#capture-input');
-                    return !field || field.clientHeight+1>=Math.min(field.scrollHeight,parseFloat(getComputedStyle(field).maxHeight));
-                  });
-                }
-                if (screen === 'editor' && state !== 'failing') {
-                  const field = page.locator('.vision-edit textarea');
-                  assert(await field.evaluate(el => {const r=el.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth+1;}),'The open board editor stays in view after resizing');
                 }
                 if (textSize) assert.equal(await page.evaluate(() => Number(getComputedStyle(document.documentElement).getPropertyValue('--ts'))),
                   {small:.92,default:1,large:1.15}[textSize], screen+' rendered text size');

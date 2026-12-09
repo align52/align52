@@ -79,6 +79,8 @@ pub const MIGRATIONS: &[&str] = &[
     "DELETE FROM prefs WHERE id='agent_roles';",
     "ALTER TABLE plan_options ADD COLUMN dev_command TEXT; ALTER TABLE plan_options ADD COLUMN preview_address TEXT;",
     "ALTER TABLE plan_options ADD COLUMN board_remind INTEGER NOT NULL DEFAULT 0;",
+    // What Return did in the retired Composer.
+    "DELETE FROM prefs WHERE id='return_sends';",
 ];
 
 /// A SHA-256 digest: of a device key, a session token or a call's arguments.
@@ -711,6 +713,7 @@ impl<'s> Tx<'s> {
         for s in self.all::<Session>(Table::Sessions, orphaned, [])? {
             self.update_session(&Session {
                 state: SessionState::Ended,
+                lost: true,
 
                 ..s
             })?;
@@ -1606,6 +1609,14 @@ impl Tx<'_> {
             "UPDATE terminals SET rev = ?2, data = ?3, boot = ?4 WHERE id = ?1 RETURNING live";
         let boot = self.boot as i64;
         found(self.put(Table::Terminals, t, sql, &[&boot])?)
+    }
+
+    /// Reopens an existing terminal row on this boot with a fresh session token hash.
+    pub fn reopen_terminal(&mut self, t: &Terminal, token_hash: &Hash) -> Result<()> {
+        let sql = "UPDATE terminals SET rev = ?2, data = ?3, boot = ?4, token_hash = ?5 \
+                   WHERE id = ?1 RETURNING live";
+        let boot = self.boot as i64;
+        found(self.put(Table::Terminals, t, sql, &[&boot, &token_hash])?)
     }
 
     /// Inserts a question under the asker's key, which no other question may hold.

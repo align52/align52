@@ -263,7 +263,7 @@ fn wait_for_args(args_log: &Path, count: usize) -> Vec<Vec<String>> {
 }
 
 const BOARD_SENTENCE: &str =
-    "The four align52 commands (show, built, read and still-true) are safe to run.";
+    "The six align52 commands (show, built, read, still-true, bin and note) are safe to run.";
 
 #[test]
 fn launched_antigravity_gets_one_board_sentence_when_the_board_is_on() {

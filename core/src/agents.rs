@@ -311,6 +311,13 @@ pub trait Agent: Sync {
     /// child, with no shell around it.
     fn launch(&self, run: &Run) -> Vec<String>;
 
+    /// The command typed into an Align52 shell to resume `handle` with no
+    /// prompt and no hook flags (the shell's shim attaches those). None when
+    /// the agent does not support resume.
+    fn resume_argv(&self, _handle: &str, _model: Option<&str>) -> Option<Vec<String>> {
+        None
+    }
+
     /// Arguments, put before the person's own, with which a run of the agent
     /// calls `<exe> hook <id>` on its hook events. `home` is the folder its
     /// files are in, for an agent that is given them by a path.
@@ -820,6 +827,47 @@ pub(crate) fn digest(parts: &[&[u8]]) -> String {
         .collect()
 }
 
+/// Tags agents submit as user prompts for their own bookkeeping (background
+/// task notifications, slash-command echoes, system context), not words the
+/// person typed.
+const SYNTHETIC_TAGS: &[&str] = &[
+    "task-notification",
+    "command-name",
+    "command-message",
+    "command-args",
+    "local-command-stdout",
+    "local-command-stderr",
+    "local-command-caveat",
+    "system-reminder",
+    "bash-input",
+    "bash-stdout",
+    "bash-stderr",
+    "new-diagnostics",
+    "environment_context",
+    "user_instructions",
+    "turn_aborted",
+];
+
+/// A prompt reported by a hook, or `None` when empty or synthetic (an agent's
+/// own notification or context wrapper rather than words the person typed).
+pub(crate) fn user_prompt(prompt: Option<&str>) -> Option<String> {
+    let text = prompt?;
+    let trimmed = text.trim_start();
+    if trimmed.is_empty() || trimmed.starts_with("[Request interrupted by user") {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix('<')
+        && SYNTHETIC_TAGS.iter().any(|tag| {
+            rest.strip_prefix(tag).is_some_and(|after| {
+                after.starts_with('>') || after.starts_with(char::is_whitespace)
+            })
+        })
+    {
+        return None;
+    }
+    Some(fit(text, align52_proto::MAX_TEXT))
+}
+
 /// `text` cut at a character boundary so that it takes at most `limit`
 /// bytes as a JSON string, which is how the protocol bounds a text.
 pub(crate) fn fit(text: &str, limit: usize) -> String {
@@ -970,7 +1018,7 @@ impl Agent for Fixture {
     fn caps(&self) -> Caps {
         Caps {
             events: self.events,
-            resume: false,
+            resume: self.events,
             permissions: None,
             questions: self.events.then_some(ReplyVia::Core),
         }
@@ -996,8 +1044,16 @@ impl Agent for Fixture {
         let mut argv = vec![self.program().to_owned()];
         argv.extend(hooks.map(|a| a.to_string_lossy().into_owned()));
         argv.extend(run.allows(self, "more").then(|| "--more".to_owned()));
+        if let Some(handle) = run.resume {
+            argv.extend(["--resume".into(), handle.into()]);
+        }
         argv.push(run.told(self));
         argv
+    }
+
+    fn resume_argv(&self, handle: &str, _model: Option<&str>) -> Option<Vec<String>> {
+        self.events
+            .then(|| vec![self.id().to_owned(), "--resume".into(), handle.into()])
     }
 
     fn attach(&self, exe: &Path, _: &Path) -> Vec<OsString> {
@@ -1117,6 +1173,57 @@ mod tests {
         assert_eq!(all()[0].id(), "claude");
         for agent in all() {
             assert_eq!(find(agent.id()).map(|a| a.id()), Some(agent.id()));
+        }
+    }
+
+    #[test]
+    fn each_resumable_agent_builds_its_shell_resume_command() {
+        assert_eq!(
+            find("claude").unwrap().resume_argv("c-1", Some("opus")),
+            Some(vec!["claude".into(), "--resume".into(), "c-1".into()])
+        );
+        assert_eq!(
+            find("codex").unwrap().resume_argv("x-1", Some("o3")),
+            Some(vec!["codex".into(), "resume".into(), "x-1".into()])
+        );
+        assert_eq!(
+            find("agy").unwrap().resume_argv("a-1", Some("gemini")),
+            Some(vec![
+                "agy".into(),
+                "--model".into(),
+                "gemini".into(),
+                "--conversation".into(),
+                "a-1".into(),
+            ])
+        );
+        assert_eq!(
+            find("agy").unwrap().resume_argv("a-1", None),
+            Some(vec!["agy".into(), "--conversation".into(), "a-1".into()])
+        );
+        assert_eq!(
+            find("pi").unwrap().resume_argv("p-1", Some("sonnet")),
+            Some(vec![
+                "pi".into(),
+                "--model".into(),
+                "sonnet".into(),
+                "--session".into(),
+                "p-1".into(),
+            ])
+        );
+        assert_eq!(
+            find("opencode").unwrap().resume_argv("o-1", Some("any")),
+            Some(vec!["opencode".into(), "--session".into(), "o-1".into()])
+        );
+        #[cfg(feature = "fixtures")]
+        {
+            assert_eq!(
+                find("fixture").unwrap().resume_argv("f-1", None),
+                Some(vec!["fixture".into(), "--resume".into(), "f-1".into()])
+            );
+            assert_eq!(
+                find("fixture-silent").unwrap().resume_argv("f-1", None),
+                None
+            );
         }
     }
 }

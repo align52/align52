@@ -16,7 +16,6 @@ const until = async (read, ok, ms = 10000) => {
 };
 const rail = (p) => p.evaluate(() => document.querySelector('.rail-l')?.textContent ?? null);
 const claims = (p) => p.evaluate((re) => (document.body.innerText.match(new RegExp(re, 'i')) ?? [''])[0], CLAIMS.source);
-const chipHidden = (p, at = '') => p.evaluate((s) => { const c = document.querySelector(`${s}#dest-chip`); return !c || getComputedStyle(c).visibility === 'hidden'; }, at);
 const captures = (p) => p.evaluate(() => window.__fake.calls.filter((c) => c === 'thought.capture').length);
 const welcome = (p) => p.evaluate(() => window.__fake.welcome());
 
@@ -27,13 +26,11 @@ async function emptyWindow(browser, url) {
   expect((await rail(page)) === 'Starting…', `The window while the core has not answered: the status line says "${await rail(page)}", not "Starting…"`);
   const said = await claims(page);
   expect(!said, `The window while the core has not answered says "${said}", which it does not know yet`);
-  expect(await chipHidden(page), 'The window while the core has not answered: the chip shows');
-  expect(!(await page.evaluate(() => !!document.querySelector('.home .finish, .welcome'))), 'The window while the core has not answered: the welcome or its "Finish setup" line is there');
+  expect(!(await page.evaluate(() => !!document.querySelector('.welcome'))), 'The window while the core has not answered: the welcome is there');
   await welcome(page);
   const after = await until(() => rail(page), (v) => v !== 'Starting…');
   expect(after && after !== 'Starting…', `The window once the core has answered: the status line says "${after}"`);
   expect(await until(() => page.evaluate(() => !!document.querySelector('.empty-window,.deck')), (v) => v), 'The window once the core has answered shows its heading or project');
-  expect(await page.locator('.home .capture').count() === 0, 'The window has its New session key in the top bar');
   expect(await page.locator('.empty-window .key').isVisible() && await page.locator('.bar-r button').count() === 1 && await page.getByRole('button',{name:'New session',exact:true}).isVisible(), 'The empty window offers Open a folder and the session menu.');
   for (const e of page.errors) failures.push(`[${ENGINE}] Home, a first start: page: ${e}`);
   await page.context().close();

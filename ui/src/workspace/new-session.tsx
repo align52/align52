@@ -4,10 +4,10 @@ import { Glyph, I, Key, madeAt } from '../ui.tsx';
 import { shortcut, tip } from '../keys.ts';
 import { usePicker } from '../picker.ts';
 import type { Project } from '../../../core/proto/protocol.ts';
-import { takeWindowRequest } from '../capture.tsx';
+import { takeWindowRequest } from '../page.ts';
 import { uuid7 } from '../client.ts';
 import { startAgent } from './deck.tsx';
-import { agentName, call, fail, projectWindow, records, runs, show, ui } from './model.ts';
+import { agentName, call, fail, records, runs, sendTo, show, shownElsewhere, ui } from './model.ts';
 
 const leaf = (path: string) => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path;
 const matches = (word: string, filter: string) => word.toLocaleLowerCase().includes(filter.toLocaleLowerCase());
@@ -23,12 +23,11 @@ export async function receiveSession(request: string) {
 
 async function startProjectSession(project: Project, agent: string) {
   if (!project.open) await call('project.add', {id: project.id, folder: project.folder});
-  if (ui.out.has(project.id) || projectWindow || (ui.only && ui.only !== project.id)) {
+  if (shownElsewhere(project.id)) {
     const request = uuid7(), key = requestPrefix + request, at = 'new-session:' + request;
     localStorage.setItem(key, JSON.stringify({project:project.id, agent}));
     try {
-      if (ui.out.has(project.id)) await call('host.window', {do: 'front', project:project.id, at});
-      else await call('host.show', {surface:'workspace', at});
+      await sendTo(project.id, undefined, at);
     } catch (error) {
       localStorage.removeItem(key);
       throw error;

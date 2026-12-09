@@ -6,6 +6,7 @@ html{background:var(--bg)}
 .win.solo::before{content:none}
 .win{--window-lead:92px;position:relative;height:100%;display:grid;grid-template-columns:var(--side-w) minmax(0,1fr);grid-template-rows:minmax(0,1fr) var(--rail-h);isolation:isolate}
 .win.solo{grid-template-columns:minmax(0,1fr)}
+.win.lean{grid-template-rows:minmax(0,1fr)}
 .win.peek .side{position:absolute;z-index:var(--layer-menu);top:0;bottom:var(--rail-h);left:0;width:var(--side-w);box-shadow:var(--sheet-shadow)}
 .main{position:relative;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:var(--bar-h) var(--ending-track,) minmax(0,1fr);min-width:0;min-height:0}
 /* Craft rule 10. The pane layout follows the sidebar's transformed edge.
@@ -30,16 +31,36 @@ html{background:var(--bg)}
   --compact-state-w:round(48px * var(--ts), 1px)}
 .row{position:relative;display:flex;align-items:center;gap:var(--sp2);width:100%;min-width:0;height:var(--row-h);padding:0 var(--sp3) 0 var(--sp4);font:var(--f-small);color:var(--fg2);white-space:nowrap}
 .row .lbl{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
-.row .cnt,.row .meta,.row .bgi{flex:none}
+.row .meta,.row .bgi{flex:none}
 button.row:hover,.row.w:hover{background:var(--hover);color:var(--fg)}
 button.row:active{background:var(--sel)}
 .row.sel{background:var(--sel);color:var(--fg)}
-:is(.row,.hr,.hq,.fold-h,.tab,.line,.file,.rail button,.tree button,.tabs .tab-add,.tabs .x,.pv-h button,.terminal-find button,.set-nav button):focus-visible{outline-offset:-2px}
+:is(.row,.tab,.line,.file,.rail button,.tree button,.tabs .tab-add,.tabs .x,.pv-h button,.terminal-find button,.set-nav button):focus-visible{outline-offset:-2px}
 .row.s{align-items:baseline;align-content:center}
 .row.s>:is(.i,.st,.bgi){align-self:center}
 .sec{display:flex;align-items:center;justify-content:space-between;height:30px;margin-top:var(--sp2);padding:0 var(--sp2) 0 var(--sp4);font:var(--f-section);color:var(--fg2)}
 .sec .ib{opacity:0}
-.side:hover .sec .ib,.sec.first .ib,.sec .ib:focus-visible{opacity:1}
+.side:hover .sec .ib,.sec .ib:focus-visible{opacity:1}
+/* The update notice (update.tsx): the sidebar's foot, there only while a new version or a restart waits. Flat rows
+   between hairlines: the version row, a line of the release notes when it is short, the failure in columns, one key. */
+.side-update{position:relative;flex:none;margin-top:auto;border-top:1px solid var(--line);white-space:nowrap;--un-indent:26px}
+.un-bar{position:absolute;left:0;top:-1px;height:1px;background:var(--fg2)}
+.un-h{display:flex;align-items:center;height:32px;padding:0 var(--sp3) 0 var(--sp1)}
+.un-m{flex:none;display:inline-grid;place-items:center;width:20px;margin-right:2px;color:var(--fg)}
+.un-n{font:var(--f-label);color:var(--fg)}
+.un-v{margin-left:6px;font:var(--f-num);color:var(--arrived)}
+.side-update.failed .un-v{color:var(--fail)}
+.un-end{margin-left:auto;font:var(--f-num);color:var(--fg2)}
+.un-q{margin-left:auto;margin-right:calc(-1 * var(--sp1));display:inline-flex;align-items:center;height:var(--ctl-h);padding:0 var(--sp2);border-radius:var(--r1);font:var(--f-small);color:var(--fg2)}
+.un-q:hover{background:var(--hover);color:var(--fg)}
+.un-line{height:24px;margin-top:-4px;padding:0 var(--sp3) 0 var(--un-indent);font:var(--f-small);line-height:20px;color:var(--fg2);overflow:hidden;text-overflow:ellipsis}
+.un-kvs{padding:var(--sp1) 0;border-top:1px solid var(--line)}
+.un-kv{display:flex;align-items:center;justify-content:space-between;gap:var(--sp3);height:24px;padding:0 var(--sp3) 0 var(--un-indent);font:var(--f-small);color:var(--fg2)}
+.un-kv>:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.un-fail{color:var(--fail)}
+.un-t{font:var(--f-num);color:var(--fg)}
+.un-keys{display:flex;padding:var(--sp2) var(--sp3) var(--sp2) var(--sp4);border-top:1px solid var(--line)}
+.un-keys .key{min-width:0;overflow:hidden;text-overflow:ellipsis}
 /* Grouping by nearness only: no vertical guide line and no hairline under a project name. Sessions sit tight under
    their project name; the next project stands clearly further away. */
 .ws{position:relative;padding-bottom:0}
@@ -52,11 +73,8 @@ button.row:active{background:var(--sel)}
 .row.w .fold[aria-expanded=true] .i{transform:rotate(90deg)}
 .row.w .name{display:grid;grid-template-columns:minmax(0,1fr);grid-auto-flow:column;grid-auto-columns:max-content;column-gap:var(--sp1);align-items:center;align-content:center;flex:1;min-width:0;height:100%;font:var(--f-label);text-align:left}
 .row.w .name>.lbl{display:block;line-height:inherit}
-.row.w .cnt{font:var(--f-num);color:var(--fg3);opacity:0}
-.row.w .cnt:empty{display:none}
-.row.w:hover .cnt{opacity:1}
 .row.w.on .name{color:var(--fg)}
-.row.new-project{padding-left:var(--sp1);gap:var(--optical-inset)}
+.row.new-project{padding-left:var(--sp1);gap:var(--optical-inset);font:var(--f-label)}
 .row.new-project>.i{margin-inline:var(--optical-inset)}
 /* Sessions start at the left edge of their project's name (not under the fold chevron). */
 .row.s{display:grid;grid-template-columns:16px minmax(0,1fr);grid-auto-flow:column;grid-auto-columns:max-content;padding-left:var(--side-indent);gap:var(--sp1)}
@@ -128,9 +146,6 @@ button.row:active{background:var(--sel)}
 .crumb b{min-width:0;overflow:hidden;text-overflow:ellipsis;font:var(--f-title)}
 .crumb .path{min-width:0;margin-left:var(--sp3);overflow:hidden;text-overflow:ellipsis;font:var(--f-num);color:var(--fg3)}
 .crumb .path:first-child{margin-left:0}
-.crumb .back{display:inline-flex;align-items:center;gap:var(--sp1);height:var(--ctl-h);margin-left:calc(-1 * var(--sp2));padding:0 var(--sp2) 0 var(--sp1);border-radius:var(--r1);font:var(--f-small);color:var(--fg2)}
-.crumb .back .i{width:14px;height:14px;transform:rotate(180deg)}
-.crumb .back:hover{background:var(--hover);color:var(--fg)}
 .crumb .sub{margin-left:var(--sp3);padding-left:var(--sp3);border-left:1px solid var(--line2)}
 .pane-focus.on{color:var(--fg)}
 .pane-focus .focus-count{display:none;font-variant-numeric:tabular-nums}
@@ -168,7 +183,6 @@ button.row:active{background:var(--sel)}
 .deck{position:relative;isolation:isolate;min-width:0;min-height:0}
 .deck-empty{position:absolute;inset:0;display:grid;place-items:center;background:var(--bg)}
 .pane{position:absolute;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:var(--tab-h) var(--ending-track,) [content] minmax(0,1fr) fit-content(60%);min-width:0;min-height:0;background:var(--bg)}
-.pane:has(> .project-pointer){grid-template-rows:var(--tab-h) var(--ending-track,) auto [content] minmax(0,1fr) fit-content(60%)}
 .tabs{position:relative;display:flex;align-items:stretch;min-width:0;overflow-x:auto;background:transparent}
 .tabs::after{content:"";flex:1 0 0;min-width:0;background:var(--tab-bar);box-shadow:inset 0 -1px 0 var(--line);pointer-events:none}
 .tabw{position:relative;display:flex;flex:0 1 auto;min-width:72px;max-width:232px;overflow:hidden;border-right:1px solid var(--line)}
@@ -183,9 +197,6 @@ button.row:active{background:var(--sel)}
 .tab .lbl{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .tabw.page-tab .kit-state{flex:none}
 .tabw.page-tab .kit-state svg{width:10px;height:10px}
-/* “Craft”: an agent's tab names the agent, then the part in the quiet tone. */
-.tab .lbl .where{color:var(--fg3)}
-.pane.focus .tabw.on .tab .lbl .where{color:var(--fg2)}
 .tabw.shl .lbl{font:var(--f-code)}
 .tabw:not(.on):hover .tab{color:var(--fg);background:var(--hover)}
 .tabw:not(.on) .tab:active{background:var(--sel)}
@@ -344,33 +355,12 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 .rail-r{display:flex;align-items:center;gap:var(--sp1);flex:none}
 .rail button{height:var(--ctl-h);padding:0 var(--sp2);border-radius:var(--r1);font:var(--f-num);color:var(--fg3)}
 .rail button:hover{background:var(--hover);color:var(--fg)}
-.rail .newer{color:var(--fg2)} /* a new version waits (update.tsx): quiet, a step above the rest */
 
 .room{position:relative;min-height:0;display:grid;background:var(--bg);overflow:hidden;container-type:inline-size}
-/* Package 31, Lit edges. The raised Composer has a marking line when active. */
-.capture.raised{position:relative;width:min(100%,var(--cap-w));margin:var(--sp2) auto var(--sp4);--hover:rgb(255 255 255/.07);--sel:rgb(255 255 255/.11);--fill:rgb(255 255 255/.06);--fg2:var(--fg-field);--fg3:var(--fg-field);--row-h:var(--ctl-l);--line2:rgb(255 255 255/.22)}
-/* The light gathered behind the field: full under it, gone a little beyond it, short of the nearest words; dithered as
-   the pools are. With the effects off there is no --glow, and so none of it. */
-.capture.raised::before{content:"";position:absolute;z-index:var(--layer-under);inset:-34px -90px;background:var(--noise,none),var(--glow);opacity:.75;transition:opacity var(--t-sheet) var(--ease);pointer-events:none;
-  -webkit-mask-image:radial-gradient(closest-side,#000 50%,transparent);mask-image:radial-gradient(closest-side,#000 50%,transparent)}
-.capture.raised:is(:focus-within,.has)::before{opacity:1}
-.capture.raised .cap{position:relative;row-gap:var(--sp1);padding:var(--sp3);border-radius:var(--r4);background:var(--surface);box-shadow:var(--surface-edge);transition:none}
-.capture.raised .cap::after{content:"";position:absolute;inset:auto var(--sp3) 0;height:var(--hairline);background:var(--field-focus);opacity:0;transition:opacity var(--t-sheet) var(--ease);pointer-events:none}
-.capture.raised:is(:focus-within,.has) .cap{background:var(--surface-lit)}
-.capture.raised:is(:focus-within,.has) .cap::after{opacity:.9}
-.capture.raised textarea{grid-column:1/-1;max-height:calc(6*round(28px*var(--ts),1px) + 14px);padding:var(--sp2) var(--sp3) var(--sp2);font:var(--f-thought);letter-spacing:var(--ls-thought);color:var(--fg)}
-.capture.raised textarea::placeholder{color:var(--fg-field)}
-.capture.raised .cap-row{gap:var(--sp1);padding:0;border:0}
-.capture.raised :is(.cap-to,.cap-agent){border-radius:var(--r-in)}
-.capture.raised .cap-to{gap:var(--sp2);padding:0 var(--sp3);margin:0;font:var(--f-text)}
-.capture.raised .cap-agent{gap:var(--sp2);padding:0 var(--sp3) 0 var(--sp2);font:var(--f-text)}
-.capture.raised .cap-agent .ring-o{--ring-px:24}
-.capture.raised .cap-said{margin-top:var(--sp2);padding:0 var(--sp3) 0 var(--sp5)}
 .sx-m{margin-left:var(--sp3);color:var(--fg3)}
 .more{display:flex;align-items:center;gap:var(--sp1);height:32px;padding-left:var(--lead);font:var(--f-cap);color:var(--fg3)}
 .more .i{width:12px;height:12px}
 .more:hover{color:var(--fg)}
-.none{margin-top:var(--sp5);font:var(--f-small);color:var(--fg2)}
 /* “Frames”. The space above a small popup is one third of the height left after its margins.
    A taller popup borrows the spare room and scrolls only its body. */
 .popup-layer{position:absolute;inset:0;z-index:var(--layer-sheet);display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto minmax(0,2fr);justify-items:center;padding:var(--sp4);isolation:isolate}
@@ -403,6 +393,23 @@ body.dragging,body.dragging *{cursor:grabbing!important}
    keyboard is between two places (a click moves it through the sheet): a cap not shown then keeps its place. */
 [data-keys]:not([data-held]) .sh-f:has(>.sh-say) kbd.keycap{display:inline-grid;visibility:hidden}
 .sh-f .key{height:var(--row-h);margin-left:var(--sp2)}
+/* The restart window (restart.tsx): what stops, what comes back, in columns that never wrap. */
+.rs-title{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.rs-title .brand-m,.rs-title svg{color:var(--fg)}
+.rs-title .v{font:var(--f-num);color:var(--arrived)}
+.restart-plan{white-space:nowrap}
+.rs-grp{padding-bottom:6px;border-top:1px solid var(--line)}
+.sheet h3.rs-gl{display:flex;align-items:center;justify-content:space-between;height:30px;margin:0;padding:0 var(--pad);font:var(--f-section);color:var(--fg2)}
+.rs-gl>span:last-child{font:var(--f-num)}
+.rs-row{display:grid;grid-template-columns:minmax(0,1fr) 160px 64px;gap:var(--sp3);align-items:center;height:var(--row-h);padding:0 var(--pad);font:var(--f-small)}
+.rs-lead{display:flex;align-items:center;gap:var(--sp2);min-width:0;color:var(--fg)}
+.rs-lead>:is(span,code){min-width:0;overflow:hidden;text-overflow:ellipsis}
+.rs-lead code{font:var(--f-code);color:var(--fg);background:none;padding:0;border:0}
+.rs-lead .i,.rs-lead .amark{flex:none;width:16px;height:16px;color:var(--fg2)}
+.rs-where{min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--fg2)}
+.rs-where.path{font:var(--f-num)}
+.rs-fig{font:var(--f-num);color:var(--fg2);text-align:right}
+.rs-error{margin:var(--sp2) var(--pad) var(--sp3);white-space:normal}
 /* A key the sheet held back while the person was typing (Frame `guard`), said where its keys are. */
 .sh-held{min-width:0;padding:0 var(--sp2);font:var(--f-small);color:var(--asks);text-wrap:pretty}
 /* Answers that are a list of their own: where to move, where to send. */
@@ -410,22 +417,9 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 .choices .act{width:100%;height:32px;gap:var(--sp2);color:var(--fg)}
 .choices .act>span{min-width:0;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
 .choices kbd.keycap{min-width:30px}
-/* The Composer in a sheet: it has its own key, so the sheet has no title to read and no foot. */
-.sheet.bare .sh-h{display:none}
-.sheet.bare .sh-b{padding:0 var(--pad) var(--sp4);overflow:auto}
 @keyframes arrive{from{opacity:0}}
 .sheet :is(.sh-b,.terms,.set-pane,.sx,.review)>p{font:var(--f-small);color:var(--fg2);text-wrap:pretty}
 .sheet h3{margin:var(--sp4) var(--pad) var(--sp2);font:var(--f-section);color:var(--fg2)}
-.sheet .field{display:flex;align-items:center;gap:var(--sp2);height:40px;margin:0 var(--pad) var(--sp4);border-bottom:1px solid var(--line2);color:var(--fg3)}
-.sheet .field:focus-within{border-color:var(--field-focus)}
-.sheet .field input{flex:1;min-width:0;font:var(--f-question);letter-spacing:var(--ls-question);color:var(--fg)}
-#find-state{font:var(--f-cap);color:var(--fg3)}
-.sh-b>.ask-sheet{padding:0 var(--pad) var(--sp3)}
-.sheet .ask-sheet .qp{margin-top:0;text-wrap:wrap}
-.sheet .ask-sheet .qa{display:grid;grid-template-columns:minmax(0,1fr);align-items:stretch;margin:var(--sp3) 0 0}
-.sheet .ask-sheet .ans{height:auto;min-height:var(--row-h);padding-block:var(--sp1);white-space:normal}
-.sheet .ask-sheet .ans>span{min-width:0;overflow-wrap:anywhere}
-.sheet .ask-sheet .reply{flex:none}
 .list{display:grid}
 .line>.amark{justify-self:center}
 .line{display:grid;grid-template-columns:28px 190px minmax(0,1fr) auto;align-items:center;height:var(--settings-row);padding:0 var(--sp4);font:var(--f-small);color:var(--fg2);text-align:left}
@@ -456,7 +450,6 @@ button.line:hover{background:var(--hover)}
 .line.ag .chev:is(:hover,:active){background:none;color:var(--fg)}
 .line.ag .chev .i{width:14px;height:14px;transition:transform var(--t-fast) var(--ease)}
 .line.ag .chev[aria-expanded=true] .i{transform:rotate(90deg)}
-.line-n{margin:0;padding:0 var(--sp4) var(--sp3) var(--sp7);font:var(--f-cap);color:var(--fg3);text-wrap:pretty}
 /* A line that opens something: the agents that are not here, the form for one of the person's own. */
 button.line.fold-l{grid-template-columns:28px 190px minmax(0,1fr)}
 .line.fold-l .i{transition:transform var(--t-fast) var(--ease)}
@@ -493,7 +486,7 @@ button.line.fold-l{grid-template-columns:28px 190px minmax(0,1fr)}
 .sheet .tn>:is(.tn-q,.tn-r){font:var(--f-text);color:var(--fg);text-wrap:wrap;overflow-wrap:anywhere}
 .sheet .tn>.tn-r{color:var(--fg2)}
 .sheet .tn>.tn-t{font:var(--f-label);color:var(--fg);white-space:pre-wrap;text-wrap:wrap;overflow-wrap:anywhere}
-.sheet .tn>:is(.way-b,.way-w,.way-n){margin-top:calc(-1 * var(--optical-inset))}
+.sheet .tn>:is(.way-b,.way-w){margin-top:calc(-1 * var(--optical-inset))}
 .sx-n{padding:var(--sp4) var(--sp4)}
 .sx>.more{margin:var(--sp2) var(--sp3)}
 /* Settings (settings.tsx): its sections listed at the left, one shown at a time, in a sheet of one size whichever is
@@ -517,14 +510,14 @@ button.line.fold-l{grid-template-columns:28px 190px minmax(0,1fr)}
    stands its label above its answer (form.tsx Row). */
 .set-pane{display:grid;grid-template-columns:minmax(0,max-content) minmax(min-content,1fr);align-content:start;column-gap:var(--sp3);min-width:0;min-height:0;overflow:auto}
 .set-pane:where(:has(.project-settings)){grid-template-columns:max-content minmax(0,1fr)}
-.set-pane>*,.set-pane :is(.list,.ag-d,.ag-own,section,.project-settings,.model-options)>*{grid-column:1/-1;min-width:0}
-.set-pane .set,.set-pane .list,.set-pane .ag-d,.set-pane .ag-own,.set-pane section,.set-pane .project-settings,.set-pane .model-options,.set-pane .line.ag,.set-pane .line.fold-l{display:grid;grid-template-columns:subgrid}
+.set-pane>*,.set-pane :is(.list,.ag-d,section,.project-settings,.model-options)>*{grid-column:1/-1;min-width:0}
+.set-pane .set,.set-pane .list,.set-pane .ag-d,.set-pane section,.set-pane .project-settings,.set-pane .model-options,.set-pane .line.ag,.set-pane .line.fold-l{display:grid;grid-template-columns:subgrid}
 .set-pane .line.ag,.set-pane .line.fold-l{column-gap:var(--sp3);row-gap:var(--sp1);height:auto;min-height:calc(var(--ctl-h) + 2 * var(--sp3) + 1px);padding-block:var(--sp3)}
 .set-pane .line>.ag-n{grid-column:1}
 .set-pane .line>:is(.ag-v,.x){grid-column:2}
 .set-pane .set.fail>.c{grid-column:1/-1}
 .set-pane .kit-row-surface{border-bottom:0}
-.set-pane :is(.list,.ag-d,.ag-own){border:0}
+.set-pane :is(.list,.ag-d){border:0}
 .set-pane .kit-row-surface + :is(section,.list,.ag-d,.project-settings){margin-top:var(--sp3)}
 .set-pane>.note{margin:var(--sp3) var(--pad) var(--sp4)}
 .about-brand{display:flex;align-items:center;gap:var(--sp5);padding:var(--sp4);}
@@ -566,13 +559,8 @@ button.line.fold-l{grid-template-columns:28px 190px minmax(0,1fr)}
 .hue::-webkit-slider-thumb{appearance:none;width:var(--sp3);height:var(--sp3);margin-top:calc(-1 * var(--sp1));border-radius:var(--r-round);background:var(--key);box-shadow:var(--key-edge)}
 /* The keyboard on the slider: the ring every control has (parts.css), which text fields leave out for their own line. */
 input.hue:focus-visible{outline:1.5px solid var(--accent);outline-offset:1px}
-.set .fld{display:inline-flex;align-items:center;gap:var(--sp2);min-width:0}
-.set .fld>span{font:var(--f-small);color:var(--fg3)}
-.set .fld .text{width:150px}
-.set .fld .text.short{width:150px}
 .set .text{width:240px;height:var(--ctl-h);padding:0 var(--sp2);border-radius:var(--r1);background:var(--fill);font:var(--f-small);color:var(--fg)}
 .set .text:focus{box-shadow:inset 0 -1px 0 var(--accent)}
-.settings .preview{display:block;height:200px;margin:var(--sp1) var(--sp4) var(--sp2)}
 /* a review: the files, then the diff, each line marked by its sign as well as its shade */
 .review>.said{padding:var(--sp4) var(--sp4)}
 .review>.told{margin:var(--sp4) var(--sp4) var(--sp3)}
@@ -596,67 +584,28 @@ input.hue:focus-visible{outline:1.5px solid var(--accent);outline-offset:1px}
 .code tr.add .t{color:var(--fg)}
 .code tr.h td{padding:var(--sp1) var(--sp4) var(--sp1) var(--sp7);color:var(--fg3);background:var(--hover)}
 .code .said{padding:var(--sp3) var(--sp4);font:var(--f-small);color:var(--fg2)}
-
-/* The effects control (Settings; light.tsx effects). Below Full nothing moves by itself: the marks of work hold a
-   pose, the Composer's lit rim and its glow come and go at once, and the light, where it is shown, is a picture.
-   What the interface does to show a change of its own (a sheet dropping, the sidebar sliding) stays. The marks of work
-   hold their pose by the same rule in the Composer (parts.css). */
-:root:is([data-effects=still],[data-effects=off]) :is(.capture.raised::before,.capture.raised .cap,.capture.raised .cap::after,.pool,.glyph,.turn canvas){transition:none}
-
-/* ——— Projects (projects.tsx): Settings › Projects ——— */
-.more-l{display:flex;align-items:center;gap:var(--sp1);height:var(--row-h);margin:0 calc(var(--pad) - var(--sp2)) var(--sp2);padding:0 var(--sp2);border-radius:var(--r1);font:var(--f-small);color:var(--fg2)}
-.more-l:hover{background:var(--hover);color:var(--fg)}
-.more-l .i{width:12px;height:12px;transition:transform var(--t-fast) var(--ease)}
-.more-l[aria-expanded=true] .i{transform:rotate(90deg)}
-/* Settings › Projects: where Align52 learns of projects, as the Agents list is drawn (a mark, a name, what it found,
-   what can be done); then every project, a row that opens to what Align52 knows of it. A path is in the figures'
-   face; a sentence under a row wraps on the name's edge and belongs to the row above. */
-.line.pl:has(+ .line-n){border-bottom-color:transparent}
-/* The folders: their paths are their names, so the name column is as wide as the longest of them, from the usual
-   190 px, in every row alike (each row a subgrid of the list, its sides two columns of the list's); what was found
-   gives way first. */
-.list.lk{grid-template-columns:18px 28px minmax(190px,max-content) minmax(0,1fr) auto 18px}
-.list.lk>*{grid-column:1/-1}
-.list.lk>.line{grid-template-columns:subgrid;padding:0}
-.list.lk>.line>:first-child{grid-column:2}
-.list.lk .acts{justify-content:flex-end}
-.line .t.path{position:relative;top:1px;font:var(--f-num);color:var(--fg)}
-.line.sug .t.path{color:var(--fg2)}
-.line-n.solo{padding:var(--sp3) var(--sp4);border-bottom:1px solid var(--line)}
-.line-n.ask{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp2)}
-.line-n.ask>span{flex:1 1 240px;min-width:0}
-.btn.warn{color:var(--fail)}
-button.line.pj{grid-template-columns:28px 190px minmax(0,1fr) auto}
-.line.pj .i{transition:transform var(--t-fast) var(--ease)}
-.line.pj[aria-expanded=true] .i{transform:rotate(90deg)}
-.line.pj[aria-expanded=true]{border-bottom-color:transparent}
-.line.pj time{padding-left:var(--sp3);font:var(--f-num);color:var(--fg3)}
-/* Every project is a row, however many: one far off the screen is not laid out or painted until it comes near. */
-.pjs>.line.pj{content-visibility:auto;contain-intrinsic-block-size:auto var(--settings-row)}
-.pj-c{display:grid;padding:0 var(--sp4) var(--sp4) var(--sp7);border-bottom:1px solid var(--line)}
-.pj-k{display:grid;grid-template-columns:178px minmax(0,1fr);column-gap:var(--sp3);align-items:baseline;padding:var(--sp1) 0}
-.pj-k>.k{font:var(--f-small);color:var(--fg3)}
-.pj-k>.v{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--sp1) var(--sp2);min-width:0;font:var(--f-small);color:var(--fg);text-wrap:pretty}
-.pj-k .mono{color:var(--fg2);overflow-wrap:anywhere}
-.pj-c .dim{color:var(--fg3)}
-.pj-l{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--sp1) var(--sp2);width:100%}
-.pj-n{display:inline-flex;align-items:center;gap:var(--sp1);height:20px;padding:0 var(--sp2);border-radius:var(--r1);background:var(--fill)}
-.pj-n button{display:grid;place-items:center;width:16px;height:16px;margin-right:calc(-1 * var(--sp1));border-radius:var(--r1);color:var(--fg3)}
-.pj-n button:hover{background:var(--fill-hover);color:var(--fg)}
-.pj-n .i{width:10px;height:10px}
-.pj-k .text{width:220px;height:var(--ctl-h);padding:0 var(--sp2);border-radius:var(--r1);background:var(--fill);font:var(--f-small);color:var(--fg)}
-.pj-k .text:focus{box-shadow:inset 0 -1px 0 var(--accent)}
-.pj-k .hint{flex-basis:100%;font:var(--f-cap);color:var(--fail)}
-.pj-a{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp2);margin-top:var(--sp2)}
-.pj-a .dim{font:var(--f-cap)}
-/* A narrow window: the name column gives way, and a project's row drops its time, which its card says. */
-@media(max-width:860px){
-  .list.lk{grid-template-columns:18px 28px minmax(140px,max-content) minmax(0,1fr) auto 18px}
-  button.line.pj{grid-template-columns:28px 140px minmax(0,1fr)}
-  .line.pj time{display:none}
-  .pj-k{grid-template-columns:128px minmax(0,1fr)}
+/* The Result tab (sheets.tsx ResultPane): its own scroll, the review's files and diff flush with the pane's inset.
+   A split Result tab measures its own pane. */
+.result-pane{flex:1;min-width:0;min-height:0;overflow:auto;padding:var(--sp5);padding-inline:clamp(var(--sp2),round(down,5%,var(--sp2)),var(--sp5));container:result/inline-size}
+.result-pane>header{margin-bottom:var(--sp3);display:flex;align-items:center;gap:var(--sp3)}
+.result-pane>header h1{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.result-pane h1{font:var(--f-question);letter-spacing:var(--ls-question)}
+.result-pane :is(p+.btn,[data-sign=failed]>.btn){margin-top:var(--sp2)}
+.result-pane [data-sign=failed]>.btn{display:block}
+.result-pane .files,.result-pane .file{padding-inline:0}
+.result-pane .file{grid-template-columns:auto minmax(0,1fr) auto;gap:var(--sp1)}
+.result-pane .code h4,.result-pane .code tr.h td,.result-pane .code .said{padding-inline:0;overflow-wrap:anywhere}
+.result-pane .code .n{width:1%;white-space:nowrap;padding-inline:var(--sp1)}
+.result-pane .code .t{padding-right:0;word-break:break-word}
+@container result (max-width:520px){
+  .result-pane>header{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--sp2);align-items:center}
+  .result-pane>header h1{grid-column:1/-1}
 }
-/* ——— end of Projects ——— */
+@container result (max-width:300px){.result-pane>header .diff{display:none}}
+.plan-actions{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp2);margin:var(--sp2) 0}
+.plan-actions:empty{display:none}
+
+
 
 /* A workspace's own window (sidebar.tsx Workspace): the icon that opens it stands in the row's trailing place while the
    pointer or keyboard focus is on the row, over the count, which gives way; a workspace that is out shows the same icon
@@ -671,16 +620,10 @@ button.line.pj{grid-template-columns:28px 190px minmax(0,1fr) auto}
 
 /* The sheet supplies the frame. Its writing surfaces use the same two
    hairlines as the Project's first question. */
-.sheet :is(input.text,textarea.text,.fld .text),.sheet .field{
+.sheet :is(input.text,textarea.text){
   background:transparent;border:0;border-block:1px solid var(--line);border-radius:0;box-shadow:none
 }
-.sheet :is(input.text,textarea.text,.fld .text):focus,.sheet .field:focus-within{outline:0;border-bottom-color:var(--fg2)}
-.sheet.bare .sh-h{display:flex}
-.sheet .capture:not(.raised) .cap{padding:0}
-.sheet .capture:not(.raised) .cap::after{display:none}
-.sheet .capture .cap-row{padding-block:var(--sp2)}
-.sheet .task-actions .cap-to{margin-left:0}
-.cap-starting{margin-right:auto;font:var(--f-small);color:var(--fg2)}
+.sheet :is(input.text,textarea.text):focus{outline:0;border-bottom-color:var(--fg2)}
 
 .sheet.lg,.sheet.md:has(.terms){container:settings-sheet/inline-size}
 @container settings-sheet (max-width:780px){
@@ -690,17 +633,13 @@ button.line.pj{grid-template-columns:28px 190px minmax(0,1fr) auto}
 }
 @container settings-sheet (max-width:660px){
   .set{grid-template-columns:minmax(0,1fr);row-gap:var(--sp1);padding-inline:var(--sp3)}
-  .set .text,.set .fld{max-width:100%}
+  .set .text{max-width:100%}
   .set-pane{grid-template-columns:minmax(0,1fr)}
   .set-pane .set{padding-inline:var(--sp4)}
   .set-pane .set>.t:empty{display:none}
   .settings .line.ag,.settings .line.fold-l{grid-template-columns:minmax(0,max-content) minmax(0,1fr)}
   .settings .line>:is(.ag-v,.x){grid-column:2}
   .settings .line.ag .ag-note{grid-column:1/-1}
-  .settings button.line.pj{grid-template-columns:20px minmax(75px,1fr) minmax(0,1fr);padding-inline:var(--sp2)}
-  .settings button.line.pj time{display:none}
-  .settings .pj-c{padding-inline:var(--sp3)}
-  .settings .pj-k{grid-template-columns:minmax(0,1fr);row-gap:var(--sp1)}
 }
 
 @container settings-sheet (max-width:480px){
@@ -720,14 +659,6 @@ button.line.pj{grid-template-columns:28px 190px minmax(0,1fr) auto}
 .terminal-find input:focus{outline:0;border-bottom-color:var(--field-focus)}
 .terminal-find span{color:var(--fg2);font:var(--f-small);white-space:nowrap;font-variant-numeric:tabular-nums}
 .terminal-find button{flex:none;width:24px;height:24px}
-
-.sheet.bare{container-type:inline-size}
-@container(max-width:440px){
-  .sheet.bare .cap-row{gap:var(--sp1)}
-  .sheet.bare .cap-row .mic kbd,.sheet.bare .cap-row .key .k-in,.sheet.bare .cap-row .cap-agent kbd{display:none}
-  .sheet.bare .cap-row .mic{min-width:24px;padding-inline:var(--sp1);justify-content:center}
-  .sheet.bare .cap-row .key{min-width:0;flex:none}
-}
 
 @media(max-width:520px){
   .sx .list{grid-template-columns:calc(var(--sp4) + 20px) minmax(0,1fr) minmax(0,1.25fr);column-gap:var(--sp1)}
@@ -800,25 +731,13 @@ button.line.pj{grid-template-columns:28px 190px minmax(0,1fr) auto}
 .ending-row:has(.ending-what:is(:focus-visible,:hover))::after{content:attr(data-description);position:absolute;top:100%;left:var(--sp2);right:var(--sp2);z-index:var(--layer-menu);padding:var(--sp2);border-radius:var(--r2);background:var(--raised);box-shadow:var(--floating-edge),var(--floating-shadow);overflow-wrap:anywhere;pointer-events:none}
 .sh-b>p{overflow-wrap:anywhere}
 
-/* In Follow up the agent leads on its own line. Even a long model name leaves
-   the whole next line available for the draft. Project panes keep their toolbar. */
-.sheet.bare .cap>.cap-agent{grid-column:1/-1;justify-self:start;margin-top:var(--sp2);height:var(--row-h)}
-/* “Rows”. The scrollport ends at a whole line; keep the breathing room outside it. */
-.sheet.bare .cap>textarea{min-height:var(--ctl-h);grid-column:1/-1;margin-block:var(--sp3);padding-block:0;max-height:3lh}
-.sheet.bare .capture .cap>.cap-agent+textarea{grid-row:2;grid-column:1/-1}
-.sheet.bare .sh-h{align-items:center;padding-block:var(--sp3)}
-.sheet.bare .sh-h .act{margin-left:auto}
-
 .settings .project-folder{display:flex;max-width:100%;white-space:nowrap}
 .project-folder>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .project-folder>span:first-child{flex:0 1 auto}
 .project-folder>span:last-child{flex:0 0 auto;max-width:100%}
 .settings .project-folder:focus{display:block;white-space:normal;overflow-wrap:anywhere}
 .settings .set .c>.v{min-width:0;overflow-wrap:anywhere}
-.settings .set-pane>.set:has(.sentence-list){grid-template-columns:minmax(0,1fr);row-gap:var(--sp2)}
-.settings .set:has(.sentence-list)>.t>span{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:0 var(--sp2)}
 
-.main:has(>.core-update){grid-template-rows:var(--bar-h) auto var(--ending-track,) minmax(0,1fr)}
 .main.waiting-core{min-height:100vh;grid-template:minmax(0,1fr) auto minmax(0,2fr)/minmax(0,1fr);justify-items:center;padding:var(--sp4);background:var(--bg)}
 .core-update{display:grid;justify-items:start;align-content:start;gap:var(--sp1);padding:var(--sp4);background:var(--surface);font:var(--f-small);color:var(--fg2)}
 .core-update h1{font:var(--f-title);color:var(--fg)}
@@ -835,7 +754,7 @@ button.line.pj{grid-template-columns:28px 190px minmax(0,1fr) auto}
 .ending-row:has([data-sign=failed],[aria-disabled=true]){height:auto;min-height:var(--ctl-l);padding-block:var(--sp2)}
 
 /* Foundry headings follow Vision's text size in the window and its project panes. */
-.win .path-heading h1,.win .empty-window h1,.win .part-heading h1{font:var(--f-thought);letter-spacing:var(--ls-thought)}
+.win .empty-window h1{font:var(--f-thought);letter-spacing:var(--ls-thought)}
 .rail-l{flex-wrap:wrap;align-content:flex-start;max-height:var(--rail-h);line-height:var(--rail-h);column-gap:var(--sp4);row-gap:var(--sp4)}
 .rail-l>*{flex:none}
 .choices .act:focus-visible>span{white-space:normal;overflow-wrap:anywhere}
@@ -854,81 +773,6 @@ button.line.pj{grid-template-columns:28px 190px minmax(0,1fr) auto}
 
 .agent-usage[tabindex]{min-height:var(--ctl-h)}
 .agent-usage[tabindex]{min-width:var(--ctl-h)}
-
-/* “Same page”: under an agent's terminal, what it put into the plan (deck.tsx PutsStrip). Thumbnails, one sentence that
-   wraps between words and is never cut, and the key at its right. The ruler measures each piece on one line, out of
-   the flow and out of the strip's scrolling area. */
-/* “Craft”, the strip under a terminal (deck.tsx PutsStrip): one surface square to the pane, a hairline at its top, one
-   head: the agent's mark in the tile (ice while what it put is new here, its work sign while it writes), the statement,
-   its facts, the one key. The two forms of the head stand in one place, so the strip keeps its height. */
-.put-strip.craft-surface{position:relative;border-radius:0;box-shadow:0 -1px 0 var(--line2),inset 0 1px 0 color-mix(in srgb,var(--fg) 4%,transparent);overflow:hidden;container:put-strip/inline-size}
-/* In a narrow pane the key stands under the words, as the study has it, so that the words keep the pane's width. */
-@container put-strip (max-width:520px){.put-strip[data-state=written] .craft-head>.put-key{grid-column:2;justify-self:start}}
-.put-strip[data-state=written] .craft-tile{color:var(--craft-active)}
-.put-said{display:grid;min-width:0}
-.put-said>.put-form{grid-area:1/1;min-width:0}
-.put-strip[data-state=writing] .craft-head{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:var(--sp2);padding:var(--sp1) var(--sp2)}
-.put-strip[data-state=writing] .craft-tile{width:24px;height:24px}
-.put-strip[data-state=writing] .put-words{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-@container put-strip (max-width:460px){.put-strip[data-state=writing] .put-key-face>span{display:none}}
-.put-words{overflow-wrap:normal;word-break:normal;hyphens:none}
-.put-words b{font-weight:600}
-.put-key-face{display:inline-flex;align-items:center;gap:var(--sp2)}
-.put-key kbd{font:var(--f-key);color:var(--fg3)}
-.put-ruler{position:absolute;left:0;top:0;width:0;height:0;overflow:hidden;visibility:hidden;pointer-events:none}
-.put-ruler>*{position:absolute;width:max-content;white-space:nowrap}
-
-/* “Same page”: the task field paired with a terminal (capture.tsx): the agent's mark and name, one chip per entry the
-   words are about, wrapping and never cut, and the sentence that stands where the key was while the agent waits for an
-   answer in its terminal. “Craft”: a chip is a small well, the part's name in the field's own tone and its cross quiet;
-   the key that sends names where the words go and stands only while there are words; the microphone gives the key its
-   place while there are. */
-.project-composer .cap-agent .nm{flex:none}
-.task-actions .about-chips{display:flex;flex-wrap:wrap;gap:var(--sp1);flex:0 1 auto;min-width:0}
-.task-actions .about-chip{height:auto;min-height:var(--ctl-h);max-width:100%;padding:var(--chip-pad) var(--sp2);gap:var(--sp2);border:0;border-radius:var(--r2);box-shadow:var(--craft-tile-ring);background:var(--craft-well);color:var(--fg);font:var(--f-key);text-align:left;justify-content:flex-start;flex:0 1 auto;
-  --chip-pad:3px}
-.task-actions .about-chip:hover{background:var(--craft-key-hover);box-shadow:var(--craft-tile-ring)}
-.about-chip .about-name{min-width:0;white-space:nowrap;overflow-wrap:normal;word-break:normal}
-.about-chip>span:last-child{flex:none;color:var(--fg3)}
-.project-composer .capture.raised.has .task-actions>.mic{display:none}
-.project-composer .capture.raised .cap-row>.key{height:auto;padding:var(--craft-key-pad) var(--craft-pad);border-radius:var(--craft-radius-key);font:var(--f-key)}
-.project-composer .capture.raised .cap-row>.key .i{width:14px;height:14px}
-.project-composer .capture.raised .task-actions .cap-shortcut{font:var(--f-key)}
-/* Listening, in the task field: the word shimmering where the words will stand, the level and the microphone at the end.
-   Once recording shows action keys or live words, the row spans the composer so the words and every key stay inside it. */
-.project-composer .capture.raised .cap:not(:has(textarea:not(:placeholder-shown)))>.cap-row.hear{grid-column:2/-1;grid-row:1;z-index:var(--layer-row);pointer-events:none}
-.project-composer .capture.raised .cap:not(:has(textarea:not(:placeholder-shown)))>.cap-row.hear:is(:has(.hear-t),:has(.key)){grid-column:1/-1;grid-row:2;padding:0;gap:var(--sp1)}
-.project-composer .capture.raised .cap-row.hear>*{pointer-events:auto}
-.project-composer .capture.raised .cap-row.hear>b{font:var(--f-text);color:var(--fg2);padding-inline:var(--sp2)}
-.project-composer .capture.raised .cap-row.hear:has(.hear-t)>:is(b,.hear-mic){display:none}
-.project-composer .capture.raised .cap-row.hear:has(.hear-t)>.hear-level{margin-left:0}
-.hear-level{display:inline-flex;align-items:center;gap:var(--level-gap);height:14px;margin-left:auto;--level-gap:2px}
-.hear-level>i{width:2px;height:13px;border-radius:var(--r1);background:var(--craft-active);transform:scaleY(calc(.23 + .77 * var(--l,0)));transition:transform var(--t-switch) var(--ease-linear)}
-.hear-mic{display:inline-flex;align-items:center;gap:var(--sp1);color:var(--craft-active)}
-.hear-mic kbd{color:var(--fg3);background:none;box-shadow:none;padding:0}
-@container workspace-composer (max-width:440px){
-  .project-composer .capture.raised .cap:not(:has(textarea:not(:placeholder-shown)))>.cap-row.hear{grid-column:1/-1;grid-row:2;padding:0;gap:var(--sp1)}
-  .project-composer .capture.raised .cap-row.hear>.hear-mic{display:none}
-  .project-composer .capture.raised .cap-row.hear>.act{gap:var(--sp1);padding:0 var(--sp1);font:var(--f-small)}
-  .project-composer .capture.raised .cap-row.hear>.key{margin-left:0;padding:var(--craft-key-pad) var(--sp2)}
-}
-.project-composer .capture.raised.has .task-actions>.key{margin-left:auto}
-
-.cap-waits{flex:0 1 auto;min-width:0;margin:0 var(--sp2) 0 var(--sp1);font:var(--f-small);color:var(--asks);text-wrap:pretty}
-/* One chip stands in the field's line, as in the board's selection. Several chips, the waiting sentence, or a field
-   under 760 px give the chips and the keys a row of their own under the words, where the chips wrap between words. */
-.project-composer .capture.raised .cap:is(:has(.about-chips>:nth-child(2)),:has(.cap-waits)) .task-actions{grid-row:2;grid-column:1/-1;flex-wrap:wrap;border-top:0;padding-top:0}
-.project-composer .capture.raised .cap:is(:has(.about-chips>:nth-child(2)),:has(.cap-waits))>textarea{grid-column:2/-1}
-.project-composer .capture.raised .cap:is(:has(.about-chips>:nth-child(2)),:has(.cap-waits)) .about-name{white-space:normal}
-@container workspace-composer (max-width:760px){
-  .project-composer .capture.raised .cap:has(.about-chips) .task-actions{grid-row:2;grid-column:1/-1;flex-wrap:wrap;border-top:0;padding-top:0}
-  .project-composer .capture.raised .cap:has(.about-chips)>textarea{grid-column:2/-1}
-  .project-composer .capture.raised .cap:has(.about-chips) .about-name{white-space:normal}
-}
-@container workspace-composer (max-width:390px){
-  .project-composer .capture.raised .cap:is(:has(.about-chips),:has(.cap-waits)) .task-actions{grid-row:3;grid-column:1/-1}
-  .project-composer .capture.raised .cap:is(:has(.about-chips),:has(.cap-waits))>textarea{grid-column:1/-1}
-}
 
 .session-menu:popover-open { --row-h: var(--ctl-l); background: var(--craft-fill); }
 .session-menu button, .session-menu .session-heading, .session-menu .session-message {

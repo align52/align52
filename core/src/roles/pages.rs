@@ -15,6 +15,8 @@ pub const SHOW: &str = "align52 show <file> [--in <area>] [--as <name>] [--title
 pub const BUILT: &str = "align52 built <name>";
 pub const READ: &str = "align52 read [<name>]";
 pub const STILL: &str = "align52 still-true <name>";
+pub const BIN: &str = "align52 bin <name>… [--why \"…\"]";
+pub const NOTE: &str = "align52 note <name> \"…\"";
 pub const VISUAL: &str = "Show a picture where one exists: a screen as HTML, states and flows as a diagram, data as a schema, options side by side with the chosen one marked, examples drawn. Words only for the reason. `.align52/kit.css` gives HTML the board's look.";
 pub const HELP_NOTE: &str = "Show a picture where one exists: a screen as HTML, states and flows as a diagram, data as a schema, options side by side with the chosen one marked, examples drawn. Words only for the reason. `.align52/kit.css` gives HTML the board's look (examples in `.align52/guide.md`).";
 
@@ -31,6 +33,14 @@ fn parse(verb: &str, args: Vec<OsString>) -> Result<Command, Fail> {
         ("read", [n]) => Command::Read(Some(n.clone())),
         ("built", [name]) => Command::Edit(PageEdit::Built { name: name.clone() }),
         ("still-true", [name]) => Command::Edit(PageEdit::StillTrue { name: name.clone() }),
+        ("note", [target, text @ ..]) if !text.is_empty() => Command::Edit(PageEdit::Note {
+            target: target.clone(),
+            text: text.join(" "),
+        }),
+        ("bin", [_, ..]) => Command::Edit(PageEdit::Bin {
+            names,
+            reason: flags.take("--why"),
+        }),
         ("show", [_, ..]) => {
             let mut many = |key| std::iter::from_fn(|| flags.take(key)).collect::<Vec<_>>();
             let anchors = many("--describes");
@@ -242,6 +252,9 @@ fn execute(verb: &str, args: Vec<OsString>) -> Result<(), Fail> {
         Command::Read(None) => {
             let index = board.index()?;
             println!("{}", pages::summary(&index));
+            for line in pages::notes::lines(&index.notes) {
+                println!("{line}");
+            }
             if let Some(preview) = index.preview {
                 let addresses: std::collections::BTreeSet<_> =
                     preview.servers.into_iter().map(|s| s.address).collect();
@@ -254,6 +267,23 @@ fn execute(verb: &str, args: Vec<OsString>) -> Result<(), Fail> {
             }
         }
         Command::Read(Some(name)) => {
+            let notes = board.index()?.notes;
+            if let Some(note) = notes.iter().find(|n| n.id == name && n.binned.is_none())
+                && board
+                    .fetch(FetchPage {
+                        project_id: None,
+                        name: name.clone(),
+                        file: None,
+                        offset: Offset::ZERO,
+                        version: None,
+                    })
+                    .is_err()
+            {
+                for line in pages::notes::lines([note]) {
+                    println!("{line}");
+                }
+                return Ok(());
+            }
             let mut args = FetchPage {
                 project_id: None,
                 name,
@@ -284,6 +314,9 @@ fn execute(verb: &str, args: Vec<OsString>) -> Result<(), Fail> {
             );
             for note in board.notes(&content.name, &content.version)? {
                 println!("{note}");
+            }
+            for line in pages::notes::lines(pages::notes::on(&notes, &content.name)) {
+                println!("{line}");
             }
             if let Ok(text) = std::str::from_utf8(&bytes) {
                 println!("{}", serde_json::to_string(text).unwrap())
@@ -390,5 +423,37 @@ mod tests {
             parse("still-true", &["x"]),
             Command::Edit(PageEdit::StillTrue { .. })
         ));
+        assert_eq!(
+            parse("bin", &["a", "b/c", "--why", "Replaced"]),
+            Command::Edit(PageEdit::Bin {
+                names: vec!["a".into(), "b/c".into()],
+                reason: Some("Replaced".into()),
+            })
+        );
+        assert_eq!(
+            parse(
+                "note",
+                &["timer/split", "Tenths only\nThe pads report tenths."]
+            ),
+            Command::Edit(PageEdit::Note {
+                target: "timer/split".into(),
+                text: "Tenths only\nThe pads report tenths.".into(),
+            })
+        );
+        assert_eq!(
+            parse("note", &["timer", "Tenths", "only"]),
+            Command::Edit(PageEdit::Note {
+                target: "timer".into(),
+                text: "Tenths only".into(),
+            })
+        );
+        assert!(super::parse("note", vec!["timer".into()]).is_err());
+        assert_eq!(
+            parse("bin", &["a"]),
+            Command::Edit(PageEdit::Bin {
+                names: vec!["a".into()],
+                reason: None,
+            })
+        );
     }
 }

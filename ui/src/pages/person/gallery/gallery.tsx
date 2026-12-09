@@ -48,6 +48,7 @@ const output = (action: string, value: string) => {
 };
 const bridge: SessionPromptBridge = {
   async pasteIntoSession(id, text) { output(id, text); return 'pasted'; },
+  async resumeSession(_, id, text) { output('resume:' + id, text); return 'queued'; },
   async startSessionWithPaste(_, agent, text) { output(agent, text); return 'queued'; },
   async writeClipboard(text) { output('copy', text); },
 };

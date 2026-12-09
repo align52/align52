@@ -2,12 +2,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchPageSnapshot, watchPageIndex } from './feed.ts';
 import { computeBoardLayout, includeEmptyAreas, nextDetailLevel } from './layout.ts';
-import { pageAddress, boardCounts, binnedItems, findBoardPage } from './model.ts';
+import {
+  pageAddress,
+  boardCounts,
+  binnedItems,
+  binArrivals,
+  emptyBinLabel,
+  emptyBinVersions,
+  formatBinTime,
+  formatBytes,
+  formatDigestPath,
+  findBoardPage,
+} from './model.ts';
 import { beginPlacement, confirmPlacement, reconcilePlacement, revertPlacement } from './placement.ts';
 import { reconcileLeaving, visibleStateMap } from './leaving.ts';
 import { CELL } from '../../kit/dither.ts';
 import { FIBRES, fibrePath, routedCourse } from '../../kit/thread.ts';
-import { matchDeclaredPiece } from './pieces.ts';
 
 function page(name, area, more = {}) {
   return { name, area, title:name, state:'truth', pieces:[], threads:[], anchors:[], files:[],
@@ -65,6 +75,78 @@ test('count whole retired pages once and retained pieces by their assigned addre
   assert.deepEqual(boardCounts([arch,pool,binned]),{visible:2,truth:2,draft:0,changed:0,bin:2,empty:false});
   assert.deepEqual(binnedItems([arch,binned]).map(p=>p.address),['interface/pool','store/schema/old']);
 });
+test('bin entries carry binning agent metadata, disk files, unread arrivals, and empty-bin labels', () => {
+  const now = Date.UTC(2026, 11, 8, 11, 0, 0);
+  const twoMinAgo = now - 2 * 60_000;
+  const morning = Date.UTC(2026, 11, 8, 9, 12, 0);
+  const yesterday = Date.UTC(2026, 11, 7, 14, 0, 0);
+  const login = page('login-flow', null, {
+    state: 'idea_bin',
+    version: 'v-login',
+    binned: { by: { agent: 'claude', session: 's1' }, reason: 'Replaced by login-flow-2', at: twoMinAgo },
+  });
+  const exp = page('export', null, {
+    version: 'v-export',
+    maker: { agent: 'codex', session: null },
+    pieces: [
+      { name: 'old-table', state: 'idea_bin', binned: { by: { agent: 'claude', session: 's1' }, reason: 'Replaced by timeline', at: twoMinAgo } },
+      { name: 'timeline', state: 'truth' },
+    ],
+  });
+  const vite = page('vite-upgrade', null, {
+    state: 'idea_bin',
+    version: 'v-vite',
+    maker: { agent: 'codex', session: null },
+    binned: { by: { agent: 'codex', session: 's2' }, reason: 'Went to Vite 7', at: morning },
+  });
+  const ended = page('retry-banner', null, {
+    state: 'idea_bin',
+    version: 'v-retry',
+    binned: { by: { agent: 'claude', session: 's0' }, reason: 'Session ended', at: yesterday, automatic: true },
+  });
+  const mine = page('empty-states', null, {
+    state: 'idea_bin',
+    version: 'v-empty',
+    binned: { by: { agent: 'you', session: null }, at: twoMinAgo },
+  });
+  const disk = {
+    entries: [
+      { address: 'login-flow', bytes: 1_300_000, files: [{ version: 2, digest: '3f9a1234567890c21', bytes: 421_888, shared: false }] },
+      { address: 'export/old-table', bytes: 18_432, files: [] },
+    ],
+    file_count: 1,
+    total_bytes: 1_300_000,
+  };
+  const items = binnedItems([login, exp, vite, ended, mine], disk);
+  assert.equal(items.find((i) => i.address === 'login-flow')?.binnedBy, 'claude');
+  assert.equal(items.find((i) => i.address === 'login-flow')?.files.length, 1);
+  assert.equal(items.find((i) => i.address === 'export/old-table')?.maker, 'codex');
+  assert.equal(items.find((i) => i.address === 'export/old-table')?.binnedBy, 'claude');
+  assert.equal(items.find((i) => i.address === 'retry-banner')?.binnedAutomatic, true);
+
+  // Person-binned items never count as unseen agent arrivals.
+  const arrivals = binArrivals(items, yesterday);
+  assert.equal(arrivals.count, 3);
+  assert.deepEqual(arrivals.agents, ['claude', 'codex']);
+  assert.equal(binArrivals(items, twoMinAgo).count, 0);
+
+  assert.equal(emptyBinLabel(5, 2), 'Delete 5 pages and 2 pieces for good');
+  assert.equal(emptyBinLabel(1, 0), 'Delete 1 page for good');
+  assert.equal(emptyBinLabel(0, 1), 'Delete 1 piece for good');
+  assert.deepEqual(emptyBinVersions(items), {
+    'login-flow': 'v-login',
+    export: 'v-export',
+    'vite-upgrade': 'v-vite',
+    'retry-banner': 'v-retry',
+    'empty-states': 'v-empty',
+  });
+  assert.equal(formatBytes(412 * 1024), '412 KB');
+  assert.equal(formatBytes(Math.round(1.3 * 1024 * 1024)), '1.3 MB');
+  assert.equal(formatDigestPath('3f9a1234567890c21'), 'pages/files/3f9a…c21');
+  assert.equal(formatBinTime(twoMinAgo, now, true), '2 min');
+  assert.equal(formatBinTime(morning, now, true), '9:12 AM');
+  assert.equal(formatBinTime(yesterday, now, true), 'Yesterday');
+});
 test('dissolve only on departure, cancel on take-back, never replay a repeated retirement', () => {
   const retired = {...draft,state:'idea_bin'};
   const start = reconcileLeaving(visibleStateMap([draft]),[retired],new Map());
@@ -72,14 +154,6 @@ test('dissolve only on departure, cancel on take-back, never replay a repeated r
   assert.deepEqual(reconcileLeaving(new Map(),[retired],start.leaving).started,[]);
   assert.deepEqual(reconcileLeaving(new Map(),[draft],start.leaving).cancelled,[pageAddress(draft)]);
   assert.equal(reconcileLeaving(new Map(),[retired],new Map()).leaving.size,0);
-});
-test('saved selectors resolve to the assigned name, including colliding normalized operations', () => {
-  const pieces = [{name:'paper-option-option',selector:'paper'},{name:'paper-option',selector:'paper-option'},
-    {name:'get-a',selector:'get /a'},{name:'get-a-2',selector:'get /{a}'}];
-  assert.equal(matchDeclaredPiece('paper',pieces),'paper-option-option');
-  assert.equal(matchDeclaredPiece('GET /{a}',pieces),'get-a-2');
-  assert.equal(matchDeclaredPiece('get a',pieces),null);
-  assert.equal(matchDeclaredPiece('pap',pieces),null);
 });
 test('a stale cursor discards its partial list; since is absent from page two and the restart', async () => {
   const cursor={version:'b',after:'first'}, calls=[];

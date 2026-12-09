@@ -111,6 +111,7 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys, 
     if (name === 'core.status') return reply(id, records.coreStatus);
     if (name === 'core.retire') {
       (window.__fake.retirements ??= []).push(args.when);
+      (window.__fake.retireArgs ??= []).push(args);
       return reply(id, null);
     }
     if (name === 'put') puts.push(args);
@@ -205,11 +206,6 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys, 
       const match = records.historyPages?.find(p => p.before === (args.before ?? null) && p.after === (args.after ?? null));
       return reply(id, match?.page ?? ((!args.before && records.history) || { thoughts: [], questions: [], results: [] }));
     }
-    // What a model that places thoughts and a speech service are sent, as the core says it.
-    if (name === 'route.terms') {
-      const mine = (records.prefs || []).find((p) => p.id === 'own_model')?.value;
-      return reply(id, { ...terms.route, tools: records.tools || [...terms.route.tools, ...(mine ? [{ agent: 'own', model: mine.model, pays: 'plan', ms: null }] : [])] });
-    }
     // The sign-in with ChatGPT (core chatgpt.rs): the address of OpenAI's page, and the wait for the browser, one at a
     // time; the check pushes how it ends. Signing out clears the sign-in.
     if (name === 'chatgpt.sign_in' || name === 'chatgpt.sign_out') {
@@ -228,9 +224,6 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys, 
       return reply(id, 'https://auth.openai.com/api/accounts/authorize?client_id=dynamic_agent_client&state=fake');
     }
     if (name === 'speech.terms') return reply(id, terms.speech);
-    // The placing record's count, and its clearing (`records.placings`).
-    if (name === 'placings.count') return reply(id, records.placings ?? 0);
-    if (name === 'placings.clear') return (records.placings = 0), reply(id, null);
     const pref = (key, value) => {
       rev++;
       records.prefs = (records.prefs || []).filter((p) => p.id !== key);
@@ -286,10 +279,6 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys, 
       return reply(id, null);
     }
     if (name === 'dictation.cancel') return dictation(args.id) && row(dictation(args.id), true), reply(id, null);
-    // The live target: the core's ranking by the text (`records.liveGuesses`, else none), and the model's preview by the text
-    // (`records.livePreviews`: the choices, and `ms` the answer is late by; a text not there gets none). Every preview asked
-    // is kept in `window.__fake.previewed`; a preview that is dropped answers none, as the core does.
-    if (name === 'route.guess') return reply(id, { to: (records.liveGuesses || {})[args.text] ?? null });
     if (name === 'route.preview') {
       (window.__fake.previewed ??= []).push(args);
       const p = (records.livePreviews || {})[args.text];
@@ -307,7 +296,6 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys, 
       const value = key => (records.prefs || []).find(p=>p.id===key)?.value;
       return reply(id,{choices:args.set || value('model_choices') || defaults, local:value('own_model') || null, chatgpt:value('chatgpt') || null});
     }
-    if (name === 'route.hint') return reply(id, (records.hints || {})[args.text] ?? null);
     // `hold`: a capture is never answered, so the field stays as it is while a thought is on its way.
     if (name === 'thought.capture') window.__fake.sent = args;
     if (name === 'thought.capture' && records.pictureFiles) return void window.__projectFixture(name, args).then(v => reply(id, v), e => refuse('failed', String(e)));
@@ -343,29 +331,6 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys, 
       if (t) push({ t: 'change', rev: ++rev, sets: [{ c: 'thoughts', put: [{ ...t, rev, workdir: { ...t.workdir, changes: said ? 'kept' : 'discarded' } }] }] });
       return reply(id, null);
     }
-    // What Align52 knows of the person's projects (docs/projects-design.md): `offer` is what `projects.offer` finds;
-    // a look added or switched on puts its row and then, one by one as a look fills in, the cards of `found`;
-    // `projects.find` is the core's own answer (`FIND` below), or `finds` by its text where a picture wants one.
-    // `offerHeld`: the answer waits until the check calls window.__fake.offer() (the first start, at a moment it chooses).
-    if (name === 'projects.offer' && records.offerHeld) return void (window.__fake.offer = () => reply(id, records.offer || { agents: [], places: [] }));
-    if (name === 'projects.offer') return void setTimeout(() => reply(id, records.offer || { agents: [], places: [] }), records.offerMs || 0);
-    if (name === 'projects.look') return reply(id, { projects: (records.cards || []).filter((c) => !c.copy_of && !c.inside && !c.hidden).length, ms: 40 });
-    const look = (row) => {
-      // `lookLateMs`: the look's record comes this long after the core's answer to `look.add` (the core answers first).
-      const late = records.lookLateMs || 0;
-      setTimeout(() => push({ t: 'change', rev: ++rev, sets: [{ c: 'looks', put: [{ ...row, rev }] }] }), late);
-      if (!row.on) return;
-      const found = (records.found || []).filter((c) => !(records.cards || []).some((x) => x.id === c.id));
-      found.forEach((c, i) => setTimeout(() => push({ t: 'change', rev: ++rev, sets: [{ c: 'cards', put: [{ ...c, rev, looks: [row.id] }] }] }), late + 90 * (i + 1)));
-      // `lookEnds`: how a search in a folder ends instead (its `state` and `note`, as the core records them).
-      const end = row.kind === 'folder' ? records.lookEnds : undefined;
-      setTimeout(() => push({ t: 'change', rev: ++rev, sets: [{ c: 'looks', put: [{ ...row, rev, state: 'ready', found: found.length, looked: Date.now(), ...end }] }] }), late + 90 * (found.length + 1));
-    };
-    if (name === 'look.add') {
-      const had = (records.looks || []).find((l) => (args.agent && l.agent === args.agent) || (args.folder && l.folder === args.folder));
-      look({ ...(had || { id: args.id, kind: args.agent ? 'agent' : 'folder', agent: args.agent || null, folder: args.folder || null, state: 'new', found: 0, looked: null, note: null }), on: args.on ?? true });
-      return reply(id, (had || args).id);
-    }
     if (name === 'projects.find') {
       if ((records.finds || {})[args.text]) return reply(id, { found: records.finds[args.text].slice(0, args.limit || 3) });
       return reply(id, {found: []});
@@ -375,7 +340,6 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys, 
       if (!row) return toCore({ t: 'reply', id, err: { code: 'gone', message: `no row "${args.id}"` } });
       const next = { ...row, ...Object.fromEntries(Object.entries(args.patch).filter(([, v]) => v !== null && v !== undefined)), rev: ++rev };
       push({ t: 'change', rev, sets: [{ c: args.c, put: [next] }] });
-      if (args.c === 'looks' && next.on && !row.on) look(next);
       // Where its agent works: the card's workspace follows, as in the core (records.rs `PutTarget::Cards`).
       const ws = args.c === 'cards' && args.patch.isolate && (records.projects || []).find((p) => p.id === row.project_id || p.folder === row.folder);
       if (ws) push({ t: 'change', rev: ++rev, sets: [{ c: 'projects', put: [{ ...ws, rev, isolate: args.patch.isolate }] }] });
@@ -523,7 +487,7 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys, 
     // The page's word that it has drawn, which shows the window: when, and what its status line said then.
     if (name === 'host.show') {
       window.__fake.shown = a;
-      if (label === 'workspace' && a.at && !location.search.includes('tab=project')) window.__fake.emit({do:'focus', at:a.at});
+      if (label === 'workspace' && a.at && !/[?&]window=/.test(location.search)) window.__fake.emit({do:'focus', at:a.at});
       return null;
     }
     if (name === 'host.ready') return ((window.__fake.ready ??= { at: performance.now(), rail: document.querySelector('.rail-l')?.textContent ?? null }), null);
@@ -554,6 +518,8 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys, 
     // Windows' tab and the updater, as a scene says them (none: a host without the call).
     if (name === 'host.voice_status') { records.voiceError = a.error ?? null; return null; }
     // What the page asked of the updater is kept (`updates`); the person's own check (`now`) finds what `checked` says.
+    // An installed update's restart (host.restart): asked, in order.
+    if (name === 'host.restart') return (window.__fake.restarts.push(a), null);
     if (name === 'host.update') {
       window.__fake.updates.push(a);
       if (a.look && a.now && records.checked) records.update = records.checked;
@@ -573,7 +539,7 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys, 
     if (d) push({ t: 'change', rev: ++rev, sets: [{ c: 'dictations', del: [d.id] }] });
     toCore({ t: 'close', s: Number(s), why: 'gone' });
   };
-  window.__fake = { terminalInput, emit, push, records, heard, calls, puts, sizes, close, opened, picked: [], updates: [], logins: [] };
+  window.__fake = { terminalInput, emit, push, records, heard, calls, puts, sizes, close, opened, picked: [], updates: [], restarts: [], logins: [] };
   // The keyboard's layout, as the web view says it (keys.ts watchLayout): the records' (`layout`, what each key
   // prints by its place), else a US keyboard's, so that a picture is the same on every machine the checks run on.
   const US = Object.fromEntries([...'abcdefghijklmnopqrstuvwxyz'].map((c) => [`Key${c.toUpperCase()}`, c]).concat([...'0123456789'].map((d) => [`Digit${d}`, d]),
@@ -610,7 +576,15 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys, 
             child.releasePreview=()=>removeEventListener('message',receive);
           }
           child.style.cssText = 'width:100%;height:100%;display:block;border:0';
+          child.hidden = action.visible === false;
+          child.dataset.visible = String(action.visible !== false);
           slot.replaceChildren(child);
+        } else if (action.kind === 'visible') {
+          const child = slot?.querySelector('iframe');
+          if (child?.dataset.run === run) {
+            child.hidden = !action.visible;
+            child.dataset.visible = String(!!action.visible);
+          }
         } else if (action.kind === 'close') {
           const child = slot?.querySelector('iframe');
           if (child?.dataset.run === run) { child.releasePreview?.(); child.remove(); }
@@ -686,7 +660,6 @@ const EARLIER = {
 };
 /** Records as a core of 2.0.0 sends them: an agent names no program and no failing command. */
 const asEarlier = (records) => ({ ...records, agents: (records.agents || []).map(({ program, command_fails, ...a }) => a) });
-// What the core's `route.terms` and `speech.terms` answer: the instructions are the core's own file.
 /** Align52's own window's keys and a text field's, as the core has them (core/proto/src/keys.rs, generated into
  *  protocol.ts): the fake host refuses them as the core does (`own_key`). */
 const OWN_KEYS = (() => {
@@ -769,93 +742,9 @@ async function open(browser, { label, records = {}, viewport, dpr = 2, url, vide
   // outlast the workspace that embeds it, including in a disconnected project.
   await page.goto(`${url}/${label}.html${query}`, {waitUntil:'commit', timeout:60000});
   // The document can arrive before its module, especially in a WebKit process starting cold.
-  await page.waitForFunction(label => label === 'workspace' ? !!window.__ws : !!window.__speech, label, {timeout:60000,polling:50});
+  await page.waitForFunction(() => !!window.__ws, null, {timeout:60000,polling:50});
   await page.waitForTimeout(400); // welcome, sub and first paint
   return page;
-}
-
-const NOW = 1790000000;
-const P1 = 'p-align52', P2 = 'p-scratch';
-const id = (n) => `019a8b6c-7d10-7000-8000-${String(n).padStart(12, '0')}`;
-const THOUGHT = (n, status, text, o = {}) => ({
-  id: id(n), rev: n, text, strokes: [], source: 'typed', mode: 'ask', phase: status === 'needs_you' ? 'working' : status, status,
-  reason: null, live: status === 'working' || status === 'needs_you', project_id: P1, session_id: id(200 + n), brief: text, route: null, placed: 'picked',
-  agent: 'claude', model: null, workdir: null, hold_until: null, read: false, created: NOW - 3600 + n * 60, updated: NOW - 600 + n * 30, ...o,
-});
-const SESSION = (n, state, activity, o = {}) => ({
-  id: id(200 + n), rev: n, project_id: P1, agent: 'claude', terminal_id: null, adopted: false, state, thought_id: id(n), turn: 1,
-  resume: null, name: null, named_at: null, model: null, cwd: '/Users/example/projects/align52', exit: null, error: null, activity, ...o,
-});
-
-// Realistic records, keyed by collection. `question: false` leaves the open question out.
-function fixtures({ question = true } = {}) {
-  const prompt = 'The migration drops the legacy sessions column, which the importer still reads. Should I keep the column for now or remove it and update the importer in the same change?';
-  const thoughts = [
-    THOUGHT(1, 'working', 'Make the sync retry back off instead of hammering the server'),
-    THOUGHT(2, 'working', 'Add a dark variant of the settings panel'),
-    THOUGHT(3, 'working', 'Rename the export command and update the docs', { agent: 'codex' }),
-    THOUGHT(4, question ? 'needs_you' : 'working', 'Drop the legacy sessions column from the schema'),
-    THOUGHT(5, 'done', 'Fix the flaky terminal resize test', { phase: 'done', live: false }),
-    THOUGHT(6, 'done', 'Explain why startup takes two seconds', { phase: 'done', live: false, agent: 'codex' }),
-    THOUGHT(7, 'failed', 'Upgrade the bundler to the next major', { phase: 'failed', live: false, reason: 'turn_failed' }),
-  ];
-  const sessions = [
-    SESSION(1, 'working', ['Read src/sync/retry.rs', 'Edit src/sync/retry.rs', 'Running cargo test sync::retry']),
-    SESSION(2, 'working', ['Read ui/src/settings/panel.css', 'Edit ui/src/settings/panel.css']),
-    SESSION(3, 'working', ['Searching for "export" in docs/', 'Edit docs/cli.md'], { agent: 'codex' }),
-    SESSION(4, 'working', ['Read core/src/store/schema.rs', question ? 'Waiting for an answer' : 'Edit core/src/store/schema.rs']),
-    SESSION(5, 'idle', ['Edit tests/terminal.rs', 'Ran cargo test terminal (ok)']),
-    SESSION(6, 'idle', ['Ran time align52 --version'], { agent: 'codex' }),
-    SESSION(7, 'ended', ['Ran npm install', 'npm error ERESOLVE could not resolve'], { error: 'turn failed' }),
-  ];
-  const questions = question ? [{
-    id: id(300), rev: 40, thought_id: id(4), session_id: id(204), turn: 1, source: 'agent', prompt, detail: null, reply_via: 'core',
-    state: 'open', answer: null, kind: 'choice', choices: ['Keep the column for now', 'Remove it and update the importer', 'Ask me again after the importer change'],
-  }] : [];
-  const results = [
-    { id: id(400), rev: 41, thought_id: id(5), session_id: id(205), turn: 1, kind: 'changes', summary: 'The resize test waited on a timer; it now waits for the terminal to report its size. Ten runs in a row pass.' },
-    { id: id(401), rev: 42, thought_id: id(6), session_id: id(206), turn: 1, kind: 'answer', summary: 'Startup spends most of its two seconds reading the store; the first window can draw before it finishes.' },
-    { id: id(402), rev: 43, thought_id: id(7), session_id: id(207), turn: 1, kind: 'failure', summary: 'The upgrade stopped: two plugins still require the old major and no compatible release exists.' },
-  ];
-  const agent = (n, version) => ({
-    id: n, name: { claude: 'Claude Code', codex: 'Codex' }[n] ?? n, program: n, supported: true, own: false, note: null, checks: true, options: [], stale: false, rev: 5, checked: NOW, installed: true, version, signed_in: true, identity: 'person@example.com', events: true, resume: true,
-    permissions: 'core', questions: 'core',
-  });
-  return {
-    thoughts, sessions, questions, results,
-    projects: [
-      { id: P1, rev: 1, name: 'align52', folder: '/Users/example/projects/align52', kind: 'folder', color: '#7aa2f7', aliases: [], git: true, isolate: 'busy', open: true, available: true },
-      { id: P2, rev: 1, name: 'Scratch', folder: '/Users/example/Scratch', kind: 'scratch', color: '#9aa5b1', aliases: [], git: false, isolate: 'never', open: false, available: true },
-    ],
-    terminals: [], layouts: [], prefs: [], devices: [],
-    agents: [agent('claude', '2.1.0'), agent('codex', '0.80.0')],
-    glance: { rev: 44, working: question ? 3 : 4, needs_you: question ? 1 : 0, done: 2, failed: 1, question: question ? id(300) : null, retiring: false, usage: 0 },
-  };
-}
-
-async function main(out) {
-  const { chromium } = require('playwright');
-  fs.mkdirSync(out, { recursive: true });
-  const dist = path.join(root, 'ui/dist');
-  const server = await serve(dist);
-  const browser = await chromium.launch({ headless: true });
-  let errors = 0;
-  const shot = async (page, name) => {
-    await page.waitForTimeout(800);
-    await page.evaluate(() => document.fonts.ready);
-    await page.screenshot({ path: path.join(out, name) });
-    for (const e of page.errors) { errors++; console.error(`${name}: ${e}`); }
-    await page.context().close();
-    console.log(path.join(out, name));
-  };
-  try {
-    const page = await open(browser, { label: 'workspace', records: fixtures(), url: server.url });
-    await shot(page, 'workspace-home.png');
-  } finally {
-    await browser.close();
-    await server.close();
-  }
-  if (errors) process.exitCode = 1;
 }
 
 /** Headless Chromium on the graphics card: the motion's checks time what the page does, and a software renderer's
@@ -873,7 +762,7 @@ function settingsRowsReady(page, timeout = 15000) {
     const end = performance.now() + limit;
     let previous = '', since = performance.now();
     function check() {
-      const text = [...document.querySelectorAll('.set-pane .set, .set-pane .line, .set-pane .behaviour-sentence, .set-pane .sentence-add')].map(row => row.textContent).join('|');
+      const text = [...document.querySelectorAll('.set-pane .set, .set-pane .line')].map(row => row.textContent).join('|');
       const now = performance.now();
       if (text !== previous) { previous = text; since = now; }
       if (text && now - since >= 300) resolve();
@@ -884,22 +773,22 @@ function settingsRowsReady(page, timeout = 15000) {
   }), timeout);
 }
 
-// The product demonstration loads this same host and core fixture into the built workspace.
-function embeddedWindow(records) {
-  const options = {label:'workspace', records, welcome:{v:VERSION,calls:CALLS},terms:TERMS,keys:OWN_KEYS};
-  return '('+fakeRuntime.toString()+')('+JSON.stringify(options)+');';
-}
-// Show the existing bottom composer on a project board in the fixture window.
-async function projectComposer(page, project) {
-  await page.evaluate(id => {
-    __ws.show(id);
-    __ws.open({kind:'capture',session:''});
-  }, project);
-  await page.locator('#capture-input:visible').waitFor();
+/** A copy of `records` as the page of a project's tab window reads them (`?project=<project>&window=w1`): the project's
+ *  layout with its Project tab out in tab window `w1`, as the main window leaves it once that tab moved to a new window. */
+function boardWindow(records, project) {
+  const copy = JSON.parse(JSON.stringify(records));
+  const tree = { tree: null, windows: { w1: { tree: { id: 'board', tabs: ['project'], active: 'project' }, selected: 'board', focus: false } },
+    from: { project: { pane: 'main', at: 0 } } };
+  const row = (copy.layouts ??= []).find((l) => l.id === project);
+  if (row) row.tree = tree;
+  else copy.layouts.push({ id: project, rev: 1, tree });
+  return copy;
 }
 
-module.exports = { projectComposer, embeddedWindow, serve, open, workspaceReady, settingsRowsReady, fixtures, GPU, TEXT, scaled, scene: (...a) => require('./instrument-fixtures.cjs').scene(...a) };
-if (require.main === module) {
-  if (!process.argv[2]) { console.error('usage: node scripts/motion-pages.cjs <outdir>'); process.exit(2); }
-  main(path.resolve(process.argv[2])).catch((e) => { console.error(e); process.exit(1); });
-}
+/** A pages core that has no page yet, for a page that shows a board without the core of page-service.cjs: its first list
+ *  is empty and every later one waits. */
+const emptyBoard = Object.assign(async (name, args) => name === 'pages.list'
+  ? (args?.since !== undefined ? new Promise(() => {}) : { version: '1', areas: [], pages: [] })
+  : null, { calls: [...CALLS, 'pages.list'] });
+
+module.exports = { serve, open, workspaceReady, settingsRowsReady, GPU, TEXT, scaled, boardWindow, emptyBoard, scene: (...a) => require('./instrument-fixtures.cjs').scene(...a) };

@@ -44,8 +44,7 @@
   box-shadow: inset 0 -1px currentColor;
 }
 .bar-key .i { width: 14px; height: 14px; }
-.drawing-bar button.ink,
-.selection-keys button.ink {
+.drawing-bar button.ink {
   display: grid;
   place-items: center;
   width: var(--ctl-h);
@@ -54,18 +53,15 @@
   padding: 0;
   border-radius: var(--r-round);
 }
-.drawing-bar button.ink::before,
-.selection-keys button.ink::before {
+.drawing-bar button.ink::before {
   content: '';
   width: 12px;
   height: 12px;
   border-radius: var(--r-round);
   background: var(--ink);
 }
-.drawing-bar button.ink:hover,
-.selection-keys button.ink:hover { background: var(--hover); }
-.drawing-bar button.ink[aria-pressed='true']::before,
-.selection-keys button.ink[aria-pressed='true']::before { outline: 1px solid var(--fg); outline-offset: 3px; }
+.drawing-bar button.ink:hover { background: var(--hover); }
+.drawing-bar button.ink[aria-pressed='true']::before { outline: 1px solid var(--fg); outline-offset: 3px; }
 .bar-done {
   display: flex;
   align-items: center;

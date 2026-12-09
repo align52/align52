@@ -7,7 +7,8 @@ const { temporaryFolder } = require('../test-folder.cjs');
 const { pageService } = require('../page-service.cjs');
 const repo = path.resolve(__dirname, '../..');
 const project = '01930000-0000-7000-8000-000000000033';
-const exe = path.join(repo, 'core/target/debug/align52');
+// The core as cargo builds it, in the shared target folder where one is set.
+const exe = path.join(process.env.CARGO_TARGET_DIR || path.join(repo, 'core/target'), 'debug/align52');
 
 async function devFixture() {
   const temp = temporaryFolder('/private/tmp/align52-dev-');
@@ -29,7 +30,7 @@ async function devFixture() {
     ALIGN52_PAGE_FIXTURE: '1',
     ALIGN52_DATA: path.join(temp, 'data'),
     ALIGN52_CORE_EXE: exe,
-    ALIGN52_CORE_BUILD: '4.0.1+preview-fixture',
+    ALIGN52_CORE_BUILD: '4.0.2+preview-fixture',
   };
   // npm and node in the fake home take precedence over machine-wide packages.
   const bin = path.join(home, '.local/bin');

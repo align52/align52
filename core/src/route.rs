@@ -1,7 +1,6 @@
 //! “Routing”: a project name is matched on this machine among the open sidebar folders.
 pub mod names;
-use crate::{calls::Cx, effects};
-use align52_proto::{Error, Hint, Place, Project, ProjectId, ProjectKind, Route};
+use align52_proto::{Project, ProjectId, ProjectKind};
 
 pub fn named(projects: &[Project], text: &str) -> Option<ProjectId> {
     let words = names::words(text);
@@ -43,19 +42,4 @@ pub fn alone(project: &Project, text: &str) -> bool {
                 .iter()
                 .any(|h| h.how >= names::How::Sounds && h.at == (0..words.words.len()))
         })
-}
-pub fn hint(cx: &mut Cx, args: Hint) -> Result<Route, Error> {
-    let projects = effects::read(cx.core, |tx| tx.projects())?;
-    Ok(match named(&projects, &args.text) {
-        Some(id) => Route::Clear {
-            to: Place::Project(id),
-            brief: if projects.iter().any(|p| p.id == id && alone(p, &args.text)) {
-                String::new()
-            } else {
-                args.text
-            },
-            said: None,
-        },
-        None => Route::Unknown,
-    })
 }

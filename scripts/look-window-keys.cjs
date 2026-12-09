@@ -11,7 +11,7 @@ const save = row => fs.appendFileSync(out,JSON.stringify(row)+'\n');
 
 function focus() {
   const el=document.activeElement;
-  const zone=el.closest('.set-nav,.set-pane,.sh-h,.sh-f,.sheet,.side,.pane,.rail,.project-toolbar,.main,.dashboard');
+  const zone=el.closest('.set-nav,.set-pane,.sh-h,.sh-f,.sheet,.side,.pane,.rail,.main,.dashboard');
   const css=getComputedStyle(el);
   return {zone:zone?.classList[0]??el.tagName,name:(el.getAttribute('aria-label')||el.getAttribute('title')||
     el.getAttribute('placeholder')||el.innerText||el.tagName).trim().slice(0,65),visible:el.matches(':focus-visible'),
@@ -39,16 +39,13 @@ function state(){
   return {view:w.view,sheet:w.sheet?.kind,at:w.sheet?.at,focus:document.activeElement.getAttribute('aria-label')||document.activeElement.className,
     panels:c('.pane'),tabs:c('.tab'),side:c('.side'),pop:c(':popover-open'),pressed:[...document.querySelectorAll('[aria-pressed=true]')].map(el=>el.title),
     calls:f?.calls?.slice(-2).map(v=>v.name),callsN:f?.calls?.length,windows:f?.windows?.length,folders:f?.picked?.length,
-    puts:f?.puts?.length,shown:f?.shown,find:c('.term-find'),active:document.querySelector('.tab[aria-selected=true]')?.textContent};
+    puts:f?.puts?.length,shown:f?.shown,find:c('.terminal-find'),active:document.querySelector('.tab[aria-selected=true]')?.textContent};
 }
 const chords={
-  home:['Meta+n','Meta+o','Meta+,','Meta+f','Control+Meta+s','Meta+j','Meta+l'],
-  earlier:['Meta+[','Escape','ArrowDown','ArrowUp'],
   terminal:['Meta+t','Shift+Meta+n','Meta+w','Meta+d','Shift+Meta+d','Meta+u','Meta+p','Meta+i','Meta+f','Meta+=','Meta+-','Meta+0','Meta+ArrowDown','Meta+Backspace'],
   preview:['Meta+r','Meta+p'],find:['Enter','Shift+Enter','Escape'],capture:['Meta+j','Meta+k','Meta+l','Escape'],
   'settings-about':['Meta+1','Meta+2','Meta+3','Meta+4','Meta+5','Meta+6','Meta+7','Meta+8','Meta+9','Meta+w','Escape'],
-  reply:['1','t','Escape'],send:['1','Meta+o','Escape'],move:['1','Escape'],session:['f','Enter','Meta+Backspace'],
-  'close-tab':['Meta+Backspace','Escape'],'close-workspace':['Meta+Backspace','Escape'],stop:['Meta+Backspace','Escape'],
+  reply:['1','t','Escape'],move:['1','Escape'],session:['f','Enter','Meta+Backspace'],
   settle:['Meta+Backspace','Escape'],board:['v','n','p','i','c','1','2','3','4','5','6','f','Escape']
 };
 async function chord(browser,url,screen,key){

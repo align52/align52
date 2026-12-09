@@ -5,23 +5,21 @@ import { motionAllowed, timing as motionTiming } from '../motion/timing.ts';
 import { Failed, Loading } from '../signs/index.tsx';
 // “Frames”. A popup holds the keyboard until dismissal and returns it to its opener.
 import { resultOf, why } from '../page.ts';
-import { reportViews } from './model.ts';
 import type { ComponentChildren } from 'preact';
 import type { Thought } from '../../../core/proto/protocol.ts';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { Capture, cap } from '../capture.tsx';
 import { type Review, Status, Told, hasResultChanges, review } from '../changes.tsx';
-import { Ask } from '../question.tsx';
 import { Answer, Diffstat, I, Key } from '../ui.tsx';
 import { hit, spell } from '../keys.ts';
-import { mac, plain } from '../system.ts';
+import { mac } from '../system.ts';
 import * as L from './layout.ts';
 import {
-  discardResult, agentName, call, closeSettings, core, dismiss, fail, finishEnding, focus, focusSession, focusTerminal, label, layout, open, openDraftSettings,
-  QUIET, byPerson, records, redraw, setLayout, title, ui,
+  discardResult, call, dismiss, fail, focus, focusSession, focusTerminal, label, layout, open,
+  QUIET, byPerson, records, setLayout, title, ui,
 } from './model.ts';
 import { SpeechSheet } from './consent.tsx';
 import { SessionSheet } from './session.tsx';
+import { RestartSheet } from './restart.tsx';
 import { footing, room } from './form.tsx';
 import { Settings } from './settings.tsx';
 
@@ -29,12 +27,11 @@ export type Act = { k: string; label: string; do: () => void; kind?: 'primary' |
 
 /** The frame of every sheet. `size`: a quick decision (the default), a form or a list (`md`), a view to read (`lg`).
  *  `choices`: answers that are a list of their own (where to move, where to send), each a row of the body with its
- *  key. `acts`: the foot. The way out (Esc) is always there, "Close" unless the sheet names it. `bare`: the body is
- *  the Composer, which has its own action row and puts Close beside the title. A Return within 600 ms of its answer appearing or changing
+ *  key. `acts`: the foot. The way out (Esc) is always there, "Close" unless the sheet names it. A Return within 600 ms of its answer appearing or changing
  *  by itself is held back and said in the foot, so nothing meant for what was there before lands on it. `hint`: the foot has a place of a fixed height at its left for a line that
  *  comes and goes (null: empty), which Settings fills with the hint of the row pointed at or focused (form.tsx `foot`). Escape, which only puts it away, and a click are the person's at once. */
-export function Frame({ title: name, aside, children, choices = [], acts = [], size = 'sm', bare, hint }: {
-  title: ComponentChildren; aside?: ComponentChildren; children?: ComponentChildren; choices?: Act[]; acts?: Act[]; size?: 'sm' | 'md' | 'lg'; bare?: boolean; hint?: ComponentChildren;
+export function Frame({ title: name, aside, children, choices = [], acts = [], size = 'sm', hint }: {
+  title: ComponentChildren; aside?: ComponentChildren; children?: ComponentChildren; choices?: Act[]; acts?: Act[]; size?: 'sm' | 'md' | 'lg'; hint?: ComponentChildren;
 }) {
   const [held, hold] = useState('');
   const out = acts.find((x) => x.k === 'esc') ?? { k: 'esc', label: 'Close', do: dismiss };
@@ -70,24 +67,22 @@ export function Frame({ title: name, aside, children, choices = [], acts = [], s
   };
   const answer = (x: Act) => <Answer cls="act" title={x.label} k={x.k} label={x.label} danger={x.kind === 'danger'} onClick={x.do} />;
   return (
-    <div class={`sheet ${size}${bare ? ' bare' : ''}`} role="dialog" aria-modal="true" aria-labelledby="sheet-title" aria-describedby="sheet-body" tabIndex={-1} data-keys onKeyDown={keys}>
-      <header class="sh-h"><h2 id="sheet-title">{name}</h2>{aside}{bare && answer(out)}</header>
+    <div class={`sheet ${size}`} role="dialog" aria-modal="true" aria-labelledby="sheet-title" aria-describedby="sheet-body" tabIndex={-1} data-keys onKeyDown={keys}>
+      <header class="sh-h"><h2 id="sheet-title">{name}</h2>{aside}</header>
       <div class="sh-b" id="sheet-body">
         {children}
         {choices.length > 0 && <div class="choices">{choices.map(answer)}</div>}
       </div>
-      {!bare && (
-        <footer class="sh-f">
-          {hint !== undefined && <div class="sh-say"><p class="sh-room" aria-hidden="true">{room().map((h) => <span>{h}</span>)}</p><p class="sh-hint"><span>{hint}</span></p></div>}
-          {rest.filter((x) => x !== main).map(answer)}
-          {held && <span class="sh-held" role="status">{held}</span>}
-          <span class="sh-r">
-            {!one && answer(out)}
-            {main && (main.kind !== 'primary' ? answer(main)
-              : <button type="button" class="key" onClick={main.do}>{main.k === '↩' && <I n="ret" />}<span>{main.label}</span>{main.k !== '↩' && <Key k={main.k} />}</button>)}
-          </span>
-        </footer>
-      )}
+      <footer class="sh-f">
+        {hint !== undefined && <div class="sh-say"><p class="sh-room" aria-hidden="true">{room().map((h) => <span>{h}</span>)}</p><p class="sh-hint"><span>{hint}</span></p></div>}
+        {rest.filter((x) => x !== main).map(answer)}
+        {held && <span class="sh-held" role="status">{held}</span>}
+        <span class="sh-r">
+          {!one && answer(out)}
+          {main && (main.kind !== 'primary' ? answer(main)
+            : <button type="button" class="key" onClick={main.do}>{main.k === '↩' && <I n="ret" />}<span>{main.label}</span>{main.k !== '↩' && <Key k={main.k} />}</button>)}
+        </span>
+      </footer>
     </div>
   );
 }
@@ -112,8 +107,6 @@ function matches(k: string, e: KeyboardEvent, typing: boolean) {
 }
 const quote = (s: string) => `“${s}”`;
 
-/** Names in a sentence: "a", "a and b", "a, b and c". */
-const and = (names: string[]) => (names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`);
 /** The changes of a thought: its files, then the diff, each line marked by its sign as well as its shade. */
 export function ResultPane({ id }: { id: string }) {
   const thought = records.thoughts.get(id) ?? past.thoughts.find(t => t.id === id);
@@ -121,7 +114,6 @@ export function ResultPane({ id }: { id: string }) {
 }
 
 function ResultContents({thought}: {thought:Thought}) {
-  const project=thought.project_id;
   const answer=resultOf(thought)?.summary;
   const session=records.sessions.get(thought.session_id ?? '');
   const speaker=session?.agent ?? thought.agent;
@@ -209,34 +201,20 @@ function Body({ d }: { d: NonNullable<typeof ui.sheet> }) {
       const others = L.panes(l).filter((p) => p !== from);
       return (
         <Frame title={`Move ${quote(label(d.id))}${others.length ? ' to' : ''}`} acts={[cancel]} choices={others.slice(0, 9).map((p, i) => ({ k: String(i + 1), label: p.active ? `Beside ${label(p.active)}` : 'An empty pane', do: () => {
-          setLayout(d.project, L.move(layout(d.project), d.id, p.id));
+          setLayout(d.project, (cur) => L.move(cur, d.id, p.id));
           dismiss();
           focusTerminal(d.id);
         } }))}>{!others.length && <p>No other pane is open.</p>}</Frame>
       );
     }
-    case 'capture':
-      return (
-        <Frame bare title="Follow up" aside={!core.in && <span class="cap-starting" role="status">Starting…</span>}>
-          <Capture session={d.session} visibleProject={ui.view} started={dismiss} agents={row => openDraftSettings(d,row)} speech={() => openDraftSettings(d)} />
-        </Frame>
-      );
     case 'settings':
-      return <Frame size="lg" title="Settings" hint={footing()} acts={[{k:'esc',label:'Close',do:closeSettings}]}><Settings at={d.at ?? 'thoughts'} /></Frame>;
+      return <Frame size="lg" title="Settings" hint={footing()} acts={[{k:'esc',label:'Close',do:dismiss}]}><Settings at={d.at ?? 'thoughts'} /></Frame>;
     case 'speech':
       return <SpeechSheet />;
-    case 'reply': {
-      const q = records.questions.get(d.question);
-      if (!q || q.state !== 'open') return <Frame title="Answered" acts={[{ k: 'esc', label: 'Close', do: dismiss }]} />;
-      const t = q.thought_id ? records.thoughts.get(q.thought_id) : undefined;
-      return (
-        <Frame title={t ? quote(title(t)) : 'A question'} acts={[cancel]}>
-          <Ask q={q} size="sheet" terminal={q.session_id ? () => { dismiss(); void focusSession(q.session_id!); } : undefined} />
-        </Frame>
-      );
-    }
     case 'session':
       return <SessionSheet id={d.id} />;
+    case 'restart':
+      return <RestartSheet />;
     case 'settle': {
       const t = records.thoughts.get(d.thought) ?? past.thoughts.find(t => t.id === d.thought);
       if (!hasResultChanges(t) || t.workdir.changes === 'discarded') return <Frame title="No changes to discard" acts={[cancel]}/>;
@@ -303,10 +281,10 @@ export function Sheets() {
     if (!opening) return;
     // The sheet takes the keyboard at once, without the ring a key press would show: the first thing a person would
     // use where there is one (a field, the first answer, Settings' open section), else the sheet, whose keys then act.
-    focus(sheet?.querySelector<HTMLElement>('#capture-input, #find-text, .field input, .ask-sheet .ans, .reply input, [role=tab][aria-selected=true]') ?? sheet);
+    focus(sheet?.querySelector<HTMLElement>('[role=tab][aria-selected=true]') ?? sheet);
   }, [key]);
   // Tab stays inside the sheet, from the moment it is there; the trap of the sheet before goes the same moment (one
-  // that came by itself would give Shift-Tab to the Composer behind this one).
+  // that came by itself would give Shift-Tab to what is behind this one).
   useLayoutEffect(() => {
     if (!d) return undefined;
     const trap = (e: KeyboardEvent) => {
@@ -327,7 +305,7 @@ export function Sheets() {
   if (!d && !exit.current) return null;
   return (
     <div class="popup-layer" ref={layer} inert={!d}>
-      <div class="scrim" onPointerDown={() => (cap.choosing = false, d?.kind === 'settings' ? closeSettings() : dismiss())} />
+      <div class="scrim" onPointerDown={dismiss} />
       {d && <Body d={d} />}
     </div>
   );

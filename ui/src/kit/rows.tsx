@@ -45,4 +45,12 @@ export function RowList({ label, children, variant = 'tone' }: { variant?: 'tone
   return <ul class="kit-rows" data-variant={variant} aria-label={label}>{children}</ul>;
 }
 
-export interface GiveSession { id: string; maker: string; by: string; works?: string; state: string }
+export interface GiveSession {
+  id: string;
+  maker: string;
+  by: string;
+  works?: string;
+  state: string;
+  creator?: boolean;
+  resumes?: boolean;
+}

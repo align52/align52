@@ -97,7 +97,6 @@ pub enum PrefPatch {
     TerminalLineHeight(#[serde(deserialize_with = "ranged::<100, 200, _, _>")] u16),
     SpeechBy(Option<crate::records::SpeechBy>),
     SpeechLanguages(#[serde(deserialize_with = "crate::within::<MAX_LINE, _, _>")] Vec<String>),
-    ReturnSends(bool),
     /// Refused by the core with the sentence of [`Shortcut::refused`].
     CaptureKey(Option<Shortcut>),
     TalkKey(Option<Shortcut>),
@@ -171,7 +170,6 @@ impl From<PrefPatch> for PrefValue {
             PrefPatch::TerminalLineHeight(v) => PrefValue::TerminalLineHeight(v),
             PrefPatch::SpeechBy(v) => PrefValue::SpeechBy(v),
             PrefPatch::SpeechLanguages(v) => PrefValue::SpeechLanguages(v),
-            PrefPatch::ReturnSends(v) => PrefValue::ReturnSends(v),
             PrefPatch::CaptureKey(v) => PrefValue::CaptureKey(v),
             PrefPatch::TalkKey(v) => PrefValue::TalkKey(v),
             PrefPatch::QuestionKey(v) => PrefValue::QuestionKey(v),

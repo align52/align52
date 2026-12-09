@@ -74,7 +74,7 @@ function states() {
     ['agents of every kind', agents, ['agents']],
     // A project's details opened: where its agent works, with Git and without.
     ['a project\'s details', () => projects('settings'), ['projects']], ['a project\'s details, no Git', () => projects('settings'), ['projects']],
-    ['finished thoughts kept 30 days, a key kept', () => { const r = flow(scene('busy'), 'plain'); r.prefs.push({ id: 'keep_days', rev: 9, value: 30 }, { id: 'hold', rev: 9, value: 0 }, { id: 'return_sends', rev: 9, value: false }); return r; }, ['thoughts', 'about', 'voice']],
+    ['finished thoughts kept 30 days, a key kept', () => { const r = flow(scene('busy'), 'plain'); r.prefs.push({ id: 'keep_days', rev: 9, value: 30 }, { id: 'hold', rev: 9, value: 0 }); return r; }, ['thoughts', 'about', 'voice']],
     ['the capture key taken', () => ({ ...scene('busy'), capture: null }), ['thoughts']],
     // A copy that takes no keys from other apps (a review build): no recorder, and why.
     ['no keys from other apps', () => ({ ...scene('busy'), takes: false }), ['thoughts', 'voice']], ['Windows, no keys from other apps', () => ({ ...scene('busy'), takes: false }), ['thoughts'], 'windows'],
@@ -129,12 +129,6 @@ async function main() {
   let seen = 0, helped = 0, sheets = 0;
   try {
     browser = await engine.launch({ headless: true });
-    const { visit } = require('./state-pictures.cjs');
-    const agentMenu = await visit(browser,server.url,'agent-menu','many');
-    try {
-      const rows = await agentMenu.locator('.agent-list').innerText();
-      if (!rows.includes('a terminal waits') || /needs you/i.test(rows)) failures.add('The agent menu must name the waiting terminal.');
-    } finally { await agentMenu.context().close(); }
     for (const [state, records, sections, system] of states()) {
       const page = await open(browser, { label: 'workspace', records: records(), url: server.url, dpr: 1, system });
       for (const at of sections) {

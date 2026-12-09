@@ -32,27 +32,7 @@ async function run(browser,url) {
     }
     await save(p,'terminal','project-path');
   });
-  await at('agent-menu','many',async p => {
-    const field = p.locator('#capture-input'), menu = p.locator('.agent-list:popover-open');
-    await menu.waitFor();
-    if (!old) {
-      await p.setViewportSize({width:360,height:760});
-      const b = await menu.boundingBox(), a = await field.boundingBox();
-      assert(b.y+b.height <= a.y,'Agent menu covers the draft');
-      await p.keyboard.press('ArrowDown');
-      await p.keyboard.press('Escape');
-      await menu.waitFor({state:'detached'});
-      assert(await p.locator('.cap>.cap-agent').evaluate(e => e === document.activeElement));
-      await field.press('Meta+j');
-      const other = menu.getByRole('option').filter({hasText:'Codex'}).first();
-      await other.hover(); await other.click();
-      assert(await p.locator('.cap>.cap-agent').innerText().then(t => t.includes('Codex')));
-      await field.fill('拍子 🎼  Проба  청음');
-      await field.press('Meta+j'); await menu.waitFor();
-    }
-    await save(p,'agent-menu','selecting');
-  });
-  for (const screen of ['move','session','speech','reply','settle']) {
+  for (const screen of ['move','session','speech','settle']) {
     await at(screen,'longest',async p => {
       await p.setViewportSize({width:360,height:760});
       const dialog = p.getByRole('dialog');
@@ -81,21 +61,6 @@ async function run(browser,url) {
       if (!old) await p.waitForFunction(()=>document.activeElement!==document.body);
     });
   }
-  await at('pad','one',async p => {
-    assert.equal(await p.getByRole('dialog').count(),0);
-    await p.locator('.scratch-bar [data-pen=text]').click();
-    await p.locator('.scratch-ink').focus();
-    await p.keyboard.press('Enter');
-    const input=p.getByRole('textbox',{name:'Drawing label'});
-    await input.fill('拍子 🎼'); await save(p,'pad','editing');
-    await input.press('Enter'); await p.locator('.scratch-ink text').filter({hasText:'拍子 🎼'}).waitFor();
-    const canvas=p.locator('.scratch-ink');
-    const b=await canvas.boundingBox();
-    await p.locator('.scratch-bar [data-pen=free]').click();
-    await p.mouse.move(b.x+b.width*.4,b.y+b.height*.4);
-    await p.mouse.down();await p.mouse.move(b.x+b.width*.55,b.y+b.height*.5,{steps:6});await p.mouse.up();
-    await p.locator('.scratch-offer').click();
-  });
   await at('startup','one',async p => {
     await p.locator('.rail-r button').last().click();
     await p.getByRole('tab',{name:/About/}).click();

@@ -14,15 +14,17 @@ import { RunForm, loadRunPicture, type LiveReactProps } from './forms/run/index.
 import { isRunForm } from './forms/run/still.ts';
 import { invoke } from '@tauri-apps/api/core';
 import { liveDocument } from './live.ts';
+import { liveSurfaceObscured, watchLiveSurfaceVisibility } from './live-surface.ts';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { BoardPage, PageContent } from '../../../core/proto/protocol.ts';
 import { client, fail, records, runs, ui } from '../workspace/model.ts';
 import { fitSketchPaper, paint, renderPage, shell, embedCompanions } from './display.ts';
 
 type SurfaceAction =
-  | { kind: 'open'; document: string; bounds: DOMRect; preview?: boolean }
-  | { kind: 'server'; address: string; bounds: DOMRect }
+  | { kind: 'open'; document: string; bounds: DOMRect; preview?: boolean; visible?: boolean }
+  | { kind: 'server'; address: string; bounds: DOMRect; visible?: boolean }
   | { kind: 'move'; bounds: DOMRect }
+  | { kind: 'visible'; visible: boolean }
   | { kind: 'close' | 'reload' };
 let surfaceQueue: Promise<unknown> = Promise.resolve();
 function surface(run: string, action: SurfaceAction) {
@@ -54,17 +56,27 @@ export function LiveSurface({
   useEffect(() => {
     if (!slot.current) return;
     const target = slot.current,
+      doc = target.ownerDocument,
       run = crypto.randomUUID();
     let unsubscribe: (() => void) | undefined;
     let active = true,
-      opened = false;
+      opened = false,
+      visible = !liveSurfaceObscured(doc);
     const resize = () => {
-      if (opened && active)
-        void surface(run, { kind: 'move', bounds: target.getBoundingClientRect() }).catch(fail);
+      if (!opened || !active || !visible) return;
+      const bounds = target.getBoundingClientRect();
+      if (bounds.width < 1 || bounds.height < 1) return;
+      void surface(run, { kind: 'move', bounds }).catch(fail);
     };
     const fail = (e: unknown) => {
       if (active) callbacks.current.onError(String(e));
     };
+    const stopOverlayWatch = watchLiveSurfaceVisibility(doc, (next) => {
+      visible = next;
+      if (!opened || !active) return;
+      void surface(run, { kind: 'visible', visible }).catch(fail);
+      if (visible) resize();
+    });
     const observer = new ResizeObserver(resize);
     observer.observe(target);
     window.addEventListener('resize', resize);
@@ -89,11 +101,13 @@ export function LiveSurface({
         if (!active) return;
         opened = true;
         child.current = run;
-        await surface(run, server ? {kind:'server', address:document, bounds:target.getBoundingClientRect()} : {
+        visible = !liveSurfaceObscured(doc);
+        await surface(run, server ? {kind:'server', address:document, bounds:target.getBoundingClientRect(), visible} : {
           kind: 'open',
           document,
           preview: !!callbacks.current.onSnapshot,
           bounds: target.getBoundingClientRect(),
+          visible,
         });
       })
       .catch(fail);
@@ -101,6 +115,7 @@ export function LiveSurface({
       active = false;
       child.current = '';
       unsubscribe?.();
+      stopOverlayWatch();
       observer.disconnect();
       window.removeEventListener('resize', resize);
       window.removeEventListener('scroll', resize, true);
@@ -489,7 +504,10 @@ export function PageTabView({
           title={page && compose === base ? page.title : undefined}
           bridge={bridge}
           close={() => sendTo('')}
-          sessions={toGiveSessions(project, records.sessions.values(), records.terminals, records.thoughts, ui.stopping)}
+          sessions={toGiveSessions(project, records.sessions.values(), records.terminals, records.thoughts, ui.stopping, {
+            thing: page,
+            agents: records.agents,
+          })}
           agents={SUPPORTED_AGENTS.filter((a) => runs(records.agents.get(a.id))).map((a) => a.id)}
         />
       )}

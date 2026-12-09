@@ -11,7 +11,6 @@ import { hit as keyHit, spell } from '../keys.ts';
 import { DrawingBar, type Swatch } from './drawing-bar.tsx';
 import { ShapeOutline, bounds, clickShape, dragShape, dragged, holdsWords, isLine, penShortcut, strokeWidth, type Geometry, type PenTool } from './shapes.tsx';
 
-export const inkColors = ['violet', 'green', 'pink', 'blue'];
 /** A stroke as one curve: each point bends the line toward itself and the line passes through the middle between two
  *  points, so a hand's corners come out round. */
 export const line = (s: ScratchStroke) => {
@@ -23,19 +22,6 @@ export const line = (s: ScratchStroke) => {
     d += 'Q' + at(i) + ' ' + (p[i]![0] + p[i + 1]![0]) / 2 + ' ' + (p[i]![1] + p[i + 1]![1]) / 2;
   return d + 'L' + at(n - 1);
 };
-/** The pad's shapes drawn into an SVG (a board drawing pin's), each with its words. */
-export function PadShapes({ shapes, palette }: { shapes: ScratchShape[]; palette: string[] }) {
-  return <>{shapes.map((s, i) => {
-    const r = bounds(s);
-    return (
-      <g key={i} transform={'translate(' + r.x + ' ' + r.y + ')'} data-shape={s.kind}>
-        <ShapeOutline kind={s.kind} w={s.w} h={s.h} color={palette[s.color] ?? palette[0]!} weight={s.weight} />
-        {s.text && <text x={s.kind === 'text' ? 0 : r.w / 2} y={r.h / 2} fill={s.kind === 'text' ? palette[s.color] : 'var(--fg)'} stroke="none"
-          text-anchor={s.kind === 'text' ? 'start' : 'middle'} dominant-baseline="middle">{s.text}</text>}
-      </g>
-    );
-  })}</>;
-}
 
 type Chosen = { kind: 'label' | 'shape'; index: number };
 type Drag = {

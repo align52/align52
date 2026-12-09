@@ -309,8 +309,8 @@ function Bitmap-Of([byte[]]$bits, $w, $h) {
     $bitmap
 }
 # Single black points in a picture: points that are exactly black with no black point beside them, counted in the
-# whole picture and in its foot (below 55 % of its height, left of 60 % of its width: the foot of Home beside the
-# sidebar and the sidebar's own foot, where the faint light is). A line, a letter or a corner is never one.
+# whole picture and in its foot (below 55 % of its height, left of 60 % of its width: the foot of the window beside the
+# sidebar and the sidebar's own foot). A line, a letter or a corner is never one.
 function Specks([Drawing.Bitmap]$bitmap) {
     $from = $bitmap.LockBits([Drawing.Rectangle]::new(0, 0, $bitmap.Width, $bitmap.Height), 'ReadOnly', 'Format32bppRgb')
     try { , [Align52.Desk]::Specks($from.Scan0, $from.Stride, $bitmap.Width, $bitmap.Height) } finally { $bitmap.UnlockBits($from) }
@@ -407,14 +407,14 @@ $rows['1'] = 'Starts the app as Explorer would, with no debug channel and its ow
     Start-Sleep -Seconds 4
     $menu = [Align52.Desk]::Menu($window.Handle) -join ', '
     Check 1 'the window has no menu bar of the system''s' (-not $menu) "menu bar: $(if ($menu) { $menu } else { 'none' })"
-    Say 'LOOK' 1 'the window with Home in it, and over Home Setup''s first sheet while this account''s first start was never answered: one dark surface, the page''s top row as its title bar' (Capture $window.Handle 'row1-window' -Screen)
-    # The faint light at the foot of Home and of the sidebar, point by point; and the same window through the drawing
+    Say 'LOOK' 1 'the window as the app starts: one dark surface, the page''s top row as its title bar' (Capture $window.Handle 'row1-window' -Screen)
+    # The foot of the window and of the sidebar, point by point; and the same window through the drawing
     # library, as the rounds before this check took their pictures.
     $picture = Picture $window.Handle; $specks = Specks $picture; $picture.Dispose()
     $picture = Picture $window.Handle -Library; $lost = Specks $picture; $picture.Dispose()
     # Judged where the light is: over the whole window a first start's sheet, black, shows through the inside of its own
     # letters, each such point black and alone (nine of them on the VM's first start, 2026-11-21).
-    Check 1 'the faint light is drawn whole: no single black point at the foot of Home and of the sidebar' ($specks[1] -eq 0) "single black points there: $($specks[1]), in the whole window: $($specks[0]); the same window taken through System.Drawing has $($lost[0]) and $($lost[1]): holes of that library's making, wherever the window is rgb 13 11 12"
+    Check 1 'no single black point at the foot of the window and of the sidebar' ($specks[1] -eq 0) "single black points there: $($specks[1]), in the whole window: $($specks[0]); the same window taken through System.Drawing has $($lost[0]) and $($lost[1]): holes of that library's making, wherever the window is rgb 13 11 12"
     $new = @([Align52.Desk]::Windows() | Where-Object { $_.Handle -notin $before -and $_.Handle -ne $window.Handle })
     $consoles = @($new | Where-Object { $_.Class -match 'ConsoleWindowClass|CASCADIA_HOSTING_WINDOW_CLASS' })
     Check 1 'no console window opens' (-not $consoles) "new windows besides the app's: $(($new | ForEach-Object { "$($_.Class) '$($_.Title)'" }) -join '; ')"
@@ -463,7 +463,7 @@ $rows['3'] = 'Checks the fixture tray menu while its workspace is closed.', {
     End-Own 'row3-app.txt'
 }
 
-$rows['4'] = 'Starts the app with its debug channel on a data folder of its own (it stays up for rows 5 and 8). Reads the capture-key event: the default must register and be Alt-Shift-Space. Has the page change the key to Control-Alt-T and back to the default through host.capture_key. Opens Notepad in front, presses Alt-Shift-Space as the keyboard would, and expects the tab''s sheet in front with the caret in its field and the Align52 window where it was; Escape must give Notepad the keyboard back. Presses the key with Home in front: the caret must be in Home''s own field and nothing open over it. Switches the tab off and presses the key over Notepad: the Align52 window must come forward with the caret in Home''s field. The keys that answer a waiting question from any app are Alt+Shift+J, Y and N here (row 14 presses Y); with a German layout a person tries all four by hand (README, row 4).', {
+$rows['4'] = 'Starts the app with its debug channel on a data folder of its own (it stays up for rows 5 and 8). Reads the capture-key event: the default must register and be Alt-Shift-Space. Has the page change the key to Control-Alt-T and back to the default through host.capture_key. Opens Notepad in front, presses Alt-Shift-Space as the keyboard would, and expects New session open in the workspace; Escape closes it. The keys that answer a waiting question from any app are Alt+Shift+J, Y and N here (row 14 presses Y); with a German layout a person tries all four by hand (README, row 4).', {
     $said = @($seen | Where-Object { $_ -match '"event":"capture-key"' })[-1]
     if (-not $said) { $said = Until '"event":"capture-key"' 10 }
     $default = "$said" -match '"ok":true' -and "$said" -match '"alt":true' -and "$said" -match '"shift":true' -and "$said" -match '"control":false' -and "$said" -match '"code":"Space"'
@@ -573,7 +573,7 @@ $rows['7'] = 'Nothing: whether the web view is granted the microphone without a 
     Say 'SKIP' 7 'the microphone: for a person (see the list for the owner)'
 }
 
-$rows['8'] = 'In the same app: asks the page which bundled fonts it loaded and what the terminal is set in; types a line of box and block characters into the terminal; saves the window''s picture with the terminal, with Home and with Settings in it.', {
+$rows['8'] = 'In the same app: asks the page which bundled fonts it loaded and what the terminal is set in; types a line of box and block characters into the terminal; saves the window''s picture with the terminal and with Settings in it.', {
     $loaded = Js "document.fonts.ready.then(() => [...document.fonts].filter(f => f.status === 'loaded').map(f => f.family + ' ' + f.weight).join(', '))" 10
     $terminal = Js "__ws.engines.get(__ws.current()?.id ?? '')?.term.options.fontFamily ?? 'no terminal'"
     Check 8 'the terminal is set in Hack and the page loaded it' ("$terminal" -match 'Hack' -and "$loaded" -match 'Hack') "terminal: $terminal; loaded: $loaded"
@@ -581,10 +581,6 @@ $rows['8'] = 'In the same app: asks the page which bundled fonts it loaded and w
     $null = Js "(__ws.type('echo \u250c\u2500\u252c\u2500\u2510 \u2502 \u2588\u2580\u2584 \u2591\u2592\u2593'), 1)"
     Start-Sleep -Seconds 1
     Say 'LOOK' 8 'box lines and blocks join without gaps; text is sharp' (Capture $workspace 'row8-terminal')
-    $body = Js "getComputedStyle(document.body).fontFamily"
-    $null = Js "(__ws.show('home'), 1)"
-    Start-Sleep -Seconds 1
-    Say 'LOOK' 8 "Home: no fallback serif face (the page asks for $body)" (Capture $workspace 'row8-home')
     Send 'menu settings'
     Start-Sleep -Seconds 1
     Say 'LOOK' 8 'Settings: no fallback serif face' (Capture $workspace 'row8-settings')
@@ -592,7 +588,7 @@ $rows['8'] = 'In the same app: asks the page which bundled fonts it loaded and w
 }
 
 $rows['10'] = 'In the same app, with its window in front and the pointer used on it (put back where it was afterwards): the window has no menu bar; the points where the page draws Minimize, Maximize and Close answer as those buttons, and the edges and a corner as places to resize by; hovering Maximize lights it and opens the Snap layouts; a click on it maximises and another puts the window back; a double click on the top row does the same; a right click there and Alt-Space open the window''s own menu; Alt alone and F10 open the app''s menu; Minimize minimises. Pictures of the window restored, maximised, and with another window in front.', {
-    $null = Js "(__ws.show('home'), 1)"
+
     $front = Front $workspace
     Check 10 'the app''s window comes to the front' $front
     $scale = [Align52.Desk]::GetDpiForWindow($workspace) / 96
@@ -706,7 +702,7 @@ $rows['10'] = 'In the same app, with its window in front and the pointer used on
     $null = Front $workspace
 }
 
-$rows['11'] = 'In the same app: reads every key hint and tooltip in the workspace, on Home, in New Task and in each section of Settings, and expects none of the Mac''s signs; reads the folder in the header; saves a picture of each section of Settings.', {
+$rows['11'] = 'In the same app: reads every key hint and tooltip in the workspace, in New session and in each section of Settings, and expects none of the Mac''s signs; reads the folder in the header; saves a picture of each section of Settings.', {
     $mac = '[\u2318\u2325\u2303\u21E7\u238B\u232B]'
     $hints = "[...new Set([...document.querySelectorAll('kbd')].map(e => e.textContent).concat([...document.querySelectorAll('[title]')].map(e => e.getAttribute('title')).filter(t => /  /.test(t)).map(t => t.split('  ').pop())))].join(' | ')"
     $project = Js "[...__ws.records.projects.values()].find(p => p.kind === 'folder')?.id ?? ''"
@@ -716,9 +712,6 @@ $rows['11'] = 'In the same app: reads every key hint and tooltip in the workspac
     $read['a workspace'] = Js $hints
     $path = Js "document.querySelector('.crumb .path')?.textContent ?? ''"
     Check 11 'the folder in the header is a path a person knows' ("$path" -match '^[A-Z]:\\' -and "$path" -notmatch '\?') $path
-    $null = Js "(__ws.show('home'), 1)"
-    Start-Sleep -Milliseconds 600
-    $read['Home'] = Js $hints
     $null = Js "(__ws.command('new-task'), 1)"
     Start-Sleep -Milliseconds 700
     $read['New session'] = Js $hints
@@ -757,7 +750,7 @@ $rows['12'] = 'In the same app: makes the window larger with the terminal in fro
     Start-Sleep -Milliseconds 1200
     $back = Js $sizes
     Check 12 'made as it was, the terminal has its first size again' ($back -eq $was) "now: $back"
-    $null = Js "(__ws.show('home'), document.documentElement.style.setProperty('--window-opacity', '0.35'), document.body.style.opacity = '0.35', 1)"
+    $null = Js "(document.documentElement.style.setProperty('--window-opacity', '0.35'), document.body.style.opacity = '0.35', 1)"
     $null = Front $workspace
     Start-Sleep -Milliseconds 900
     Say 'LOOK' 12 'the backdrop let through the page (the page at a third of its strength): what Mica is behind it' (Capture $workspace 'row12-backdrop' -Screen)
@@ -778,15 +771,6 @@ function Start-Own($environment, $seconds) {
     Send 'state'
     $state = Until '"event":"state"' 5
     if ($state) { [IntPtr][long](ConvertFrom-Json $state).workspace } else { [IntPtr]::Zero }
-}
-# A data folder's first start: unless what is stored says the step was seen, Setup's first step comes down by itself as
-# a sheet over Home (design/ui-directions/NOTES.md §13; smoke.sh, "First start"). It is put away with Not now, as a
-# person would, before the row goes on; on a new data folder ($New) that is a check of the row's.
-function First-Start($row, [switch]$New) {
-    $sheet = Soon "String(__ws.ui.sheet?.kind === 'setup' && __ws.ui.sheet.auto === true)" 'true' $(if ($New) { 15 } else { 4 })
-    if ($sheet -eq 'true') { $null = Js "([...document.querySelectorAll('.sheet .sh-f .act')].find(b => b.textContent.includes('Not now'))?.click(), 1)" }
-    $quiet = Soon "String(!__ws.ui.sheet && !!document.querySelector('.home .setup'))" 'true' 10
-    if ($New) { Check $row 'a new data folder is a first start: Setup''s first sheet comes down over Home by itself, and Not now leaves Setup under the Composer' ($sheet -eq 'true' -and $quiet -eq 'true') "Setup's sheet by itself: $sheet; after Not now, no sheet and Setup on Home: $quiet" }
 }
 # The row's app told to quit, and what it said kept.
 function End-Own($name) {
@@ -814,25 +798,22 @@ function Other-Program($marker) {
     if ($notepad -and (Front $notepad.Handle)) { $notepad }
 }
 
-$rows['9'] = 'Starts the app with no folder named for it. With its window in front presses Ctrl+Shift+O and Return, as a person opens a folder: the system''s folder dialog must appear, owned by the app''s window and modal to it; saves the screen''s points inside the dialog; presses its Cancel, after which the page has no workspace, says no failure and has the keyboard again. Opens it once more, puts a folder''s path into its field and presses its button: that folder becomes a workspace, kept as the person wrote it.', {
+$rows['9'] = 'Starts the app with no folder named for it. With its window in front presses Ctrl+Shift+O, as a person opens a folder: the system''s folder dialog must appear, owned by the app''s window and modal to it; saves the screen''s points inside the dialog; presses its Cancel, after which the page has no workspace, says no failure and has the keyboard again. Opens it once more, puts a folder''s path into its field and presses its button: that folder becomes a workspace, kept as the person wrote it.', {
     New-Item -ItemType Directory -Force "$tmp\data9", "$tmp\chosen folder" | Out-Null
     $window = Start-Own @{ ALIGN52_DATA = "$tmp\data9" } 180
     if ($window -eq [IntPtr]::Zero) { Say 'FAIL' 9 'the app shows no window'; End-Own 'row9-app.txt'; return }
-    First-Start 9 -New
     Start-Sleep -Seconds 2
-    # Open Workspace by its key and the sheet's Return, with real keys; then the dialog, a window of the app's process.
+    # Open Workspace by its key, with real keys, which opens the dialog, a window of the app's process.
     # Which step it stopped at is kept for the check's line: until 2026-11-20 a round could not tell.
     function Ask-Folder {
         if (-not (Front $window)) { $script:stopped = 'the app''s window could not be put in front'; return }
         [Align52.Desk]::Chord([byte[]](0x11, 0x10, 0x4F))
-        $sheet = Soon "document.querySelector('.sheet')?.innerText ?? ''" 'Choose a folder' 10
-        [Align52.Desk]::Chord([byte[]](0x0D))
         for ($i = 0; $i -lt 50; $i++) {
             Start-Sleep -Milliseconds 200
             $dialog = [Align52.Desk]::Windows() | Where-Object { $_.ProcessId -eq $proc.Id -and $_.Class -eq '#32770' } | Select-Object -First 1
             if ($dialog) { Start-Sleep -Milliseconds 1200; return $dialog }
         }
-        $script:stopped = "no dialog 10 s after Return; the sheet said: $("$sheet".Replace("`n", ' / ')); the window in front is the app's: $([Align52.Desk]::GetForegroundWindow() -eq $window)"
+        $script:stopped = "no dialog 10 s after Ctrl+Shift+O; the window in front is the app's: $([Align52.Desk]::GetForegroundWindow() -eq $window)"
     }
     function Gone($dialog, $tries = 40) {
         for ($i = 0; $i -lt $tries; $i++) {
@@ -842,7 +823,7 @@ $rows['9'] = 'Starts the app with no folder named for it. With its window in fro
         $false
     }
     $dialog = Ask-Folder
-    Check 9 'Ctrl+Shift+O and Return open the system''s own folder dialog' ($null -ne $dialog) $(if ($dialog) { "its title: $($dialog.Title)" } else { $script:stopped })
+    Check 9 'Ctrl+Shift+O opens the system''s own folder dialog' ($null -ne $dialog) $(if ($dialog) { "its title: $($dialog.Title)" } else { $script:stopped })
     if (-not $dialog) { End-Own 'row9-app.txt'; return }
     $owner = [Align52.Desk]::GetWindow($dialog.Handle, 4)
     $takes = [Align52.Desk]::IsWindowEnabled($window)
@@ -896,7 +877,6 @@ $rows['14'] = 'Runs a fixture task from the global key and opens its waiting ter
     Copy-Item "$fixtures\align52.exe" "$tmp\agents\fixture.exe"
     $window = Start-Own @{ ALIGN52_DATA = "$tmp\data14"; ALIGN52_PICK = "$tmp\project14"; ALIGN52_CORE_EXE = "$fixtures\align52.exe"; ALIGN52_CORE_BUILD = (Get-Content "$fixtures\build.txt" -Raw).Trim(); PATH = "$tmp\agents;$env:PATH" } 300
     if ($window -eq [IntPtr]::Zero) { Say 'FAIL' 14 'the app shows no window'; End-Own 'row14-app.txt'; return }
-    First-Start 14 -New
     foreach ($call in 'put {"c":"prefs","id":"agent","patch":"fixture"}', 'put {"c":"prefs","id":"hold","patch":2}', 'agents.detect {}') { Send "call $call"; $null = Until '"event":"reply"' 5 }
     $null = Js "(__ws.call('project.add', { id: __ws.uuid7(), folder: '$("$tmp\project14".Replace('\', '\\'))' }), 1)"
     $project = Soon "[...__ws.records.projects.values()].find((p) => p.kind === 'folder')?.id ?? ''" '-' 10
@@ -905,8 +885,7 @@ $rows['14'] = 'Runs a fixture task from the global key and opens its waiting ter
     [Align52.Desk]::Chord([byte[]](0x12,0x10,0x20))
     $caret = Soon "String(!!document.activeElement?.closest('#session-menu:popover-open'))" 'true' 10
     Check 14 'the global key opens New session' ($caret -eq 'true') $caret
-    Send "type workspace fixture"
-    Send 'key workspace Enter'
+    $null = Js "(document.querySelector('#session-menu button[value=fixture]')?.click(), 1)"
     $terminal = Soon "(__ws.current()?.project === '$project' && document.activeElement?.closest('.xterm') ? __ws.current()?.id : '')" '-' 20
     Check 14 'the task starts in its project terminal' ([bool]$terminal) $terminal
     $null = Front $notepad.Handle
@@ -949,8 +928,6 @@ $rows['13'] = 'Starts the app once more with the system''s own title bar in the 
     $state = Until '"event":"state"' 5
     $native = if ($state) { [IntPtr][long](ConvertFrom-Json $state).workspace } else { [IntPtr]::Zero }
     if ($native -eq [IntPtr]::Zero) { Say 'FAIL' 13 'the app with the system''s title bar shows no window'; return }
-    # Row 4's data folder, its first start answered there unless this row runs alone.
-    First-Start 13
     Start-Sleep -Seconds 2
     $null = Front $native
     Start-Sleep -Milliseconds 500
@@ -1027,7 +1004,6 @@ try {
                 $state = Until '"event":"state"' 5
                 if ($state) { $workspace = [IntPtr][long](ConvertFrom-Json $state).workspace }
                 Check 4 'the app starts with its debug channel and its page runs' ($ready -and $page -eq 'object' -and $workspace -ne [IntPtr]::Zero) "window $workspace"
-                if ($page -eq 'object') { First-Start 4 -New }
             }
             if ($row -in '4', '5', '8', '10', '11', '12' -and ($proc.HasExited -or $workspace -eq [IntPtr]::Zero)) { Say 'FAIL' $row 'not run: the app of rows 4 to 12 is not running'; continue }
             if ($row -eq '+' -and $proc -and -not $proc.HasExited) {

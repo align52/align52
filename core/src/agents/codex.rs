@@ -38,16 +38,22 @@
 use std::ffi::OsString;
 use std::path::Path;
 
-use align52_proto::{Answer, Ask, Event, MAX_TEXT, QuestionKind, ReplyVia, Response};
+use align52_proto::{Answer, Ask, Event, QuestionKind, ReplyVia, Response};
 use serde_json::{Value, json};
 
 use super::rules::Rules;
 use super::{
     Agent, Caps, Detect, Heard, Payload, Probe, Run, WORDS, activity, digest, fit, permission,
-    quoted, said,
+    quoted, said, user_prompt,
 };
 
 pub struct Codex;
+
+impl Codex {
+    fn resume_args(handle: &str) -> [String; 2] {
+        ["resume".into(), handle.into()]
+    }
+}
 
 #[rustfmt::skip]
 pub const RULES: Rules = Rules {
@@ -182,12 +188,18 @@ impl Agent for Codex {
         let attached = self.attach(run.hook, run.home).into_iter();
         argv.extend(attached.map(|a| a.to_string_lossy().into_owned()));
         if let Some(handle) = run.resume {
-            argv.extend(["resume".into(), handle.into()]);
+            argv.extend(Self::resume_args(handle));
         }
         if !run.prompt.is_empty() {
             argv.extend(["--".into(), run.told(self)]);
         }
         argv
+    }
+
+    fn resume_argv(&self, handle: &str, _model: Option<&str>) -> Option<Vec<String>> {
+        let mut argv = vec![self.program().to_owned()];
+        argv.extend(Self::resume_args(handle));
+        Some(argv)
     }
 
     fn attach(&self, exe: &Path, _: &Path) -> Vec<OsString> {
@@ -287,7 +299,7 @@ impl Agent for Codex {
                 said(id, subagent, resume, Event::Ready)
             }
             "UserPromptSubmit" => {
-                let prompt = p.str("prompt").map(|t| fit(t, MAX_TEXT));
+                let prompt = user_prompt(p.str("prompt"));
                 said(
                     format!("{name}:{turn}"),
                     subagent,

@@ -1,25 +1,13 @@
 // Exercise the published parts directly, including unmounting a pending read.
 import { render } from 'preact';
-import { Arrived, Done, Failed, Loading, NeedsYou, Refused } from '../../ui/src/signs';
+import { Failed, Loading, NeedsYou, Refused } from '../../ui/src/signs';
 import { Turning, turnOf } from '../../ui/src/craft/sign.tsx';
 import { MARKS } from '../../ui/src/marks.ts';
 import '../../ui/src/tokens.css';
 import '../../ui/src/parts.css';
 import '../../ui/src/workspace/board.css';
 
-const incoming = { revision: 1, seen: false };
 function sample(name: string) {
-  if (name === 'sign-surfaces') {
-    const signs = ['working','loading','transfer','arrived','needs-you','failed','refused','done'];
-    return <div class="project-board sign-samples">
-      {[false,true].map(card => <section class={card ? 'board-card' : ''}>
-        <h2>{card ? 'Card' : 'Board'}</h2>
-        {signs.map(sign => <div class="sign-sample"><b>{sign === 'transfer' ? 'Local loading' : sign.replace('-', ' ')}</b>
-          <div class={sign === 'transfer' ? 'board-transfer' : ''}>{sample(sign)}</div></div>)}
-      </section>)}
-    </div>;
-  }
-  if (name === 'same-arrival') return <Arrived arrival={incoming} />;
   if (name === 'transfer')
     return (
       <Loading
@@ -43,24 +31,12 @@ function sample(name: string) {
     );
   if (name === 'loading' || name === 'loading-spin')
     return <Loading label="Reading Cuegrid" local={name === 'loading-spin'} />;
-  if (name === 'arrived')
-    return (
-      <span>
-        Timer face <Arrived />
-      </span>
-    );
   if (name === 'refused')
     return (
       <>
         <input data-refused="true" aria-label="Part name" placeholder="Part name" value="" />
         <Refused>Enter the part’s name.</Refused>
       </>
-    );
-  if (name === 'done')
-    return (
-      <button class="btn">
-        <Done>Kept</Done>
-      </button>
     );
   if (name === 'failed')
     return (
@@ -74,12 +50,6 @@ function sample(name: string) {
         <NeedsYou /> Answer
       </button>
     );
-  if (name === 'keep' || name === 'kept')
-    return (
-      <button class="btn" onClick={() => window.craft('kept')}>
-        {name === 'kept' ? <Done>Kept</Done> : 'Keep'}
-      </button>
-    );
   return null;
 }
 declare global {
@@ -89,8 +59,7 @@ declare global {
 }
 Object.assign(window, {
   craft(name: string) {
-    // A part that reaches Built keeps its mark on screen; everything else starts from an empty page.
-    if (name !== 'built') render(null, document.querySelector('main')!);
+    render(null, document.querySelector('main')!);
     render(sample(name), document.querySelector('main')!);
   },
 });

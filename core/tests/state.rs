@@ -368,7 +368,7 @@ impl World {
     fn ask(&mut self, session: SessionId, via: ReplyVia) -> QuestionId {
         let q = question(&self.session(session), via);
         let id = q.id;
-        assert_eq!(self.ok(ask(q)), [Effect::Notify(id)]);
+        assert_eq!(self.ok(ask(q)), NONE);
         id
     }
 
@@ -382,15 +382,20 @@ impl World {
         });
     }
 
-    /// Starts a routed thought by hand and returns its launch.
+    /// Starts a routed thought via hold expiry and returns its launch.
     fn start(&mut self, t: ThoughtId) -> Launch {
+        if let Some(until) = self.thought(t).hold_until
+            && self.now < until.get()
+        {
+            self.now = until.get();
+        }
         let attempt = AttemptId::mint();
-        let effects = self.ok(Event::Start {
+        let effects = self.ok(Event::HoldEnded {
             thought: t,
             attempt,
         });
         match &effects[..] {
-            [Effect::Unhold(_), Effect::Launch(l)] | [Effect::Launch(l)] => l.clone(),
+            [Effect::Launch(l)] => l.clone(),
             other => panic!("no launch: {other:?}"),
         }
     }
@@ -580,8 +585,9 @@ fn row_launch_fails_fails_the_thought_says_why_and_ends_its_session() {
     let mut w = World::new("launch-fails");
     w.launcher.refuse = Some("claude is not installed".into());
     let t = w.routed("fix the build");
+    w.tick(5000);
     let attempt = AttemptId::mint();
-    let effects = w.ok(Event::Start {
+    let effects = w.ok(Event::HoldEnded {
         thought: t,
         attempt,
     });
@@ -604,7 +610,7 @@ fn row_launch_fails_fails_the_thought_says_why_and_ends_its_session() {
     assert_eq!(why, [said]);
     // Repeating the start answers with that outcome and launches nothing.
     assert_eq!(
-        w.ok(Event::Start {
+        w.ok(Event::HoldEnded {
             thought: t,
             attempt
         }),
@@ -698,10 +704,10 @@ fn row_shown_asks_in_the_terminal_until_the_agent_is_ready() {
         session: s,
         prompt: "Trust this folder?".into(),
     };
-    let effects = w.ok(shown());
-    let [Effect::Notify(q)] = effects[..] else {
-        panic!("{effects:?}")
-    };
+    assert_eq!(w.ok(shown()), NONE);
+    let open = w.read(|tx| tx.open_questions().unwrap());
+    assert_eq!(open.len(), 1);
+    let q = open[0].id;
     let asked = w.question(q);
     assert_eq!(
         (asked.reply_via, asked.source, asked.turn, asked.thought_id),
@@ -721,13 +727,16 @@ fn row_shown_asks_in_the_terminal_until_the_agent_is_ready() {
     assert_eq!(w.ignored(shown()), Ignored::State);
     // An agent that sends no ready goes on by starting its turn.
     let (t, s) = w.running();
-    let effects = w.ok(Event::Shown {
-        session: s,
-        prompt: "Trust this folder?".into(),
-    });
-    let [Effect::Notify(q)] = effects[..] else {
-        panic!("{effects:?}")
-    };
+    assert_eq!(
+        w.ok(Event::Shown {
+            session: s,
+            prompt: "Trust this folder?".into(),
+        }),
+        NONE
+    );
+    let open = w.read(|tx| tx.open_questions().unwrap());
+    assert_eq!(open.len(), 1);
+    let q = open[0].id;
     w.say(s, Said::TurnStarted { prompt: None }).unwrap();
     assert_eq!(w.question(q).state, QuestionState::Answered);
     assert_eq!(w.thought(t).status, Status::Working);
@@ -929,7 +938,7 @@ fn row_questions_drive_needs_you_until_the_last_one_closes() {
 
     // The waiter comes back with the same key while the turn is alive: it reopens.
     let back = w.question(in_terminal);
-    assert_eq!(w.ok(ask(back.clone())), [Effect::Notify(in_terminal)]);
+    assert_eq!(w.ok(ask(back.clone())), NONE);
     assert_eq!(w.question(in_terminal).state, QuestionState::Open);
     assert_eq!(w.thought(t).status, Status::NeedsYou);
     // Asking again for an open or an answered question is a repeat.
@@ -1195,6 +1204,77 @@ fn row_stop_of_an_adopted_agent_has_its_shim_end_it_and_never_the_shell() {
 }
 
 #[test]
+fn adopt_resumes_ended_session_in_same_or_new_terminal_and_refuses_other_agent_or_project() {
+    let mut w = World::new("adopt-resume");
+    let main_project = w.project;
+    let other = project("/tmp/other");
+    let other_project = other.id;
+    let (mut t1, mut t2, mut t_other) = (None, None, None);
+    w.write(|tx| {
+        tx.insert_project(&other).unwrap();
+        t1 = Some(shell(tx, main_project));
+        t2 = Some(shell(tx, main_project));
+        t_other = Some(shell(tx, other_project));
+    });
+    let (t1, t2, t_other) = (t1.unwrap(), t2.unwrap(), t_other.unwrap());
+    let s = SessionId::mint();
+    assert_eq!(
+        w.ok(Event::Adopt {
+            session: s,
+            terminal: t1,
+            agent: "fixture".into(),
+            cwd: FOLDER.into(),
+        }),
+        []
+    );
+    w.ok(Event::Exited {
+        session: s,
+        code: Some(0),
+        silent: false,
+    });
+    assert_eq!(w.session(s).state, SessionState::Ended);
+    assert!(!w.session(s).lost);
+
+    // Different agent or different project is refused.
+    assert!(matches!(
+        w.apply(Event::Adopt {
+            session: s,
+            terminal: t2,
+            agent: "claude".into(),
+            cwd: FOLDER.into(),
+        }),
+        Err(Error::Conflict(_))
+    ));
+    assert!(matches!(
+        w.apply(Event::Adopt {
+            session: s,
+            terminal: t_other,
+            agent: "fixture".into(),
+            cwd: "/tmp/other".into(),
+        }),
+        Err(Error::Conflict(_))
+    ));
+
+    // Same agent and project in a fresh shell resumes the exact same session record.
+    assert_eq!(
+        w.ok(Event::Adopt {
+            session: s,
+            terminal: t2,
+            agent: "fixture".into(),
+            cwd: format!("{FOLDER}/sub"),
+        }),
+        []
+    );
+    let resumed = w.session(s);
+    assert_eq!(resumed.state, SessionState::Starting);
+    assert_eq!(resumed.terminal_id, Some(t2));
+    assert_eq!(resumed.cwd, format!("{FOLDER}/sub"));
+    assert!(resumed.adopted);
+    assert_eq!(resumed.exit, None);
+    assert!(!resumed.lost);
+}
+
+#[test]
 fn row_stop_after_launch_stops_the_process() {
     let mut w = World::new("stop");
     let (t, s) = w.turn();
@@ -1224,8 +1304,9 @@ fn row_stop_after_launch_stops_the_process() {
 
     // Stopped before the launch was reported: the report asks to end what it started.
     let t = w.routed("again");
+    w.tick(5000);
     let attempt = AttemptId::mint();
-    let launch = w.ok(Event::Start {
+    let launch = w.ok(Event::HoldEnded {
         thought: t,
         attempt,
     });
@@ -1442,6 +1523,7 @@ fn session_in(
         cwd: FOLDER.into(),
         exit: Some(0),
         error: None,
+        lost: false,
 
         activity: Vec::new(),
     };
@@ -1877,6 +1959,64 @@ fn a_repeated_event_id_is_applied_once() {
 }
 
 #[test]
+fn a_promptless_turn_after_a_real_prompt_keeps_the_sessions_label_source() {
+    let mut w = World::new("synthetic-turn");
+    let t = ThoughtId::mint();
+    let mut c = capture(t, "");
+    c.project_id = Some(w.project);
+    let effects = w.ok(captured(c));
+    assert!(w.carry(&effects).is_empty());
+    let s = w.thought(t).session_id.unwrap();
+
+    // First real prompt typed in the terminal: its thought supplies the label.
+    w.say(
+        s,
+        Said::TurnStarted {
+            prompt: Some("Fix the login redirect\nwith full test coverage".into()),
+        },
+    )
+    .unwrap();
+    let first_thought = w.session(s).thought_id.unwrap();
+    assert_eq!(w.session(s).state, SessionState::Working);
+    assert_eq!(w.session(s).name, None);
+    w.say(s, Said::TurnFinished { answer: None }).unwrap();
+    assert_eq!(w.session(s).state, SessionState::Idle);
+    assert_eq!(w.session(s).thought_id, Some(first_thought));
+
+    // A synthetic turn (e.g. <task-notification>) arrives with prompt: None.
+    // The session goes Working without inventing a bogus thought, and keeps
+    // the last real prompt as its label source.
+    w.say(s, Said::TurnStarted { prompt: None }).unwrap();
+    let during = w.session(s);
+    assert_eq!(during.state, SessionState::Working);
+    assert_eq!(during.thought_id, None);
+    assert_eq!(during.name.as_deref(), Some("Fix the login redirect"));
+    assert_eq!(during.named_at, None);
+
+    // Finishing the synthetic turn leaves the carried-over label intact.
+    w.say(s, Said::TurnFinished { answer: None }).unwrap();
+    let after = w.session(s);
+    assert_eq!(after.state, SessionState::Idle);
+    assert_eq!(after.thought_id, None);
+    assert_eq!(after.name.as_deref(), Some("Fix the login redirect"));
+
+    // A second real prompt replaces the carried-over label with the new thought.
+    w.say(
+        s,
+        Said::TurnStarted {
+            prompt: Some("Add regression tests".into()),
+        },
+    )
+    .unwrap();
+    let next = w.session(s);
+    assert_eq!(next.state, SessionState::Working);
+    assert_eq!(next.name, None);
+    let second_thought = next.thought_id.unwrap();
+    assert_ne!(second_thought, first_thought);
+    assert_eq!(w.thought(second_thought).text, "Add regression tests");
+}
+
+#[test]
 fn an_event_that_does_not_fit_changes_nothing() {
     let mut w = World::new("misfit");
     let c = w.capture("captured");
@@ -1886,7 +2026,7 @@ fn an_event_that_does_not_fit_changes_nothing() {
         Event::Stop { thought: c },
         Event::Retry { thought: c },
         Event::Retry { thought: t },
-        Event::Start {
+        Event::HoldEnded {
             thought: c,
             attempt: AttemptId::mint(),
         },
@@ -1926,22 +2066,17 @@ fn an_event_that_does_not_fit_changes_nothing() {
 fn an_attempt_repeated_with_the_same_arguments_spawns_nothing() {
     let mut w = World::new("attempt-repeat");
     let t = w.routed("fix the build");
+    w.tick(5000);
     let attempt = AttemptId::mint();
-    let start = Event::Start {
-        thought: t,
-        attempt,
-    };
-    let effects = w.ok(start.clone());
-    // Repeated while the first is under way: wait for it.
-    assert_eq!(w.ok(start.clone()), [Effect::Repeat(None)]);
-    w.carry(&effects);
-    // Repeated after: the first outcome again.
-    assert_eq!(w.ok(start.clone()), [Effect::Repeat(ok_reply())]);
-    // A late hold timer under the same attempt is the same call.
     let hold = Event::HoldEnded {
         thought: t,
         attempt,
     };
+    let effects = w.ok(hold.clone());
+    // Repeated while the first is under way: wait for it.
+    assert_eq!(w.ok(hold.clone()), [Effect::Repeat(None)]);
+    w.carry(&effects);
+    // Repeated after: the first outcome again.
     assert_eq!(w.ok(hold), [Effect::Repeat(ok_reply())]);
     assert_eq!(w.launcher.launched.len(), 1);
     // A second report of the same launch is a repeat.
@@ -1957,12 +2092,13 @@ fn an_attempt_id_reused_with_other_arguments_is_a_conflict() {
     let mut w = World::new("attempt-conflict");
     let t = w.routed("one");
     let other = w.routed("two");
+    w.tick(5000);
     let attempt = AttemptId::mint();
-    w.ok(Event::Start {
+    w.ok(Event::HoldEnded {
         thought: t,
         attempt,
     });
-    let elsewhere = Event::Start {
+    let elsewhere = Event::HoldEnded {
         thought: other,
         attempt,
     };
@@ -2013,8 +2149,8 @@ fn reopening_mid_turn_closes_everything_and_starts_nothing() {
     let held = w.thought(waiting);
     assert_eq!((held.phase, held.hold_until), (Phase::Captured, None));
 
-    // The start that launched it answers from its record: nothing launches again.
-    let repeat = Event::Start {
+    // The attempt that launched it answers from its record: nothing launches again.
+    let repeat = Event::HoldEnded {
         thought: t,
         attempt,
     };
@@ -2060,16 +2196,14 @@ fn reopening_while_held_restores_no_timer() {
 fn an_uncertain_attempt_is_interrupted_and_never_relaunched() {
     let mut w = World::new("recover-attempt");
     let t = w.routed("fix the build");
+    w.tick(5000);
     let attempt = AttemptId::mint();
     // The attempt is committed; the core stops before the launch is reported.
-    let effects = w.ok(Event::Start {
+    let effects = w.ok(Event::HoldEnded {
         thought: t,
         attempt,
     });
-    assert!(matches!(
-        &effects[..],
-        [Effect::Unhold(_), Effect::Launch(_)]
-    ));
+    assert!(matches!(&effects[..], [Effect::Launch(_)]));
     w.reopen();
     assert_eq!(w.outcome(attempt), Some(AttemptOutcome::Interrupted));
     assert_eq!(
@@ -2079,7 +2213,7 @@ fn an_uncertain_attempt_is_interrupted_and_never_relaunched() {
     let s = w.session(SessionId::try_from(attempt.uuid()).unwrap());
     assert_eq!(s.state, SessionState::Ended);
     // Asked again, it answers interrupted and starts nothing.
-    let repeat = Event::Start {
+    let repeat = Event::HoldEnded {
         thought: t,
         attempt,
     };
@@ -2181,7 +2315,7 @@ impl Known {
             Some(Event::Capture { capture, .. }) => {
                 self.thoughts.insert(capture.id);
             }
-            Some(Event::Start { attempt, .. } | Event::HoldEnded { attempt, .. })
+            Some(Event::HoldEnded { attempt, .. })
                 if tx.session(own(*attempt)).unwrap().is_some() =>
             {
                 self.sessions.insert(own(*attempt));
@@ -2278,9 +2412,7 @@ fn replay<'s>(store: &'s mut Store, path: &[Step]) -> Tx<'s> {
 
 fn last_attempt(path: &[Step], settle: bool) -> Option<(ThoughtId, AttemptId)> {
     path.iter().rev().find_map(|step| match step.event()? {
-        Event::Start { thought, attempt } | Event::HoldEnded { thought, attempt } if !settle => {
-            Some((*thought, *attempt))
-        }
+        Event::HoldEnded { thought, attempt } if !settle => Some((*thought, *attempt)),
         Event::Settle {
             thought, attempt, ..
         } if settle => Some((*thought, *attempt)),
@@ -2351,10 +2483,6 @@ impl Sweep {
                     thought: id,
                     attempt: AttemptId::mint(),
                 },
-                Event::Start {
-                    thought: id,
-                    attempt: AttemptId::mint(),
-                },
                 Event::Stop { thought: id },
                 Event::Retry { thought: id },
                 Event::Read { thought: id },
@@ -2376,7 +2504,7 @@ impl Sweep {
             .iter()
             .filter_map(|t| Some((t.id, AttemptId::try_from(t.session_id?.uuid()).ok()?)))
         {
-            moves.push(Event::Start { thought, attempt });
+            moves.push(Event::HoldEnded { thought, attempt });
             let error = "refused".to_string();
             moves.push(Event::LaunchFailed { attempt, error });
             steps.push(Step::Launched(attempt));

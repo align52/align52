@@ -19,8 +19,6 @@
   --craft-radius-in: 8px;      /* 8: a tile, a well, the whole form */
   --craft-radius-key: 7px;                         /* new: the key in a head */
   --craft-selection: 0 0 0 1px rgb(156 196 248/.92),0 0 0 4px rgb(156 196 248/.18),0 0 40px -4px rgb(156 196 248/.48);
-  --craft-selection-rest: 0 0 0 1px rgb(169 192 223/0), 0 0 0 4px rgb(169 192 223/0), 0 0 34px -2px rgb(169 192 223/0);
-  --craft-selection-ease: cubic-bezier(.22,1,.36,1);
   --craft-depth: var(--depth-surface);
   --craft-tile-ring: 0 0 0 .5px rgb(255 255 255/.12);
   --craft-well-ring: inset 0 0 0 .5px rgb(255 255 255/.08),inset 0 1px 0 rgb(0 0 0/.35);
@@ -31,7 +29,6 @@
   --craft-key-pad: 5px;                            /* a key's padding above and below its label (28 px high) */
   --craft-well-inset: 6px;                         /* a well inside its surface, at its sides and its foot */
   --craft-pop-pad: 6px;                            /* the whole form of a cut string above and below its words */
-  --craft-columns-space: 14px;                     /* from the rule over fact columns to their labels */
   --craft-fact-gap: 3px;                           /* a fact's label over its text */
   --craft-label-gap: 6px;                          /* a label's mark before its word */
   --craft-tile: 28px;
@@ -42,31 +39,18 @@
   --craft-failed: var(--fail);
   --craft-waits: var(--asks);                      /* amber: only for “waits on the person” */
   --craft-shine: var(--lit-white);                 /* the crest of a shimmering word */
-  --craft-light: color-mix(in srgb, var(--lit-ice) 9%, transparent);    /* the light across a working surface */
   /* The motions of work and their one clock (clock.ts). */
   --craft-turn: 1200ms;      /* a mark's parts lit in turn, once round */
   --craft-dot: 1400ms;       /* the nine dots' wave */
   --craft-dot-step: 140ms;   /* from one diagonal of dots to the next */
   --craft-shimmer: 2400ms;   /* the crest across a word */
-  --craft-cross: 3200ms;     /* the light across a working surface, and its pause */
   --craft-rest: .22;         /* a part of a sign between its turns */
   --craft-still: .75;        /* every part of a sign where motion is reduced or still */
 }
 
-/* The surface. Its light (`.craft-light`) is its first child and clips itself to the surface's corners. */
+/* The surface. */
 .craft-surface { position: relative; box-sizing: border-box; min-width: 0; background: var(--craft-fill); border-radius: var(--craft-radius);
   box-shadow: var(--craft-depth); color: var(--fg); }
-
-/* The head row: tile, statement over its facts, the one key. */
-.craft-head { display: grid; grid-template-columns: var(--craft-tile) minmax(0, 1fr) auto; gap: var(--craft-pad); align-items: center;
-  padding: var(--craft-pad); }
-.craft-head > .craft-said { min-width: 0; }
-.craft-tile { width: var(--craft-tile); height: var(--craft-tile); border-radius: var(--craft-radius-in); background: var(--craft-well);
-  display: grid; place-items: center; box-shadow: var(--craft-tile-ring); color: var(--fg2); }
-.craft-tile > :is(svg, .st, .amark) { width: var(--craft-glyph); height: var(--craft-glyph); }
-.craft-glyph { display: block; flex: none; width: var(--craft-glyph); height: var(--craft-glyph); fill: none; stroke: currentColor;
-  stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
-.craft-statement { margin: 0; font: var(--f-label); color: var(--fg); overflow-wrap: anywhere; text-wrap: pretty; }
 /* The facts under a statement: the state word in its tint, then times and counts, separated by space only. */
 .craft-facts { margin: var(--craft-hair) 0 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--craft-facts-row) var(--sp2); font: var(--f-small); color: var(--fg2);
   font-variant-numeric: tabular-nums; }
@@ -76,39 +60,10 @@
 [data-tint=active] { color: var(--craft-active); }
 [data-tint=waits] { color: var(--craft-waits); }
 
-/* The one key of a head: it names its thing and its outcome. Its width is its widest label's, so that a label
-   changing with the state never moves what stands beside it. */
-.craft-key { display: inline-grid; align-items: center; justify-items: center; box-sizing: border-box; margin: 0; border: 0; border-radius: var(--craft-radius-key);
-  padding: var(--craft-key-pad) var(--craft-pad); font: var(--f-key); color: var(--fg); background: var(--craft-key); box-shadow: var(--depth-key);
-  white-space: nowrap; cursor: default; transition: transform var(--t-switch) var(--draw-ease); }
-.craft-key > * { grid-area: 1 / 1; }
-.craft-key > [data-sizer] { visibility: hidden; }
-.craft-key:hover { background: var(--craft-key-hover); box-shadow: var(--depth-key-hover); }
-.craft-key:active { transform: scale(var(--press-scale)); box-shadow: var(--depth-key-down); }
-.craft-key:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-
-/* The well: the material itself, with its writer's mark before it. */
-.craft-well { display: flex; align-items: center; gap: var(--sp2); min-width: 0; margin: 0 var(--craft-well-inset) var(--craft-well-inset); padding: var(--sp2) var(--craft-pad);
-  border-radius: var(--craft-radius-in); background: var(--craft-well); box-shadow: var(--craft-well-ring); }
-.craft-who { flex: none; display: flex; align-self: flex-start; margin-top: var(--craft-hair); line-height: 0; color: var(--fg2); }
-.craft-who > * { display: flex; }
-.craft-who .amark { width: var(--craft-glyph); height: var(--craft-glyph); }
-
 /* A machine string cut on one line at the letter; whole under the pointer and the keyboard (cut.ts). */
-.craft-cut { display: block; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; outline: none; }
-/* (The surface's own rule outranks a page's rule for its code, such as the project page's.) */
-.craft-surface code.craft-cut, code.craft-cut { font: var(--f-code); color: var(--fg); }
 .name-reveal { position: fixed; z-index: var(--layer-menu); box-sizing: border-box; margin: 0; padding: var(--craft-pop-pad) var(--sp2); color: var(--fg);
   background: var(--craft-pop); border-radius: var(--craft-radius-in); box-shadow: var(--craft-pop-depth);
   white-space: normal; overflow-wrap: break-word; text-align: left; pointer-events: none; }
-
-/* Facts in columns: a small quiet label over the full text. */
-.craft-columns { display: grid; gap: var(--sp3); grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
-  border-top: 1px solid var(--line); padding-top: var(--craft-columns-space); }
-.craft-fact { display: grid; gap: var(--craft-fact-gap); align-content: start; min-width: 0; }
-.craft-label { display: flex; align-items: center; gap: var(--craft-label-gap); font: var(--f-small); color: var(--fg3); }
-.craft-label .amark { width: 14px; height: 14px; }
-.craft-fact > p { margin: 0; font: var(--f-text); color: var(--fg2); text-wrap: pretty; }
 
 /* The work sign. Its parts carry data-work="sign" and light in turn; the sign's svg holds them as direct children. */
 .craft-sign { color: var(--craft-active); overflow: visible; }
@@ -125,14 +80,10 @@ span.craft-sign > [data-work=sign] > svg { display: block; width: 100%; height: 
 .craft-shimmer > [data-work=shimmer] { display: none; }
 /* The running clock (clock.ts): quiet, in figures of one width. */
 .craft-clock { color: var(--fg3); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.craft-light { position: absolute; inset: 0; z-index: var(--layer-row); border-radius: inherit; overflow: hidden; pointer-events: none; }
-.craft-light::before { content: ''; position: absolute; inset-block: 0; left: 0; width: 42%; transform: translateX(-100%);
-  background: linear-gradient(90deg, transparent, var(--craft-light) 50%, transparent); }
 @keyframes craft-turn { 0% { opacity: 1; } 55%, 100% { opacity: var(--craft-rest); } }
 @keyframes craft-dot { 0%, 60%, 100% { opacity: var(--craft-rest); } 25% { opacity: 1; } }
 @keyframes craft-glint { from { transform: translateX(-175.8%); } to { transform: translateX(237.1%); } }
 @keyframes craft-glint-text { from { transform: translateX(109%); } to { transform: translateX(-147%); } }
-@keyframes craft-cross { 0% { transform: translateX(-100%); } 55%, 100% { transform: translateX(240%); } }
 
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-effects=still], [data-effects=off]) :is(svg, .craft-sign):not([data-away]) > [data-work=sign] {
@@ -148,6 +99,4 @@ span.craft-sign > [data-work=sign] > svg { display: block; width: 100%; height: 
   :root:not([data-effects=still], [data-effects=off]) .craft-shimmer:not([data-away]) > [data-work=shimmer]::before {
     content: attr(data-words); position: absolute; top: 0; left: 0; width: calc(100% / .62); color: var(--craft-shine); white-space: inherit;
     animation: craft-glint-text var(--craft-shimmer) var(--ease-linear) infinite; }
-  :root:not([data-effects=still], [data-effects=off]) .craft-light[data-work=light]:not([data-away])::before {
-    animation: craft-cross var(--craft-cross) var(--ease-glide) infinite; }
 }

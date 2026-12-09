@@ -8,13 +8,12 @@ import { Failed } from '../signs/index.tsx';
 // holds; turns that left the live set are read from the core's history (past.ts), as many pages as it takes to find them.
 import type { Question, Session, Thought, TurnResult } from '../../../core/proto/protocol.ts';
 import { useEffect, useRef } from 'preact/hooks';
-import { cap } from '../capture.tsx';
 import { pending, Status, Told } from '../changes.tsx';
 import { plain as unmarked } from './markdown.ts';
 import { Glyph, I, Mark, madeAt, plural, when } from '../ui.tsx';
 import { plain, shownPath } from '../system.ts';
 import { briefOf } from '../way.ts';
-import { agentName, closeTerminal, cue, dismiss, focusSession, label, open, page, projectOf, records, why } from './model.ts';
+import { type Cue, agentName, closeTerminal, cue, dismiss, focusSession, label, offersResume, open, projectOf, records, resumeSession, sessionOf, thoughtOf, ui, why } from './model.ts';
 import { older, past } from './past.ts';
 import { type Act, Frame } from './sheets.tsx';
 
@@ -70,7 +69,15 @@ export function SessionSheet({ id }: { id: string }) {
     if (missing && !past.loading && !past.error && pages.current < 12) (pages.current++, void older());
   });
   if (!s) return <Frame title="This session is gone" acts={[{ k: 'esc', label: 'Close', do: dismiss }]} />;
-  const term = s.terminal_id ?? '', c = cue(term), project = records.projects.get(s.project_id);
+  const term = s.terminal_id ?? '';
+  const terminalRow = term ? records.terminals.get(term) : undefined;
+  const hasTerm = !!terminalRow;
+  const live = terminalRow?.state === 'running' && !ui.stopping.has(term);
+  const resumable = offersResume(s);
+  const c: Cue = s.state === 'ended' && (!hasTerm || live)
+    ? { s: 'ended', words: s.lost ? 'Not running' : s.exit === null ? 'Stopped' : s.exit === 0 ? 'Exited' : `Exited (${s.exit})` }
+    : cue(term);
+  const project = records.projects.get(s.project_id);
   const home = (path: string) => shownPath(path);
   // The copy it works in is its thoughts': the newest that has one says what became of the changes.
   const copy = sessionThoughts.find((t) => t.workdir), w = copy?.workdir;
@@ -78,22 +85,21 @@ export function SessionSheet({ id }: { id: string }) {
   const folder = w ? `A copy of ${place}` : place;
   const branch = w ? `${w.branch}${w.destination ? ` → ${w.destination}` : ''}` : home(s.cwd || project?.folder || '');
   const changes = sessionThoughts.find((t) => pending(t));
-  const live = records.terminals.get(term)?.state === 'running';
   const all = (t: Thought) => [...records.questions.values(), ...past.questions.values()].filter((q, i, a) => q.thought_id === t.id && a.findIndex((x) => x.id === q.id) === i);
   const acts: Act[] = [
-    ...(term ? [{ k: '↩', label: 'Open terminal', kind: 'primary' as const, do: () => (dismiss(), void focusSession(id)) }] : []),
-    { k: 'F', label: 'Follow up', do: () => {
-      dismiss();
-      // A thought begun here is this session's follow-up unless its words say otherwise.
-      Object.assign(cap, { usual: s.project_id, current: id });
-      page.focus = '#capture-input';
-      open({ kind: 'capture', session: id });
-    } },
+    ...(resumable
+      ? [{ k: '↩', label: 'Resume session', kind: 'primary' as const, do: () => (dismiss(), void resumeSession(id)) }]
+      : hasTerm
+        ? [{ k: '↩', label: 'Open terminal', kind: 'primary' as const, do: () => (dismiss(), void focusSession(id)) }]
+        : []),
     ...(changes ? [{ k: 'R', label: 'Review changes', do: () => open({ kind: 'review', thought: changes.id }) }] : []),
-    ...(live ? [{ k: '⌘⌫', label: 'Stop session', kind: 'danger' as const, do: () => (dismiss(), closeTerminal(projectOf(term), term, 'stop')) }] : []),
+    ...(live && s.state !== 'ended' ? [{ k: '⌘⌫', label: 'Stop session', kind: 'danger' as const, do: () => (dismiss(), closeTerminal(projectOf(term), term, 'stop')) }] : []),
   ];
+  const heading = hasTerm && sessionOf(term)?.id === s.id
+    ? label(term)
+    : s.name || thoughtOf(s)?.text.trim().split('\n', 1)[0] || agentName(s.agent);
   return (
-    <Frame size="md" title={term ? label(term) : s.name || agentName(s.agent)} acts={acts}>
+    <Frame size="md" title={heading} acts={acts}>
       <div class="sx">
         <div class="list">
         <RowSurface class="line">

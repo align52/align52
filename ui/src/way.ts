@@ -32,13 +32,6 @@ export const middle = (name: string, most = 24) => {
   return `${all.slice(0, head).join('')}…${all.slice(all.length - (most - 1 - head)).join('')}`;
 };
 
-export function ring(
-  a: { id: string; signed_in: boolean | null }, thoughts: Iterable<Pick<Thought, 'agent' | 'status' | 'mode'>>, asking: (agent: string) => boolean,
-): { n: number; s: '' | 'off' | 'working' | 'asks' } {
-  const n = [...thoughts].filter((t) => t.agent === a.id && t.mode !== 'note' && t.status === 'working').length;
-  return { n, s: a.signed_in === false ? 'off' : asking(a.id) ? 'asks' : n ? 'working' : '' };
-}
-
 /** What an agent's row in Settings says of it: whether it is here and signed in, in the words of what its own
  *  commands said and when (`ago`, how long ago that was). Nothing is shown as known now that was not said now: an
  *  answer a core before this one kept, or one that stands because the agent could not say this time, has its age.
@@ -51,30 +44,6 @@ export function agentState(
   if (!a.checks) return 'sign-in not checked';
   if (a.signed_in === null) return looking ? 'checking…' : a.checked ? 'sign-in could not be checked' : 'not checked yet';
   return `${a.signed_in ? 'signed in' : 'not signed in'}${a.stale ? ` when last checked, ${ago}` : ''}`;
-}
-
-/** The agents the Composer's list offers for a thought (rings.tsx), in the core's order: every one installed and on
- *  this system, also one signed out (its row says so and leads to where it is signed in); with `find`, those whose
- *  name or id has what is typed in it. No row of rings and no "+n": every agent is a row of one list. */
-export function listed<A extends { id: string; installed: boolean; supported: boolean }>(agents: A[], name: (a: A) => string, find = ''): A[] {
-  const words = find.trim().toLocaleLowerCase();
-  const here = agents.filter((a) => a.installed && a.supported);
-  if (!words) return here;
-  // What is typed is the start of a name first ("co": Codex), then of a word in it (Claude Code), then anywhere in it
-  // or in its id; in the core's order within each.
-  const rank = (a: A) => {
-    const n = name(a).toLocaleLowerCase();
-    return n.startsWith(words) ? 0 : n.split(/[\s\-_.]+/).some((w) => w.startsWith(words)) ? 1 : n.includes(words) || a.id.includes(words) ? 2 : 3;
-  };
-  return here.map((a, i) => ({ a, i, r: rank(a) })).filter((x) => x.r < 3).sort((x, y) => x.r - y.r || x.i - y.i).map((x) => x.a);
-}
-
-const mss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
-/** The time a recording shows: nothing for the first seconds, then how long it has run, and the limit once it is
- *  half a minute away. */
-export function clock(seconds: number, limit: number): string {
-  if (seconds < 5) return '';
-  return seconds >= limit - 30 ? `${mss(Math.min(seconds, limit))} of ${mss(limit)}` : mss(seconds);
 }
 
 /** Heard words placed at the caret of a field, set off by a space from what is beside them. */

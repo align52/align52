@@ -44,8 +44,6 @@ pub struct Peer {
     pub v: u32,
     /// The client offered `shim.hold` in its hello.
     pub holds: bool,
-    /// A host offered `host.notify` in its hello.
-    pub notifies: bool,
 }
 
 /// The core's handle on one connection.
@@ -338,7 +336,7 @@ fn frames(core: &RefCell<Core>, link: &Rc<Link>, decoder: &mut Decoder) -> bool 
             return false;
         };
         let Some(frame) = next else {
-            return true;
+            break;
         };
         let mut core = core.borrow_mut();
         match (link.peer.get(), frame) {
@@ -347,11 +345,6 @@ fn frames(core: &RefCell<Core>, link: &Rc<Link>, decoder: &mut Decoder) -> bool 
                     Ok((peer, welcome)) => {
                         link.peer.set(Some(peer));
                         link.send(&Control::Welcome(welcome));
-                        // A host that shows notifications: what waits for the
-                        // person now, after a start of either too.
-                        if peer.notifies {
-                            crate::effects::waiting(&mut core, link);
-                        }
                         // A client now: the core looks at its lifetime again.
                         core.events.notify_one();
                     }
@@ -388,6 +381,7 @@ fn frames(core: &RefCell<Core>, link: &Rc<Link>, decoder: &mut Decoder) -> bool 
             _ => return false,
         }
     }
+    crate::terminal::flush_relaunch_if_dirty(&mut core.borrow_mut());
     true
 }
 

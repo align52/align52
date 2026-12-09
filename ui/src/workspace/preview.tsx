@@ -20,8 +20,8 @@ import type { FileKind, FileRead, Preview as Row } from '../../../core/proto/pro
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
 import { CallError, type Stream } from '../client.ts';
-import { I, Key } from '../ui.tsx';
-import { FILES, HERE, asAddress, shownPath } from '../system.ts';
+import { Key } from '../ui.tsx';
+import { FILES, asAddress, shownPath } from '../system.ts';
 import * as L from './layout.ts';
 import { type Block, type Inline, parse } from './markdown.ts';
 import { popup, type Item } from './menu.ts';
@@ -137,7 +137,10 @@ hooks.output = (terminal) => {
 function bring(id: string) {
   const project = projectOf(records.previews.get(id)?.terminal_id ?? id), l = layout(project), pane = L.paneOf(l, id);
   if (!pane) return;
-  setLayout(project, { ...L.select(l, pane.id, id), selected: l.selected, focus: false });
+  setLayout(project, (cur) => {
+    const p = L.paneOf(cur, id);
+    return p ? { ...L.select(cur, p.id, id), selected: cur.selected, focus: false } : cur;
+  });
   if (views.has(id)) void load(id);
 }
 
@@ -180,7 +183,10 @@ export function swap() {
   if (!pane) return;
   // The preview in front there, when it is this terminal's; else its first.
   const at = !c.preview && records.previews.get(pane.active ?? '')?.terminal_id === c.id ? pane.active! : to;
-  setLayout(c.project, { ...L.select(l, pane.id, at), focus: false });
+  setLayout(c.project, (cur) => {
+    const p = L.paneOf(cur, at);
+    return p ? { ...L.select(cur, p.id, at), focus: false } : cur;
+  });
   if (c.preview) focusTerminal(at);
   else focusPreview(at);
 }
@@ -196,7 +202,7 @@ const tilde = (path: string) => shownPath(path);
 export const openedBy = (p: Row) => (p.by !== 'agent' ? '' : sessionOf(p.terminal_id) ? `Opened by ${agentName(sessionOf(p.terminal_id)!.agent)}` : 'Opened from its terminal');
 
 /** What a preview's tab offers on a right-click. */
-export function previewMenu(project: string, p: Row, several: boolean, move: () => void): Item[] {
+export function previewMenu(project: string, p: Row, several: boolean, move: () => void, windows: Item[] = []): Item[] {
   const how = elsewhere(p, views.get(p.id)?.file?.kind);
   return [
     { text: 'Reload preview', key: '⌘R', do: () => reload(p.id) },
@@ -204,6 +210,7 @@ export function previewMenu(project: string, p: Row, several: boolean, move: () 
     ...(p.kind === 'file' && how !== REVEAL ? [{ text: REVEAL, do: () => open(p, true) }] : []),
     '-',
     ...(several ? [{ text: 'Move tab to…', do: move }] : []),
+    ...windows,
     { text: 'Close tab', key: '⌘W', do: () => closeTab(project, p.id) },
   ];
 }

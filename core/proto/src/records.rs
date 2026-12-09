@@ -467,6 +467,11 @@ pub struct Session {
     pub cwd: String,
     pub exit: Option<u32>,
     pub error: Option<String>,
+    /// Ended because the core stopped or restarted rather than the agent
+    /// exiting or the person closing its terminal.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub lost: bool,
     /// The last 40 activity lines, oldest first; kept in memory only.
     pub activity: Vec<String>,
 }
@@ -738,14 +743,10 @@ pub enum PrefValue {
     /// Only the core writes it, with `key.set` and `key.remove`; the
     /// keys themselves are in no record.
     Keys(Vec<String>),
-    /// What Return does in the Composer. True: Return sends and
-    /// Shift-Return makes a new line. False: Command-Return (Control-Return
-    /// off the Mac) sends and Return makes a new line. The pages read it.
-    ReturnSends(bool),
     /// The key that opens capture from any app, which the host registers
     /// (design §12). None: the system's own, [`Shortcut::capture`].
     CaptureKey(Option<Shortcut>),
-    /// The key held to talk in the Composer, which the pages read. None:
+    /// The key held to talk, which the pages read. None:
     /// the pages' own, Option-Space.
     TalkKey(Option<Shortcut>),
     /// The key that goes to a waiting question from any app, which the host
@@ -787,9 +788,8 @@ pub enum PrefValue {
     /// own way: a command line each, which stands where the agent's program
     /// would. An agent that is not here is started as Align52 starts it.
     AgentCommands(Vec<AgentCommand>),
-    /// The person put Setup away on Home (design/ui-directions/NOTES.md §13):
-    /// its one-time offers stay in Settings, and Home shows it no more.
-    /// False: Home shows it while one of its steps is not done.
+    /// The welcome has come once (welcome.tsx): with a row, by either value,
+    /// it does not come by itself again.
     SetupHidden(bool),
     /// Align52 asks GitHub for a new version by itself (host/src/update.rs):
     /// when About is shown and at the first capture of a day. False: never
@@ -1177,7 +1177,7 @@ words! {
     pub enum PrefKey {
         Hold, Agent, MotionAmbient,
         TerminalFont, TerminalSize, TerminalLineHeight, SpeechBy, SpeechLanguages, Keys,
-        ReturnSends, CaptureKey, TalkKey, KeepDays, TerminalBoldBright, TerminalContrast, TextSize,
+        CaptureKey, TalkKey, KeepDays, TerminalBoldBright, TerminalContrast, TextSize,
         SessionRows,
         AgentFullPermissions, AgentBoardPermissions, AgentOptions, OwnAgents, SetupHidden, UpdateChecks, QuestionKey, YesKey, NoKey,
         AgentCommands, Chatgpt, OwnModel, ModelChoices,
@@ -1226,7 +1226,6 @@ impl PrefKey {
             PrefKey::SpeechBy => PrefValue::SpeechBy(None),
             PrefKey::SpeechLanguages => PrefValue::SpeechLanguages(Vec::new()),
             PrefKey::Keys => PrefValue::Keys(Vec::new()),
-            PrefKey::ReturnSends => PrefValue::ReturnSends(true),
             PrefKey::CaptureKey => PrefValue::CaptureKey(None),
             PrefKey::TalkKey => PrefValue::TalkKey(None),
             PrefKey::KeepDays => PrefValue::KeepDays(0),
@@ -1263,7 +1262,6 @@ impl PrefValue {
             PrefValue::SpeechBy(_) => PrefKey::SpeechBy,
             PrefValue::SpeechLanguages(_) => PrefKey::SpeechLanguages,
             PrefValue::Keys(_) => PrefKey::Keys,
-            PrefValue::ReturnSends(_) => PrefKey::ReturnSends,
             PrefValue::CaptureKey(_) => PrefKey::CaptureKey,
             PrefValue::TalkKey(_) => PrefKey::TalkKey,
             PrefValue::KeepDays(_) => PrefKey::KeepDays,

@@ -52,6 +52,10 @@ mod watch;
 #[cfg(feature = "fixtures")]
 pub use terminal::process::folder as working_folder;
 
+/// Git worktree operations for isolation tests.
+#[cfg(feature = "fixtures")]
+pub use isolate::Git as FixtureGit;
+
 /// The test role that stands in for a program in a terminal (design §13),
 /// and the lines it prints.
 #[cfg(feature = "fixtures")]

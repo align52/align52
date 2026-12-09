@@ -6,12 +6,49 @@ import { fitSketchPaper, paint, shell } from '../display.ts';
 import { pageAddress } from './model.ts';
 import type { BoardStills } from './wire.ts';
 
+/** A still is painted with the board at the board's zoom. Anything in it that an engine composites (a scroller, a fixed
+ *  bar, a sticky line, a backdrop blur, will-change, a 3D transform, an animation, even paused) would make the whole
+ *  board plane composited, which WKWebView caches at 100 % and resamples at every other zoom. A still never scrolls or
+ *  moves, so each becomes its flat equivalent: the same picture, painted. */
+function flattenStill(doc: Document) {
+  // A paused animation is still composited: its first frame is written into the element's own style instead.
+  for (const animation of doc.getAnimations()) {
+    try { animation.commitStyles(); } catch { /* a target that is not rendered shows nothing to keep */ }
+    animation.cancel();
+  }
+  const style = doc.createElement('style');
+  // Nor does it show a scrollbar: an overlay bar would flash in the tile when the still's size changes.
+  style.textContent = '*,*::before,*::after{animation:none!important;transition:none!important;will-change:auto!important;' +
+    'backdrop-filter:none!important;-webkit-backdrop-filter:none!important;transform-style:flat!important;scrollbar-width:none!important}' +
+    '::-webkit-scrollbar{display:none!important}';
+  doc.head.append(style);
+  doc.documentElement.style.setProperty('overflow', 'hidden', 'important');
+  const view = doc.defaultView;
+  if (!view) return;
+  // Read every element first, then write, so the styles are worked out once.
+  const flat = [...doc.querySelectorAll<HTMLElement | SVGElement>('body,body *')].map(el => {
+    const css = view.getComputedStyle(el), changes: [string, string][] = [];
+    if (/auto|scroll|overlay/.test(css.overflowX + css.overflowY)) changes.push(['overflow', 'hidden']);
+    if (css.position === 'fixed') changes.push(['position', 'absolute']);
+    // Unscrolled, a sticky box stands where it would flow.
+    if (css.position === 'sticky') changes.push(['position', 'relative'], ['inset', 'auto']);
+    // Written out as a 2D matrix, translateZ(0) and its kin stop promoting a box; a turn in depth keeps its outline.
+    if (css.transform !== 'none' && (el instanceof view.HTMLElement || el.localName === 'svg')) {
+      const m = new view.DOMMatrixReadOnly(css.transform);
+      changes.push(['transform', 'matrix(' + [m.a, m.b, m.c, m.d, m.e, m.f].join(',') + ')']);
+    }
+    return [el, changes] as const;
+  });
+  for (const [el, changes] of flat) for (const [name, value] of changes) el.style.setProperty(name, value, 'important');
+}
+
 /** Measure visible ink in the still's own viewport. A short page reflows at a narrower
  * width before scaling, so its few words occupy the face at their natural proportions. */
 function fitStill(frame: HTMLIFrameElement, markup: string) {
   const doc = frame.contentDocument;
   if (!doc) return;
   paint(doc, markup, false);
+  flattenStill(doc);
   fitSketchPaper(doc);
   const sketch = doc.querySelector<SVGSVGElement>('svg.align52-sketch');
   if (sketch) {
@@ -101,6 +138,6 @@ export function Thumbnail({page, stills, miniature}: {miniature?:boolean; page: 
   return <div ref={slot} class="pb-thumbnail">{content && 'note' in content
     ? <NotePaper value={content.markdown ? content.note.split(/\r?\n/).map(firstLine).join('\n') : content.note}/>
     : content ? <div key={content.markup} class="kit-thumb-page" inert><iframe title={page.title + ' still'} tabIndex={-1}
-      sandbox="allow-same-origin" referrerPolicy="no-referrer" srcDoc={shell}
+      sandbox="allow-same-origin" referrerPolicy="no-referrer" scrolling="no" srcDoc={shell}
       onLoad={e => fitStill(e.currentTarget, content.markup)}/></div> : error && <span>{error}</span>}</div>;
 }

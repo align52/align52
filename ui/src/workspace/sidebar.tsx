@@ -1,14 +1,14 @@
 import { NeedsYou } from '../signs/index.tsx';
 import { waitingTerminals } from '../terminal-notices.ts';
-// The sidebar lists open projects and the sessions in each one. A row shows what runs;
-// it never starts or resumes anything. Its menus are the system's.
+// The sidebar lists open projects and the sessions in each one. A row focuses its
+// terminal, or resumes an ended resumable session. Its menus are the system's.
 import { agentStarts } from './deck.tsx';
 import * as L from './layout.ts';
 import { command } from './main.tsx';
 import { type Item, popup } from './menu.ts';
 import {
-  LOOSE, closeTerminal, closeTab, closeWorkspace, cue, details, focusSession, keepInBackground, label, layout, newTerminal, open, popOut, pref, questionOf,
-  records, redraw, sessionOf, show, showTerminals, thoughtOf, ui, workspaces,
+  LOOSE, closeTerminal, closeTab, closeWorkspace, cue, details, focusSession, keepInBackground, label, layout, newTerminal, offersResume, open, popOut, pref, questionOf,
+  records, redraw, resumeSession, sessionOf, show, showTerminals, thoughtOf, ui, workspaces,
 } from './model.ts';
 import { BrandMark, I, Seat, madeAt, when } from '../ui.tsx';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
@@ -18,6 +18,7 @@ import { mac } from '../system.ts';
 import { MenuButton } from './chrome.tsx';
 import { serves } from '../page.ts';
 import { StatisticsIcon } from './statistics.tsx';
+import { UpdateNotice } from './update.tsx';
 
 const ORDER = { asks: 0, working: 1, ready: 2, failed: 3, ended: 4, shell: 5 } as Record<string, number>;
 
@@ -104,18 +105,30 @@ function Session({ project, id, bg }: { project: string; id: string; bg: boolean
   const time = shell || agentRow ? '' : when(t?.updated ?? Date.now());
   // ⌘W closes the terminal in front, which is this row's when it is selected.
   const shut = selected ? tip('Close tab', '⌘W') : 'Close tab';
+  const hasTerm = !!term;
+  const live = term?.state === 'running' && !ui.stopping.has(id);
+  const resumable = offersResume(s);
+  const primary = resumable
+    ? () => void resumeSession(s!.id)
+    : hasTerm
+      ? () => focusSession(id)
+      : undefined;
   const menu: Item[] = [
-    { text: 'Open terminal', do: () => focusSession(id) },
+    ...(resumable
+      ? [{ text: 'Resume session', do: () => void resumeSession(s!.id) }]
+      : hasTerm
+        ? [{ text: 'Open terminal', do: () => focusSession(id) }]
+        : []),
     ...(s ? [{ text: 'Session details', do: () => void details(id) }] : []),
-    ...(term?.state === 'running' && !bg ? [{ text: 'Move to sidebar', do: () => keepInBackground(project, id) }] : []),
-    ...(term?.state === 'running' ? [{ text: 'Stop session', do: () => closeTerminal(project, id, 'stop') }] : []),
+    ...(live && !bg ? [{ text: 'Move to sidebar', do: () => keepInBackground(project, id) }] : []),
+    ...(live ? [{ text: 'Stop session', do: () => closeTerminal(project, id, 'stop') }] : []),
     '-' as const, { text: 'Close tab', ...(selected ? { key: '⌘W' } : {}), do: () => closeTab(project, id) },
   ];
   // The cross stands in the row's trailing place, over its time or compact state, on hover and focus: a sibling of
   // the row's button, so neither holds the other, and the row's words and mark stay where they are.
   return (
     <><div class="srow" data-id={id}>
-      <button type="button" class={`row s${selected ? ' sel' : ''}${bg ? ' bg' : ''}${shell ? ' shl' : ''}${told ? ' told' : ''}${compact ? ' compact' : ''}`} data-s={c.s} data-local={s?.local_server ? true : undefined} data-id={id} onClick={() => focusSession(id)}
+      <button type="button" class={`row s${selected ? ' sel' : ''}${bg ? ' bg' : ''}${shell ? ' shl' : ''}${told ? ' told' : ''}${compact ? ' compact' : ''}`} data-s={c.s} data-local={s?.local_server ? true : undefined} data-id={id} onClick={primary}
         data-reveal={told ? 'down' : undefined}
         onContextMenu={(e) => popup(e, menu)} onKeyDown={(e) => e.key.toLowerCase() === 'i' && !e.metaKey && !e.ctrlKey && details(id) && e.preventDefault()}>
         <Seat agent={s?.agent} started={records.terminals.get(id)?.agent ?? ui.starting.get(id)?.agent} s={c.s} bg={bg} size={told ? 26 : 16} label={`${c.words}${bg ? ', in background' : ''}`} />
@@ -189,6 +202,7 @@ export function Sidebar() {
         <button type="button" class="row new-project" title={tip('New project', '⌘O')} onClick={() => open({ kind: 'open-workspace' })}><I n="plus" /><span class="lbl">New project</span></button>
         <Workspace id={scratch?.id ?? LOOSE} name={scratch?.name ?? 'Scratch'} loose={!!scratch} waits={waiting.has(scratch?.id ?? LOOSE) || waiting.has(LOOSE)} />
       </nav>
+      <UpdateNotice />
     </aside>
   );
 }

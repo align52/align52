@@ -11,7 +11,7 @@ const {scene} = require('./instrument-fixtures.cjs');
 async function main() {
   const {fixtures, asInput} = await import('../ui/src/pages/forms/text/gallery/fixtures.ts');
   const {forms} = await import('../ui/src/pages/forms/text/index.ts');
-  const {saveNotePage, saveSketchPage} = await import('../ui/src/pages/person/store.ts');
+  const {saveSketchPage} = await import('../ui/src/pages/person/store.ts');
   const {blankSketch} = await import('../ui/src/pages/person/sketch.ts');
   const {SUPPORTED_AGENTS} = await import('../ui/src/pages/person/give.ts');
   const temp = temporaryFolder(), folder = path.join(temp, 'Tidepool');
@@ -22,8 +22,11 @@ async function main() {
   try {
     await core.rpc('project.add', {id: project, folder});
     const caller = {upload: args => core.rpc('pages.upload', args), edit: args => core.rpc('pages.edit', args)};
-    const note = await saveNotePage({projectId:project, caller, area:'poolside',
-      markdown:'# During a set\n\nKeep the lap counter visible from the far end of the lane.\n\n- Show the current lap first.\n- Leave the split underneath.'});
+    // A Markdown page the person shows from the window.
+    const markdown = '# During a set\n\nKeep the lap counter visible from the far end of the lane.\n\n- Show the current lap first.\n- Leave the split underneath.';
+    await caller.upload({name:'during-a-set.md',offset:0,bytes:[...Buffer.from(markdown)]});
+    await caller.edit({project_id:project,edit:{kind:'show',files:['during-a-set.md'],area:'poolside',name:'during-a-set',title:'During a set',pieces:[],anchors:[],threads:[]}});
+    const note = {name:'during-a-set', address:'poolside/during-a-set'};
     const draft = blankSketch();
     draft.shapes.push({kind:'box', color:0, x:94,y:54,w:400,h:250,text:''});
     draft.labels.push({color:0,x:126,y:110,text:'Poolside timer'}, {color:0,x:126,y:175,text:'Lap 4'}, {color:0,x:126,y:225,text:'46.9 seconds'});
@@ -62,19 +65,47 @@ async function main() {
       const out = process.argv[captureAt+1]; fs.mkdirSync(out,{recursive:true});
       await target.screenshot({path:path.join(out,name+'.png')});
     };
-    await page.getByRole('button',{name:'Pages',exact:true}).click();
-    const pane = page.locator('.page-opened');
-    const frame = page.frameLocator('iframe[title="Page content"]');
-    async function show(name, selector) {
-      await page.getByLabel('Page name').fill(name);
-      await page.getByRole('button',{name:'Open page'}).click();
-      await pane.locator('.kit-name').filter({hasText:name}).first().waitFor();
+    // A page opens from its tile on the Project board into a page tab; a piece opens from the page by pointing at it.
+    const projectTab = page.getByRole('tab',{name:'Project',exact:true}).first();
+    const pane = page.locator('.page-tab-view');
+    const frame = page.frameLocator('.page-tab-view .page-opened iframe').first();
+    async function close() {
+      await page.locator('.tabw.page-tab.on > button.x').click({force:true});
+      await page.locator('.tab[data-id="project"][aria-selected="true"]').waitFor();
+    }
+    async function board() {
+      await projectTab.click();
+      await page.locator('.pb-port').waitFor();
+      // Tiles show from 49 % up; open at reading size.
+      await page.locator('.zoom-bar').evaluate(el=>{el.value=String(Math.round(1000*Math.log(1/.1)/Math.log(50)));el.dispatchEvent(new Event('input',{bubbles:true}));});
+    }
+    async function show(base, selector, part) {
+      const piece = part && base + '/' + part;
+      await board();
+      const tile = page.locator('[data-board-key="'+base+'"] .kit-tile');
+      await tile.focus();
+      await page.keyboard.press('Enter');
+      await page.locator('.tab[data-id="page:'+base+'"][aria-selected="true"]').waitFor();
+      if (piece) {
+        await page.getByRole('button',{name:'Point at '+piece,exact:true}).focus();
+        await page.keyboard.press('Enter');
+        await page.getByRole('button',{name:'Open piece',exact:true}).click();
+        await page.locator('.tab[data-id="page:'+piece+'"][aria-selected="true"]').waitFor();
+      }
+      await pane.locator('.kit-tab-head').filter({hasText:(part ?? base).split('/').at(-1)}).waitFor();
       await frame.locator(selector).first().waitFor({state:'attached'});
     }
     await show(note.address,'.ft-md');
     await photo(pane,'note');
-    await show(sketch.address,'svg text');
-    await photo(pane,'sketch');
+    // The person's sketch opens into the Draw pad; its tile shows the drawn words.
+    await board();
+    const drawn = page.locator('[data-board-key="'+sketch.address+'"]');
+    await drawn.evaluate(el=>{
+      const port=el.closest('.pb-port'), b=port.getBoundingClientRect(), r=el.getBoundingClientRect();
+      port.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,deltaX:r.left+r.width/2-b.left-b.width/2,deltaY:r.top+r.height/2-b.top-b.height/2}));
+    });
+    await page.frameLocator('[data-board-key="'+sketch.address+'"] iframe').locator('svg text').first().waitFor({state:'attached'});
+    await photo(drawn,'sketch');
     const shots = ['markdown','mermaid-state','failed-formula'];
     for (const [i,label] of chosen.entries()) {
       const row = index.pages.find(p=>p.title===label);
@@ -96,8 +127,8 @@ async function main() {
       await show(index.pages.find(row => row.title === label).name, element);
     }
     const diagram = index.pages.find(p=>p.title==='Mermaid state diagram');
-    await show(diagram.name+'/resting','.ft-node-selected');
-    await page.getByRole('button',{name:'Close pages'}).click();
+    await show(diagram.name,'.ft-node-selected','resting');
+    await close();
     await page.evaluate(()=>__ws.open({kind:'settings',at:'agents'}));
     const settings = page.locator('.settings');
     await settings.locator('.ag-n .t').first().waitFor();

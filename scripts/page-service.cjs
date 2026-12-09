@@ -129,8 +129,9 @@ async function connectPage(page, core, url, query = '', devSurface = false) {
         callbacks.get(l.handler)?.({ event: 'ui', id, payload: { do: 'focus', at } });
     };
     const windows = devSurface && new BroadcastChannel('dev-preview-fixture-windows');
-    const boardWindow = new URLSearchParams(location.search).get('tab') === 'project';
-    if (windows && !boardWindow) windows.onmessage = event => focus(event.data);
+    // A tab window (`?window=`) asks for its project's main window, which is the other page here.
+    const tabWindow = new URLSearchParams(location.search).has('window');
+    if (windows && !tabWindow) windows.onmessage = event => focus(event.data);
     let serial = 0, channel, index = 0;
     window.deliver = bytes => callbacks.get(channel)({ index: index++, message: new Uint8Array(bytes).buffer });
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
@@ -149,7 +150,11 @@ async function connectPage(page, core, url, query = '', devSurface = false) {
             frame.sandbox = 'allow-scripts allow-same-origin';
             frame.src = args.action.address;
             frame.style.cssText = 'border:0;width:100%;height:100%';
+            frame.hidden = args.action.visible === false;
             slot.replaceChildren(frame);
+          } else if (args.action.kind === 'visible') {
+            const frame = document.querySelector('iframe[data-run="' + args.run + '"]');
+            if (frame) frame.hidden = !args.action.visible;
           } else if (args.action.kind === 'reload') {
             const frame = slot?.querySelector('iframe');
             if (frame) frame.src = frame.src;
@@ -161,7 +166,7 @@ async function connectPage(page, core, url, query = '', devSurface = false) {
         else if (cmd === 'bridge_host') {
           const { id, name, args: a } = JSON.parse(args.frame);
           if (name === 'host.show' && a.surface === 'workspace' && a.at) {
-            if (windows && boardWindow) windows.postMessage(a.at);
+            if (windows && tabWindow) windows.postMessage(a.at);
             else focus(a.at);
           }
           const ok = name === 'host.pick' ? window.testFolder : name === 'host.window' && a.do === 'out' ? [] : null;

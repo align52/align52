@@ -8,7 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const engine = require('./check-browser.cjs');
-const { open, serve } = require('./motion-pages.cjs');
+const { open, serve, boardWindow } = require('./motion-pages.cjs');
 const { scene } = require('./instrument-fixtures.cjs');
 const { pageService } = require('./page-service.cjs');
 
@@ -375,8 +375,8 @@ async function main() {
     shown.liveFromService = true;
     const VIEW = { width: 1440, height: 900 };
     // The overview in the workspace window, a project's statistics in the window of its plan.
-    const openPage = async (query) => {
-      const p = await open(browser, { label: 'workspace', records: shown, url: server.url, viewport: VIEW, dpr: out ? 2 : 1, projectFixture: await core.connect(), fixed: T,
+    const openPage = async (query, records = shown) => {
+      const p = await open(browser, { label: 'workspace', records, url: server.url, viewport: VIEW, dpr: out ? 2 : 1, projectFixture: await core.connect(), fixed: T,
         query, init: 'localStorage.setItem("align52.lastProject",' + JSON.stringify(P) + ');' });
       p.setDefaultTimeout(12000);
       await p.waitForFunction(() => window.__ws?.ui.ready, null, { timeout: 12000 });
@@ -452,7 +452,7 @@ async function main() {
     const devicePage=await openPage('');
     await devicePage.locator('.side .tree > .stat-place').click();
     await inspect(devicePage,false);
-    const projectPage=await openPage('?project='+P+'&tab=project');
+    const projectPage=await openPage('?project='+P+'&window=w1', boardWindow(shown, P));
     await projectPage.getByRole('button',{name:'Statistics',exact:true}).last().click();
     await inspect(projectPage,true);
     for (const p of pages) assert.deepEqual(p.errors, [], 'the page reported no error');

@@ -295,8 +295,8 @@ fn carry(core: &mut Core, effect: Heard) {
         // The transcript is the thought's text: exactly the capture that
         // typing it would have been.
         Heard::Deliver { id, capture, text } => {
-            // A project name spoken on its own switches the window in “Routing”. Give the transcript
-            // back to its Composer, which opens that project without creating a task.
+            // A project name spoken on its own creates no task (“Routing”): the transcript goes back
+            // to the page as heard.
             if capture.session_id.is_none()
                 && capture.mode != Some(align52_proto::Mode::Note)
                 && effects::read(core, |tx| tx.projects()).is_ok_and(|projects| {

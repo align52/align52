@@ -149,6 +149,7 @@ pub(super) fn include_saved_cells(root: &Path, index: &mut Index, addressed: Opt
                         selector: Some(selector),
                     }),
                     name: exposed,
+                    binned: None,
                 });
             }
         }

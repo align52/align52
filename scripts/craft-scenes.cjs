@@ -14,7 +14,6 @@ const sheets = sheetStates({})
 const projectViews = ['board'];
 const screens = [
   'startup',
-  'agent-menu',
   'terminal',
   'result',
   'preview',

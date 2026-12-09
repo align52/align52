@@ -88,6 +88,7 @@ table! {
     SessionFullPermissions "session.full_permissions" Session (Empty) -> bool;
     SessionWriteHint "session.write_hint" Session (Empty) -> bool;
     SessionAdopt "session.adopt" Session (Adopt) -> SessionId;
+    SessionResume "session.resume" Device (Ref<SessionId>) -> TerminalId;
     // Routing and agents
     RouteHint "route.hint" Device (Hint) -> Route;
     RouteGuess "route.guess" Device (Hint) -> crate::args::Guess;

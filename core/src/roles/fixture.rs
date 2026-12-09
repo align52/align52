@@ -341,6 +341,7 @@ fn said(kind: &str, text: &str, n: usize) -> Value {
     let text = text.replace("\\n", "\n");
     let text = Some(text.as_str()).filter(|t| !t.is_empty());
     match kind {
+        "ready" if text.is_some() => said["resume"] = text.into(),
         "turn_started" => said["prompt"] = text.into(),
         "activity" => said["text"] = text.unwrap_or_default().into(),
         "turn_finished" => said["answer"] = text.into(),

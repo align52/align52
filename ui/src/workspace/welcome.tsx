@@ -2,9 +2,8 @@ import { Failed, Loading } from '../signs/index.tsx';
 import type { AgentHealth } from '../../../core/proto/protocol.ts';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { cap } from '../capture.tsx';
 import { keyName } from '../keys.ts';
-import { Voice } from '../motion/voice.ts';
+import { Voice } from '../speech/voice.ts';
 import { keyTimes, talkKey } from '../page.ts';
 import { local, model } from '../speech/local.ts';
 import { voiced } from '../speech/record.ts';
@@ -60,7 +59,7 @@ addEventListener('pointerdown', () => (clicked = true), true);
 export function firstStart() {
   if (welcome.decided) return;
   welcome.decided = true;
-  if (seen() || ui.view !== 'empty' || ui.sheet || clicked || keyTimes.last > -Infinity || cap.draft.trim()) return;
+  if (seen() || ui.view !== 'empty' || ui.sheet || clicked || keyTimes.last > -Infinity) return;
   welcome.on = true;
   welcome.step = 'projects';
   void call('put', { c: 'prefs', id: 'setup_hidden', patch: false }).catch(fail);
@@ -150,7 +149,7 @@ async function tryIt() {
     trial = v;
     v.onend = () => (stopTrial(), redraw());
     const until = Date.now() + 8000;
-    timer = setInterval(() => (Date.now() > until ? (stopTrial(), redraw()) : redraw()), 100);
+    timer = setInterval(() => (Date.now() > until ? stopTrial() : v.update(0.1), redraw()), 100);
   } catch (e) {
     if (trialRequest !== request) return;
     said = e instanceof Error ? e.message : String(e);

@@ -60,7 +60,7 @@ test('Windows has Control for Command, with Shift where the key is a letter', ()
 });
 
 test('a few keys are as Windows itself has them', () => {
-  for (const [k, said] of [['⇧⌘D', 'Ctrl+Shift+E'], ['⌘⇧D', 'Ctrl+Shift+E'], ['⇧⌘N', 'Ctrl+Shift+M'], ['⌘[', 'Alt+←'], ['⌘↓', 'Ctrl+End'], ['⌘Z', 'Ctrl+Z']] as const) assert.equal(spell(k, false), said);
+  for (const [k, said] of [['⇧⌘D', 'Ctrl+Shift+E'], ['⌘⇧D', 'Ctrl+Shift+E'], ['⇧⌘N', 'Ctrl+Shift+M'], ['⇧⌘T', 'Ctrl+Shift+L'], ['⌘[', 'Alt+←'], ['⌘↓', 'Ctrl+End'], ['⌘Z', 'Ctrl+Z']] as const) assert.equal(spell(k, false), said);
 });
 
 test('a key without Command is the same key, in the words Windows prints', () => {
@@ -69,8 +69,8 @@ test('a key without Command is the same key, in the words Windows prints', () =>
 });
 
 test('no two commands share a key on either system', () => {
-  // The menu's commands and the Composer's own: ⌘K the place's list, ⌘J the agent control's (rings.tsx AGENT_KEY).
-  const all = ['⌘N', '⇧⌘N', '⌘T', '⌘O', '⌘W', '⌘F', '⌘D', '⇧⌘D', '⌃⌘S', '⌘I', '⌘R', '⌘P', '⌘C', '⌘V', '⌘,', '⌘=', '⌘-', '⌘0', '⌘[', '⌘↓', '⌘Z', '⌘⌫', '⌘1', '⌘2', '⌘3', '⌘4', '⌘5', '⌘6', '⌘7', '⌘8', '⌘K', '⌘J'];
+  // The menu's commands and the keys of Settings, a terminal and a sheet.
+  const all = ['⌘N', '⇧⌘N', '⌘T', '⌘O', '⌘W', '⌘F', '⌘D', '⇧⌘D', '⌃⌘S', '⌘I', '⌘R', '⌘P', '⌘C', '⌘V', '⌘,', '⌘=', '⌘-', '⌘0', '⌘[', '⌘↓', '⌘Z', '⌘⌫', '⌘1', '⌘2', '⌘3', '⌘4', '⌘5', '⌘6', '⌘7', '⌘8'];
   for (const onMac of [true, false]) assert.equal(new Set(all.map((k) => spell(k, onMac))).size, all.length);
 });
 
@@ -155,7 +155,9 @@ test('the table of Align52\'s own keys says what this file says, on both systems
     }
   }
   // The menu's commands are the table's.
-  assert.deepEqual(Object.keys(COMMANDS), ['new-task', 'new-terminal', 'open-workspace', 'pop-out', 'close-tab', 'find', 'sidebar', 'split-right', 'split-down', 'project-tab', 'open-beside', 'preview', 'reload-preview', 'bigger', 'smaller', 'reset', 'settings', 'session']);
+  assert.deepEqual(Object.keys(COMMANDS), ['new-task', 'new-terminal', 'open-workspace', 'pop-out', 'pop-tab', 'close-tab', 'find', 'sidebar', 'split-right', 'split-down', 'project-tab', 'open-beside', 'preview', 'reload-preview', 'bigger', 'smaller', 'reset', 'settings', 'session']);
+  assert.equal(COMMANDS['pop-tab'], '⇧⌘T');
+  assert.equal(spell(COMMANDS['pop-tab']!, false), 'Ctrl+Shift+L');
   assert.equal(COMMANDS['split-down'], '⇧⌘D');
   // “Same page”: the plan beside the terminal: ⇧⌘U on a Mac, and on Windows Ctrl+Shift+Y, since ⌘U is Ctrl+Shift+U.
   assert.equal(spell(COMMANDS['open-beside']!, true), '⇧⌘U');

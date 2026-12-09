@@ -225,8 +225,8 @@ export function setPref(p: PrefPatch) {
   });
 }
 
-// “The picture panel”: the same compact choice as the Composer, with the
-// menu in the top layer so a short pane or a scrolling row cannot clip it.
+// A compact choice, its menu in the top layer so a short pane or a scrolling
+// row cannot clip it.
 type ChipChoices = {
   label?:string; checked?:string[]; disabled?:(value:string)=>boolean;
   name: string; value: string; options: { value: string; label: string; group?:string; content?: ComponentChildren }[];

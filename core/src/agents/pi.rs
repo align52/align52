@@ -34,14 +34,20 @@
 use std::ffi::OsString;
 use std::path::Path;
 
-use align52_proto::{Answer, Ask, Event, MAX_LINE, MAX_TEXT, QuestionKind, ReplyVia};
+use align52_proto::{Answer, Ask, Event, MAX_LINE, QuestionKind, ReplyVia};
 use serde_json::Value;
 
 use super::rules::Rules;
 use super::{Agent, Caps, Choice, Detect, Heard, Payload, Prompt, Run, WORDS, activity};
-use super::{fit, line, said};
+use super::{fit, line, said, user_prompt};
 
 pub struct Pi;
+
+impl Pi {
+    fn resume_args(handle: &str) -> [String; 2] {
+        ["--session".into(), handle.into()]
+    }
+}
 
 #[rustfmt::skip]
 pub const RULES: Rules = Rules {
@@ -213,7 +219,7 @@ impl Agent for Pi {
             argv.push("--approve".into());
         }
         if let Some(handle) = run.resume {
-            argv.extend(["--session".into(), handle.into()]);
+            argv.extend(Self::resume_args(handle));
         }
         // Pi 0.73 rejects a standalone "--". Protect messages that Pi
         // would parse as a filename or option, including on resume.
@@ -224,6 +230,15 @@ impl Agent for Pi {
         };
         argv.push(told);
         argv
+    }
+
+    fn resume_argv(&self, handle: &str, model: Option<&str>) -> Option<Vec<String>> {
+        let mut argv = vec![self.program().to_owned()];
+        if let Some(model) = model {
+            argv.extend(["--model".into(), model.into()]);
+        }
+        argv.extend(Self::resume_args(handle));
+        Some(argv)
     }
 
     fn attach(&self, _: &Path, home: &Path) -> Vec<OsString> {
@@ -327,7 +342,7 @@ impl Agent for Pi {
             "session_start" if p.get("signed") == Some(&Value::Bool(false)) => return Ok(None),
             "session_start" => Event::Ready,
             "before_agent_start" => Event::TurnStarted {
-                prompt: p.str("prompt").map(|t| fit(t, MAX_TEXT)),
+                prompt: user_prompt(p.str("prompt")),
             },
             "tool_call" => Event::Activity {
                 text: activity(p.str("tool").unwrap_or("a tool"), p.get("input")),
