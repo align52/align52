@@ -40,10 +40,30 @@ pub fn plain(text: &str) -> bool {
 /// The store this core keeps its keys in: the system's, or in a build with
 /// the test fixtures one in memory, so that no test reaches the real one.
 pub fn vault() -> Arc<dyn Vault> {
+    if remote() {
+        return Arc::new(Laptop);
+    }
     #[cfg(feature = "fixtures")]
     return Arc::new(Memory::default());
     #[cfg(not(feature = "fixtures"))]
     Arc::new(System(SERVICE))
+}
+
+pub(crate) fn remote() -> bool {
+    cfg!(unix) && std::env::var_os("ALIGN52_REMOTE_SERVICE").is_some_and(|v| v == "1")
+}
+
+struct Laptop;
+impl Vault for Laptop {
+    fn set(&self, _: &str, _: &str) -> Result<(), String> {
+        Err("Manage this key on the connected laptop.".into())
+    }
+    fn get(&self, _: &str) -> Result<Option<String>, String> {
+        Err("This operation needs permission to use a key on the connected laptop.".into())
+    }
+    fn remove(&self, _: &str) -> Result<(), String> {
+        Err("Manage this key on the connected laptop.".into())
+    }
 }
 
 /// Keys in memory, gone with the process: what the tests use. It keeps

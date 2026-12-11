@@ -8,7 +8,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
-const COMMANDS: &[&str] = &["show", "built", "read", "still-true", "bin", "note"];
+const COMMANDS: &[&str] = &[
+    "show",
+    "chosen",
+    "built",
+    "read",
+    "still-true",
+    "bin",
+    "note",
+];
 
 const PROBES: &[&str] = &[
     "align52",
@@ -191,9 +199,12 @@ pub fn start(core: &mut Core, project: ProjectId, cwd: &Path, agent: &str) -> Re
     let Some(root) = crate::plan::pages::turns::checkout(main, cwd) else {
         return Ok(());
     };
-    crate::plan::with_lock(root, |root| {
-        configure(core.terminals.data(), root, agent, options.level(), on)
-    })
+    let setup = |root: &Path| configure(core.terminals.data(), root, agent, options.level(), on);
+    if core.boards.runner(project.id) {
+        crate::plan::folder_lock(root, setup)
+    } else {
+        crate::plan::with_lock(root, setup)
+    }
 }
 
 /// The caller holds the project lock. Remove grants first since Claude shares
@@ -487,7 +498,7 @@ mod tests {
                 .lines()
                 .filter(|l| l.starts_with("prefix_rule"))
                 .count(),
-            10
+            11
         );
         for agent in ["claude", "opencode"] {
             let mut doc = Document::new(None, false);
@@ -500,7 +511,15 @@ mod tests {
             };
             let rows = permissions.as_array().unwrap();
             let mut expected = Vec::new();
-            for verb in ["show", "built", "read", "still-true", "bin", "note"] {
+            for verb in [
+                "show",
+                "chosen",
+                "built",
+                "read",
+                "still-true",
+                "bin",
+                "note",
+            ] {
                 assert!(rules.contains(&format!(r#"["align52","{verb}"]"#)));
                 if agent == "claude" {
                     expected.push(json!(format!("Bash(align52 {verb} *)")));

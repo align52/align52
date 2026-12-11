@@ -1,0 +1,24 @@
+{
+  "role": "assistant",
+  "providerID": "deepseek",
+  "modelID": "deepseek-chat",
+  "parentID": "msg_user_legacy",
+  "mode": "build",
+  "agent": "build",
+  "finish": "stop",
+  "cost": 0.001,
+  "tokens": {
+    "total": 1200,
+    "input": 200,
+    "output": 40,
+    "reasoning": 60,
+    "cache": {
+      "read": 850,
+      "write": 50
+    }
+  },
+  "time": {
+    "created": 1780566758000,
+    "completed": 1780566761000
+  }
+}

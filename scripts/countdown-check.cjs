@@ -180,8 +180,8 @@ async function check() {
     assert.equal(await page.evaluate(()=>__ws.current().id),b);
     const confirm = await launch('Cue log');
     await run(confirm,'tail -f cues.log');
-    await page.evaluate(() => __ws.open({kind:'settings',at:'terminal'}));
-    await page.getByText('Font in terminals').waitFor();
+    await page.evaluate(() => __ws.open({kind:'settings',at:'appearance'}));
+    await page.getByLabel('Font', {exact:true}).waitFor();
     assert.equal(await page.getByRole('tab', {name:/^Behaviour\b/}).count(), 0);
     assert.equal(await page.getByRole('radiogroup', {name:'Before ending a running session'}).count(), 0);
     assert.equal(await page.locator('.set-pane').getByText(/Count down 10 s|End at once|Before ending/).count(), 0);

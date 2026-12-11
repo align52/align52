@@ -36,14 +36,15 @@ export async function uploadPageBytes(
   caller: PagesCaller,
   name: string,
   bytes: Uint8Array,
+  projectId?: string,
 ): Promise<void> {
   if (!bytes.length) {
-    await caller.upload({ name, offset: 0, bytes: [] });
+    await caller.upload({ ...(projectId ? {project_id: projectId} : {}), name, offset: 0, bytes: [] });
     return;
   }
   for (let offset = 0; offset < bytes.length; offset += UPLOAD_CHUNK) {
     const slice = bytes.subarray(offset, Math.min(bytes.length, offset + UPLOAD_CHUNK));
-    await caller.upload({ name, offset, bytes: Array.from(slice) });
+    await caller.upload({ ...(projectId ? {project_id: projectId} : {}), name, offset, bytes: Array.from(slice) });
   }
 }
 
@@ -99,7 +100,7 @@ function publish(
 ): Promise<SavedPage> {
   const write = publishing.then(async () => {
     const bytes = encoder.encode(source);
-    await uploadPageBytes(input.caller, file, bytes);
+    await uploadPageBytes(input.caller, file, bytes, input.projectId);
     const show = {
         files: [file],
         fresh_name: !resolved.explicit,
@@ -112,7 +113,7 @@ function publish(
     };
     const reply = await input.caller.edit({
       project_id: input.projectId,
-      edit: input.place ? {kind:'paper', place:input.place, original:input.original ?? null,
+      edit: input.place ? {kind:'paper', original:input.original ?? null,
         version:input.version ?? null, show} : {kind:'show', ...show},
     });
     const address = /^(?:Showed|Renewed) (\S+) as a draft\./.exec(reply)?.[1];

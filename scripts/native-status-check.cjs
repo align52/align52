@@ -37,7 +37,7 @@ async function check() {
     let state;
     for(let i=0;i<90;i++) {
       state = await app.state();
-      assert.deepEqual(state.windows,['workspace']);
+      assert(state.windows.includes('workspace') && state.windows.every(w=>['workspace','new-session'].includes(w)));
       if(matches(state.status)) return state.status;
       await sleep(100);
     }
@@ -101,6 +101,10 @@ async function check() {
     await app.ask('workspace',"(__speech.talk.source='tone',__ws.open({kind:'settings',at:'voice'}),true)");
     await app.until('workspace',"document.querySelector('.set-pane')?.innerText",'Ready',5);
     await background();
+    app.send('where behind'); app.send('capture');
+    assert(await app.until('new-session',"!!document.querySelector('#session-sheet textarea')",'true'));
+    assert(await app.until('new-session',"(__speech.talk.source='tone')",'tone'));
+    await background();
     talk(true);
     let recording;
     try {
@@ -108,22 +112,13 @@ async function check() {
       recording=await record('recording');
     } finally { talk(false); }
     await status(s=>s.description==='Align52');
-    assert(await app.until('workspace',"[...__ws.records.thoughts.values()].some(t=>t.source==='voice')",'true'));
-    await record('sent');
-    // A failed capture persists in the menu and clears at the beginning of the next request.
+    assert(await app.until('new-session',"document.querySelector('#session-sheet textarea')?.value",'Record a cue'));
+    await record('draft');
     await app.rpc('put',{c:'prefs',id:'speech_by',patch:{server:'http://127.0.0.1:1',model:'fixture'}});
-    await app.ask('workspace',"(__speech.talk.source='tone',true)");
-    app.send('capture-down');
-    await sleep(900);
-    app.send('capture-up');
-    await status(s=>!!s.error);
-    await record('error');
-    const first=read('first',(await app.state()).status.error);
-    assert.equal(first.status,0,first.stderr);
-    console.log('First menu item',first.stdout.trim());
-    app.send('capture-down');
-    await status(s=>!s.error);
-    app.send('capture-up');
+    app.send('talk-down');
+    await status(s=>s.level>0);
+    app.send('talk-up');
+    assert(await app.until('new-session',"document.querySelector('.speech-failure span')?.textContent",'Align52 could not reach the speech service.'));
     assert.equal(access.status,0,'Accessibility must expose the waiting status item');
     assert.match(access.stdout,/terminal waits/);
     assert.equal(selected.status,0,'Accessibility must choose the waiting terminal');

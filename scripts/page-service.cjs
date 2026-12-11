@@ -96,7 +96,7 @@ const net = require("node:net");
 const {once} = require("node:events");
 // Expose the byte connection only to the workspace document. A shown picture
 // and any frame it contains have no device connection.
-async function connectPage(page, core, url, query = '', devSurface = false) {
+async function connectPage(page, core, url, query = '', devSurface = false, environment) {
   const address = url + '/workspace.html' + query;
   const socket = net.createConnection(core.address);
   await once(socket, 'connect');
@@ -121,7 +121,7 @@ async function connectPage(page, core, url, query = '', devSurface = false) {
   socket.on('data', bytes => {
     delivery = delivery.then(() => page.evaluate(bytes => window.deliver(bytes), Array.from(bytes))).catch(() => socket.destroy());
   });
-  await page.addInitScript(devSurface => {
+  await page.addInitScript(({devSurface, environment}) => {
     if (window !== window.top) return;
     const callbacks = new Map(), listeners = new Map();
     const focus = at => {
@@ -130,17 +130,17 @@ async function connectPage(page, core, url, query = '', devSurface = false) {
     };
     const windows = devSurface && new BroadcastChannel('dev-preview-fixture-windows');
     // A tab window (`?window=`) asks for its project's main window, which is the other page here.
-    const tabWindow = new URLSearchParams(location.search).has('window');
+    const tabWindow = new URLSearchParams(location.search).has('window') || new URLSearchParams(location.search).has('session-sheet');
     if (windows && !tabWindow) windows.onmessage = event => focus(event.data);
     let serial = 0, channel, index = 0;
-    window.deliver = bytes => callbacks.get(channel)({ index: index++, message: new Uint8Array(bytes).buffer });
+    window.deliver = bytes => callbacks.get(channel)({ index: index++, message: environment ? {target:environment.id, generation:1, connection:1, sequence:index, bytes} : new Uint8Array(bytes).buffer });
     window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
     window.__TAURI_INTERNALS__ = {
       metadata: { currentWindow: { label: 'workspace' }, currentWebview: { label: 'workspace', windowLabel: 'workspace' } },
       transformCallback(cb) { callbacks.set(++serial, cb); return serial; },
       unregisterCallback(id) { callbacks.delete(id); },
       convertFileSrc(p) { return p; },
-      async invoke(cmd, args) {
+      async invoke(cmd, args, options) {
         if (cmd === 'page_surface' && devSurface) {
           const slot = document.querySelector('[aria-label="Running dev server"]');
           if (args.action.kind === 'server' && slot) {
@@ -161,22 +161,22 @@ async function connectPage(page, core, url, query = '', devSurface = false) {
           } else if (args.action.kind === 'close') {
             document.querySelector('iframe[data-run="' + args.run + '"]')?.remove();
           }
-        } else if (cmd === 'bridge_open') { channel = args.frames.id; await window.windowReady(); }
-        else if (cmd === 'bridge_send') await window.windowWire(Array.from(new Uint8Array(args)));
+        } else if (cmd === 'bridge_open') { if (args.secondary) return; channel = args.frames.id; await window.windowReady(); }
+        else if (cmd === 'bridge_send' && !options?.headers?.['x-align52-secondary']) await window.windowWire(Array.from(new Uint8Array(args)));
         else if (cmd === 'bridge_host') {
           const { id, name, args: a } = JSON.parse(args.frame);
           if (name === 'host.show' && a.surface === 'workspace' && a.at) {
             if (windows && tabWindow) windows.postMessage(a.at);
             else focus(a.at);
           }
-          const ok = name === 'host.pick' ? window.testFolder : name === 'host.window' && a.do === 'out' ? [] : null;
+          const ok = name === 'host.environments_list' ? {environments: environment ? [environment] : []} : name === 'host.pick' ? window.testFolder : name === 'host.window' && a.do === 'out' ? [] : null;
           return JSON.stringify({ t: 'reply', id, ok });
         } else if (cmd === 'plugin:event|listen') {
           const id = ++serial; listeners.set(id,args); return id;
         } else if (cmd === 'plugin:event|unlisten') listeners.delete(args.eventId);
       },
     };
-  }, devSurface);
+  }, {devSurface, environment});
   page.once('close', () => socket.destroy());
   await page.goto(address);
 }

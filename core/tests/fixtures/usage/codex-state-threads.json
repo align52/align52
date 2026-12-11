@@ -1,0 +1,30 @@
+[
+  {
+    "id": "019e0000-0000-7000-8000-000000000001",
+    "rollout_file": "rollout-2026-06-05T10-00-00-019e0000-0000-7000-8000-000000000001.jsonl",
+    "created_at_ms": 1780653600000,
+    "updated_at_ms": 1780653610000,
+    "tokens_used": 45000,
+    "model": "gpt-5.5",
+    "source": "cli"
+  },
+  {
+    "id": "019e0000-0000-7000-8000-000000000002",
+    "rollout_file": "rollout-2026-06-05T10-00-02-019e0000-0000-7000-8000-000000000002.jsonl",
+    "created_at_ms": 1780653602000,
+    "updated_at_ms": 1780653608000,
+    "tokens_used": 15000,
+    "model": "gpt-5.5",
+    "source": "{\"subagent\":{\"thread_spawn\":{\"parent_thread_id\":\"019e0000-0000-7000-8000-000000000001\"}}}",
+    "parent_id": "019e0000-0000-7000-8000-000000000001"
+  },
+  {
+    "id": "019e0000-0000-7000-8000-000000000003",
+    "rollout_file": "rollout-2026-06-05T10-00-05-019e0000-0000-7000-8000-000000000003.jsonl",
+    "created_at_ms": 1780653605000,
+    "updated_at_ms": 1780653606000,
+    "tokens_used": 9000,
+    "model": "codex-auto-review",
+    "source": "{\"subagent\":{\"other\":\"guardian\"}}"
+  }
+]

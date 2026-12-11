@@ -110,7 +110,7 @@ function fitStill(frame: HTMLIFrameElement, markup: string) {
   page.style.transform = 'scale(' + face.clientWidth / fitted + ')';
 }
 
-export function Thumbnail({page, stills, miniature}: {miniature?:boolean; page: BoardPage; stills: BoardStills}) {
+export function Thumbnail({page, stills}: {page: BoardPage; stills: BoardStills}) {
   const slot = useRef<HTMLDivElement>(null);
   const [content, setContent] = useState<Awaited<ReturnType<BoardStills['get']>>>();
   const [error, setError] = useState('');
@@ -131,10 +131,6 @@ export function Thumbnail({page, stills, miniature}: {miniature?:boolean; page: 
     observer.observe(slot.current!);
     return () => { active = false; observer.disconnect(); stills.removeEventListener(name, load); };
   }, [stills, page.version]);
-  if (miniature) {
-    const color = content && 'markup' in content && content.markup.match(/<rect\b[^>]*\sfill=["'](#[a-f\d]{3,8})["']/i)?.[1];
-    return <div ref={slot} class="pb-mini-ink" style={color ? {'--page-ink':color} : undefined}/>;
-  }
   return <div ref={slot} class="pb-thumbnail">{content && 'note' in content
     ? <NotePaper value={content.markdown ? content.note.split(/\r?\n/).map(firstLine).join('\n') : content.note}/>
     : content ? <div key={content.markup} class="kit-thumb-page" inert><iframe title={page.title + ' still'} tabIndex={-1}

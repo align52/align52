@@ -23,7 +23,7 @@ const screens = [
   'find',
   ...['projects', 'agents', 'voice'].map((s) => 'welcome-' + s),
 ];
-const comparison = ['startup', 'terminal', 'board', 'settings-agents', 'settings-models', 'settings-about'];
+const comparison = ['startup', 'terminal', 'board', 'settings-agents', 'settings-projects', 'settings-general'];
 const long =
   'The rehearsal timer keeps the remaining time visible when the conductor changes the running order during a performance';
 const now = Date.UTC(2026, 10, 27, 12);
@@ -82,7 +82,6 @@ function fixture(state, screen) {
   if (failing) {
     records.faults = { 'agents.usage': 'The agent usage could not be read.' };
     if (screen === 'result') records.faults['thought.changes'] = 'The package changes could not be read.';
-    if (screen === 'settings-models') records.faults['settings.models'] = 'The local model settings could not be read.';
     records.refuse = 'The project closed before the task was saved.';
     records.glance = { ...records.glance, failed: 1 };
     project.available = false;
@@ -102,12 +101,10 @@ function fixture(state, screen) {
   if (screen.startsWith('settings-')) {
     const set = (id,value) => { records.prefs = records.prefs.filter(p=>p.id!==id).concat({id,value,rev:2}); };
     const words = '京都の設計図 🫖 Répétition — ' + long;
-    if (screen === 'settings-thoughts') {
+    if (screen === 'settings-general') {
       records.login = {state:one ? 'on' : 'off'};
       if (longest) set('keep_days', 12345);
       if (failing) for (const name of ['host.capture_key','host.login','host.answer_key']) records.faults[name] = 'Host unavailable';
-    }
-    if (screen === 'settings-about') {
       records.update = empty ? {state:'off'} : failing ? {state:'failed',version:null,why:'Offline'} :
         longest || many ? {state:'available',version:'2.1.326',notes:words.repeat(8)} : {state:'current',version:'2.1.0'};
       if (failing) records.faults.version = 'Version unavailable';
@@ -120,12 +117,7 @@ function fixture(state, screen) {
       if (!one) records.usage.push({agent:'claude',plan:'5-hour window',resets:null,used:41,limit:null,unit:'percent'});
       if (longest) records.usage[0].plan = words;
     }
-    if (screen === 'settings-terminal' && longest) set('terminal_font', words);
-    if (screen === 'settings-models' && (one || many || longest)) {
-      set('own_model',{address:'http://127.0.0.1:11434/v1',model:longest ? words : 'qwen3:4b'});
-      records.localAgents = one ? ['codex'] : ['claude','codex'];
-      if (!one) set('chatgpt',{state:'signed_in',name:'Rehearsal studio',model:null,error:null});
-    }
+    if (screen === 'settings-appearance' && longest) set('terminal_font', words);
     if (screen === 'settings-voice' && !failing) {
       records.speech = {supported:true,model:empty?'none':'ready',have:empty?0:574000000,of:574000000,error:null};
       if (many || longest) set('speech_languages',['de','en','fr','pl']);

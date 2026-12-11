@@ -53,6 +53,32 @@ impl OpenCode {
     fn resume_args(handle: &str) -> [String; 2] {
         ["--session".into(), handle.into()]
     }
+
+    fn env(home: &Path, model: Option<&str>) -> Vec<(&'static str, String)> {
+        let folder = home.join(FOLDER).to_string_lossy().into_owned();
+        let settings = json!({ "plugins": [folder] });
+        let original = std::env::var("OPENCODE_CONFIG_CONTENT").unwrap_or_else(|_| "{}".into());
+        let server = (|| {
+            let mut config = serde_json::from_str::<Value>(&original).ok()?;
+            let obj = config.as_object_mut()?;
+            obj.entry("plugins")
+                .or_insert_with(|| json!([]))
+                .as_array_mut()?
+                .push(json!(home.join("board")));
+            if let Some(model) = model {
+                obj.insert("model".into(), json!(model));
+            }
+            Some(config.to_string())
+        })()
+        .unwrap_or_else(|| match model {
+            Some(model) => json!({ "plugins": [home.join("board")], "model": model }).to_string(),
+            None => original,
+        });
+        vec![
+            ("OPENCODE_CLI_CONFIG_CONTENT", settings.to_string()),
+            ("OPENCODE_CONFIG_CONTENT", server),
+        ]
+    }
 }
 
 #[rustfmt::skip]
@@ -161,6 +187,10 @@ impl Agent for OpenCode {
         !cfg!(windows)
     }
 
+    fn supports_effort(&self) -> bool {
+        false
+    }
+
     fn caps(&self) -> Caps {
         Caps {
             events: true,
@@ -209,24 +239,16 @@ impl Agent for OpenCode {
     /// The settings of its terminal interface for this run: the person's
     /// own, with the plugin's folder added.
     fn environment(&self, _: &Path, home: &Path) -> Vec<(&'static str, String)> {
-        let folder = home.join(FOLDER).to_string_lossy().into_owned();
-        let settings = json!({ "plugins": [folder] });
-        let original = std::env::var("OPENCODE_CONFIG_CONTENT").unwrap_or_else(|_| "{}".into());
-        let server = (|| {
-            let mut config = serde_json::from_str::<Value>(&original).ok()?;
-            config
-                .as_object_mut()?
-                .entry("plugins")
-                .or_insert_with(|| json!([]))
-                .as_array_mut()?
-                .push(json!(home.join("board")));
-            Some(config.to_string())
-        })()
-        .unwrap_or(original);
-        vec![
-            ("OPENCODE_CLI_CONFIG_CONTENT", settings.to_string()),
-            ("OPENCODE_CONFIG_CONTENT", server),
-        ]
+        Self::env(home, None)
+    }
+
+    /// For a new launched session, passes a chosen model through
+    /// `OPENCODE_CONFIG_CONTENT` alongside Align52's plugins: OpenCode's TUI
+    /// reads the last config document's `model` before `model.json`'s recent
+    /// list, and `--standalone` scopes this private server to the run alone.
+    fn launch_environment(&self, run: &Run) -> Vec<(&'static str, String)> {
+        let model = run.resume.is_none().then_some(run.model).flatten();
+        Self::env(run.home, model)
     }
 
     /// The person's words after a rule, as Codex is told them.

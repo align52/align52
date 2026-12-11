@@ -1,4 +1,5 @@
-import { pageDocument, pageGround } from './document.ts';
+import { stillPolicy } from './still-policy.ts';
+import { pageDocument, pageGround, themedKit } from './document.ts';
 import { basicMarkup, rasterURL } from './markup.ts';
 import { isRunForm, renderRunStill, type RunFile } from './forms/run/still.ts';
 export { escapeText, rasterURL } from './markup.ts';
@@ -6,7 +7,7 @@ export { escapeText, rasterURL } from './markup.ts';
 // Documents are built in an inert template inside the script-disabled frame.
 // Rebuild presentational elements with a positive list. No URL-bearing
 // attribute is copied except a self-contained raster image.
-export const shell = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; connect-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-src 'none'; form-action 'none'; base-uri 'none'"><meta name="referrer" content="no-referrer"><body></body>`;
+export const shell = `<!doctype html><meta charset="utf-8">${stillPolicy}<meta name="referrer" content="no-referrer"><body></body>`;
 
 export function paint(doc: Document, markup: string, running: boolean, disclosure = false) {
   const htmlTags = new Set(
@@ -36,6 +37,8 @@ export function paint(doc: Document, markup: string, running: boolean, disclosur
     }
   }
   doc.head.querySelector('[data-page-ground]')?.remove();
+  if (sourcePage.querySelector('style.align52-window-tokens')) doc.documentElement.dataset.theme = document.documentElement.dataset.theme;
+  else delete doc.documentElement.dataset.theme;
   const ground = pageGround(doc);
   ground.dataset.pageGround = '';
   doc.head.append(ground);
@@ -138,7 +141,8 @@ export async function embedCompanions(
       if (url) node.setAttribute('src', url);
     } else if (node.localName === 'link') {
       const style = page.createElement('style');
-      style.textContent = new TextDecoder().decode(bytes).replace(/<(?=\/style)/gi, '\\3c ');
+      const css = new TextDecoder().decode(bytes);
+      style.textContent = (name === 'kit.css' ? themedKit(css) : css).replace(/<(?=\/style)/gi, '\\3c ');
       node.replaceWith(style);
     }
   }

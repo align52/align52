@@ -205,7 +205,7 @@ export function lanes(sessions: UsageSession[], now: UsageNow[], names: Map<stri
   // A live session whose turns the service has not read yet still has a lane, from when it was seen.
   for (const n of now) {
     if (matched.has(n.session) || (n.state !== 'working' && n.state !== 'waiting')) continue;
-    const lane: Lane = { key: n.agent + ':' + n.session, agent: n.agent, session: n.agent_session, tokens: n.tokens, more: false, state: n.state, blocks: [] };
+    const lane: Lane = { key: n.agent + ':' + n.session, agent: n.agent, session: n.agent_session, tokens: n.tokens.total || null, more: false, state: n.state, blocks: [] };
     if (n.state === 'waiting') lane.blocks.push({ kind: 'wait', start: n.since ?? at, end: at, live: true, label: null, byTime: false, parts: 0, ticks: [], tokens: 0, writes: 0, timed: 0, turns: 0 });
     else reach(lane, n, at);
     out.push(lane);

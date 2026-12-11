@@ -1,0 +1,355 @@
+import { Key as ActionKey } from '../kit/key.tsx';
+import { RolloutPane, SignInPane } from './remote-pane.tsx';
+import { CommandField } from './agents.tsx';
+import { useEnvironmentAgents } from './environment-agents.ts';
+import { call, fail, selectEnvironment } from './model.ts';
+// Settings › Environments: saved environments, discovery ahead of manual SSH entry, and removal confirmation.
+import { useEffect, useRef, useState } from 'preact/hooks';
+import {
+  LOCAL_TARGET,
+  type DiscoveredEnvironment,
+  type Environment,
+  type TargetId,
+} from '../client.ts';
+import { Key } from '../kit/index.ts';
+import { RowSurface } from '../kit/rows.tsx';
+import { Failed, Loading, Refused } from '../signs/index.tsx';
+import { Glyph, I } from '../ui.tsx';
+import { EnvironmentMark } from './environment-mark.tsx';
+import {
+  discoveredAddress,
+  discoveredSourceLabel,
+  envStore,
+  environmentAddress,
+  environmentKind,
+  environmentStateLabel,
+  hopsSignature,
+  nameFromSshDestination,
+  validateSshDestination,
+} from './environments.ts';
+import {
+  addEnvironment,
+  discoverEnvironments,
+  loadEnvironments,
+  removeEnvironment,
+} from './environments-live.ts';
+import { FailedRow, taking } from './form.tsx';
+
+function EnvironmentAgents({env, close}: {env: Environment; close: () => void}) {
+  const inventory = useEnvironmentAgents(env.id);
+  const [commands, setCommands] = useState<Record<string, string>>();
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    void call('host.environment_commands', {target:env.id}).then(
+      result => { if (active) setCommands(result.commands); },
+      () => { if (active) setError('Align52 could not read the environment’s start commands.'); });
+    return () => { active = false; };
+  }, [env.id]);
+  if (error || inventory.error) return <Failed>{error || inventory.error}</Failed>;
+  const challenge = envStore.prompts.get(env.id);
+  if (challenge) return <SignInPane prompt={challenge}/>;
+  const rollout = envStore.rollouts.get(env.id);
+  if (rollout && !inventory.agents) return <RolloutPane rollout={rollout} onRetry={inventory.retry} onChooseEnvironment={close}/>;
+  if (!inventory.agents || !commands) return <Loading label={`Checking agents on ${env.name}`}/>;
+  const agents = inventory.agents.filter(a => a.installed);
+  const failure = inventory.agents.find(a => !a.installed && a.command_fails)?.command_fails;
+  if (!agents.length && failure) return <Failed>{failure}</Failed>;
+  if (!agents.length) return <p>No agents found on {env.name}.</p>;
+  return <div class="env-agents">{agents.map(a => <div class="env-agent" key={a.id}>
+    <span class="agent-name"><Glyph agent={a.id}/><b>{a.name}</b></span>
+    <CommandField a={a} saved={commands[a.id] ?? ''} save={async command => {
+      const result = await call('host.environment_command_set', {target:env.id, agent:a.id, command});
+      setCommands(result.commands);
+      return result.commands[a.id] ?? '';
+    }}/>
+    {a.command_fails && <span class="ag-note" title={a.command_fails}><Failed>{a.command_fails}</Failed></span>}
+  </div>)}</div>;
+}
+
+export function EnvironmentsPane() {
+  const [opened, setOpened] = useState<string>();
+  const [adding, setAdding] = useState<boolean | null>(null);
+  const [discovered, setDiscovered] = useState<DiscoveredEnvironment[]>([]);
+  const [discovering, setDiscovering] = useState(false);
+  const [discoveryAttempt, retryDiscovery] = useState(0);
+  const [discoverError, setDiscoverError] = useState('');
+  const [addingSig, setAddingSig] = useState('');
+  const [addError, setAddError] = useState('');
+  const [manualOpen, setManualOpen] = useState(false);
+  const [sshText, setSshText] = useState('');
+  const [manualBusy, setManualBusy] = useState(false);
+  const [manualError, setManualError] = useState('');
+  const [removingId, setRemovingId] = useState<TargetId | null>(null);
+  const [removeBusy, setRemoveBusy] = useState(false);
+  const [removeError, setRemoveError] = useState('');
+  const [loadFailed, setLoadFailed] = useState(false);
+  const sshInput = useRef<HTMLInputElement>(null);
+
+  const reloadList = () => {
+    setLoadFailed(false);
+    void loadEnvironments()
+      .then(saved => setAdding(current => current ?? saved.length === 0))
+      .catch(() => setLoadFailed(true));
+  };
+
+  useEffect(() => {
+    reloadList();
+  }, []);
+
+  useEffect(() => {
+    if (!adding) return;
+    let current = true;
+    setDiscovering(true);
+    setDiscoverError('');
+    void discoverEnvironments()
+      .then(items => { if (current) setDiscovered(items); })
+      .catch((e: unknown) => { if (current) setDiscoverError(e instanceof Error ? e.message : String(e)); })
+      .finally(() => { if (current) setDiscovering(false); });
+    return () => { current = false; };
+  }, [adding, discoveryAttempt]);
+
+  const toggleAdd = () => {
+    const next = !adding;
+    setAdding(next);
+    setAddError('');
+    setManualError('');
+    if (!next) setManualOpen(false);
+  };
+
+  const all = envStore.allEnvironments();
+  const savedSigs = new Set(envStore.environments.map((e) => hopsSignature(e.hops)));
+  const visibleFound = discovered.filter((d) => !savedSigs.has(hopsSignature(d.hops)));
+
+  const pickDiscovered = async (item: DiscoveredEnvironment) => {
+    const sig = hopsSignature(item.hops);
+    if (addingSig) return;
+    setAddingSig(sig);
+    setAddError('');
+    try {
+      await addEnvironment(item.name, item.hops);
+      setDiscovered((prev) => prev.filter((x) => hopsSignature(x.hops) !== sig));
+    } catch (e) {
+      setAddError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setAddingSig('');
+    }
+  };
+
+  const submitManual = async () => {
+    if (manualBusy) return;
+    const checked = validateSshDestination(sshText);
+    if ('error' in checked) {
+      setManualError(checked.error);
+      sshInput.current?.focus();
+      return;
+    }
+    setManualBusy(true);
+    setManualError('');
+    try {
+      const name = nameFromSshDestination(checked.host);
+      await addEnvironment(name, [{ kind: 'ssh', host: checked.host }]);
+      setSshText('');
+      setManualOpen(false);
+    } catch (e) {
+      setManualError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setManualBusy(false);
+    }
+  };
+
+  const startRemove = (id: TargetId) => {
+    setRemovingId(id);
+    setRemoveError('');
+  };
+
+  const cancelRemove = () => {
+    setRemovingId(null);
+    setRemoveError('');
+  };
+
+  const confirmRemove = async (env: Environment) => {
+    if (removeBusy) return;
+    setRemoveBusy(true);
+    setRemoveError('');
+    try {
+      await removeEnvironment(env.id);
+      setRemovingId(null);
+    } catch (e) {
+      setRemoveError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setRemoveBusy(false);
+    }
+  };
+
+  const removingEnv = removingId ? envStore.environmentById(removingId) : undefined;
+
+  return (
+    <div class="env-pane" data-env-pane>
+      {loadFailed && (
+        <FailedRow keys={<ActionKey type="button" class="btn" onClick={reloadList}>Read environments again</ActionKey>}>
+          Align52 could not read environments.
+        </FailedRow>
+      )}
+      <div class="env-row env-head" aria-hidden="true">
+        <span />
+        <span>Environment</span>
+        <span class="env-col-kind">Kind</span>
+        <span class="env-col-addr">Address</span>
+        <span class="env-col-state">State</span>
+      </div>
+      <div class="env-list kit-tone-rows" role="list" aria-label="Environments">
+        {all.map((env) => {
+          const addr = environmentAddress(env, envStore.environments);
+          const kind = environmentKind(env);
+          const state = environmentStateLabel(env);
+          const local = env.id === LOCAL_TARGET;
+          const isRemoving = removingEnv?.id === env.id;
+          return (
+            <div key={env.id} class="env-item" role="listitem" data-env-id={env.id}>
+              {!isRemoving ? (
+                <RowSurface class="env-row">
+                  {!local && !env.sandbox ? <ActionKey type="button" rank="quiet" square class="ib" aria-label={`Agents on ${env.name}`} aria-expanded={opened === env.id}
+                    onClick={() => setOpened(opened === env.id ? undefined : env.id)}><I n="chev"/></ActionKey> : <EnvironmentMark env={env} />}
+                  {env.id === envStore.activeTarget ? <span class="env-name" title={env.name}>{env.name}</span> :
+                    <button class="env-name" title={`Connect this window to ${env.name}`} onClick={() => void selectEnvironment(env.id).catch(fail)}>{env.name}</button>}
+                  <span class="env-kind env-col-kind">{kind}</span>
+                  <span class="env-addr env-col-addr mono" title={addr}>{addr}</span>
+                  <span class="env-state env-col-state">{state}</span>
+                  {!local && (
+                    <ActionKey rank="quiet" square
+                      type="button"
+                      class="ib env-rm"
+                      aria-label={env.sandbox ? `End ${env.name}` : `Remove ${env.name}`}
+                      title={env.sandbox ? `End ${env.name}` : `Remove ${env.name}`}
+                      onClick={(e) => { taking(e); startRemove(env.id); }}
+                    >
+                      <I n="x" />
+                    </ActionKey>
+                  )}
+                </RowSurface>
+              ) : (
+                <div class="env-removal" role="region" aria-label={`Removing ${env.name}`} data-removing-env={env.id}>
+                  <div class="env-removal-main">
+                    <span class="env-removal-id">
+                      <EnvironmentMark env={env} />
+                      <span class="env-name">{env.name}</span>
+                      <span class="env-addr mono" title={addr}>{addr}</span>
+                    </span>
+                    <span class="env-removal-tail">
+                      <span class="env-removal-note">
+                        {env.sandbox
+                          ? `Ending ${env.name} stops its container. Unkept changes wait in its diff.`
+                          : `Remote files and sessions stay on ${env.name}.`}
+                      </span>
+                      <span class="env-removal-acts">
+                        <ActionKey type="button" class="btn" disabled={removeBusy} onClick={cancelRemove}>
+                          {env.sandbox ? 'Keep running' : 'Keep connection'}
+                        </ActionKey>
+                        <ActionKey rank="primary" type="button" class="key" disabled={removeBusy} onClick={() => void confirmRemove(env)}>
+                          {env.sandbox ? `End ${env.name}` : `Remove ${env.name} connection`}
+                        </ActionKey>
+                      </span>
+                    </span>
+                  </div>
+                  {removeError && <Failed class="env-removal-err">{removeError}</Failed>}
+                </div>
+              )}
+              {opened === env.id && !isRemoving && <EnvironmentAgents key={hopsSignature(env.hops)} env={env} close={() => setOpened(undefined)}/>}
+            </div>
+          );
+        })}
+      </div>
+
+      <div class="env-add-group">
+        <Key icon={<I n="plus" />} aria-expanded={!!adding} onClick={toggleAdd}>Add environment</Key>
+      </div>
+
+      {adding && (
+        <div class="env-discover" data-env-discover>
+          {discovering && <div class="env-discover-loading"><Loading local label="Looking for environments" /></div>}
+          {discoverError && (
+            <FailedRow keys={<ActionKey type="button" class="btn" onClick={() => retryDiscovery(n => n + 1)}>Look for environments again</ActionKey>}>
+              Align52 could not look for environments. {discoverError}
+            </FailedRow>
+          )}
+          {addError && <FailedRow>{addError}</FailedRow>}
+          {visibleFound.length > 0 && (
+            <div class="env-found-list kit-tone-rows" role="list" aria-label="Discovered environments">
+              {visibleFound.map((item) => {
+                const sig = hopsSignature(item.hops);
+                const source = discoveredSourceLabel(item);
+                const addr = discoveredAddress(item, envStore.environments);
+                return (
+                  <RowSurface
+                    key={sig}
+                    as="button"
+                    type="button"
+                    class="env-found"
+                    disabled={addingSig === sig}
+                    aria-label={`Add ${item.name}, ${source}, ${addr}`}
+                    onClick={() => void pickDiscovered(item)}
+                  >
+                    <EnvironmentMark env={item} />
+                    <span class="env-name" title={item.name}>{item.name}</span>
+                    <span class="env-source" title={source}>{source}</span>
+                    <span class="env-addr mono" title={addr}>{addr}</span>
+                    <I n="chev" />
+                  </RowSurface>
+                );
+              })}
+            </div>
+          )}
+
+          <div class="env-manual" data-env-manual>
+            <button
+              type="button"
+              class="env-manual-toggle"
+              aria-expanded={manualOpen}
+              onClick={(e) => {
+                taking(e);
+                const next = !manualOpen;
+                setManualOpen(next);
+                setManualError('');
+                if (next) requestAnimationFrame(() => sshInput.current?.focus());
+              }}
+            >
+              <span>Enter SSH address</span>
+              <I n="chev" />
+            </button>
+            {manualOpen && (
+              <div class="env-manual-body">
+                <div class="env-manual-inline">
+                  <input
+                    ref={sshInput}
+                    type="text"
+                    class="env-ssh-input"
+                    aria-label="SSH address"
+                    placeholder="user@host"
+                    spellcheck={false}
+                    autocomplete="off"
+                    value={sshText}
+                    data-refused={!!manualError || undefined}
+                    onInput={(e) => { setSshText(e.currentTarget.value); if (manualError) setManualError(''); }}
+                    onKeyDown={(e) => {
+                      if (e.isComposing) return;
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        void submitManual();
+                      }
+                    }}
+                  />
+                  <ActionKey type="button" class="btn" disabled={manualBusy} onClick={() => void submitManual()}>
+                    Add SSH host
+                  </ActionKey>
+                </div>
+                {manualError && <Refused class="env-manual-err">{manualError}</Refused>}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

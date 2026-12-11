@@ -2,9 +2,9 @@
 # host/scripts/smoke.sh: builds Align52 with a core that has the fixture agent, runs it on a
 # temporary data folder and drives it through its debug channel: a core ten seconds slow to start (the window shown
 # before it is there, and a quit while it starts leaving nothing running), first-start welcome into the empty window,
-# ⌘N's New session menu (choosing a project and starting an agent whose terminal tab and sidebar row carry its mark
+# ⌘N's New session sheet (choosing a project and starting an agent whose terminal tab and sidebar row carry its mark
 # from the start, waiting at Idle with "Waiting for a prompt" until its first prompt starts a turn), direct capture in
-# a project, folder-trust and agent questions in a terminal's strip (with rule 5's global answer keys, affirm, speech
+# a project, folder-trust and agent questions in a terminal's strip (with the waiting-terminal shortcut, in-window answers, speech
 # into a reply field, and strip keys), the status menu and result pane, the workspace (shells, splits, Focus surface,
 # dragging a tab, divider, Find, Copy/Paste, adopted agent sessions, sign-in terminal in Scratch, text size, close
 # countdown, Move to sidebar and restore, Stop, terminal preferences), the sidebar's slide and scrolling without bars,
@@ -301,7 +301,7 @@ until_has workspace "eval __ws.ui.view + ' ' + !!document.querySelector('.welcom
   && for _ in $(seq 1 100); do grep -q '"event":"window"' "$log" && break; sleep 0.1; done && grep -q '"event":"window"' "$log" \
   && pass "the workspace window opens at launch, on the welcome, once its page has drawn" || fail "the workspace window opens"
 # A core built with its fixtures lists its agents when asked, as a normal one does at start, and runs their commands then.
-send 'call put {"c":"prefs","id":"agent","patch":"fixture"}' 'call agents.detect {}'
+send 'call agents.detect {}'
 # Every agent on this Mac answers in its own time, and one asks its servers first: what follows waits for them all,
 # since their rows redraw the pages, which is no rest.
 for _ in $(seq 1 100); do grep -q '"name":"agents.detect"' "$log" && break; sleep 0.1; done
@@ -339,20 +339,22 @@ usual="$([ "$reduced" = true ] && echo still || echo full)"
 [ "$(js workspace "String(isSecureContext && typeof navigator.mediaDevices?.getUserMedia === 'function')")" = true ] \
   && pass "the workspace page may ask for the microphone (secure, with getUserMedia)" || fail "the workspace page offers getUserMedia"
 
-if part "New session menu, agent mark, waiting session and first prompt"; then
+if part "New session sheet, agent mark, waiting session and first prompt"; then
 fixture_project || { fail "the fixture folder opens"; exit 1; }
 until_has workspace "text #sidebar" 10 "project" && pass "choosing a folder opens it as a workspace" || fail "the folder opens"
 js workspace "(window.smokePriorTerminals = new Set(__ws.records.terminals.keys()), __ws.command('new-task'), 1)" >/dev/null
-until_has workspace "eval String(!!document.activeElement?.closest('#session-menu:popover-open') && __ws.ui.sheet === null && !document.querySelector('.popup-layer:not([inert]) .sheet'))" 5 "true" \
-  && until_has workspace "text #session-menu" 5 "Fixture agent" \
-  && pass "⌘N opens the New session menu above the workspace with its project and installed agents" || fail "New session menu opens" "$(ask workspace "text #session-menu")"
-shot new-session-menu workspace
-ask workspace "click #session-menu .session-project" >/dev/null
-until_has workspace "eval document.querySelector('#session-menu')?.getAttribute('aria-label') + ' ' + (document.querySelector('#session-menu button[value=\"$project\"]')?.textContent ?? '')" 5 "Choose project project" \
-  && ask workspace "click #session-menu button[value=\"$project\"]" >/dev/null \
-  && until_has workspace "eval document.querySelector('#session-menu')?.getAttribute('aria-label') + ' ' + !!document.querySelector('#session-menu button[value=fixture]')" 5 "New session true" \
-  && ask workspace "click #session-menu button[value=fixture]" >/dev/null \
-  && pass "choosing a project in New session starts the chosen agent in a terminal there" || fail "New session project choice" "$(ask workspace "text #session-menu")"
+until_has workspace "eval String(!!document.activeElement?.matches('#session-sheet textarea') && __ws.ui.sheet === null && !document.querySelector('.popup-layer:not([inert]) .sheet'))" 5 "true" \
+  && pass "⌘N opens the New session sheet above the workspace with the prompt taking the keyboard" || fail "New session sheet opens" "$(ask workspace "text #session-sheet")"
+shot new-session-sheet workspace
+js workspace "(document.querySelector('#session-sheet .session-project button')?.click(), 1)" >/dev/null
+until_has workspace "eval String(!!document.querySelector('.surface-menu[aria-label=Project] [role=menuitemradio]'))" 5 "true" \
+  && js workspace "([...document.querySelectorAll('.surface-menu[aria-label=Project] [role=menuitemradio]')].find(b => b.title === __ws.records.projects.get('$project')?.name)?.click(), 1)" >/dev/null \
+  && js workspace "(document.querySelector('#session-sheet button[aria-label=Agent]')?.click(), 1)" >/dev/null \
+  && until_has workspace "eval document.querySelector('.surface-menu[aria-label=Agent]')?.innerText ?? ''" 5 "Fixture agent" \
+  && js workspace "([...document.querySelectorAll('.surface-menu[aria-label=Agent] [role=menuitemradio]')].find(b => b.title === 'Fixture agent')?.click(), 1)" >/dev/null \
+  && until_has workspace "eval [...document.querySelectorAll('#session-sheet footer button')].at(-1)?.getAttribute('aria-label') ?? ''" 5 "Start Fixture agent" \
+  && js workspace "([...document.querySelectorAll('#session-sheet footer button')].at(-1).click(), 1)" >/dev/null \
+  && pass "the New session sheet starts the chosen agent in a terminal of the chosen project" || fail "New session sheet start" "$(ask workspace "text #session-sheet")"
 until_has workspace "eval String(!!__ws.current()?.id && !smokePriorTerminals.has(__ws.current().id) && __ws.records.terminals.get(__ws.current().id)?.agent === 'fixture')" 10 "true" \
   || fail "New session opens a terminal for the agent"
 ns=$(js workspace "__ws.current().id")
@@ -376,7 +378,7 @@ fi
 
 if part "Capture in a project"; then
 fixture_project || { fail "the fixture folder opens"; exit 1; }
-js workspace "__ws.call('thought.capture', { id: __ws.uuid7(), project_id: '$project', source: 'typed', text: 'Hello from the smoke', strokes: [] })" >/dev/null
+js workspace "__ws.call('thought.capture', { id: __ws.uuid7(), project_id: '$project', agent: 'fixture', source: 'typed', text: 'Hello from the smoke', strokes: [] })" >/dev/null
 until_has workspace "$(thought 'Hello from the smoke' phase)" 8 "working" \
   && [ "$(js workspace "String([...__ws.records.thoughts.values()].find(t=>t.text==='Hello from the smoke')?.hold_until == null)")" = true ] \
   && [ "$(hstate 'd["status"]["description"]')" = Align52 ] \
@@ -393,17 +395,14 @@ send "menu tray-terminal-$terminal"
 shot trust workspace
 until_has workspace "text .strip" 5 "asks in its terminal" \
   && pass "the trust prompt shows in its pane's strip, which sends the keyboard to the terminal" || fail "the trust prompt shows in its pane"
-# The answer keys always do something (plan, "Where Align52 shows itself", rule 5): on a question only its terminal
-# answers, ⌃⌥Y, ⌃⌥N and ⌃⌥J each bring the window forward at that terminal, and none asks the core to answer it.
+# The waiting-terminal shortcut focuses its terminal and sends no answer.
 inputs=$(grep -c '"event":"input"' "$log")
-moved=0
-for k in y n j; do
-  js workspace "(__ws.show('statistics'), 1)" >/dev/null
-  until_has workspace "eval __ws.ui.view" 3 "statistics" >/dev/null && send "hotkey $k" && until_has workspace "eval __ws.ui.view" 5 "$project" >/dev/null && moved=$((moved + 1))
-done
-[ "$moved" = 3 ] && [ "$(grep -c '"event":"input"' "$log")" = "$inputs" ] && [ "$(grep -c '"event":"key","goes":"Question(' "$log")" -ge 3 ] \
-  && pass "rule 5: on a question only its terminal answers, ⌃⌥Y, ⌃⌥N and ⌃⌥J each bring the window to that terminal, and none answers for the person" \
-  || fail "the answer keys on a terminal question" "$moved of 3"
+js workspace "(__ws.show('statistics'), 1)" >/dev/null
+until_has workspace "eval __ws.ui.view" 3 "statistics" && send "hotkey j" \
+  && until_has workspace "eval __ws.ui.view" 5 "$project" \
+  && [ "$(grep -c '"event":"input"' "$log")" = "$inputs" ] \
+  && pass "the waiting-terminal shortcut focuses the terminal and leaves the prompt unanswered" \
+  || fail "the waiting-terminal shortcut"
 term_line "event:ready"
 until_has workspace "eval String(![...__ws.records.questions.values()].some(q => q.state==='open' && q.reply_via==='terminal'))" 5 "true" || fail "the answered trust prompt clears"
 term_line "event:turn_started"
@@ -416,8 +415,8 @@ until_has workspace "text .strip" 5 "Deploy to staging?" && ask workspace "text 
   && pass "the same question shows in its pane's strip with the same answers" || fail "the question shows in its pane"
 until_has workspace "eval String(!!document.querySelector('.side [aria-label=\"A terminal waits\"]'))" 5 true && pass "the project marks its waiting terminal" || fail "waiting terminal sign"
 shot pane-question workspace
-send affirm
-until_has workspace "$(screen)" 10 "answer:yes" && pass "affirm, as its global shortcut sends it, answers the agent" \
+js workspace "(document.querySelector('.strip button[title=Yes]').click(), 1)" >/dev/null
+until_has workspace "$(screen)" 10 "answer:yes" && pass "Yes in the question strip answers the agent" \
   || fail "affirm answers the question"
 term_line "ask:Ship it too?"
 until_has workspace "text .strip" 10 "Ship it too?" || fail "a second question shows in the pane"
@@ -428,13 +427,13 @@ echo "yes, and tag the release" > "$tmp/says"
 reply="document.querySelector('.strip .reply input')"
 until_has workspace "eval String(!!__ws.records.prefs.get('speech_by')?.value)" 3 "true" \
   && js workspace "(__speech.talk.source = 'tone', $reply.focus(), $reply.dispatchEvent(new KeyboardEvent('keydown', { code: 'Space', key: ' ', altKey: true, bubbles: true, cancelable: true })), 1)" >/dev/null
-until_has workspace "eval document.querySelector('.strip .reply')?.dataset.hears + ' ' + !!document.querySelector('.strip .reply .lvl')" 5 "true true" \
-  && pass "⌥Space held in a question's reply field records for that field: its wave shows in the field's own row" || fail "the reply field listens"
-sleep 1
+until_has workspace "eval String(__speech.live() && __speech.talk.destination?.element === $reply && !!document.querySelector('.listening-mark:popover-open'))" 5 "true" \
+  && pass "⌥Space held in a question's reply field records for that field: the mark shows at its caret" || fail "the reply field listens"
+until_has workspace "eval String((__speech.audio()?.frames ?? 0) > (__speech.audio()?.rate ?? 0)/3)" 5 true || fail "reply audio reached the recorder"
 js workspace "(document.dispatchEvent(new KeyboardEvent('keyup', { code: 'Space', key: ' ', bubbles: true })), 1)" >/dev/null
 until_has workspace "eval $reply.value + ' ' + __speech.live() + ' ' + __ws.records.dictations.size" 10 "yes, and tag the release false 0" \
   && [ "$(js workspace "String(!!document.querySelector('.strip [data-question]'))")" = true ] && [ "$(ask workspace "$(screen)" | grep -c 'answer:')" = 1 ] \
-  && pass "what was said arrives in the reply field as words; the question is still open and nothing was sent to the agent; no microphone and no row is left" || fail "speech into a reply field" "$(js workspace "$reply.value + ' ' + JSON.stringify(__speech.talk)")"
+  && pass "what was said arrives in the reply field as words; the question is still open and nothing was sent to the agent; no microphone and no row is left" || fail "speech into a reply field" "$(js workspace "String(__speech.live())")"
 js workspace "($reply.value = '', 1)" >/dev/null
 send 'call delete {"c":"prefs","id":"speech_by"}'
 press workspace ".strip [data-question]" 1 >/dev/null
@@ -454,8 +453,8 @@ until_has workspace "eval [...__ws.records.questions.values()].some(q=>q.state==
 terminal=$(hstate 'd["status"]["prompts"][0]["terminal"]')
 send "menu tray-terminal-$terminal"
 until_has workspace "eval __ws.current()?.id" 5 "$terminal" || fail "status menu selects the waiting terminal"
-send "hotkey y"
-until_has workspace "$(screen)" 10 "answer:yes" || fail "answer from another app"
+js workspace "(document.querySelector('.strip button[title=Yes]').click(), 1)" >/dev/null
+until_has workspace "$(screen)" 10 "answer:yes" || fail "answer in the workspace"
 term_line "event:turn_finished:All green."
 until_has workspace "eval [...__ws.records.results.values()].some(r=>r.summary==='All green.')" 10 True || fail "the result reaches the window"
 [ "$(hstate 'd["status"]["description"]')" = Align52 ] || fail "a result leaves the icon at rest"
@@ -530,8 +529,8 @@ loose=$(js workspace "__ws.current().id")
 until_has workspace "eval String(__ws.records.terminals.get('$loose')?.project_id)" 5 "null" \
   && until_has workspace "eval document.querySelector('.srow[data-id=\"$loose\"]')?.closest('.ws')?.querySelector('.name .lbl')?.textContent" 5 "Scratch" && pass "a sign-in terminal runs with no project and is listed in Scratch" || fail "a sign-in terminal"
 js workspace "(__ws.command('new-task'), 1)" >/dev/null
-until_has workspace "eval String(!!document.activeElement?.closest('#session-menu:popover-open') && __ws.ui.sheet === null && !document.querySelector('.popup-layer:not([inert]) .sheet'))" 3 true \
-  && pass "New session opens the project and agent menu above the workspace" || fail "New session"
+until_has workspace "eval String(!!document.activeElement?.matches('#session-sheet textarea') && __ws.ui.sheet === null && !document.querySelector('.popup-layer:not([inert]) .sheet'))" 3 true \
+  && pass "New session opens its sheet above the workspace" || fail "New session"
 send "key workspace Escape"
 js workspace "(__ws.focusSession('$shell'), __ws.command('bigger'), __ws.command('bigger'), 1)" >/dev/null
 cell="(e => e.term.options.fontSize * 0.60205)(__ws.engines.get('$shell'))"
@@ -644,7 +643,8 @@ bars="[...document.querySelectorAll('*')].filter(e => { const s = getComputedSty
 js workspace "(__ws.show('statistics'), 1)" >/dev/null
 sleep 0.3
 # A sheet taller than the window: it says there is more below, then, scrolled to its end, more above.
-js workspace "(__ws.open({ kind: 'settings', at: 'about' }), 1)" >/dev/null
+js workspace "(__ws.open({ kind: 'settings', at: 'general' }), 1)" >/dev/null
+js workspace "([...document.querySelectorAll('.settings button')].find(b => b.textContent.trim() === 'Read licences')?.click(), 1)" >/dev/null
 more="document.querySelector('.set-pane').dataset.more"
 [ -z "$(js workspace "$bars")" ] && until_has workspace "eval $more" 3 "down" \
   && js workspace "(document.querySelector('.set-pane').scrollTop = 9999, 1)" >/dev/null && until_has workspace "eval $more" 3 "up" \
@@ -654,9 +654,13 @@ more="document.querySelector('.set-pane').dataset.more"
 at="__ws.ui.sheet?.at + ' ' + document.querySelector('.set-nav [aria-selected=true]')?.textContent.replace(/[^A-Za-z]/g, '') + ' ' + document.activeElement?.id"
 press workspace ".sheet" 2 true >/dev/null
 until_has workspace "eval $at" 3 "agents Agents" && js workspace "(document.querySelector('#set-tab-agents').focus(), 1)" >/dev/null && press workspace "#set-tab-agents" ArrowDown >/dev/null \
-  && until_has workspace "eval $at" 3 "models Models set-tab-models" \
+  && until_has workspace "eval $at" 3 "projects Projects set-tab-projects" \
   && [ "$(js workspace "(s => String(__ws.ui.sidebar && Math.abs((s.left + s.right) / 2 - innerWidth / 2) <= 0.5 && !document.querySelector('.wake canvas')))(document.querySelector('.sheet').getBoundingClientRect())")" = true ] \
-  && pass "Settings is one sheet on the window's centre, the sidebar open: ⌘2 shows Agents, the arrows move through its sections with the keyboard (Models follows), and no glyphs are shed as it comes" || fail "Settings' sections" "$(js workspace "$at")"
+  && pass "Settings is one sheet on the window's centre, the sidebar open: ⌘2 shows Agents, the arrows move through its sections with the keyboard (Projects follows), and no glyphs are shed as it comes" || fail "Settings' sections" "$(js workspace "$at")"
+press workspace ".sheet" 4 true >/dev/null
+until_has workspace "eval $at" 3 "environments Environments" && press workspace "#set-tab-environments" ArrowDown >/dev/null \
+  && until_has workspace "eval $at" 3 "appearance Appearance set-tab-appearance" \
+  && pass "⌘4 opens Environments and the next section is Appearance" || fail "Settings › Environments shortcut" "$(js workspace "$at")"
 js workspace "(__ws.open({ kind: 'settings', at: 'projects' }), 1)" >/dev/null
 until_has workspace "eval $at" 3 "projects Projects" && shot settings-projects workspace || fail "Settings › Projects" "$(js workspace "$at")"
 js workspace "(__ws.command('close-tab'), 1)" >/dev/null
@@ -674,34 +678,34 @@ record() {
 key_row() { echo "eval (r => [r.querySelector('.rec kbd')?.textContent ?? 'no key', r.querySelector('.rec').getAttribute('aria-pressed'), document.querySelector('.sheet .sh-hint [data-sign=refused]')?.textContent ?? ''].join(' | '))($(setting "$1"))"; }
 
 pref() { echo "eval JSON.stringify(__ws.records.prefs.get('$1')?.value ?? null)"; }
-js workspace "(__ws.show('statistics'), __ws.open({ kind: 'settings', at: 'thoughts' }), 1)" >/dev/null
-until_has workspace "text .set-pane" 5 "Key to start a session, from any app" || fail "the Thoughts section shows its rows"
+js workspace "(__ws.show('statistics'), __ws.open({ kind: 'settings', at: 'general' }), 1)" >/dev/null
+until_has workspace "text .set-pane" 5 "Start a session" || fail "General shows the shortcut rows"
 # The keyboard's own names: a Mac's web view cannot say what a key prints, so the host does, from the layout in use.
 layout="$(js workspace "__ws.call('host.layout', {}).then((m) => [[...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].every((c) => [...(m['Key' + c] ?? '')].length === 1), [...'0123456789'].every((d) => m['Digit' + d]), Object.keys(m).length].join(' '))")"
 case "$layout" in "true true "*) pass "the host says what each key prints in the keyboard layout in use, by its place ($(echo "$layout" | cut -d' ' -f3) keys): the names of keys bound by their place" ;; *) fail "the keyboard layout from the host" "$layout" ;; esac
 # The capture key: recorded, refused by the rule in its own sentence, registered with the system, and back to the default.
-js workspace "(__ws.open({ kind: 'settings', at: 'thoughts' }), 1)" >/dev/null
-until_has workspace "$(key_row "Key to start a session, from any app")" 5 "| false |" || fail "the capture key's row"
-at_start="$(ask workspace "$(key_row "Key to start a session, from any app")")"
-record "Key to start a session, from any app" KeyK
-bare="$(ask workspace "$(key_row "Key to start a session, from any app")")"
-record "Key to start a session, from any app" Space false false false true
-kept="$(ask workspace "$(key_row "Key to start a session, from any app")")"
+js workspace "(__ws.open({ kind: 'settings', at: 'general' }), 1)" >/dev/null
+until_has workspace "$(key_row "Start a session")" 5 "| false |" || fail "the capture key's row"
+at_start="$(ask workspace "$(key_row "Start a session")")"
+record "Start a session" KeyK
+bare="$(ask workspace "$(key_row "Start a session")")"
+record "Start a session" Space false false false true
+kept="$(ask workspace "$(key_row "Start a session")")"
 case "$bare|$kept" in *"A shortcut needs Control, Option (Alt) or Command (the Windows key) held with its key."*"|"*"The system keeps that combination for itself."*) pass "a bare key and a combination the system keeps are refused in the Settings foot, and the key in use stays (${at_start%% |*})" ;; *) fail "the recorder's refusals" "$bare || $kept" ;; esac
 shot settings-key-refused workspace
-js workspace "(r => (r.querySelector('.rec').click(), 1))($(setting "Key to start a session, from any app"))" >/dev/null
+js workspace "(r => (r.querySelector('.rec').click(), 1))($(setting "Start a session"))" >/dev/null
 sleep 0.3
-js workspace "(r => (r.querySelector('.rec').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true })), 1))($(setting "Key to start a session, from any app"))" >/dev/null
-until_has workspace "eval $(setting "Key to start a session, from any app").querySelector('.rec').getAttribute('aria-pressed') + ' ' + __ws.ui.sheet?.kind" 3 "false settings" \
+js workspace "(r => (r.querySelector('.rec').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true })), 1))($(setting "Start a session"))" >/dev/null
+until_has workspace "eval $(setting "Start a session").querySelector('.rec').getAttribute('aria-pressed') + ' ' + __ws.ui.sheet?.kind" 3 "false settings" \
   && pass "Escape leaves the recorder and changes nothing; the sheet stays" || fail "Escape in the recorder"
-record "Key to start a session, from any app" F9 true true true
-until_has workspace "$(key_row "Key to start a session, from any app")" 5 "⌃⌥⇧F9 | false | " && until_has workspace "$(pref capture_key)" 3 '"code":"F9"' \
+record "Start a session" F9 true true true
+until_has workspace "$(key_row "Start a session")" 5 "⌃⌥⇧F9 | false | " && until_has workspace "$(pref capture_key)" 3 '"code":"F9"' \
   && [ "$(js workspace "__ws.call('host.capture_key', {}).then((r) => r.key?.code)")" = F9 ] && grep -q '"event":"capture-key".*"code":"F9".*"ok":true\|"event":"capture-key".*"ok":true.*"code":"F9"' "$log" \
-  && pass "a combination pressed in the recorder is asked of the system through the host, registered, stored as the preference and shown as the key in use (⌃⌥⇧F9)" || fail "a capture key of the person's own" "$(ask workspace "$(key_row "Key to start a session, from any app")")"
+  && pass "a combination pressed in the recorder is asked of the system through the host, registered, stored as the preference and shown as the key in use (⌃⌥⇧F9)" || fail "a capture key of the person's own" "$(ask workspace "$(key_row "Start a session")")"
 shot settings-key-own workspace
-js workspace "(r => ([...r.querySelectorAll('.btn')].find((b) => b.textContent === 'Use ⌃⌥Space').click(), 1))($(setting "Key to start a session, from any app"))" >/dev/null
+js workspace "(r => ([...r.querySelectorAll('.btn')].find((b) => b.textContent === 'Use ⌃⌥Space').click(), 1))($(setting "Start a session"))" >/dev/null
 sleep 1
-back="$(ask workspace "$(key_row "Key to start a session, from any app")")"
+back="$(ask workspace "$(key_row "Start a session")")"
 case "$back" in
   "⌃⌥Space | false | ") [ "$(ask workspace "$(pref capture_key)")" = null ] && pass "Use ⌃⌥Space registers the system's own key again and removes the preference" || fail "back to the default key" "$back" ;;
   *"That key is taken by the system or another app."*) [ "$(js workspace "__ws.call('host.capture_key', {}).then((r) => r.key?.code)")" = F9 ] \
@@ -714,39 +718,19 @@ until_has workspace "eval (r => r ? r.querySelector('.v')?.textContent + ' | ' +
   "Unavailable in a test build | 0" && foot_of "Open Align52 when the computer starts" | grep -q "This copy runs for a check, so it never opens by itself." && [ "$(js workspace "__ws.call('host.login', { on: true }).then(() => 'took it', (e) => e.message)")" = "A check's run never opens by itself" ] \
   && ! grep -q '"event":"login"' "$log" \
   && pass "opening at login: the host never asks the system in a check's run, refuses to be set, and the row says why with no switch" || fail "opening at login in a check's run" "$(js workspace "__ws.call('host.login', {}).then(JSON.stringify)")"
-# The keys that answer a question from any app: recorded through the host as the capture key is, refused when one
-# would be another of Align52's keys, and back to the system's own. (No, whose key is N on the usual layouts, where Y
-# is Z on a German one.)
-until_has workspace "$(key_row "Key to answer No, from any app")" 5 "⌃⌥N | false | " || fail "the No key's row"
-# (The capture key as it is now: the system's own, or ⌃⌥⇧F9 where another app on this Mac holds that.)
-read -r code control alt shift meta <<< "$(js workspace "__ws.call('host.capture_key', {}).then((r) => [r.key.code, r.key.control, r.key.alt, r.key.shift, r.key.meta].join(' '))")"
-record "Key to answer No, from any app" "$code" "$control" "$alt" "$shift" "$meta"
-until_has workspace "$(key_row "Key to answer No, from any app")" 3 "Align52 already uses that combination to start a task." || fail "the capture key refused as the No key" "$(ask workspace "$(key_row "Key to answer No, from any app")")"
-record "Key to answer No, from any app" F8 true true true
-until_has workspace "$(key_row "Key to answer No, from any app")" 5 "⌃⌥⇧F8 | false | " && until_has workspace "$(pref no_key)" 3 '"code":"F8"' \
-  && [ "$(js workspace "__ws.call('host.answer_key', {}).then((r) => r.no?.code + ' ' + r.question?.code + ' ' + r.yes?.code)")" = "F8 KeyJ KeyY" ] \
-  && grep -q '"event":"answer-keys".*"code":"F8"' "$log" \
-  && pass "an answer key pressed in its recorder is asked of the system through the host, stored as its preference and in use at once (⌃⌥⇧F8 for No)" || fail "a No key of the person's own" "$(ask workspace "$(key_row "Key to answer No, from any app")")"
-shot settings-answer-key workspace
-js workspace "(r => ([...r.querySelectorAll('.btn')].find((b) => b.textContent === 'Use ⌃⌥N').click(), 1))($(setting "Key to answer No, from any app"))" >/dev/null
-sleep 1
-back="$(ask workspace "$(key_row "Key to answer No, from any app")")"
-case "$back" in
-  "⌃⌥N | false | ") [ "$(ask workspace "$(pref no_key)")" = null ] && pass "Use ⌃⌥N gives No the system's own key again and removes the preference" || fail "the No key's default" "$back" ;;
-  *"That key is taken by the system or another app."*) [ "$(ask workspace "$(pref no_key)")" != null ] \
-    && pass "⌃⌥N is held by another app on this Mac now (the person's own Align52 holds it while its question waits): the recorder says so, and ⌃⌥⇧F8 stays" || fail "a taken No key" "$back" ;;
-  *) fail "the No key's default" "$back" ;;
-esac
+# The waiting-terminal shortcut uses the same recorder.
+record "Go to the waiting terminal" F8 true true true
+until_has workspace "$(pref question_key)" 5 '"code":"F8"' || fail "the waiting terminal key"
 # Checking for new versions: a build made here never does, says so and has no switch; nothing else leaves for it.
-js workspace "(__ws.open({ kind: 'settings', at: 'about' }), 1)" >/dev/null
-until_has workspace "eval (r => r.querySelector('.v').textContent + ' | ' + r.querySelectorAll('[role=switch]').length)($(setting "Check for new versions"))" 5 "Not for this copy | 0" \
+js workspace "(__ws.open({ kind: 'settings', at: 'general' }), 1)" >/dev/null
+until_has workspace "eval (r => r.querySelectorAll('.v')[1]?.textContent + ' | ' + r.querySelectorAll('[role=switch]').length)($(setting "Align52 version"))" 5 "Updates unavailable in this copy | 0" \
   && until_has workspace "eval $(setting "Anything else").querySelector('.v').textContent" 3 "Nothing" \
-  && pass "a build made here never checks for new versions, says so with no switch, and About's Anything else says Nothing" || fail "Check for new versions in a build made here"
-js workspace "(__ws.open({ kind: 'settings', at: 'thoughts' }), 1)" >/dev/null
+  && pass "a build made here never checks for new versions, says so with no switch, and General's Anything else says Nothing" || fail "Check for new versions in a build made here"
+js workspace "(__ws.open({ kind: 'settings', at: 'general' }), 1)" >/dev/null
 # When finished thoughts are deleted.
-choose_in "Delete finished tasks after" "30 days"
-until_has workspace "$(pref keep_days)" 3 "30" && foot_of "Delete finished tasks after" | grep -q "Tasks you have read go that long after they finish, with their answers and terminal history; anything waiting for you stays." \
-  && choose_in "Delete finished tasks after" "Never" && until_has workspace "$(pref keep_days)" 3 "0" \
+choose_in "Keep closed sessions for" "30 days"
+until_has workspace "$(pref keep_days)" 3 "30" && foot_of "Keep closed sessions for" | grep -q "Waiting sessions stay until you answer." \
+  && choose_in "Keep closed sessions for" "Always" && until_has workspace "$(pref keep_days)" 3 "0" \
   && pass "when finished thoughts are deleted is one choice, which says that their answers and terminal history go too and that nothing waiting goes" || fail "keep_days"
 # The hold-to-talk key: the same recorder, a plain preference the core holds to the rule; every hint follows it.
 js workspace "(__ws.open({ kind: 'settings', at: 'voice' }), 1)" >/dev/null
@@ -760,7 +744,7 @@ shot settings-voice workspace
 js workspace "(r => ([...r.querySelectorAll('.btn')].find((b) => b.textContent === 'Use ⌥Space').click(), 1))($(setting "Key to hold while you talk"))" >/dev/null
 until_has workspace "$(key_row "Key to hold while you talk")" 3 "⌥Space | false | " && [ "$(ask workspace "$(pref talk_key)")" = null ] || fail "the talk key's default"
 # The terminal's two switches, taken by open terminals at once. (A run of --only that opened none has none to take them.)
-js workspace "(__ws.open({ kind: 'settings', at: 'terminal' }), 1)" >/dev/null
+js workspace "(__ws.open({ kind: 'settings', at: 'appearance' }), 1)" >/dev/null
 if [ -n "$only" ] && [ -z "${shell:-}" ]; then echo "NOTE  no terminal is open in this run of --only: the terminal's switches and its scrollback are not tried"; else
 opts="(e => e.term.options.drawBoldTextInBrightColors + ' ' + e.term.options.minimumContrastRatio)([...__ws.engines.values()][0])"
 until_has workspace "eval $opts" 3 "true 4.5" || fail "the terminals' defaults"
@@ -804,13 +788,6 @@ until_has workspace "text .sheet" 5 "Discard the changes" && ask workspace "clic
   && until_has workspace "eval __ws.records.thoughts.get('$kept_id')?.workdir?.changes" 40 discarded && [ ! -e "$tmp/project/kept.txt" ] \
   && pass "Discard reversed the kept change" || fail "discarding the kept file"
 js workspace "__ws.call('put',{c:'projects',id:'$project',patch:{isolate:'never'}})" >/dev/null
-fi
-
-if part "Models"; then
-js workspace "(__ws.open({kind:'settings',at:'models'}), 1)" >/dev/null
-until_has workspace "text .settings" 5 "Local model" && until_has workspace "text .settings" 5 "Agents on the local model" \
-  && pass "Models shows the local model and its agent choices" || fail "Models settings"
-js workspace "(__ws.dismiss(),__ws.show('statistics'),1)" >/dev/null
 fi
 
 if part "Voice: choosing a speech service, key storage, and languages"; then

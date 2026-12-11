@@ -109,7 +109,7 @@ if (!global.__resizeGuard) {
   }
   process.on('exit', () => {
     if (!found.length) return;
-    console.error(`${found.length} size observer writes resized an observed element; see ui/src/frame.ts and docs/build/ci-green5.md.`);
+    console.error(`${found.length} size observer writes resized an observed element; see ui/src/frame.ts.`);
     process.exitCode = 1;
   });
 }

@@ -21,8 +21,8 @@ use std::process::{Command, Stdio};
 use align52_core::agents::{self, Heard, Run};
 use align52_proto::call;
 use align52_proto::{
-    Agents, Answer, Ask, Capture, DetectAgents, Event, Mode, PrefPatch, Put, PutTarget,
-    QuestionKind, Response, SessionEvent, SessionId, Status, Time,
+    Agents, Answer, Ask, Capture, DetectAgents, Event, Mode, QuestionKind, Response, SessionEvent,
+    SessionId, Status, Time,
 };
 use common::*;
 use serde_json::{Value, json};
@@ -362,6 +362,7 @@ fn run<'a>(prompt: &'a str, model: Option<&'a str>, resume: Option<&'a str>) -> 
         prompt,
         words: None,
         model,
+        effort: None,
         resume,
         hook: Path::new("/opt/align52/align52"),
         home: Path::new("/data/agents/x"),
@@ -372,6 +373,39 @@ fn run<'a>(prompt: &'a str, model: Option<&'a str>, resume: Option<&'a str>) -> 
 
 fn uuid(text: &str) -> align52_proto::Uuid {
     text.parse().unwrap()
+}
+
+#[test]
+fn interactive_start_keeps_one_literal_message_after_the_launch_options() {
+    let prompts = [
+        "--model".into(),
+        "--yolo".into(),
+        "-y".into(),
+        "--".into(),
+        "@file".into(),
+        " \"雪\" 'Grüße'\nnext ".into(),
+        "é".repeat(20_000),
+    ];
+    for id in ["codex", "claude", "pi", "opencode", "agy"] {
+        let agent = agents::find(id).unwrap();
+        assert!(agent.accepts_initial_prompt());
+        let options = agent.launch(&run("", Some("model"), None));
+        for text in &prompts {
+            let argv = agent.launch(&run(text, Some("model"), None));
+            let args = argv.strip_prefix(options.as_slice()).unwrap();
+            match id {
+                "codex" | "claude" => assert_eq!(args, ["--", text]),
+                "agy" => assert_eq!(args, [format!("--prompt-interactive={text}")]),
+                "opencode" => assert_eq!(args, [format!("--prompt={text}")]),
+                "pi" if text.starts_with(['-', '@']) => {
+                    assert_eq!(args, [format!(" {text}")]);
+                    assert!(agent.launch_environment(&run(text, None, None)).iter()
+                        .any(|(key, value)| *key == "ALIGN52_PI_ESCAPED_PROMPT" && value == "1"));
+                }
+                _ => assert_eq!(args, [text.as_str()]),
+            }
+        }
+    }
 }
 
 #[test]
@@ -395,7 +429,11 @@ fn claude_runs_with_its_hooks_its_id_and_own_permissions() {
     let rest: Vec<&str> = argv.iter().map(String::as_str).collect();
     assert_eq!(rest[0], "claude");
     assert_eq!(rest[3..], ["--resume", "abc", "--", "Go on"]);
-    assert!(claude.probe(Path::new("/x"), Path::new("/y")).is_none());
+    assert!(
+        claude
+            .probe(Path::new("/x"), Path::new("/y"), None)
+            .is_none()
+    );
 }
 
 /// `exe` as the adapters quote it for the shell that runs a hook command.
@@ -422,17 +460,8 @@ fn codex_runs_trusted_with_its_hooks_after_a_probe() {
     let codex = agents::find("codex").unwrap();
     let argv = codex.launch(&run("Fix it", Some("o3"), None));
     let rest: Vec<&str> = argv.iter().map(String::as_str).collect();
-    assert_eq!(
-        rest[..6],
-        [
-            "codex",
-            "--no-daemon",
-            "-c",
-            r#"projects={"/tmp/project"={trust_level="trusted"}}"#,
-            "--model",
-            "o3"
-        ]
-    );
+    assert_eq!(rest[..4], ["codex", "--no-daemon", "--model", "o3"]);
+    assert!(!rest.iter().any(|a| a.starts_with("projects=")));
     assert_eq!(rest[rest.len() - 2..], ["--", "Fix it"]);
     let hooks: Vec<&str> = (rest.iter())
         .filter(|a| a.starts_with("hooks."))
@@ -457,9 +486,10 @@ fn codex_runs_trusted_with_its_hooks_after_a_probe() {
     // The probe asks the app server about the same hooks, and trusts
     // exactly those, with the hashes it gives, plus any the person trusted.
     let probe = codex
-        .probe(Path::new("/tmp/align52"), Path::new("/tmp/project"))
+        .probe(Path::new("/tmp/align52"), Path::new("/tmp/project"), None)
         .unwrap();
     assert_eq!(probe.argv[0], "codex");
+    assert!(!probe.argv.iter().any(|a| a.starts_with("projects=")));
     assert_eq!(
         probe.argv[probe.argv.len() - 3..],
         ["app-server", "--listen", "stdio://"]
@@ -494,7 +524,7 @@ fn codex_runs_trusted_with_its_hooks_after_a_probe() {
     untrusted["key"] = "/tmp/project/.codex/config.toml:stop:0:0".into();
     untrusted["trustStatus"] = "untrusted".into();
     hooks.extend([own, untrusted]);
-    let probe = codex.probe(Path::new("/tmp/align52"), Path::new("/tmp/project"));
+    let probe = codex.probe(Path::new("/tmp/align52"), Path::new("/tmp/project"), None);
     let mut read = probe.unwrap().read;
     let refused = read(&listed.to_string()).unwrap().unwrap_err();
     assert_eq!(
@@ -504,7 +534,7 @@ fn codex_runs_trusted_with_its_hooks_after_a_probe() {
     let hooks = listed["result"]["data"][0]["hooks"].as_array_mut().unwrap();
     let list: Value = serde_json::from_str(&recorded_hooks()).unwrap();
     hooks.push(list["result"]["data"][0]["hooks"][6].clone());
-    let probe = codex.probe(Path::new("/tmp/align52"), Path::new("/tmp/project"));
+    let probe = codex.probe(Path::new("/tmp/align52"), Path::new("/tmp/project"), None);
     let mut read = probe.unwrap().read;
     let state = read(&listed.to_string()).unwrap().unwrap()[1].clone();
     assert!(
@@ -516,11 +546,59 @@ fn codex_runs_trusted_with_its_hooks_after_a_probe() {
         "nothing else is trusted"
     );
     let error = r#"{"id":2,"error":{"code":-32601,"message":"no such method"}}"#;
-    let mut read = codex.probe(Path::new("/x"), Path::new("/y")).unwrap().read;
+    let mut read = codex
+        .probe(Path::new("/x"), Path::new("/y"), None)
+        .unwrap()
+        .read;
     assert_eq!(
         read(error).unwrap().unwrap_err(),
         "Codex did not list its hooks: no such method"
     );
+}
+
+#[test]
+fn codex_trusts_only_align52s_four_project_board_handlers() {
+    let cwd = Path::new("/tmp/project");
+    let mut list: Value = serde_json::from_str(&recorded_hooks()).unwrap();
+    let hooks = list["result"]["data"][0]["hooks"].as_array_mut().unwrap();
+    let command = if cfg!(windows) {
+        r#"if defined ALIGN52_TOKEN if defined ALIGN52_PAGES_EXE "%ALIGN52_PAGES_EXE%" hook codex pages"#
+    } else {
+        r#"if [ -n "${ALIGN52_TOKEN:-}" ] && [ -n "${ALIGN52_PAGES_EXE:-}" ]; then "$ALIGN52_PAGES_EXE" hook codex pages; fi"#
+    };
+    for (event, matcher) in [
+        ("userPromptSubmit", None),
+        ("preToolUse", Some("exec_command")),
+        ("postToolUse", None),
+        ("stop", None),
+    ] {
+        let board = json!({
+            "key":format!("board-{event}"), "currentHash":format!("hash-{event}"),
+            "source":"project", "sourcePath":cwd.join(".codex/hooks.json"),
+            "eventName":event, "matcher":matcher, "handlerType":"command",
+            "command":command, "trustStatus":"untrusted"
+        });
+        for (field, changed) in [
+            ("sourcePath", "another/hooks.json"),
+            ("command", "another tool"),
+            ("handlerType", "agent"),
+            ("matcher", "another_tool"),
+            ("source", "user"),
+        ] {
+            let mut other = board.clone();
+            other[field] = changed.into();
+            other["key"] = format!("unreviewed-{event}-{field}").into();
+            hooks.push(other);
+        }
+        hooks.push(board);
+    }
+    let mut probe = agents::find("codex")
+        .unwrap()
+        .probe(Path::new("/tmp/align52"), cwd, None)
+        .unwrap();
+    let flags = (probe.read)(&list.to_string()).unwrap().unwrap();
+    assert_eq!(flags[1].matches("board-").count(), 0);
+    assert!(!flags[1].contains("unreviewed"));
 }
 
 #[test]
@@ -756,7 +834,7 @@ fn antigravity_runs_trusted_with_its_title_script_and_no_policy_of_ours() {
         rest[..4],
         ["agy", "--model", "gemini-4-carbon-low", "--settings"]
     );
-    assert_eq!(rest[5..], ["--prompt-interactive", "Fix it"]);
+    assert_eq!(rest[5..], ["--prompt-interactive=Fix it"]);
     // One flag holds the script and the trust: of two it reads the last alone.
     let settings: Value = serde_json::from_str(&argv[4]).unwrap();
     assert_eq!(settings["queuedMessages"], "send-immediately");
@@ -765,7 +843,7 @@ fn antigravity_runs_trusted_with_its_title_script_and_no_policy_of_ours() {
         settings["title"]["command"],
         format!("{} hook agy", quoted("/opt/align52/align52"))
     );
-    assert_eq!(settings["trustedWorkspaces"], json!(["/tmp/project"]));
+    assert!(settings.get("trustedWorkspaces").is_none());
     assert!(
         settings.get("hooks").is_none(),
         "per-run settings cannot carry hooks"
@@ -781,7 +859,7 @@ fn antigravity_runs_trusted_with_its_title_script_and_no_policy_of_ours() {
     let rest = &rest[2..];
     assert_eq!(
         rest[3..],
-        ["--conversation", "abc", "--prompt-interactive", "Go on"]
+        ["--conversation", "abc", "--prompt-interactive=Go on"]
     );
     // A session typed in a Align52 shell hears plan edits too. The person
     // decides whether to trust its folder.
@@ -794,7 +872,7 @@ fn antigravity_runs_trusted_with_its_title_script_and_no_policy_of_ours() {
     assert!(settings.get("trustedWorkspaces").is_none());
     assert_eq!(settings["queuedMessages"], "send-immediately");
     assert!(settings["title"]["command"].is_string());
-    assert!(agy.probe(Path::new("/x"), Path::new("/y")).is_none());
+    assert!(agy.probe(Path::new("/x"), Path::new("/y"), None).is_none());
     let caps = agy.caps();
     assert!(caps.events && caps.resume);
     let terminal = Some(align52_proto::ReplyVia::Terminal);
@@ -1071,9 +1149,14 @@ fn claudes_trust_dialog_is_read_from_its_terminal_once() {
     assert!(watch.read(&dialog).is_none());
     let mut other = agents::Watch::new(claude.prompts()).unwrap();
     assert!(other.read(b"Yes, I trust that folder").is_none());
-    // Codex is trusted for each run (`-c projects=`): it shows nothing to wait on.
+    // The person decides Codex folder trust in its terminal.
     let codex = agents::find("codex").unwrap();
-    assert!(agents::Watch::new(codex.prompts()).is_none());
+    assert!(
+        agents::Watch::new(codex.prompts())
+            .unwrap()
+            .read(b"Trust this folder?")
+            .is_some()
+    );
 }
 
 #[test]
@@ -1131,7 +1214,7 @@ fn a_sub_agents_permission_request_opens_nothing_and_waits_for_nothing() {
 }
 
 #[test]
-fn a_new_run_uses_the_captures_agent_else_the_preference_else_the_first() {
+fn a_capture_uses_its_named_agent_or_the_default_before_any_session_starts() {
     let data = Folder::new("aa");
     let core = Core::start(&data.0);
     let mut w = core.watch();
@@ -1153,19 +1236,6 @@ fn a_new_run_uses_the_captures_agent_else_the_preference_else_the_first() {
         note(&mut w, Some("codex"), Some("o3")).unwrap(),
         ("codex".into(), Some("o3".into()))
     );
-    let prefer = |w: &mut Watch, agent: &str| {
-        let target = PutTarget::Prefs(PrefPatch::Agent(Some(agent.into())));
-        w.ok::<call::Put>(&Put {
-            target,
-            if_rev: None,
-        });
-    };
-    prefer(&mut w, "codex");
-    assert_eq!(note(&mut w, None, None).unwrap().0, "codex");
-    assert_eq!(note(&mut w, Some("claude"), None).unwrap().0, "claude");
-    // A preference for an agent this build lacks is passed over.
-    prefer(&mut w, "nobody");
-    assert_eq!(note(&mut w, None, None).unwrap().0, "claude");
     for (agent, model) in [
         (Some("nobody"), None),
         (None, Some("--yolo")),
@@ -1206,6 +1276,7 @@ fn a_capture_is_refused_for_an_agent_found_missing_or_signed_out_and_never_run_b
         resume: true,
         permissions: None,
         questions: None,
+        choices: None,
     };
     let codex = agents::find("codex").unwrap();
     let usable = |health: Option<AgentHealth>| agents::usable(codex, health.as_ref());
@@ -1274,17 +1345,13 @@ fn a_capture_is_refused_for_an_agent_found_missing_or_signed_out_and_never_run_b
         (th.session_id, th.agent.as_deref(), th.mode),
         (Some(session), Some(ran_by.as_str()), Mode::Nudge)
     );
-    // Without a name the preference applies as before, also for an agent
-    // found missing: its run fails and says why.
-    let preferred = PutTarget::Prefs(PrefPatch::Agent(Some("fixture".into())));
-    s.w.ok::<call::Put>(&Put {
-        target: preferred,
-        if_rev: None,
-    });
     s.script(clear(s.project), None);
     let unnamed = ThoughtId::mint();
     s.w.ok::<call::ThoughtCapture>(&typed(unnamed, "tidy up"));
-    assert_eq!(s.w.model.thought(unnamed).agent.as_deref(), Some("fixture"));
+    assert_eq!(
+        s.w.model.thought(unnamed).agent.as_deref(),
+        Some(ran_by.as_str())
+    );
 }
 
 #[test]
@@ -1554,9 +1621,19 @@ fn the_persons_words_follow_the_brief_as_each_agent_takes_them() {
             words: Some(words),
             ..run(brief, None, None)
         };
-        assert_eq!(agent.launch(&both).last(), Some(&agent.told(brief, words)));
-        let argv = agent.launch(&run(words, None, None));
-        assert_eq!(argv.last().map(String::as_str), Some(words));
+        let flag = if agent.id() == "agy" {
+            "--prompt-interactive="
+        } else {
+            ""
+        };
+        assert_eq!(
+            agent.launch(&both).last(),
+            Some(&format!("{flag}{}", agent.told(brief, words)))
+        );
+        assert_eq!(
+            agent.launch(&run(words, None, None)).last(),
+            Some(&format!("{flag}{words}"))
+        );
     }
 }
 

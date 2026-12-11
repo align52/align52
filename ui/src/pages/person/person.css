@@ -3,7 +3,7 @@
 .person-declared { max-height: var(--kit-thumb-h); overflow: auto; }
 .person-still { position: relative; width: 100%; height: 100%; min-width: 0; overflow: hidden; }
 .person-still > iframe { display: block; width: 100%; height: 100%; border: 0; }
-.person-sketch[open] { position:fixed; inset:var(--sp5); margin:0; width:auto; height:auto; max-width:none; max-height:none; padding:0; display:flex; flex-direction:column; background:var(--craft-fill); color:var(--fg); border:0; border-radius:var(--craft-radius); box-shadow:var(--dialog-depth); overflow:hidden; }
+.person-sketch[open] { position:fixed; inset:var(--sp5); margin:0; width:auto; height:auto; max-width:none; max-height:none; padding:0; display:flex; flex-direction:column; color:var(--fg); border:var(--edge-w) solid transparent; background:linear-gradient(var(--pane),var(--pane)) padding-box,var(--action-surface-edge) border-box; border-radius:var(--r-sheet); box-shadow:var(--sheet-shadow); overflow:hidden; }
 .person-sketch::backdrop { background:var(--scrim); }
 .person-sketch header { display:flex; align-items:center; flex-wrap:wrap; gap:var(--sp2); padding:var(--sp3); }
 .person-sketch header > .kit-dither-field { flex:1; min-width:12ch; }

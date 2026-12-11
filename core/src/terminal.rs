@@ -11,6 +11,7 @@
 pub(crate) mod dev_server;
 #[cfg(feature = "fixtures")]
 pub mod fixture;
+pub(crate) mod login;
 pub(crate) mod process;
 mod queries;
 
@@ -19,6 +20,7 @@ mod relaunch;
 mod ring;
 #[cfg(unix)]
 mod shell_init;
+mod startup;
 
 use crate::calls::Cx;
 use crate::effects::{self, stored};
@@ -150,7 +152,7 @@ struct Live {
     /// The output ended.
     closed: bool,
     /// Reads the output for what its agent waits on before it is ready.
-    watch: Option<crate::agents::Watch>,
+    watch: Option<startup::Startup>,
     /// An agent's terminal: its token, which the shell that follows the
     /// agent's end gets ([`shell_after`]).
     shell_after: Option<Secret>,
@@ -286,11 +288,15 @@ impl Live {
 }
 
 /// `terminal.open`: starts the terminal if asked and new, then attaches.
-pub fn open(cx: &mut Cx, args: OpenTerminal) -> Result<Opened, Error> {
+pub fn open(
+    cx: &mut Cx,
+    args: OpenTerminal,
+    commands: &[crate::store::LaunchCommand],
+) -> Result<Opened, Error> {
     let size = size(args.cols, args.rows)?;
     stream::next_stream(cx.link, args.credit)?;
     let row = match args.start {
-        Some(start) => start_once(cx.core, args.id, start, size)?,
+        Some(start) => start_once(cx.core, args.id, start, size, commands)?,
         None => effects::read(cx.core, |tx| tx.terminal(args.id))?.ok_or_else(|| gone(args.id))?,
     };
     attach(cx, &row, size, args.from, args.credit)
@@ -303,6 +309,7 @@ fn start_once(
     id: TerminalId,
     start: StartTerminal,
     size: Size,
+    commands: &[crate::store::LaunchCommand],
 ) -> Result<Terminal, Error> {
     let (now, token) = (core.seams.now(), Secret::mint());
     let closing = core.terminals.closing;
@@ -357,6 +364,8 @@ fn start_once(
         tx.insert_attempt(&record).map_err(stored)?;
         let hash = crate::handshake::hash(&token);
         tx.insert_terminal(&row, Some(&hash)).map_err(stored)?;
+        tx.save_launch_commands("terminal", id.uuid(), commands)
+            .map_err(stored)?;
         Ok((row, true))
     })?;
     if new && let Err(e) = spawn(core, &row, &token) {
@@ -376,7 +385,7 @@ fn start_once(
 /// no pseudo-terminal could be opened; a child that cannot be started ends
 /// the terminal at once, with the reason as its output.
 pub fn spawn(core: &mut Core, t: &Terminal, token: &Secret) -> std::io::Result<()> {
-    spawn_with(core, t, token, Vec::new())
+    spawn_with(core, t, token, Vec::new(), t.argv.clone())
 }
 
 /// The same with `more` variables beside the fixed list: those an agent's
@@ -386,11 +395,13 @@ pub fn spawn_with(
     t: &Terminal,
     token: &Secret,
     more: Vec<(String, std::ffi::OsString)>,
+    argv: Vec<String>,
 ) -> std::io::Result<()> {
     // A shell may start a client with no shim. Its native project instructions
     // must exist before that client reads its first request, even on an empty board.
     if t.kind == TerminalKind::Shell
         && let Some(id) = t.project_id
+        && !core.boards.runner(id)
     {
         let (project, options) =
             effects::read(core, |tx| Ok((tx.project(id)?, tx.plan_settings(id)?)))
@@ -409,7 +420,7 @@ pub fn spawn_with(
         return Err(std::io::Error::other("Align52 is shutting down"));
     }
     let size = Size(t.cols, t.rows);
-    let plan = terminals.plan(t, token, more, size);
+    let plan = terminals.plan(t, token, more, size, argv)?;
     let (process, input, reports) = Process::start(plan)?;
     let live = Live {
         detector: Default::default(),
@@ -445,7 +456,9 @@ impl Terminals {
         token: &Secret,
         more: Vec<(String, std::ffi::OsString)>,
         size: Size,
-    ) -> Plan {
+        argv: Vec<String>,
+    ) -> std::io::Result<Plan> {
+        let login = login::snapshot()?;
         let shell = t.kind == TerminalKind::Shell;
         // A shell finds the shims first, so that an agent typed there is
         // adopted. Managed runs get the service executable's directory.
@@ -456,6 +469,11 @@ impl Terminals {
             true => process::path(self.shims(), None),
             false if cfg!(target_os = "macos") => process::path(own, None),
             false => process::path(None, own),
+        };
+        let path = if let Some(vars) = login {
+            login::path(vars, self.shims(), own)
+        } else {
+            path
         };
         let mut env = process::environment(&self.data, token, path);
         #[cfg(unix)]
@@ -471,15 +489,41 @@ impl Terminals {
                 env.extend(shell_init::env(&self.data, shims, &shell_path));
             }
         }
+        #[cfg(windows)]
         env.extend(more);
-        Plan {
+        #[cfg(unix)]
+        let more = if let Some(vars) = login {
+            env.push(("ALIGN52_LOGIN_READY".into(), "1".into()));
+            let wraps_zsh = env.iter().any(|(key, _)| key == "ZDOTDIR");
+            let wraps_sh = env.iter().any(|(key, _)| key == "ENV");
+            env.retain(|(key, _)| !matches!(key.as_str(), "ALIGN52_ZDOTDIR" | "ALIGN52_ORIG_ENV"));
+            let mut child = vars
+                .iter()
+                .filter_map(|(key, value)| {
+                    let name = match key.as_str() {
+                        "PATH" | "TERM" | "TERM_PROGRAM" | "COLORTERM" => return None,
+                        "ZDOTDIR" if wraps_zsh => "ALIGN52_ZDOTDIR",
+                        "ENV" if wraps_sh => "ALIGN52_ORIG_ENV",
+                        name => name,
+                    };
+                    Some((name.to_owned(), value.clone()))
+                })
+                .collect::<Vec<_>>();
+            child.extend(more);
+            child
+        } else {
+            more
+        };
+        Ok(Plan {
             #[cfg(unix)]
             lifetime: self.lifetime.clone(),
-            argv: if shell { Vec::new() } else { t.argv.clone() },
+            #[cfg(unix)]
+            child_env: more,
+            argv: if shell { Vec::new() } else { argv },
             cwd: PathBuf::from(&t.cwd),
             env,
             size,
-        }
+        })
     }
 }
 
@@ -534,8 +578,10 @@ fn shell_after(core: &mut Core, id: TerminalId) -> bool {
     (t.kind, t.argv, t.cwd, t.agent) = (TerminalKind::Shell, vec![shell], cwd, None);
     let live = core.terminals.live.get_mut(&id).expect("looked up above");
     let size = live.term.borrow().size();
-    let plan = core.terminals.plan(&t, &token, Vec::new(), size);
-    let Ok((process, input, reports)) = Process::start(plan) else {
+    let plan = core
+        .terminals
+        .plan(&t, &token, Vec::new(), size, t.argv.clone());
+    let Ok((process, input, reports)) = plan.and_then(Process::start) else {
         return false;
     };
     let live = core.terminals.live.get_mut(&id).expect("looked up above");
@@ -598,7 +644,18 @@ async fn run(core: Weak<RefCell<Core>>, id: TerminalId, mut reports: mpsc::Recei
                     live.detector.output(&bytes, &weak, project);
                 }
                 live.term.borrow_mut().push(&bytes);
-                let shown = live.watch.as_mut().and_then(|w| w.read(&bytes));
+                let mut release = None;
+                let mut shown = None;
+                if let Some(watch) = &mut live.watch {
+                    let before = watch.dialog;
+                    watch.draw(&bytes);
+                    if before != watch.dialog {
+                        shown = watch.dialog;
+                    }
+                    if watch.hook_can_release {
+                        release = watch.ready.take();
+                    }
+                }
                 if live.pending_command.is_some() && !live.stopping && live.exited.is_none() {
                     let soon = tokio::time::Instant::now() + TYPE_SETTLE;
                     if type_at.as_ref().is_none_or(|t| t.deadline() > soon) {
@@ -606,7 +663,10 @@ async fn run(core: Weak<RefCell<Core>>, id: TerminalId, mut reports: mpsc::Recei
                     }
                 }
                 if let Some(prompt) = shown {
-                    effects::shown(&mut core, id, prompt.asks);
+                    effects::shown(&mut core, id, prompt);
+                }
+                if let Some(report) = release {
+                    let _ = effects::startup_ready(&mut core, report);
                 }
                 continue;
             }
@@ -726,10 +786,44 @@ fn left(core: &mut Core, id: TerminalId, exit: Option<u32>) {
 
 /// Reads a running terminal's output for what its agent waits on before it
 /// is ready (design §7), until it is.
-pub fn watch(core: &mut Core, id: TerminalId, watch: crate::agents::Watch) {
+pub fn watch(
+    core: &mut Core,
+    id: TerminalId,
+    session: SessionId,
+    agent: &'static dyn crate::agents::Agent,
+    argument: bool,
+) {
     if let Some(live) = core.terminals.live.get_mut(&id) {
-        live.watch = Some(watch);
+        live.watch = Some(startup::Startup::new(
+            session,
+            agent,
+            live.term.borrow().size(),
+            argument,
+        ));
     }
+}
+
+pub(crate) fn watching(core: &Core, id: TerminalId) -> bool {
+    core.terminals
+        .live
+        .get(&id)
+        .and_then(|l| l.watch.as_ref())
+        .is_some()
+}
+
+pub(crate) fn defer_ready(core: &mut Core, report: &state::Report) -> bool {
+    if let Some(watch) = core
+        .terminals
+        .live
+        .get_mut(&report.terminal)
+        .and_then(|l| l.watch.as_mut())
+        && watch.session == report.session
+        && !watch.hook_can_release
+    {
+        watch.ready = Some(report.clone());
+        return true;
+    }
+    false
 }
 
 pub fn unwatch(core: &mut Core, id: TerminalId) {
@@ -741,7 +835,11 @@ pub fn unwatch(core: &mut Core, id: TerminalId) {
 /// Where a terminal's direct child finds `program`: on the PATH every
 /// terminal but a shell gets, before the shims.
 pub fn find(program: &str) -> Option<PathBuf> {
-    crate::roles::shim::find(program, &process::path(None, None), |_, _| true)
+    let path = match login::snapshot().ok()? {
+        Some(vars) => login::path(vars, None, None),
+        None => process::path(None, None),
+    };
+    crate::roles::shim::find(program, &path, |_, _| true)
 }
 
 /// The person's home folder, where a terminal with no project starts.
@@ -752,6 +850,9 @@ pub fn home() -> PathBuf {
 /// The environment of a check of an agent's own program: a terminal's,
 /// without how to reach the core.
 pub fn environment_of_checks() -> Vec<(String, std::ffi::OsString)> {
+    if let Ok(Some(vars)) = login::snapshot() {
+        return vars.clone();
+    }
     process::fixed(process::path(None, None))
 }
 
@@ -814,7 +915,7 @@ pub struct Typing {
 /// terminal's line discipline acts on none of it (interrupt, suspend, end
 /// of input, erase). A line break is part of the text a raw agent reads
 /// inside a paste; a carriage return, alone or before a line feed, is one.
-fn pasteable(text: &str) -> String {
+pub(crate) fn pasteable(text: &str) -> String {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     text.chars()
         .filter(|&c| c == '\n' || c == '\t' || !c.is_control())
@@ -892,6 +993,9 @@ fn resized(core: &mut Core, id: TerminalId, size: Size) -> Result<(), Error> {
     drop(term);
     // After the mark: what the child draws for the new size comes after it.
     live.process.resize(size);
+    if let Some(watch) = &mut live.watch {
+        watch.screen.screen_mut().set_size(size.1, size.0);
+    }
     effects::write(core, |tx| {
         if let Some(mut t) = tx.terminal(id).map_err(stored)? {
             (t.cols, t.rows) = (size.0, size.1);
@@ -1407,12 +1511,6 @@ pub fn resume_session(cx: &mut Cx, args: Ref<SessionId>) -> Result<TerminalId, E
             "The session’s project is closed.",
         ));
     }
-    if session.local_server.is_some() {
-        return Err(Error::new(
-            Code::Invalid,
-            "Sessions on a local server cannot be resumed here.",
-        ));
-    }
     let Some(agent) = crate::agents::live(&session.agent) else {
         let why = crate::agents::removed(&session.agent)
             .unwrap_or_else(|| format!("Align52 has no agent {}.", session.agent));
@@ -1554,7 +1652,7 @@ fn prepare_project_folder(
     core: &mut Core,
     project: &align52_proto::Project,
 ) -> std::io::Result<()> {
-    if project.kind != align52_proto::ProjectKind::Folder {
+    if core.boards.runner(project.id) || project.kind != align52_proto::ProjectKind::Folder {
         return Ok(());
     }
     let options = effects::read(core, |tx| tx.plan_settings(project.id))
@@ -1575,8 +1673,11 @@ fn start_shell_with_resume(
 ) -> Result<TerminalId, Error> {
     let size = Size(t.cols, t.rows);
     let token = Secret::mint();
-    let plan = core.terminals.plan(&t, &token, Vec::new(), size);
-    let (process, input, reports) = Process::start(plan)
+    let plan = core
+        .terminals
+        .plan(&t, &token, Vec::new(), size, t.argv.clone());
+    let (process, input, reports) = plan
+        .and_then(Process::start)
         .map_err(|e| Error::new(Code::Failed, format!("cannot open a terminal: {e}")))?;
     let term = if reopen {
         let history = core.terminals.history(t.id);
@@ -1589,6 +1690,17 @@ fn start_shell_with_resume(
     };
     let hash = crate::handshake::hash(&token);
     let record = effects::write(core, |tx| {
+        if !reopen
+            && crate::secrets::remote()
+            && let Some((_, pending)) = &pending_command
+            && let Some(previous) = tx
+                .session(pending.session)
+                .map_err(stored)?
+                .and_then(|s| s.terminal_id)
+        {
+            tx.copy_launch_command("terminal", previous.uuid(), t.id.uuid(), &pending.agent)
+                .map_err(stored)?;
+        }
         if reopen {
             tx.reopen_terminal(&t, &hash).map_err(stored)
         } else {

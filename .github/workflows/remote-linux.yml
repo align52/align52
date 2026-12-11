@@ -1,0 +1,41 @@
+name: Build the remote Linux cores
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: false
+permissions:
+  contents: read
+jobs:
+  linux:
+    name: Remote Linux cores
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      ALIGN52_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install the cross compiler and emulator
+        run: |
+          python3 -m pip install --target "$RUNNER_TEMP/zig-tools" ziglang==0.14.1
+          echo "$RUNNER_TEMP/zig-tools/ziglang" >> "$GITHUB_PATH"
+          sudo apt-get update && sudo apt-get install -y qemu-user
+          rustup update stable && rustup default stable
+      - name: Build and verify both Linux cores
+        run: |
+          version=${ALIGN52_VERSION:-$(node -p "require('./host/tauri.conf.json').version")}
+          scripts/build-linux-core.sh
+          node host/scripts/remote-linux.cjs --stage
+          test "$(build/remote-linux/align52-x86_64-unknown-linux-musl --version)" = "$version"
+          test "$(qemu-aarch64 build/remote-linux/align52-aarch64-unknown-linux-musl --version)" = "$version"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: remote-linux
+          path: |
+            build/remote-linux/manifest.json
+            build/remote-linux/*.gz
+          if-no-files-found: error
+          retention-days: 7

@@ -7,11 +7,15 @@ import { StillFrame } from '../../still-frame.tsx';
 
 export interface LiveReactProps {
   document: string;
+  onOpened?: () => void;
   onSnapshot: (stillMarkup: string) => void;
   onError: (message: string) => void;
 }
 export interface RunFormProps extends RunPageData {
   view?: string;
+  runReason?: string;
+  pending?: boolean;
+  onRan?: () => void;
   project: string;
   projectName: string;
   name: string;
@@ -38,6 +42,7 @@ function useOutput(page: RunFormProps, cell: number | null, enabled: boolean) {
       if (sequence.current !== turn) return;
       try {
         const next = await request(action);
+        if (action.kind === 'run' || action.kind === 'run_notebook') page.onRan?.();
         if ((action.kind === 'run' || action.kind === 'run_notebook') && next?.state === 'running') {
           if (sequence.current !== turn) {
             void request({ kind: 'stop', run: next.run }).catch(() => {});
@@ -90,7 +95,7 @@ function CellView({ page, cell, index }: { page: RunFormProps; cell: Cell; index
           note={index === null ? page.file : cell.kind}
           value={
             code ? (
-              <Key
+              <Key title={page.runReason} data-run-hint={page.runReason} data-asks-run={!running && page.pending || undefined}
                 disabled={busy || (sql && !running && !database.trim())}
                 onClick={() =>
                   running
@@ -133,10 +138,10 @@ function ReactView({ page }: { page: RunFormProps }) {
     finally { if (mounted.current) setCompiling(false); }
   };
   return <section aria-label="React preview">
-    <RowList label="React preview"><Row label="React" note={page.file} value={<Key disabled={compiling || (!doc && busy)}
+    <RowList label="React preview"><Row label="React" note={page.file} value={<Key title={page.runReason} data-run-hint={page.runReason} data-asks-run={!doc && page.pending || undefined} disabled={compiling || (!doc && busy)}
       onClick={doc ? () => setDoc('') : start}>{doc ? 'Return to still' : 'Run preview in ' + page.projectName}</Key>} /></RowList>
     {error && <p role="alert">{error}</p>}
-    {doc ? <page.LiveFrame document={doc}
+    {doc ? <page.LiveFrame document={doc} onOpened={page.onRan}
       onError={message => { setDoc(''); setFailure(message); }}
       onSnapshot={markup => act({ kind: 'save_preview', markup })} /> :
       <StillFrame title="React still" markup={failure ? failedRunStill(page, failure) : renderRunStill(page, [output])} />}

@@ -1,3 +1,4 @@
+import { Key as ActionKey } from '../../kit/key.tsx';
 import { useState } from 'preact/hooks';
 import type { BinDisk } from '../../../../core/proto/protocol.ts';
 import { Key, ListRow, Mark, PlainName, StateSign } from '../../kit/index.ts';
@@ -66,7 +67,7 @@ export function IdeaBinPane({
               return (
                 <ListRow key={item.address} label={item.address} className="pb-bin-entry" selected={active}>
                   <div class="kit-bin-row">
-                    <button
+                    <ActionKey
                       type="button"
                       class="kit-bin-pick"
                       aria-pressed={active}
@@ -90,7 +91,7 @@ export function IdeaBinPane({
                           <span>{item.binnedReason || 'Binned'}</span>
                         </span>
                       )}
-                    </button>
+                    </ActionKey>
                     {active && item.files.length > 0 && (
                       <div class="kit-bin-files" aria-label="Version files">
                         {item.files.map((file) => (

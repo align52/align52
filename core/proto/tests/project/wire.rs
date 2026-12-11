@@ -41,6 +41,8 @@ pub fn calls(seen: &mut Vec<Name>) {
             since: None,
         },
         PageIndex {
+            project: None,
+            epoch: None,
             preview: None,
             areas: vec![],
             next: None,
@@ -53,6 +55,7 @@ pub fn calls(seen: &mut Vec<Name>) {
     );
     example::<call::PagesUpload>(
         UploadPage {
+            project_id: None,
             name: "card.md".into(),
             offset: Offset::ZERO,
             bytes: b"# Card".to_vec(),
@@ -102,12 +105,23 @@ pub fn calls(seen: &mut Vec<Name>) {
     );
     example::<call::PagesGive>(
         GivePage {
+            target: None,
+            page: None,
+            version: None,
             project_id: id(2),
             session_id: id(3),
             text: "interface/poolside-timer".into(),
             bracketed: true,
         },
         (),
+        seen,
+    );
+    example::<call::PagesRunReceipt>(
+        PageRunReceipt {
+            generation: "019bad06-74e3-741b-8c96-6291ce45dfb9".into(),
+            record: true,
+        },
+        true,
         seen,
     );
     example::<call::PagesCell>(
@@ -131,6 +145,7 @@ pub fn calls(seen: &mut Vec<Name>) {
         },
         RecordPage {
             lines: vec![ProjectRecord {
+                target: None,
                 blocks: None,
                 id: "example".into(),
                 when: time(10),
@@ -172,30 +187,12 @@ pub fn calls(seen: &mut Vec<Name>) {
                 state: LimitState::Absent,
                 read: time(300),
                 source: LimitSource::StatusLine,
+                elsewhere: None,
             }],
         },
         (),
         seen,
     );
-    let models = ModelChoices {
-        agents_model: Some("qwen3-coder".into()),
-        disabled_agents: vec![],
-    };
-    example::<call::SettingsModels>(
-        SettingsValues {
-            set: Some(models.clone()),
-        },
-        ModelSettings {
-            chatgpt: None,
-            local: Some(OwnModel {
-                address: "http://127.0.0.1:11434/v1".into(),
-                model: "qwen3-coder".into(),
-            }),
-            choices: models,
-        },
-        seen,
-    );
-    example::<call::LocalAgents>(Empty {}, vec!["codex".into()], seen);
     example::<call::SettingsProject>(
         ProjectOptions {
             project_id: project,
@@ -277,6 +274,7 @@ pub fn calls(seen: &mut Vec<Name>) {
                     },
                     read: time(350),
                     source: LimitSource::GetUsage,
+                    elsewhere: Some(4.5),
                 }],
                 reading: false,
                 provider: Some(ProviderReading {
@@ -326,6 +324,7 @@ pub fn calls(seen: &mut Vec<Name>) {
                 tokens: tokens.clone(),
                 sub_agents: Tokens::default(),
                 known: Known::Measured,
+                value_usd: Some(0.025),
             }],
             sessions: vec![UsageSession {
                 agent: "claude".into(),
@@ -339,6 +338,7 @@ pub fn calls(seen: &mut Vec<Name>) {
                 tokens: tokens.clone(),
                 sub_agents: Tokens::default(),
                 agent_cost_usd: Some(0.5),
+                value_usd: Some(0.025),
                 known: Known::Measured,
                 note: None,
                 unread: 0,
@@ -376,8 +376,18 @@ pub fn calls(seen: &mut Vec<Name>) {
                 state: NowState::Working,
 
                 since: Some(time(270)),
-                tokens: Some(954),
+                tokens: tokens.clone(),
                 tokens_at: Some(time(300)),
+                spans: vec![
+                    UsageSpan {
+                        start: time(100),
+                        end: Some(time(250)),
+                    },
+                    UsageSpan {
+                        start: time(270),
+                        end: None,
+                    },
+                ],
                 worker: false,
             }],
             projects: vec![UsageShare {
@@ -442,6 +452,11 @@ pub fn calls(seen: &mut Vec<Name>) {
                 registry: true,
             }),
         },
+        seen,
+    );
+    example::<call::ProjectOrigin>(
+        Ref { id: project },
+        Some("example.org/team/project".into()),
         seen,
     );
     example::<call::ProjectStartup>(

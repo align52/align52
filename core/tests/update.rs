@@ -259,6 +259,7 @@ fn a_person_who_updates_from_2_0_0_keeps_every_record_and_what_they_chose() {
                     | "motion_hue"
                     | "motion_lumen"
                     | "return_sends"
+                    | "agent"
             )
         )
     });

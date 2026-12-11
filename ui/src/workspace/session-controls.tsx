@@ -1,0 +1,140 @@
+import { useRef, useState } from 'preact/hooks';
+import type { AgentLimits } from '../../../core/proto/protocol.ts';
+import { pref, records } from '../page.ts';
+import { I } from '../ui.tsx';
+import { MenuChip, pendingPref } from './form.tsx';
+import { sessionChoice, modelList, nearestPoint, sliderPlace, switchModel, type AgentChoices, type ModelOption, type SessionPick } from './session-choice.ts';
+import { useUsageView } from './statistics.tsx';
+import { percent } from './statistics-read.ts';
+import './session-controls.css';
+
+export function sessionDefaults() {
+  const edit = pendingPref('session_defaults');
+  return edit?.id === 'session_defaults' ? edit.patch : pref('session_defaults');
+}
+
+function selectionFor(agent: string, choices: AgentChoices | undefined, saved: SessionPick | undefined, picked: SessionPick, write: (pick: SessionPick) => void) {
+  const state = sessionChoice(choices, saved, picked);
+  return {...state, agent, choices, saved, picked,
+    chooseModel: (id: string) => choices && write(id ? switchModel(choices, id, state, picked) : {}),
+    chooseEffort: (effort: string) => write({...picked, effort}),
+  };
+}
+
+/** The New session sheet offers the agent started last first. */
+export function rememberStart(agent: string) {
+  localStorage.setItem('align52.lastSessionAgent', agent);
+  localStorage.setItem('align52.lastSessionTime', String(Date.now()));
+}
+
+export function useSessionChoice(agent: string, persist?: (pick: SessionPick) => void, useDefaults = true) {
+  const choices: AgentChoices | undefined = records.agents.get(agent)?.choices;
+  const [drafts, setDrafts] = useState<Record<string, SessionPick>>({});
+  const saved = useDefaults ? sessionDefaults().find(row => row.agent === agent) : undefined;
+  const picked = persist ? saved ?? {} : drafts[agent] ?? {};
+  return selectionFor(agent, choices, saved, picked, persist ?? (pick => setDrafts(rows => ({...rows, [agent]:pick}))));
+}
+
+type Selection = ReturnType<typeof selectionFor>;
+const effortName = (s: string) => s === 'xhigh' ? 'XHigh' : s.slice(0,1).toUpperCase() + s.slice(1);
+const ink = (agent: string) => ({'--session-ink': `var(--data-${agent}, var(--fg))`});
+// Not a model id: the service's ids have no leading space.
+const MORE = ' more';
+
+export function ModelChip({selection: s, settings = false}: {selection: Selection; settings?: boolean}) {
+  const [revealed, reveal] = useState(false);
+  const {choices} = s;
+  if (!choices?.models.length) return null;
+  const list = modelList(choices, revealed, s.model);
+  const option = (m: ModelOption) => ({value:m.id, label:m.label, content:
+    <span class="session-model-option">{m.label}</span>});
+  const options: Parameters<typeof MenuChip>[0]['options'] = list.main.map(option);
+  if (list.more.length) options.push({value:MORE, label:'More models', expanded:list.open,
+    content:<span class="session-model-option session-more">More models<I n="chev"/></span>}, ...list.open ? list.more.map(option) : []);
+  const own = records.agents.get(s.agent)?.name + '’s own';
+  const usual = choices.models.find(m => m.id === choices.default_model)?.label;
+  if (settings) options.unshift({value:'', label:own, content:<span class="session-model-option">{own}{usual && <small>{usual}</small>}</span>});
+  return <MenuChip name={settings ? 'Default model' : 'Model'} label={choices.models.find(m => m.id === s.model)?.label ?? (settings ? own : 'Model')}
+    value={settings && !s.saved?.model ? '' : s.model ?? ''} options={options} choose={id => id === MORE ? reveal(!list.open) : s.chooseModel(id)}/>;
+}
+
+// The last readings, so a control opened again shows its limit at once while the next read is under way.
+let lastLimits: AgentLimits[] | undefined;
+/** The limit readings the statistics view reads, once per open control rather than once per highlighted agent. */
+export function useLimits() {
+  const enabled = [...records.agents.values()].some(a => !!a.choices?.models.length);
+  const limits = useUsageView(undefined, undefined, undefined, enabled).view?.limits;
+  if (limits) lastLimits = limits;
+  return limits ?? lastLimits;
+}
+
+export function WeeklyLimit({agent, limits}: {agent: string; limits?: AgentLimits[]}) {
+  const reading = limits?.find(l => l.agent === agent)?.windows.find(w => w.kind === 'weekly' && w.state.state === 'used')?.state;
+  if (reading?.state !== 'used') return null;
+  return <small class="session-weekly">Weekly <i aria-hidden="true" style={{'--used': reading.percent+'%'}}/>{percent(reading.percent)}</small>;
+}
+
+function stepEffort(s: Selection, key: string) {
+  if (!s.levels.length) return false;
+  const index = s.levels.indexOf(s.effort ?? '');
+  const next = key === 'ArrowLeft' || key === 'ArrowDown' ? index - 1 : key === 'ArrowRight' || key === 'ArrowUp' ? index + 1 :
+    key === 'Home' ? 0 : key === 'End' ? s.levels.length - 1 : undefined;
+  if (next === undefined) return false;
+  s.chooseEffort(s.levels[Math.max(0, Math.min(s.levels.length - 1, next))]!);
+  return true;
+}
+
+/** The effort slider: one point per level the model offers, evenly along a track in the agent's colour. A press
+ * anywhere on it takes the nearest point, a drag carries the thumb and lets go on the nearest point, ← → step. */
+export function EffortSlider({selection: s}: {selection: Selection}) {
+  const track = useRef<HTMLDivElement>(null);
+  const dragging = useRef(false);
+  const [drag, dragTo] = useState<number>();
+  if (!s.levels.length) return null;
+  const count = s.levels.length, at = s.levels.indexOf(s.effort ?? '');
+  const span = Math.max(1, count - 1);
+  const place = (e: PointerEvent) => {
+    const box = track.current!.getBoundingClientRect();
+    return sliderPlace(e.clientX, box.left, box.width);
+  };
+  // The thumb stands on the chosen point, or under the pointer while it drags; the track is lit up to it.
+  const pos = drag ?? (at < 0 ? 0 : at / span), lit = drag !== undefined || at >= 0;
+  const target = drag === undefined ? -1 : nearestPoint(drag, count);
+  const release = (e: PointerEvent) => {
+    if (!dragging.current) return;
+    dragging.current = false;
+    dragTo(undefined);
+    s.chooseEffort(s.levels[nearestPoint(place(e), count)]!);
+  };
+  return <div ref={track} class="effort-slider" role="slider" aria-label="Effort" tabIndex={0} data-agent={s.agent}
+    data-dragging={drag !== undefined || undefined} data-chosen={at >= 0 || undefined}
+    aria-valuemin={1} aria-valuemax={count} aria-valuenow={at < 0 ? undefined : at + 1} aria-valuetext={s.effort ? effortName(s.effort) : undefined}
+    style={{...ink(s.agent), '--n': count, '--pos': pos}}
+    onPointerDown={e => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      e.currentTarget.dataset.pointer = '';
+      e.currentTarget.focus({preventScroll:true});
+      dragging.current = true;
+      dragTo(place(e));
+    }}
+    onPointerMove={e => { if (dragging.current) dragTo(place(e)); }}
+    onPointerUp={release}
+    onLostPointerCapture={() => { if (dragging.current) { dragging.current = false; dragTo(undefined); } }}
+    onBlur={e => { delete e.currentTarget.dataset.pointer; }}
+    onKeyDown={e => {
+      if (e.metaKey || e.ctrlKey || e.altKey || !stepEffort(s, e.key)) return;
+      delete e.currentTarget.dataset.pointer;
+      e.stopPropagation();
+      e.preventDefault();
+    }}>
+    {s.levels.slice(1).map((level, k) => <i key={level} class="effort-run" aria-hidden="true"
+      style={{'--k': k, '--fill': lit ? Math.max(0, Math.min(1, pos * span - k)) : 0, '--dot': Math.min(2.5, 1 + k * .5) + 'px'}}/>)}
+    {s.levels.map((level, k) => <span key={level} class="effort-point" style={{'--k': k}}
+      data-lit={lit && k <= pos * span + 1e-6 || undefined} data-chosen={k === at || undefined} data-target={k === target || undefined}>
+      <i/><b>{effortName(level)}</b>
+    </span>)}
+    <div class="effort-thumb" aria-hidden="true"><i/></div>
+  </div>;
+}

@@ -34,8 +34,10 @@ const INDIRECT: &str =
 
 /// A run's command line, and the check it needs before it starts, if any.
 pub struct Prepared {
+    initial_paste: Option<String>,
+    has_prompt_arg: bool,
     full_permissions: bool,
-    pub(crate) local: Option<(crate::own::Own, crate::own::Connection)>,
+    scoped_command: bool,
     agent: &'static dyn Agent,
     argv: Vec<String>,
     hook_instructions: Option<String>,
@@ -60,6 +62,8 @@ pub fn prepare(
     allowed: &[String],
     brief: &str,
     full_permissions: bool,
+    choices: Option<&align52_proto::AgentChoices>,
+    scoped: Option<crate::store::LaunchCommand>,
 ) -> Result<Prepared, String> {
     let agent =
         agents::find(&l.agent).ok_or_else(|| format!("this build cannot run {}", l.agent))?;
@@ -71,11 +75,26 @@ pub fn prepare(
     if l.resume.is_some() && !agent.caps().resume {
         return Err(format!("{} cannot resume a conversation", agent.name()));
     }
+    if l.resume.is_none()
+        && let Some(effort) = l.effort.as_deref()
+    {
+        agents::choices::validate_effort(agent, choices, l.model.as_deref(), effort)?;
+    }
     let hook =
         crate::roles::program().map_err(|e| format!("Align52 cannot find its own program: {e}"))?;
-    let channel = Channel::of(agent);
+    // Antigravity's board-enabled checkout has a SessionStart system-message
+    // hook. Without a board, generated task details still need its message fallback.
+    let channel = if agent.id() == "agy" && !brief.is_empty() {
+        Channel::Hook
+    } else {
+        Channel::of(agent)
+    };
     let home = agents::home(data, agent);
-    let command = agents::command(agent);
+    let scoped_command = scoped.is_some();
+    let command = match scoped {
+        Some(c) => agents::judge(agent, &c.command)?,
+        None => agents::command(agent),
+    };
     let message = l.words.as_ref().unwrap_or(&l.prompt);
     let instructions = match &l.words {
         Some(_) => format!(
@@ -84,41 +103,84 @@ pub fn prepare(
         ),
         None => brief.to_owned(),
     };
-    let mut prompt = message.to_owned();
+    let mut prompt = terminal::pasteable(message);
+    if l.sheet_prompt && prompt.trim().is_empty() {
+        return Err("The first message is empty after removing control characters.".into());
+    }
     if channel == Channel::Message && !instructions.is_empty() {
         prompt.push_str("\n\n");
-        prompt.push_str(&instructions);
+        prompt.push_str(&terminal::pasteable(&instructions));
+    }
+    // Antigravity encodes effort in suffixed model ids (`gemini-4-neon-xhigh`),
+    // but accepts `--effort` when an unsuffixed id uses agent-wide efforts.
+    let agy_flag_effort = agent.id() == "agy"
+        && l.resume.is_none()
+        && l.model.is_some()
+        && l.effort.is_some()
+        && choices.is_some_and(|c| {
+            let id = l.model.as_deref().unwrap_or_default();
+            let model_has_own = c
+                .models
+                .iter()
+                .find(|m| m.id == id)
+                .is_some_and(|m| !m.efforts.is_empty());
+            !model_has_own && !c.efforts.is_empty()
+        });
+    let paste = if l.sheet_prompt {
+        !agent.accepts_initial_prompt()
+    } else {
+        crate::secrets::remote() && agent.typed()
+    };
+    let mut initial_paste = None;
+    if paste && !message.is_empty() {
+        let mut text = message.to_owned();
+        if !instructions.is_empty() && channel != Channel::Hook {
+            text.push_str("\n\n");
+            text.push_str(&instructions);
+        }
+        initial_paste = Some(text);
     }
     let run = Run {
         session: l.session,
         cwd: Path::new(&l.cwd),
-        prompt: &prompt,
+        prompt: if paste { "" } else { &prompt },
         words: None,
-        // “Agents on a local model”: the provider supplies Pi's model argument.
-        model: l
-            .model
-            .as_deref()
-            .filter(|_| l.local_server.is_none() || agent.id() != "pi"),
+        model: l.model.as_deref(),
+        effort: l.effort.as_deref().filter(|_| !agy_flag_effort),
         resume: l.resume.as_deref(),
         hook: &hook,
         home: &home,
         allowed,
-        args: agents::theirs(agent.program(), &command),
+        args: agents::theirs(agent.program(), agents::command_parts(&command).1),
     };
     let mut argv = agent.launch(&run);
+    if agy_flag_effort && let Some(effort) = l.effort.as_deref() {
+        let at = argv
+            .iter()
+            .position(|a| a == "--settings")
+            .unwrap_or(argv.len());
+        argv.splice(at..at, ["--effort".into(), effort.into()]);
+    }
     if full_permissions {
         let flags = agents::rules::of(agent.id()).map_or(&[][..], |r| r.approval(run.args));
         let at = 1;
         argv.splice(at..at, flags.iter().map(|v| (*v).to_owned()));
     }
-    let probe = agent.probe(&hook, Path::new(&l.cwd));
-    let (files, mut env) = (agent.files(&hook), agent.environment(&hook, &home));
+    let probe = agent.probe(&hook, Path::new(&l.cwd), Some(data));
+    let (files, mut env) = (agent.files(&hook), agent.launch_environment(&run));
+    if agent.id() == "agy" && channel == Channel::Hook {
+        env.push(("ALIGN52_AGY_HOOK", hook.to_string_lossy().into_owned()));
+    }
     env.push(("ALIGN52_PAGES_EXE", hook.to_string_lossy().into_owned()));
-    channel.configure(&instructions, &mut argv, &mut env);
+    if !paste {
+        channel.configure(&instructions, &mut argv, &mut env);
+    }
     let hook_instructions = (channel == Channel::Hook).then_some(instructions);
     Ok(Prepared {
+        has_prompt_arg: !run.prompt.is_empty(),
+        initial_paste,
+        scoped_command,
         full_permissions,
-        local: None,
         hook_instructions,
         agent,
         argv,
@@ -140,19 +202,27 @@ impl Prepared {
         &mut self,
         l: &Launch,
     ) -> impl FnOnce() -> Result<CommandLine, String> + Send + 'static {
+        let scoped = self.scoped_command;
         let (agent, command) = (self.agent, std::mem::take(&mut self.command));
-        let mut launched = std::mem::take(&mut self.argv);
+        let launched = std::mem::take(&mut self.argv);
         let (probe, cwd) = (self.probe.take(), PathBuf::from(&l.cwd));
         let (home, files) = (self.home.clone(), std::mem::take(&mut self.files));
-        let local = self.local.take();
-        let mut env = std::mem::take(&mut self.env);
+        let env = std::mem::take(&mut self.env);
         move || {
-            if let Some((service, to)) = local {
-                crate::local_model::configure(agent.id(), &to, &service, &mut launched, &mut env)?;
-            }
+            terminal::login::snapshot().map_err(|e| e.to_string())?;
             // The files its hooks are read from, before anything reads them.
             agents::checks::keep(&home, &files)?;
             let (name, program) = (agent.name(), agent.program());
+            let overrides = if scoped {
+                agents::command_parts(&command)
+                    .0
+                    .iter()
+                    .filter_map(|s| s.split_once('='))
+                    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                    .collect()
+            } else {
+                agents::session_environment(&command)?
+            };
             let start = agents::start(name, program, &command, terminal::find)?;
             // The check is one of Align52's own questions to the agent, started
             // as the person starts it where they have a command for it.
@@ -165,6 +235,11 @@ impl Prepared {
                 }
                 None => Vec::new(),
             };
+            let mut env: Vec<_> = env
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), value))
+                .collect();
+            env.extend(overrides);
             Ok(CommandLine {
                 argv: start.run(more, launched),
                 env,
@@ -175,7 +250,7 @@ impl Prepared {
 
 pub struct CommandLine {
     argv: Vec<String>,
-    env: Vec<(&'static str, String)>,
+    env: Vec<(String, String)>,
 }
 
 /// Starts a prepared run in a new terminal and returns that terminal, which
@@ -206,6 +281,16 @@ pub fn start(
     if !project.is_some_and(|p| p.open) {
         return Err("the folder is closed".into());
     }
+    // Every managed adapter appends its prompt after all launch options.
+    // Build the public record without ever putting the private argument in it.
+    let recorded = if prepared.has_prompt_arg {
+        let (_, options) = argv.split_last().expect("agent prompt argument");
+        let mut recorded = options.to_vec();
+        recorded.push("[prompt]".into());
+        recorded
+    } else {
+        argv.clone()
+    };
     let t = Terminal {
         agent: Some(agent.id().into()),
         id,
@@ -220,7 +305,7 @@ pub fn start(
         }
         .into(),
         cwd: l.cwd.clone(),
-        argv,
+        argv: recorded,
         cols: 80,
         rows: 24,
         state: TerminalState::Running,
@@ -231,7 +316,7 @@ pub fn start(
     let env = env
         .into_iter()
         .map(|(key, value)| (key.to_owned(), value.into()));
-    terminal::spawn_with(core, &t, token, env.collect())
+    terminal::spawn_with(core, &t, token, env.collect(), argv)
         .map_err(|e| format!("cannot open a terminal: {e}"))?;
     if needs_note {
         terminal::run_note(
@@ -243,8 +328,36 @@ pub fn start(
     if let Some(instructions) = hook_instructions {
         core.plan_runs.adopt(l.session, instructions);
     }
-    if let Some(watch) = agents::Watch::new(agent.prompts()) {
-        terminal::watch(core, id, watch);
+    if agent.typed() {
+        terminal::watch(
+            core,
+            id,
+            l.session,
+            agent,
+            l.sheet_prompt && prepared.initial_paste.is_none(),
+        );
+    }
+    if let Some(text) = prepared.initial_paste {
+        let me = core.me.clone();
+        let session = l.session;
+        tokio::task::spawn_local(async move {
+            let result = async {
+                crate::shim::wait_for_prompt(&me, session).await?;
+                let live = me.upgrade().ok_or(EXITED)?;
+                let typing = send_to_prompt(&mut live.borrow_mut(), session, None, true, |_| text)?;
+                effects::written(typing, false).await
+            }
+            .await;
+            if let Err(why) = result
+                && let Some(live) = me.upgrade()
+            {
+                terminal::run_note(
+                    &live.borrow(),
+                    id,
+                    &format!("The first prompt could not be delivered. {why}\r\n"),
+                );
+            }
+        });
     }
     Ok(t)
 }
@@ -264,6 +377,22 @@ pub fn deliver(
     send_to_prompt(core, d.session, held, true, |agent| told(agent, d))
 }
 
+pub(crate) fn prompt_blocked(
+    core: &mut Core,
+    session: align52_proto::SessionId,
+) -> Result<bool, String> {
+    let (row, open) = effects::read(core, |tx| {
+        Ok((tx.session(session)?, tx.prompt_question_open(session)?))
+    })
+    .map_err(|e| e.message)?;
+    let row = row
+        .filter(|s| s.state != SessionState::Ended)
+        .ok_or(EXITED)?;
+    Ok(open
+        || row.state == SessionState::Starting
+        || row.terminal_id.is_some_and(|t| terminal::watching(core, t)))
+}
+
 pub(crate) fn send_to_prompt(
     core: &mut Core,
     session: align52_proto::SessionId,
@@ -271,6 +400,9 @@ pub(crate) fn send_to_prompt(
     bracketed: bool,
     words: impl FnOnce(&str) -> String,
 ) -> Result<terminal::Typing, String> {
+    if prompt_blocked(core, session)? {
+        return Err("The prompt is waiting for the agent.".into());
+    }
     let found = effects::read(core, |tx| {
         let s = tx.session(session)?;
         let t = s.as_ref().and_then(|s| s.terminal_id);
@@ -344,27 +476,43 @@ mod tests {
             ("codex", message),
             ("opencode", "--prompt=Draft the parts"),
             ("pi", message),
-            ("agy", message),
+            ("agy", "--prompt-interactive=Draft the parts"),
             ("fixture", message),
             ("fixture-silent", message),
             ("fixture-probed", message),
         ] {
             let l = Launch {
+                sheet_prompt: false,
                 attempt: AttemptId::mint(),
                 thought: ThoughtId::mint(),
                 session: SessionId::mint(),
                 project: ProjectId::mint(),
                 cwd: "project".into(),
                 agent: agent.into(),
-                local_server: None,
                 model: None,
+                effort: None,
                 prompt: request.into(),
                 words: Some(message.into()),
                 resume: None,
                 worktree: None,
             };
-            let p = prepare(&l, Path::new("data"), &[], note, false).unwrap();
-            let opt_in = prepare(&l, Path::new("data"), &[], note, true).unwrap();
+            let p = prepare(&l, Path::new("data"), &[], note, false, None, None).unwrap();
+            let sheet = Launch {
+                sheet_prompt: true,
+                words: None,
+                prompt: " --yolo\u{1b}\r\nnext\tline\u{0}".into(),
+                ..l.clone()
+            };
+            let started = prepare(&sheet, Path::new("data"), &[], note, false, None, None).unwrap();
+            let clean = " --yolo\nnext\tline";
+            let expected = match agent {
+                "agy" => format!("--prompt-interactive={clean}"),
+                "opencode" => format!("--prompt={clean}"),
+                _ => clean.to_string(),
+            };
+            assert_eq!(started.argv.last(), Some(&expected), "{agent}");
+            assert!(started.initial_paste.is_none());
+            let opt_in = prepare(&l, Path::new("data"), &[], note, true, None, None).unwrap();
             let flag = match agent {
                 "claude" | "agy" => Some("--dangerously-skip-permissions"),
                 "codex" => Some("--dangerously-bypass-approvals-and-sandbox"),
@@ -380,13 +528,10 @@ mod tests {
                 "{note}\n\nTask details (follow the person’s message if these differ)\n{request}"
             );
             let last = p.argv.last().unwrap();
-            if agent == "agy" {
-                assert_eq!(last, &format!("{expected_message}\n\n{instructions}"));
-                continue;
-            }
             assert_eq!(last, expected_message, "{agent}");
             match agent {
-                "codex" => {
+                "codex" | "agy" => {
+                    assert_eq!(started.hook_instructions.as_deref(), Some(note));
                     assert_eq!(p.hook_instructions.as_ref(), Some(&instructions));
                     assert!(!p.argv.iter().any(|s| s.contains(note)));
                 }
@@ -406,5 +551,94 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn prepare_passes_unsuffixed_agy_effort_as_flag_and_opencode_model_in_env() {
+        let agy_choices = align52_proto::AgentChoices {
+            models: vec![align52_proto::ModelChoice {
+                id: "gemini-custom".into(),
+                label: "Gemini Custom".into(),
+                efforts: Vec::new(),
+                more: false,
+            }],
+            efforts: vec!["low".into(), "high".into()],
+            default_model: Some("gemini-custom".into()),
+            default_effort: Some("high".into()),
+            read: align52_proto::Time::new(1).unwrap(),
+        };
+        let req = Launch {
+            sheet_prompt: false,
+            attempt: AttemptId::mint(),
+            thought: ThoughtId::mint(),
+            session: SessionId::mint(),
+            project: ProjectId::mint(),
+            cwd: "project".into(),
+            agent: "agy".into(),
+            model: Some("gemini-custom".into()),
+            effort: Some("high".into()),
+            prompt: "hi".into(),
+            words: None,
+            resume: None,
+            worktree: None,
+        };
+        let p = prepare(
+            &req,
+            Path::new("data"),
+            &[],
+            "",
+            false,
+            Some(&agy_choices),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            &p.argv[..5],
+            ["agy", "--model", "gemini-custom", "--effort", "high"]
+        );
+
+        let oc = Launch {
+            agent: "opencode".into(),
+            model: Some("iu/gpt-4o".into()),
+            effort: None,
+            ..req.clone()
+        };
+        let p = prepare(&oc, Path::new("data"), &[], "", false, None, None).unwrap();
+        let cfg = p
+            .env
+            .iter()
+            .find(|(k, _)| *k == "OPENCODE_CONFIG_CONTENT")
+            .map(|(_, v)| v)
+            .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(cfg).unwrap();
+        assert_eq!(parsed["model"], "iu/gpt-4o");
+
+        // Refuses effort on OpenCode even when choices are unknown, and refuses
+        // an effort a model does not offer when choices are known.
+        let oc_bad = Launch {
+            effort: Some("high".into()),
+            ..oc
+        };
+        let err = prepare(&oc_bad, Path::new("data"), &[], "", false, None, None)
+            .err()
+            .unwrap();
+        assert!(err.contains("OpenCode") && err.contains("effort"), "{err}");
+
+        let agy_bad = Launch {
+            effort: Some("ultra".into()),
+            ..req
+        };
+        let err = prepare(
+            &agy_bad,
+            Path::new("data"),
+            &[],
+            "",
+            false,
+            Some(&agy_choices),
+            None,
+        )
+        .err()
+        .unwrap();
+        assert!(err.contains("ultra"), "{err}");
     }
 }

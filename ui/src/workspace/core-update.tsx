@@ -1,3 +1,4 @@
+import { Key as ActionKey } from '../kit/key.tsx';
 // Core design §3. The window while the running core speaks another version of the protocol than this Align52: what
 // runs, and the person's choice to wait for its sessions to end or to restart it now. A compatible core that waits to
 // take over is the sidebar's update notice instead (update.tsx).
@@ -64,9 +65,9 @@ export function CoreUpdate() {
     </div>
     {status && <><span>Running core {status.build}</span><span>{plural(status.terminals, 'live session', 'live sessions')}</span>
       {!newer && <div class="core-actions">
-        <button class="btn" disabled={busy || !!accepted} onClick={() => void retire('idle')}>Wait for sessions to end</button>
-        <button aria-label={restart} title={restart} class={status.terminals ? 'btn danger' : 'btn'} disabled={busy || accepted === 'now'} onClick={() => void retire('now')}>Restart now{status.terminals > 0 && <span class="core-impact"> (ends {plural(status.terminals, 'session', 'sessions')})</span>}</button></div>}</>}
-    {readError && <Failed>Align52 could not read the running core. {readError} <button class="btn" onClick={() => retry(n => n + 1)}>Read core status again</button></Failed>}
+        <ActionKey class="btn" disabled={busy || !!accepted} onClick={() => void retire('idle')}>Wait for sessions to end</ActionKey>
+        <ActionKey aria-label={restart} title={restart} class={status.terminals ? 'btn danger' : 'btn'} disabled={busy || accepted === 'now'} onClick={() => void retire('now')}>Restart now{status.terminals > 0 && <span class="core-impact"> (ends {plural(status.terminals, 'session', 'sessions')})</span>}</ActionKey></div>}</>}
+    {readError && <Failed>Align52 could not read the running core. {readError} <ActionKey class="btn" onClick={() => retry(n => n + 1)}>Read core status again</ActionKey></Failed>}
     {actionError && <Failed>Align52 could not change when the core restarts. {actionError}</Failed>}
   </section>;
 }

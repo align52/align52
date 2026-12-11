@@ -37,12 +37,21 @@ function inspect() {
     }
     // An editable field is a control. Only accept the approved tint, corner and one inset edge.
     const alpha = /^rgba\(255, 255, 255, ([\d.]+)\)$/.exec(s.backgroundColor);
-    const writing = el.matches('textarea,input,.find,.reply') && parseFloat(s.borderTopLeftRadius) === 6 &&
+    const writing = el.matches('textarea,input,.find,.reply') &&
+      parseFloat(s.borderTopLeftRadius) === 3 && parseFloat(s.borderBottomLeftRadius) === 0 &&
       alpha && [0.045,0.06].some(value => Math.abs(Number(alpha[1])-value)<0.004) &&
-      s.boxShadow.split('inset').length === 2 && s.boxShadow.includes('0px 0px 0px 1px') && s.outlineStyle === 'none';
+      s.boxShadow.split('inset').length === 2 && s.boxShadow.includes('0px -1px 0px 0px') &&
+      s.outlineStyle === 'none';
+    const commandField = el.matches('input.ag-cmd') && s.boxShadow === 'none' && s.outlineStyle === 'none' &&
+      ['Top','Left','Right'].every(side => parseFloat(s['border'+side+'Width']) === 0) &&
+      parseFloat(s.borderBottomWidth) === 1 && parseFloat(s.borderBottomLeftRadius) === 0;
     const kitPart = el.matches('.kit-maker-tile,.kit-miniature,.kit-tile-face,.kit-thumb,.kit-frame-page,.kit-token,.pb-cell,.kit-field,.kit-sketch-paper') ||
       (el.matches('.kit-selection,.drawing-bar,.kit-sketch-edits') && el.closest('.pb-workspace'));
-    if (kitPart || writing || el.closest(keys) || el.closest(pictures) || el.matches(frame)) continue;
+    // A segmented control is one pressable choice split into mutually exclusive keys.
+    const segmented = el.matches('[role=group][aria-label],[role=radiogroup]') && el.children.length > 1 &&
+      [...el.children].every(key => key.matches('button[aria-pressed],button[role=radio][aria-checked]')) &&
+      el.querySelectorAll(':scope > button[aria-pressed=true],:scope > button[aria-checked=true]').length === 1;
+    if (segmented || kitPart || writing || commandField || el.closest(keys) || el.closest(pictures) || el.matches(frame)) continue;
     const fill = ink(s.backgroundColor) || s.backgroundImage !== 'none';
     const rounded = ['TopLeft', 'TopRight', 'BottomLeft', 'BottomRight'].some(
       (k) => parseFloat(s['border' + k + 'Radius']) > 0,
@@ -114,13 +123,16 @@ async function checkpoint(page, name) {
       await write('narrow');
     } finally {
       await constraint.evaluate((el) => el.remove());
+      // The board's ResizeObserver restores the camera on the next layout.
+      // Return the original pane to the interaction that follows the audit.
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     }
   }
 }
 
 function sheetStates(ids) {
   return [
-    ...['thoughts', 'agents', 'models', 'projects', 'voice', 'appearance', 'terminal', 'about'].map(
+    ...['general', 'agents', 'projects', 'environments', 'appearance', 'voice'].map(
       (at) => ({ kind: 'settings', at }),
     ),
     ...[
@@ -172,8 +184,8 @@ async function sheets() {
       session: [...__ws.records.sessions.keys()][0],
       question: [...__ws.records.questions.keys()][0],
     }));
-    await page.evaluate(() => __ws.open({ kind: 'settings', at: 'about' }));
-    await page.getByRole('button', { name: 'Show again' }).click();
+    await page.evaluate(() => __ws.open({ kind: 'settings', at: 'general' }));
+    await page.getByRole('button', { name: 'Show welcome again' }).click();
     for (const step of ['projects', 'agents', 'voice']) {
       await page.locator('.wc').waitFor();
       await finishMotion(page.locator('.wc'));
@@ -185,11 +197,14 @@ async function sheets() {
     for (const sheet of list) {
       if (sheet.kind === 'capture') {
         await page.locator('.newt').click();
-        await page.locator('#session-menu').waitFor();
-        await checkpoint(page, 'new-session-agents');
-        await page.keyboard.press('ArrowRight');
+        const sessionSheet = page.locator('#session-sheet');
+        await sessionSheet.waitFor();
+        await checkpoint(page, 'new-session');
+        await sessionSheet.getByRole('button', { name: 'Project', exact: true }).click();
         await checkpoint(page, 'new-session-projects');
         await page.keyboard.press('Escape');
+        await page.keyboard.press('Escape');
+        await sessionSheet.waitFor({ state: 'detached' });
         continue;
       }
       await page.evaluate(s => __ws.open(s.kind === 'session' ? { ...s, id: s.session } : s),sheet);
@@ -199,11 +214,11 @@ async function sheets() {
       await checkpoint(
         page,
         sheet.at
-          ? 'settings-' + (sheet.at === 'thoughts' ? 'tasks' : sheet.at) + '-after'
+          ? 'settings-' + sheet.at + '-after'
           : 'sheet-' + sheet.kind,
       );
       if (sheet.at === 'agents') {
-        await page.locator('.ag button[aria-expanded=false]').first().click();
+        await page.locator('.agent-entry .fold-detail[aria-expanded=false]').first().click();
         await checkpoint(page, 'settings-agent-details');
       }
       await page.evaluate(() => __ws.dismiss());

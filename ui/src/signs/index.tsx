@@ -1,3 +1,4 @@
+import { Key as ActionKey } from '../kit/key.tsx';
 // “Signs”. Keep the content and its accessible name when the person chooses
 // still motion. A timer belongs to the pending read and dies with it.
 import type { ComponentChildren } from 'preact';
@@ -54,15 +55,11 @@ export function Loading({
           </span>
         </>
       )}
-      <button type="button" class="btn danger" onClick={transfer.stop}>
+      <ActionKey type="button" class="btn danger" onClick={transfer.stop}>
         Stop
-      </button>
+      </ActionKey>
     </>
   );
-}
-
-export function NeedsYou() {
-  return <svg data-sign="needs-you" aria-hidden="true" viewBox="0 0 8 8"><circle cx="4" cy="4" r="4" /></svg>;
 }
 
 interface Message {

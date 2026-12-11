@@ -23,10 +23,9 @@
 <link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png">
 <link rel="stylesheet" href="app/tokens.css">
 <link rel="stylesheet" href="site.css">
-<script>document.documentElement.className=document.documentElement.className.replace('no-js','js')+(/Windows/i.test(navigator.userAgent)?' windows':'')+(matchMedia('(hover: none) and (pointer: coarse)').matches?' phone':'')</script>
+<script>document.documentElement.className=document.documentElement.className.replace('no-js','js')+(/Windows/i.test(navigator.userAgent)?' windows':'')</script>
 <link rel="preload" as="image" href="assets/hero-still.webp">
 <script src="site.js" defer></script>
-<script src="dither.js" defer></script>
 <script src="app/motion-geometry.js" defer></script>
 <script src="scenes.js" defer></script>
 <script src="letters.js" defer></script>
@@ -50,8 +49,9 @@
     <div class="intro"><a class="release" href="docs/#release-4">Version 4.0.2</a>
       <h1 id="hero-title">You can see what your agents will build.</h1>
       <div id="install" aria-label="Install Align52">
-        <div class="dbar" id="dbar"><canvas aria-hidden="true"></canvas><a class="dkey" id="primary-download" href="https://github.com/align52/align52/releases/latest/download/Align52_aarch64.dmg">Download for macOS</a><button type="button" class="dkey dshare" id="send-link">Send the link to your computer</button><span class="dhint" id="send-hint">For macOS and Windows</span><button type="button" class="copy" aria-label="Copy the install command"><span class="sr">Copy</span><code id="line">curl -fsSL https://align52.com/install.sh | sh</code><svg class="cp" aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 3.5v-1h-8v8h1"/></svg><svg class="ok" aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg></button></div>
-        <div class="alternates"><span id="platform-detail">Apple silicon, macOS 13+</span><span><a id="other-download" href="https://github.com/align52/align52/releases/latest/download/Align52_x64-setup.exe">Windows x64</a><a href="https://github.com/align52/align52#readme">Linux source</a></span></div>
+        <p class="platform"><a id="primary-download" href="https://github.com/align52/align52/releases/latest/download/Align52_aarch64.dmg">Download for macOS</a><span id="platform-detail">Apple silicon, macOS 13+</span></p>
+        <div class="cmd"><code id="line">curl -fsSL https://align52.com/install.sh | sh</code><button type="button" class="copy" hidden aria-label="Copy the install command"><span>Copy</span></button></div>
+        <div class="alternates"><a id="other-download" href="https://github.com/align52/align52/releases/latest/download/Align52_x64-setup.exe">Windows x64</a><a href="https://github.com/align52/align52#readme">Linux source</a></div>
       </div>
     </div>
   </div>
@@ -84,13 +84,13 @@
   <div id="server-example" class="split window">
     <div class="terminal"><div class="tabs"><b>Terminal</b><span>Codex</span><span>+</span></div><pre><code><i>$</i> npm run dev
 <samp>Local: http://localhost:5173/</samp></code></pre></div>
-    <figure><picture><source media="(max-width: 700px)" srcset="assets/product/preview-narrow.webp" width="732" height="664"><img loading="lazy" decoding="async" src="assets/product/preview.webp" width="1060" height="806" alt="The local Tidepool dev server open beside its terminal, with its address and reload control."></picture></figure>
+    <figure><picture><source media="(max-width: 700px)" srcset="assets/product/preview-narrow.webp" width="732" height="672"><img loading="lazy" decoding="async" src="assets/product/preview.webp" width="1060" height="814" alt="The local Tidepool dev server open beside its terminal, with its address and reload control."></picture></figure>
   </div>
 </section>
 <section id="feedback" class="chapter wrap" aria-labelledby="feedback-h">
   <header><h2 id="feedback-h">Your agent knows <span class="phrase">which page you mean,</span> <span class="phrase">without you explaining it.</span></h2></header>
   <div class="feedback-ground"><div class="drawing"><figure><picture><source media="(max-width: 700px)" srcset="assets/product/sketch-narrow.webp" width="700" height="836"><img loading="lazy" decoding="async" src="assets/product/sketch.webp" width="1088" height="704" alt="A sketch points to the last split on the Poolside timer."></picture></figure></div>
-    <div class="handoff"><img class="note" loading="lazy" src="assets/product/note.webp" width="528" height="232" alt="A board note asks to keep the last split visible between sets."><figure><picture><source media="(max-width: 700px)" srcset="assets/product/send-narrow.webp" width="668" height="752"><img loading="lazy" decoding="async" src="assets/product/send.webp" width="1200" height="684" alt="The note about the last split is addressed to Codex with the Poolside screen attached."></picture>
+    <div class="handoff"><img class="note" loading="lazy" src="assets/product/note.webp" width="528" height="236" alt="A board note asks to keep the last split visible between sets."><figure><picture><source media="(max-width: 700px)" srcset="assets/product/send-narrow.webp" width="668" height="744"><img loading="lazy" decoding="async" src="assets/product/send.webp" width="1200" height="676" alt="The note about the last split is addressed to Codex with the Poolside screen attached."></picture>
       <figcaption class="receipt terminal"><div class="tabs"><b>Codex</b><span>Tidepool</span></div>
         <pre><i aria-hidden="true">› </i><samp><strong>poolside</strong>: Keep the last split visible between sets.</samp></pre>
       </figcaption></figure></div>
@@ -98,7 +98,7 @@
 </section>
 <section id="stats" class="chapter wrap" aria-labelledby="stats-h">
   <header><h2 id="stats-h">You know what <span class="phrase">every agent</span> cost you this week.</h2></header>
-  <figure class="window"><picture><source media="(max-width: 700px)" srcset="assets/product/stats-narrow.webp" width="732" height="2106"><img loading="lazy" decoding="async" src="assets/product/stats.webp" width="2720" height="2176" alt="The Tidepool Statistics dashboard shows token use over time, provider limits and today’s session timelines for five agents."></picture></figure>
+  <figure class="window"><picture><source media="(max-width: 700px)" srcset="assets/product/stats-narrow.webp" width="732" height="3408"><img loading="lazy" decoding="async" src="assets/product/stats.webp" width="2720" height="2790" alt="The Tidepool Statistics tab shows the week’s tokens by type with their API value, the sessions running now, provider limits and tokens over time for five agents."></picture></figure>
 </section>
 <div class="horizon" aria-hidden="true"><canvas class="band" data-band="1"></canvas></div>
 <div class="wrap roster">

@@ -1,7 +1,5 @@
-// The terminals' look: one built-in look, Default, and the person's own font, size and line height from the Settings
-// sheet. Default takes its colours from a terminal the owner likes (a GitHub-dark palette) on Instrument's black, and is
-// set in Hack with the Nerd Fonts symbols, both shipped with the app (fonts.css), so it looks the same everywhere.
 import { pref } from '../page.ts';
+import { ansi } from './theme.ts';
 
 export type TerminalTheme = Record<string, string> & { background: string; foreground: string };
 export type Look = {
@@ -17,14 +15,21 @@ export type Look = {
   theme: TerminalTheme;
 };
 
-/** Default's colours. Every colour but black keeps 4.5 : 1 on the background (bright black was lifted to do so);
- *  black stays dark, as programs paint backgrounds with it. */
-export const DEFAULT: TerminalTheme = {
-  background: '#0a0a0b', foreground: '#c9d1d9', cursor: '#c9d1d9', cursorAccent: '#93dbff', selectionBackground: '#30363d', selectionForeground: '#f0f3f6',
-  black: '#545d68', red: '#f47067', green: '#57ab5a', yellow: '#c69026', blue: '#539bf5', magenta: '#b083f0', cyan: '#39c5cf', white: '#909dab',
-  brightBlack: '#768390', brightRed: '#ff938a', brightGreen: '#6bc46d', brightYellow: '#daaa3f', brightBlue: '#6cb6ff', brightMagenta: '#dcbdfb',
-  brightCyan: '#56d4dd', brightWhite: '#cdd9e5',
-};
+/** xterm needs actual colours, including for its contrast calculations and search decorations. */
+function terminalTheme(): TerminalTheme {
+  const root = getComputedStyle(document.documentElement);
+  const read = (token: string) => root.getPropertyValue('--' + token).trim();
+  const theme: TerminalTheme = {
+    background: read('bg'), foreground: read('terminal-text'), cursor: read('terminal-text'),
+    cursorAccent: read('terminal-cursor-accent'), selectionBackground: read('terminal-selection'),
+    selectionForeground: read('terminal-selected-text'),
+  };
+  for (const colour of ansi) {
+    const key = colour.replace(/-([a-z])/, (_, initial: string) => initial.toUpperCase());
+    theme[key] = read('ansi-' + colour);
+  }
+  return theme;
+}
 /** Default's faces: the bundled Hack, the bundled symbols for prompt icons, then the system's monospace face. */
 export const DEFAULT_FONT = '"Hack", "Symbols Nerd Font Mono", ui-monospace, Menlo, monospace';
 
@@ -35,7 +40,7 @@ export function look(): Look {
   const font = pref('terminal_font').trim(), height = pref('terminal_line_height');
   const blocks = height > 100 ? `"Blocks ${Math.min(130, Math.round(height / 10) * 10)}", ` : '';
   const family = blocks + (font ? `${JSON.stringify(font)}, "Symbols Nerd Font Mono", ${DEFAULT_FONT}` : DEFAULT_FONT);
-  return { fontFamily: family, fontSize: pref('terminal_size'), lineHeight: height / 100, cursorStyle: 'bar', cursorBlink: false, boldBright: pref('terminal_bold_bright'), contrast: pref('terminal_contrast'), padding: 'var(--sp3) var(--sp4)', theme: { ...DEFAULT } };
+  return { fontFamily: family, fontSize: pref('terminal_size'), lineHeight: height / 100, cursorStyle: 'bar', cursorBlink: false, boldBright: pref('terminal_bold_bright'), contrast: pref('terminal_contrast'), padding: 'var(--sp3) var(--sp4)', theme: terminalTheme() };
 }
 
 /** Puts a look on the terminals' surroundings: their background, text colour and padding. */

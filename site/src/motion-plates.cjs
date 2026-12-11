@@ -48,21 +48,18 @@ module.exports = async function plates(page, element, scene, save) {
     return {drawing, ...ink};
   }
   if (scene === 'stats') {
-    const stacks = (await bounds('.stat-history .stat-raster'))[0];
-    const lanes = await bounds('.stat-lane .stat-raster');
-    const tick = (await bounds('.stat-lane .stat-tick'))[0];
-    await element.locator('.stat-history .stat-raster g, .stat-lane .stat-raster g').evaluateAll(groups => {
-      for (const g of groups) if (!['well','floor'].includes(g.dataset.pigment)) g.style.visibility = 'hidden';
-    });
-    const figures = await element.locator('.stat-history .stat-legend-value > :last-child').evaluateAll((spans,frame) => spans.map(span => {
-      const r = span.getBoundingClientRect(), style = getComputedStyle(span);
-      const number = span.closest('[data-read]').dataset.read.match(/([\d,]+) tokens/)[1];
-      const facts = {box:[r.x-frame.x,r.y-frame.y,r.width,r.height],total:Number(number.replaceAll(',','')),
+    // The token stacks grow, the lanes run up to now and each agent's figure counts up; the empty plate has none of them.
+    const stacks = (await bounds('.st-stacks .st-cols'))[0];
+    const lanes = await bounds('.st-lanein');
+    await element.locator('.st-stk, .st-blk, .st-ld').evaluateAll(nodes => nodes.forEach(n => n.style.visibility = 'hidden'));
+    const figures = await element.locator('.st-tokens .st-lgline > [data-agent] > b').evaluateAll((figures,frame) => figures.map(figure => {
+      const digits = figure.querySelector('.st-od-d'), r = digits.getBoundingClientRect(), style = getComputedStyle(digits);
+      const facts = {box:[r.x-frame.x,r.y-frame.y,r.width,r.height],total:Number(figure.querySelector('.st-od-t').textContent.replaceAll(',','')),
         font:[style.fontWeight,style.fontSize,style.fontFamily].join(' '),color:style.color};
-      span.style.visibility = 'hidden';
+      figure.style.visibility = 'hidden';
       return facts;
     }),box);
     await save('empty');
-    return {stacks, lanes, now:tick[0], figures};
+    return {stacks, lanes, now:lanes.length ? lanes[0][0]+lanes[0][2] : stacks[0]+stacks[2], figures};
   }
 };

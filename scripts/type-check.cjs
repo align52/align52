@@ -65,16 +65,16 @@ const sheet = (s) => `(w) => (w.__ws.ui.sheet = ${JSON.stringify(s)})`;
 const VIEWS = [
   ['busy'], ['normal'], ['quiet'], ['first'],
   ['workspace', `(w) => w.__ws.show(Object.values(w.__fake.records.ids.projects)[0])`], ['busy', `(w) => w.__ws.show(Object.values(w.__fake.records.ids.projects)[2])`], ['busy', `(w) => w.__ws.command('sidebar')`],
-  ...['thoughts', 'agents', 'models', 'projects', 'voice', 'appearance', 'terminal', 'about'].map((at) => ['busy', sheet({ kind: 'settings', at })]), ['normal', sheet({ kind: 'settings', at: 'about' }), 'plain'], ['busy', `(w) => w.__ws.command('new-task')`],
+  ...['general', 'agents', 'projects', 'environments', 'appearance', 'voice'].map((at) => ['busy', sheet({ kind: 'settings', at })]), ['normal', sheet({ kind: 'settings', at: 'general' }), 'plain'], ['busy', `(w) => w.__ws.command('new-task')`],
   ['workspace', `(w) => (w.__ws.open({ kind: 'review', thought: [...w.__ws.records.thoughts.values()].find((t) => t.workdir?.changes === 'pending').id }))`],
-  ['busy', `(w) => (w.__ws.command('new-task'), w.requestAnimationFrame(() => w.document.querySelector('.session-project').click()))`],
-  // “Settings › Models”: the first-start welcome and the helper choices.
-  ['normal', `(w) => (w.__ws.open({kind:'settings',at:'about'}), w.requestAnimationFrame(()=>[...w.document.querySelectorAll('.settings button')].find(b=>b.textContent.trim()==='Show again')?.click()))`], ['normal', sheet({ kind: 'settings', at: 'models' })],
+  ['busy', `(w) => (w.__ws.command('new-task'), w.requestAnimationFrame(() => w.document.querySelector('.session-project button').click()))`],
+  // Return to Welcome from General.
+  ['normal', `(w) => (w.__ws.open({kind:'settings',at:'general'}), w.requestAnimationFrame(()=>[...w.document.querySelectorAll('.settings button')].find(b=>b.textContent.trim()==='Show welcome again')?.click()))`],
   ['busy', `(w) => (w.__ws.ui.sheet = { kind: 'session', id: [...w.__ws.records.sessions.values()].find((s) => s.turn > 1).id })`, 'session'],
   ...['previews', 'preview-notes', 'preview-text', 'preview-gone', 'preview-other', 'preview-web'].map((kind) => ['workspace', `(w) => w.__ws.show(w.__fake.records.ids.projects.cuegrid)`, kind]),
   ['workspace', `(w) => (w.__ws.show(w.__fake.records.ids.projects.cuegrid), w.__ws.follow(w.__fake.records.ids.timer.terminal, { kind: 'path', target: 'notes/missing.md' }, '/Users/example/projects/cuegrid', {}))`, 'preview-notes'],
-  ['busy', `(w) => (w.__ws.ui.sheet = { kind: 'settings', at: 'thoughts' }, w.__motion.redraw(), w.setTimeout(() => w.document.querySelector('.rec').click(), 100))`],
-  ['normal', sheet({ kind: 'settings', at: 'models' }), 'off'], ['normal', sheet({ kind: 'speech' }), 'no-service', { voice: false }], ['first-folder', '', 'off'],
+  ['busy', `(w) => (w.__ws.ui.sheet = { kind: 'settings', at: 'general' }, w.__motion.redraw(), w.setTimeout(() => w.document.querySelector('.rec').click(), 100))`],
+  ['normal', sheet({ kind: 'speech' }), 'no-service', { voice: false }], ['first-folder', '', 'off'],
 ];
 /** The text sizes every key is measured at: all three in a plain run (as host/scripts/smoke.sh runs it); with TEXT
  *  set (scripts/text-sizes.sh runs one per size), that one, since the runs at the other two measure theirs. */
@@ -100,8 +100,9 @@ async function main() {
         if (width !== '100%') continue;
         if (!r) failures.add(`${at}: "${key.split(' ').slice(0, 4).join(' ')}" is no role's face, size, weight and spacing (${w})`);
         else used[r.name].add(w);
-        // A key is in the key role and nothing else is, but the letters that stand for an agent with no mark.
-        if (r && isKey !== (r.name === 'key') && !/(ring-o|amark) text/.test(w)) failures.add(`${at}: ${isKey ? `a key is set in the ${r.name} role` : 'something that is no key is set in the key role'} (${w})`);
+        // A key is in the key role and nothing else is, but the letters that stand for an agent with no mark and the
+        // words on a kit key (Send to agent's and the New session sheet's), set as the key's rank has them.
+        if (r && isKey !== (r.name === 'key') && !/(ring-o|amark) text/.test(w) && w !== '.kit-key span') failures.add(`${at}: ${isKey ? `a key is set in the ${r.name} role` : 'something that is no key is set in the key role'} (${w})`);
       }
     }
   };

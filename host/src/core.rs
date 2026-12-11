@@ -30,25 +30,29 @@ const WATCHED: [&str; 8] =
 pub struct Prefs {
     /// `capture_key`: none while it is unset, which is the system's own key.
     pub capture: Option<Shortcut>,
+    speech: Option<align52_proto::SpeechBy>,
+    keyed: Vec<String>,
     /// `update_checks`.
     pub checks: bool,
-    /// `question_key`, `yes_key`, `no_key`, in the order of `AnswerKey::ALL`: none for this system's own.
-    pub answers: [Option<Shortcut>; 3],
+    /// Custom shortcut to the waiting terminal.
+    pub question_key: Option<Shortcut>,
     /// The talk key belongs to the focused field inside Align52 and to global capture outside it.
     pub talk: Option<Shortcut>,
+    pub theme: align52_proto::WindowTheme,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        let mut prefs = Prefs { capture: None, checks: false, answers: [None, None, None], talk: None };
-        for key in [
-            PrefKey::CaptureKey,
-            PrefKey::UpdateChecks,
-            PrefKey::QuestionKey,
-            PrefKey::YesKey,
-            PrefKey::NoKey,
-            PrefKey::TalkKey,
-        ] {
+        let mut prefs = Prefs {
+            speech: None,
+            keyed: vec![],
+            capture: None,
+            checks: false,
+            question_key: None,
+            talk: None,
+            theme: align52_proto::WindowTheme::Graphite,
+        };
+        for key in [PrefKey::CaptureKey, PrefKey::UpdateChecks, PrefKey::QuestionKey, PrefKey::TalkKey] {
             prefs.take(key.default());
         }
         prefs
@@ -59,11 +63,18 @@ impl Prefs {
     /// Takes a row's value; whether the host acts on that preference.
     fn take(&mut self, value: PrefValue) -> bool {
         match value {
+            PrefValue::SpeechBy(by) => {
+                self.speech = by;
+                return false;
+            }
+            PrefValue::Keys(keys) => {
+                self.keyed = keys;
+                return false;
+            }
             PrefValue::CaptureKey(key) => self.capture = key,
             PrefValue::UpdateChecks(on) => self.checks = on,
-            PrefValue::QuestionKey(key) => self.answers[0] = key,
-            PrefValue::YesKey(key) => self.answers[1] = key,
-            PrefValue::NoKey(key) => self.answers[2] = key,
+            PrefValue::QuestionKey(key) => self.question_key = key,
+            PrefValue::Theme(theme) => self.theme = theme,
             PrefValue::TalkKey(key) => self.talk = key,
             _ => return false,
         }
@@ -76,6 +87,8 @@ pub enum Heard {
     /// The open questions changed.
     Questions,
     Status(crate::tray::Status),
+    Snapshot,
+    Previews(Vec<(align52_proto::PreviewId, String)>, Vec<align52_proto::PreviewId>),
 }
 
 /// A connection to the core: its socket in the data folder, or on Windows its named pipe.
@@ -83,6 +96,86 @@ pub enum Heard {
 pub type Stream = std::os::unix::net::UnixStream;
 #[cfg(windows)]
 pub type Stream = crate::native::Pipe;
+
+/// A page's byte stream. Its local variant uses the original OS handle directly.
+pub enum Connection {
+    Local(Stream),
+    Remote(crate::targets::mux::Channel),
+}
+impl Connection {
+    pub fn try_clone(&self) -> io::Result<Self> {
+        match self {
+            Self::Local(s) => Ok(Self::Local(s.try_clone()?)),
+            Self::Remote(c) => Ok(Self::Remote(c.clone())),
+        }
+    }
+    pub fn shutdown(&self, how: std::net::Shutdown) -> io::Result<()> {
+        match self {
+            Self::Local(s) => s.shutdown(how),
+            Self::Remote(c) => {
+                c.close();
+                Ok(())
+            }
+        }
+    }
+}
+impl Read for Connection {
+    fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Local(s) => s.read(to),
+            Self::Remote(c) => c.read(to),
+        }
+    }
+}
+impl Write for Connection {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Local(s) => s.write(b),
+            Self::Remote(c) => c.write(b),
+        }
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Local(s) => s.flush(),
+            Self::Remote(c) => c.flush(),
+        }
+    }
+}
+
+// Apply the same absolute budget to local anchor requests, including time
+// spent writing to the local core's socket or Windows named pipe.
+fn local_write_before(stream: &mut Stream, mut bytes: &[u8], end: std::time::Instant) -> io::Result<()> {
+    #[cfg(unix)]
+    let previous = stream.write_timeout()?;
+    let mut started = false;
+    let result = (|| {
+        while !bytes.is_empty() {
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            #[cfg(unix)]
+            stream.set_write_timeout(Some(left))?;
+            started = true;
+            #[cfg(unix)]
+            let n = stream.write(bytes)?;
+            #[cfg(windows)]
+            let n = stream.write_before(bytes, end)?;
+            if n == 0 {
+                return Err(io::ErrorKind::WriteZero.into());
+            }
+            bytes = &bytes[n..];
+        }
+        Ok(())
+    })();
+    #[cfg(unix)]
+    let result = result.and(stream.set_write_timeout(previous));
+    if started && result.is_err() {
+        // A partially written frame makes the stream unusable for the next request.
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+    }
+    result
+}
 
 fn dial(data: &Path) -> io::Result<Stream> {
     #[cfg(unix)]
@@ -178,6 +271,20 @@ struct DeviceFile {
     key: Secret,
 }
 
+fn remote_device(local: DeviceId, target: align52_proto::Uuid) -> DeviceId {
+    // Preserve the v7 timestamp and produce a distinct registration for two
+    // descriptors which happen to reach the same runner.
+    use sha2::{Digest, Sha256};
+    let mut b = *local.uuid().as_bytes();
+    let mut h = Sha256::new();
+    h.update(b);
+    h.update(target.as_bytes());
+    b[6..].copy_from_slice(&h.finalize()[..10]);
+    b[6] = (b[6] & 15) | 0x70;
+    b[8] = (b[8] & 63) | 0x80;
+    DeviceId::try_from(align52_proto::Uuid::from_bytes(b)).unwrap()
+}
+
 impl Core {
     /// Makes the data folder (0700), copies the core to its versioned executable directory, where it runs
     /// from so a later app can replace its own copy while this one runs, and loads or mints the
@@ -241,6 +348,29 @@ impl Core {
         Ok(Core { data, exe, build, device: device.device, key: device.key })
     }
 
+    pub fn remote_hello(&self, target: align52_proto::Uuid, role: Role) -> io::Result<Vec<u8>> {
+        use sha2::{Digest, Sha256};
+        // The fixed-size inputs bind a different registration secret to each saved target.
+        let mut digest = Sha256::new();
+        digest.update(b"Align52 remote device v1");
+        digest.update(target.as_bytes());
+        digest.update(self.key.0);
+        let hello = Hello {
+            v: Versions(VERSION, VERSION),
+            role,
+            client: crate::NAME.into(),
+            abilities: if role == Role::Host { vec!["host.board_forward".into()] } else { vec![] },
+            auth: Some(Auth::Device {
+                device: remote_device(self.device, target),
+                key: Secret(digest.finalize().into()),
+                register: Some(Register { name: crate::NAME.into() }),
+            }),
+        };
+        let mut bytes = Vec::new();
+        encode_control(&Control::Hello(hello), &mut bytes).map_err(io::Error::other)?;
+        Ok(bytes)
+    }
+
     /// Connects, with `start.lock` held until the caller lets it go (design §3, as
     /// core/src/client.rs does it): shared while connecting, alone to start a core.
     fn enter(&self) -> io::Result<(Stream, File)> {
@@ -260,7 +390,7 @@ impl Core {
         match held.try_lock_shared() {
             Ok(()) => drop(held),
             Err(TryLockError::WouldBlock) => {
-                return Err(io::Error::other("a core holds the folder but does not listen"))
+                return Err(io::Error::other("a core holds the folder but does not listen"));
             }
             Err(TryLockError::Error(e)) => return Err(e),
         }
@@ -312,60 +442,79 @@ impl Core {
                 key: self.key.clone(),
                 register: Some(Register { name: crate::NAME.into() }),
             }),
-            abilities: Vec::new(),
+            abilities: if role == Role::Host { vec!["host.board_forward".into()] } else { vec![] },
         };
         let mut bytes = Vec::new();
         encode_control(&Control::Hello(hello), &mut bytes).map_err(io::Error::other)?;
         stream.write_all(&bytes)?;
-        let got = first_frame(&mut stream)?;
+        let got = read_frame(&mut stream)?;
         drop(gate);
         Ok((stream, got))
     }
 }
 
-/// Read the bootstrap frame without trusting an unchecked length or losing
-/// the next frame. A normal connection reads the rest from the same stream.
-fn first_frame(stream: &mut impl Read) -> io::Result<Vec<u8>> {
+/// Read one wire frame without interpreting the payload. Enforce the limits before allocation.
+pub(super) fn read_frame(stream: &mut impl Read) -> io::Result<Vec<u8>> {
     let mut header = [0; 4];
     stream.read_exact(&mut header)?;
     let size = u32::from_le_bytes(header) as usize;
     if !(1..=align52_proto::MAX_FRAME).contains(&size) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "The core sent an invalid welcome length."));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "The core sent an invalid frame length."));
+    }
+    let mut kind = [0];
+    stream.read_exact(&mut kind)?;
+    if kind[0] != 0 && !(kind[0] == 1 && (5..=align52_proto::MAX_DATA_FRAME).contains(&size)) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "The core sent an invalid frame header."));
     }
     let mut frame = vec![0; 4 + size];
     frame[..4].copy_from_slice(&header);
-    stream.read_exact(&mut frame[4..])?;
+    frame[4] = kind[0];
+    stream.read_exact(&mut frame[5..])?;
     Ok(frame)
 }
 
-/// Design §3 orders the three release numbers. Two fingerprints of the
-/// same version, or an unfamiliar build name, cannot authorise retirement.
-fn is_newer(host: &str, running: &str) -> bool {
-    fn version(build: &str) -> Option<[u64; 3]> {
-        let (version, identity) = build.split_once('+')?;
-        if identity.is_empty() {
-            return None;
-        }
-        let mut fields = version.split('.');
-        let triple = [fields.next()?.parse().ok()?, fields.next()?.parse().ok()?, fields.next()?.parse().ok()?];
-        fields.next().is_none().then_some(triple)
-    }
-    matches!((version(host), version(running)), (Some(host), Some(core)) if host > core)
-}
+use align52_proto::install::is_newer;
 
 type Waiter = Box<dyn FnOnce(Outcome) + Send>;
 
 /// The host's own connection: `glance`, the folders the person opened, the preferences it acts on, and calls.
+type BoardHandler = Box<dyn Fn(Request, u64) + Send + Sync>;
+
 pub struct Link {
+    board: Mutex<Option<BoardHandler>>,
+    generation: std::sync::atomic::AtomicU64,
     /// Every project's folder, as the core has them: what `host.open` may open is inside one.
+    pub board_folders: Mutex<HashMap<align52_proto::ProjectId, String>>,
+    pub board_sessions: Mutex<Vec<(align52_proto::ProjectId, Value)>>,
     pub folders: Mutex<Vec<(align52_proto::ProjectId, PathBuf)>>,
     /// The preferences the host acts on, as stored.
     prefs: Mutex<Prefs>,
     /// The open questions, as the rule needs them.
     pub questions: Mutex<HashMap<QuestionId, crate::presence::Asks>>,
-    writer: Mutex<Option<Stream>>,
+    writer: Mutex<Option<Connection>>,
     waiting: Mutex<HashMap<u32, Waiter>>,
     next: Mutex<u32>,
+}
+
+pub(crate) const REMOTE_ROWS: usize = 1024;
+fn keep<K: std::hash::Hash + Eq, V>(
+    rows: &mut HashMap<K, V>,
+    key: K,
+    value: V,
+    limit: usize,
+) -> Result<(), &'static str> {
+    if rows.len() >= limit && !rows.contains_key(&key) {
+        return Err("invalid_frame");
+    }
+    rows.insert(key, value);
+    Ok(())
+}
+
+fn line(mut value: String, remote: bool) -> String {
+    if remote && value.len() > align52_proto::MAX_LINE {
+        value.truncate(value.floor_char_boundary(align52_proto::MAX_LINE));
+    }
+    value
 }
 
 impl Link {
@@ -380,6 +529,10 @@ impl Link {
         heard: impl Fn(Heard) + Send + 'static,
     ) -> io::Result<Arc<Link>> {
         let link = Arc::new(Link {
+            board: Default::default(),
+            generation: Default::default(),
+            board_folders: Default::default(),
+            board_sessions: Default::default(),
             folders: Mutex::default(),
             prefs: Mutex::default(),
             questions: Mutex::default(),
@@ -391,10 +544,11 @@ impl Link {
         let mut stream = Self::open(&core, &link, &mut decoder)?;
         let me = link.clone();
         std::thread::spawn(move || loop {
-            me.read(&mut stream, &mut decoder, &glance, &prefs, &heard);
+            let _ = me.read(&mut stream, &mut decoder, &glance, &prefs, &heard);
             heard(Heard::Status(crate::tray::Status::default()));
             me.writer.lock().unwrap().take();
-            for (_, waiter) in me.waiting.lock().unwrap().drain() {
+            let waiting = std::mem::take(&mut *me.waiting.lock().unwrap());
+            for (_, waiter) in waiting {
                 waiter(Outcome::Err(align52_proto::Error::new(align52_proto::Code::Gone, "the core went away")));
             }
             std::thread::sleep(std::time::Duration::from_secs(1));
@@ -405,6 +559,46 @@ impl Link {
             }
         });
         Ok(link)
+    }
+
+    pub fn provider(&self, usage: &align52_proto::mux::KeyUse) -> Option<align52_core::remote_provider::Transcription> {
+        use align52_core::remote_provider::Transcription;
+        let prefs = self.prefs.lock().unwrap();
+        match usage {
+            align52_proto::mux::KeyUse::SpeechTranscription => {
+                prefs.speech.clone().filter(|s| prefs.keyed.contains(&s.server)).map(Transcription)
+            }
+        }
+    }
+
+    pub fn remote(channel: crate::targets::mux::Channel) -> Arc<Self> {
+        Self::connected(Connection::Remote(channel))
+    }
+    pub(crate) fn connected(writer: Connection) -> Arc<Self> {
+        Arc::new(Self {
+            board: Default::default(),
+            generation: Default::default(),
+            board_folders: Default::default(),
+            board_sessions: Default::default(),
+            folders: Mutex::default(),
+            prefs: Mutex::default(),
+            questions: Mutex::default(),
+            writer: Mutex::new(Some(writer)),
+            waiting: Mutex::default(),
+            next: Mutex::new(1),
+        })
+    }
+    pub fn remote_subscribe(&self, ready: impl FnOnce(Outcome) + Send + 'static) {
+        let mut watched = WATCHED.to_vec();
+        watched.push("previews");
+        self.call("sub", json!({"collections":watched}), ready);
+    }
+    pub fn disconnected(&self) {
+        self.writer.lock().unwrap().take();
+        let pending = std::mem::take(&mut *self.waiting.lock().unwrap());
+        for (_, reply) in pending {
+            reply(Outcome::Err(align52_proto::Error::new(align52_proto::Code::Gone, "The environment disconnected.")));
+        }
     }
 
     fn open(core: &Core, link: &Arc<Link>, decoder: &mut Decoder) -> io::Result<Stream> {
@@ -428,11 +622,17 @@ impl Link {
                 Some(Frame::Control(Control::Welcome(w))) => w,
                 other => return Err(io::Error::other(format!("the core refused: {other:?}"))),
             };
-            *link.writer.lock().unwrap() = Some(stream.try_clone()?);
+            {
+                let mut writer = link.writer.lock().unwrap();
+                link.generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                *writer = Some(Connection::Local(stream.try_clone()?));
+            }
             // A snapshot holds only the preferences that are stored, and only the questions open now.
             *link.prefs.lock().unwrap() = Prefs::default();
             link.questions.lock().unwrap().clear();
             link.folders.lock().unwrap().clear();
+            link.board_folders.lock().unwrap().clear();
+            link.board_sessions.lock().unwrap().clear();
             // Design §3: only a strictly newer host may ask for retirement.
             // An incompatible peer still answers bootstrap calls while its sessions finish.
             if !retired
@@ -450,7 +650,7 @@ impl Link {
         }
     }
 
-    fn use_until_idle(&self, stream: &mut Stream, decoder: &mut Decoder) -> io::Result<bool> {
+    pub(super) fn use_until_idle(&self, stream: &mut impl Read, decoder: &mut Decoder) -> io::Result<bool> {
         // Only the core can decide that its last terminal has ended. Another
         // window can start a terminal between any two calls from this host.
         let probe = self
@@ -474,7 +674,7 @@ impl Link {
     }
 
     /// A call answered on this thread, before the reader runs.
-    fn wait(&self, stream: &mut Stream, decoder: &mut Decoder, name: &str, args: Value) -> io::Result<Value> {
+    fn wait(&self, stream: &mut impl Read, decoder: &mut Decoder, name: &str, args: Value) -> io::Result<Value> {
         let (tx, rx) = std::sync::mpsc::channel();
         self.call(name, args, move |o| {
             let _ = tx.send(o);
@@ -483,7 +683,8 @@ impl Link {
         loop {
             while let Some(frame) = decoder.next_frame().map_err(io::Error::other)? {
                 if let Frame::Control(Control::Reply(r)) = frame {
-                    if let Some(w) = self.waiting.lock().unwrap().remove(&r.id.0) {
+                    let waiter = self.waiting.lock().unwrap().remove(&r.id.0);
+                    if let Some(w) = waiter {
                         w(r.outcome)
                     }
                 }
@@ -504,40 +705,63 @@ impl Link {
         }
     }
 
-    fn read(
+    pub(super) fn read(
         &self,
-        stream: &mut Stream,
+        stream: &mut impl Read,
         decoder: &mut Decoder,
         glance: &impl Fn(Glance),
         prefs: &impl Fn(Prefs),
         heard: &impl Fn(Heard),
-    ) {
+    ) -> Result<(), &'static str> {
+        let remote = matches!(*self.writer.lock().unwrap(), Some(Connection::Remote(_)));
+        let limit = if remote { REMOTE_ROWS } else { usize::MAX };
+        let mut previews = HashMap::new();
         // “The workspace”. Count a terminal once, even if two prompts share it.
         let mut sessions = HashMap::new();
+        let mut board_rows = HashMap::new();
         let mut agents = HashMap::new();
         let mut projects = HashMap::new();
         let mut levels = HashMap::new();
         let mut last_status = None;
-        let mut running = std::collections::HashSet::new();
+        let mut running = HashMap::new();
         let mut latest: Option<Glance> = None;
         let mut sent = None;
         let mut buf = vec![0u8; 64 << 10];
         loop {
             loop {
                 match decoder.next_frame() {
+                    Ok(Some(Frame::Control(Control::Call(r)))) if r.name == "host.board_forward" => {
+                        if let Some(f) = self.board.lock().unwrap().as_ref() {
+                            f(r, self.generation.load(std::sync::atomic::Ordering::SeqCst));
+                        }
+                    }
                     Ok(Some(Frame::Control(Control::Reply(r)))) => {
-                        if let Some(w) = self.waiting.lock().unwrap().remove(&r.id.0) {
+                        let waiter = self.waiting.lock().unwrap().remove(&r.id.0);
+                        if let Some(w) = waiter {
                             w(r.outcome)
                         }
                     }
                     Ok(Some(Frame::Control(Control::Change(c)))) => {
                         // The preferences are known once a snapshot is whole, stored or not, and anew when a row
                         // the host acts on changes.
-                        let mut changed = c.snap && !c.more;
+                        let snapshot = c.snap && !c.more;
+                        let mut changed = snapshot;
                         let mut asked = false;
+                        let mut affects_tray = !remote;
+                        let mut sessions_changed = snapshot;
                         for set in c.sets {
+                            affects_tray |= matches!(
+                                &set,
+                                Set::Glance { .. }
+                                    | Set::Sessions(_)
+                                    | Set::Terminals(_)
+                                    | Set::Questions(_)
+                                    | Set::Dictations(_)
+                                    | Set::Agents(_)
+                                    | Set::Projects(_)
+                            );
                             match set {
-                                Set::Prefs(rows) => {
+                                Set::Prefs(rows) if !remote => {
                                     let mut stored = self.prefs.lock().unwrap();
                                     for key in rows.del {
                                         changed |= stored.take(key.default());
@@ -548,23 +772,42 @@ impl Link {
                                 }
                                 Set::Glance { put } => latest = put.into_iter().last(),
                                 Set::Sessions(rows) => {
+                                    sessions_changed = true;
                                     for id in rows.del {
                                         sessions.remove(&id.uuid().to_string());
+                                        board_rows.remove(&id);
                                     }
                                     for row in rows.put {
-                                        sessions.insert(
+                                        if row.state != align52_proto::SessionState::Ended {
+                                            keep(
+                                                &mut board_rows,
+                                                row.id,
+                                                (
+                                                    row.project_id,
+                                                    row.terminal_id,
+                                                    json!({"id":row.id,"agent":line(row.agent.clone(),remote),"name":row.name.map(|name| line(name, remote)),"state":row.state}),
+                                                ),
+                                                limit,
+                                            )?;
+                                        } else {
+                                            board_rows.remove(&row.id);
+                                        }
+                                        keep(
+                                            &mut sessions,
                                             row.id.uuid().to_string(),
-                                            (row.terminal_id, row.project_id, row.agent),
-                                        );
+                                            (row.terminal_id, row.project_id, line(row.agent, remote)),
+                                            limit,
+                                        )?;
                                     }
                                 }
                                 Set::Terminals(rows) => {
+                                    sessions_changed = true;
                                     for id in rows.del {
                                         running.remove(&id);
                                     }
                                     for row in rows.put {
                                         if row.state == align52_proto::TerminalState::Running {
-                                            running.insert(row.id);
+                                            keep(&mut running, row.id, (), limit)?;
                                         } else {
                                             running.remove(&row.id);
                                         }
@@ -581,13 +824,14 @@ impl Link {
                                             continue;
                                         }
                                         let asks = crate::presence::Asks {
+                                            target: None,
                                             id: q.id.uuid().to_string(),
                                             session: q.session_id.map(|s| s.uuid().to_string()),
-                                            prompt: q.prompt,
+                                            prompt: line(q.prompt, remote),
                                             terminal: q.reply_via == ReplyVia::Terminal,
                                             confirm: q.kind == QuestionKind::Confirm,
                                         };
-                                        open.insert(q.id, asks);
+                                        keep(&mut open, q.id, asks, limit)?;
                                     }
                                     asked = true;
                                 }
@@ -597,7 +841,7 @@ impl Link {
                                     }
                                     for row in rows.put {
                                         if row.phase == align52_proto::DictationPhase::Recording {
-                                            levels.insert(row.id, row.level);
+                                            keep(&mut levels, row.id, row.level, limit)?;
                                         } else {
                                             levels.remove(&row.id);
                                         }
@@ -608,15 +852,52 @@ impl Link {
                                         agents.remove(&id);
                                     }
                                     for row in rows.put {
-                                        agents.insert(row.id, row.name);
+                                        if remote && row.id.len() > align52_proto::MAX_LINE {
+                                            return Err("invalid_frame");
+                                        }
+                                        keep(&mut agents, row.id, line(row.name, remote), limit)?;
                                     }
+                                }
+                                Set::Previews(rows) => {
+                                    if remote {
+                                        for id in &rows.del {
+                                            previews.remove(id);
+                                        }
+                                        for p in &rows.put {
+                                            if p.target.len() > align52_proto::MAX_LINE {
+                                                return Err("invalid_frame");
+                                            }
+                                            keep(&mut previews, p.id, (), limit)?;
+                                        }
+                                    }
+                                    heard(Heard::Previews(
+                                        rows.put.into_iter().map(|p| (p.id, p.target)).collect(),
+                                        rows.del,
+                                    ));
                                 }
                                 Set::Projects(rows) => {
                                     for id in &rows.del {
                                         projects.remove(id);
                                     }
                                     for row in &rows.put {
-                                        projects.insert(row.id, row.name.clone());
+                                        keep(&mut projects, row.id, line(row.name.clone(), remote), limit)?;
+                                    }
+                                    {
+                                        let mut folders = self.board_folders.lock().unwrap();
+                                        for id in &rows.del {
+                                            folders.remove(id);
+                                        }
+                                        for p in &rows.put {
+                                            if p.open && p.folder.len() <= 32768 && !p.folder.contains('\0') {
+                                                keep(&mut folders, p.id, p.folder.clone(), limit)?;
+                                            } else {
+                                                folders.remove(&p.id);
+                                            }
+                                        }
+                                    }
+                                    // Only laptop paths participate in local file authorization.
+                                    if remote {
+                                        continue;
                                     }
                                     let mut folders = self.folders.lock().unwrap();
                                     folders.retain(|(id, _)| {
@@ -627,14 +908,21 @@ impl Link {
                                 _ => {}
                             }
                         }
-                        if let Some(mut facts) = latest.clone() {
+                        if sessions_changed {
+                            *self.board_sessions.lock().unwrap() = board_rows
+                                .values()
+                                .filter(|(_, terminal, _)| terminal.is_some_and(|id| running.contains_key(&id)))
+                                .map(|(project, _, row)| (*project, row.clone()))
+                                .collect();
+                        }
+                        if let Some(mut facts) = latest.clone().filter(|_| affects_tray) {
                             let open = self.questions.lock().unwrap();
                             let mut terminals = open
                                 .iter()
                                 .filter_map(|(id, q)| {
                                     let (terminal, project, agent) = sessions.get(q.session.as_ref()?)?;
                                     let terminal = (*terminal)?;
-                                    running.contains(&terminal).then(|| {
+                                    running.contains_key(&terminal).then(|| {
                                         (
                                             *id,
                                             terminal,
@@ -653,8 +941,13 @@ impl Link {
                                 facts.question = terminals.iter().map(|(q, ..)| *q).min_by_key(|q| q.uuid());
                             }
                             let mut seen = std::collections::HashSet::new();
-                            let prompts: Vec<_> =
+                            let mut prompts: Vec<_> =
                                 terminals.into_iter().filter_map(|(_, t, p)| seen.insert(t).then_some(p)).collect();
+                            if remote {
+                                for p in &mut prompts {
+                                    p.label = line(std::mem::take(&mut p.label), true);
+                                }
+                            }
                             facts.needs_you = prompts.len() as u32;
                             let status = crate::tray::Status { prompts, level: levels.values().max().copied() };
                             if last_status.as_ref() != Some(&status) {
@@ -667,6 +960,9 @@ impl Link {
                                 glance(facts);
                             }
                         }
+                        if snapshot {
+                            heard(Heard::Snapshot);
+                        }
                         if changed {
                             prefs(self.prefs.lock().unwrap().clone());
                         }
@@ -676,18 +972,70 @@ impl Link {
                     }
                     Ok(Some(_)) => {}
                     Ok(None) => break,
-                    Err(_) => return,
+                    Err(_) => return Err("invalid_frame"),
                 }
             }
             match stream.read(&mut buf) {
-                Ok(0) | Err(_) => return,
+                Ok(0) | Err(_) => return Ok(()),
                 Ok(n) => decoder.push(&buf[..n]),
             }
         }
     }
 
+    pub fn on_board(&self, f: impl Fn(Request, u64) + Send + Sync + 'static) {
+        *self.board.lock().unwrap() = Some(Box::new(f));
+    }
+    pub(crate) fn same_generation(&self, generation: u64) -> bool {
+        self.generation.load(std::sync::atomic::Ordering::SeqCst) == generation
+    }
+    fn send_call_frame(&self, bytes: &[u8], deadline: Option<std::time::Instant>, generation: Option<u64>) -> bool {
+        let mut writer = if let Some(end) = deadline {
+            loop {
+                match self.writer.try_lock() {
+                    Ok(writer) => break writer,
+                    Err(std::sync::TryLockError::WouldBlock) if std::time::Instant::now() < end => {
+                        std::thread::sleep(std::time::Duration::from_millis(2))
+                    }
+                    Err(_) => return false,
+                }
+            }
+        } else {
+            self.writer.lock().unwrap()
+        };
+        if deadline.is_some_and(|end| std::time::Instant::now() >= end)
+            || generation.is_some_and(|g| !self.same_generation(g))
+        {
+            return false;
+        }
+        match (writer.as_mut(), deadline) {
+            (Some(Connection::Remote(channel)), Some(end)) => channel.write_before(bytes, end).is_ok(),
+            (Some(Connection::Local(stream)), Some(end)) => local_write_before(stream, bytes, end).is_ok(),
+            (Some(w), _) => w.write_all(bytes).is_ok(),
+            (None, _) => false,
+        }
+    }
+    pub fn board_reply(&self, generation: u64, reply: align52_proto::Reply) {
+        let mut bytes = Vec::new();
+        if encode_control(&Control::Reply(reply), &mut bytes).is_err() {
+            return;
+        }
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        self.send_call_frame(&bytes, Some(end), Some(generation));
+    }
     /// Sends a call; `then` gets its outcome on the reader's thread.
     pub fn call(&self, name: &str, args: Value, then: impl FnOnce(Outcome) + Send + 'static) {
+        self.tracked_call(name, args, None, then);
+    }
+    pub(super) fn cancel_waiter(&self, id: u32) {
+        self.waiting.lock().unwrap().remove(&id);
+    }
+    pub(super) fn tracked_call(
+        &self,
+        name: &str,
+        args: Value,
+        deadline: Option<std::time::Instant>,
+        then: impl FnOnce(Outcome) + Send + 'static,
+    ) -> u32 {
         let id = {
             let mut next = self.next.lock().unwrap();
             *next = next.wrapping_add(1).max(1);
@@ -696,11 +1044,11 @@ impl Link {
         let request = Control::Call(Request { id: CallId(id), name: name.into(), args });
         let mut bytes = Vec::new();
         self.waiting.lock().unwrap().insert(id, Box::new(then));
-        let sent = encode_control(&request, &mut bytes).is_ok()
-            && self.writer.lock().unwrap().as_mut().is_some_and(|w| w.write_all(&bytes).is_ok());
+        let sent = encode_control(&request, &mut bytes).is_ok() && self.send_call_frame(&bytes, deadline, None);
         if let Some(then) = (!sent).then(|| self.waiting.lock().unwrap().remove(&id)).flatten() {
             then(Outcome::Err(align52_proto::Error::new(align52_proto::Code::Gone, "no core connection")))
         }
+        id
     }
 }
 
@@ -709,6 +1057,17 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
+    #[cfg(unix)]
+    #[test]
+    fn board_timeout_releases_its_waiter_with_the_connection_still_open() {
+        let (writer, mut peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let link = Link::connected(Connection::Local(writer));
+        let result = crate::targets::timed_call(&link, "remote.board_apply", Value::Null, Duration::ZERO);
+        assert!(matches!(result, Outcome::Err(_)));
+        assert!(link.waiting.lock().unwrap().is_empty());
+        peer.set_nonblocking(true).unwrap();
+        assert_eq!(peer.read(&mut [0]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    }
     #[test]
     fn host_preparation_and_reconnect_both_refuse_an_interrupted_move() {
         let root = align52_test_folder::root().join(format!("tt-unfinished-{}", DeviceId::mint().uuid()));
@@ -757,12 +1116,17 @@ mod tests {
     #[test]
     fn bootstrap_rejects_impossible_lengths_and_leaves_following_bytes_in_the_stream() {
         for size in [0, align52_proto::MAX_FRAME as u32 + 1, u32::MAX] {
-            assert_eq!(first_frame(&mut size.to_le_bytes().as_slice()).unwrap_err().kind(), io::ErrorKind::InvalidData);
+            assert_eq!(read_frame(&mut size.to_le_bytes().as_slice()).unwrap_err().kind(), io::ErrorKind::InvalidData);
         }
-        let bytes = [1, 0, 0, 0, 42, 1, 0, 0, 0, 43];
+        for (size, kind) in [(1_u32, 99_u8), (4, 1), (align52_proto::MAX_DATA_FRAME as u32 + 1, 1)] {
+            let mut input = size.to_le_bytes().to_vec();
+            input.push(kind);
+            assert_eq!(read_frame(&mut input.as_slice()).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
+        let bytes = [2, 0, 0, 0, 0, 42, 2, 0, 0, 0, 0, 43];
         let mut stream = &bytes[..];
-        assert_eq!(first_frame(&mut stream).unwrap(), bytes[..5]);
-        assert_eq!(first_frame(&mut stream).unwrap(), bytes[5..]);
+        assert_eq!(read_frame(&mut stream).unwrap(), bytes[..6]);
+        assert_eq!(read_frame(&mut stream).unwrap(), bytes[6..]);
     }
 
     #[test]
@@ -804,7 +1168,7 @@ mod tests {
                 let (mut stream, _) = listener.accept().unwrap();
                 let frame = |s: &mut Stream| -> io::Result<Option<Frame>> {
                     let mut d = Decoder::new();
-                    d.push(&first_frame(s)?);
+                    d.push(&read_frame(s)?);
                     d.next_frame().map_err(io::Error::other)
                 };
                 assert!(matches!(frame(&mut stream).unwrap(), Some(Frame::Control(Control::Hello(_)))));
@@ -830,6 +1194,10 @@ mod tests {
         });
         for _ in 0..2 {
             let link = Arc::new(Link {
+                board: Default::default(),
+                generation: Default::default(),
+                board_folders: Default::default(),
+                board_sessions: Default::default(),
                 folders: Mutex::default(),
                 prefs: Mutex::default(),
                 questions: Mutex::default(),
@@ -848,10 +1216,14 @@ mod tests {
     fn an_update_preserves_work_started_while_two_windows_connect() {
         let (mut stream, mut peer) = Stream::pair().unwrap();
         let link = Link {
+            board: Default::default(),
+            generation: Default::default(),
+            board_folders: Default::default(),
+            board_sessions: Default::default(),
             folders: Mutex::default(),
             prefs: Mutex::default(),
             questions: Mutex::default(),
-            writer: Mutex::new(Some(stream.try_clone().unwrap())),
+            writer: Mutex::new(Some(Connection::Local(stream.try_clone().unwrap()))),
             waiting: Mutex::default(),
             next: Mutex::new(1),
         };
@@ -899,10 +1271,14 @@ mod tests {
     fn ask(core: &Core, name: &str, args: Value) -> io::Result<Value> {
         let (mut stream, first) = core.connect(Role::Host, "test")?;
         let link = Link {
+            board: Default::default(),
+            generation: Default::default(),
+            board_folders: Default::default(),
+            board_sessions: Default::default(),
             folders: Mutex::default(),
             prefs: Mutex::default(),
             questions: Mutex::default(),
-            writer: Mutex::new(Some(stream.try_clone()?)),
+            writer: Mutex::new(Some(Connection::Local(stream.try_clone()?))),
             waiting: Mutex::default(),
             next: Mutex::new(1),
         };

@@ -5,14 +5,14 @@
    active one in the accent. Words stand beside their line in the secondary tone, never on a line or a node. Inside a
    board's plane there is a ring and at most one shadow, no filter, and only transform and opacity move. */
 :root {
-  --draw-board: #0e0e11;            /* the board: one step above the ground (--bg) */
-  --draw-node: #1b1b1f;             /* a node: one step above its board */
-  --draw-ring: rgb(255 255 255/.085);
-  --draw-ring-node: rgb(255 255 255/.11);
-  --draw-shadow: 0 12px 28px -16px rgb(0 0 0/.9);
-  --draw-line: #4b4c53;             /* an idle line */
-  --draw-line-quiet: #34353b;       /* a line a played flow did not take, dashed */
-  --draw-tie: #74757d;              /* an idle tie between boards or cards, on the ground */
+  --draw-board: var(--well);            /* the board: one step above the ground (--bg) */
+  --draw-node: var(--board-node);             /* a node: one step above its board */
+  --draw-ring: rgb(var(--light-rgb)/.085);
+  --draw-ring-node: rgb(var(--light-rgb)/.11);
+  --draw-shadow: 0 12px 28px -16px rgb(var(--shade-rgb)/.9);
+  --draw-line: var(--diagram-line);             /* an idle line */
+  --draw-line-quiet: var(--diagram-quiet);       /* a line a played flow did not take, dashed */
+  --draw-tie: var(--diagram-tie);              /* an idle tie between boards or cards, on the ground */
   --draw-active: var(--lit-ice);    /* the active line, the selected state, the step in play */
   --draw-active-fill: color-mix(in oklch, var(--lit-ice) 13%, var(--draw-node));
   --draw-subject-fill: color-mix(in oklch, var(--bloom-steel) 18%, var(--draw-node));
@@ -32,11 +32,11 @@
   --draw-title-strike: 1000ms; --draw-title-now: 700ms; --draw-dwell: 800ms; --draw-play-step: 1500ms;
   --draw-ease: cubic-bezier(0.22, 1, 0.36, 1);
   --draw-port: 6.5px;               /* a ring port's width: radius 3.25 */
-  --draw-lane: rgb(255 255 255/.085); /* “Two drawings”: the hairline between two lanes of who does what */
+  --draw-lane: rgb(var(--light-rgb)/.085); /* “Two drawings”: the hairline between two lanes of who does what */
   --draw-lane-gap: 7px;             /* from a lane's mark to its name (lanes.ts MARK_GAP) */
   --draw-pad: 14px;                 /* with the drawing's own 6 px margin, 20 px from the surface's edge to a node */
   /* “Craft”: a drawing's things are wells on its one surface: a quiet fill a step above the surface, a hairline ring. */
-  --draw-ring-well: 0 0 0 .75px rgb(255 255 255/.09);
+  --draw-ring-well: 0 0 0 .75px rgb(var(--light-rgb)/.09);
   --draw-self-fill: color-mix(in oklch, var(--lit-ice) 9%, var(--draw-node));
   --draw-subject-gap: 10px;         /* from a states drawing's subject line to its states */
   --draw-num-gap: 7px;              /* from a flow step's number to its name (flow.ts NUM_GAP) */

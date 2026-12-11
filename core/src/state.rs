@@ -251,8 +251,9 @@ pub struct Launch {
     pub project: ProjectId,
     pub cwd: String,
     pub agent: String,
-    pub local_server: Option<String>,
     pub model: Option<String>,
+    pub effort: Option<String>,
+    pub sheet_prompt: bool,
     /// What the run is told: the thought's brief, or its text.
     pub prompt: String,
     /// The person's own words, when `prompt` is a brief that says them
@@ -931,8 +932,8 @@ impl Machine<'_, '_> {
             // Saved for later by the person: nobody is asked about a note.
             placed: (mode == Mode::Note).then_some(Placed::Kept),
             agent: Some(agent),
-            local_server: c.local_server,
             model: c.model,
+            effort: c.effort,
             workdir: None,
             hold_until: None,
             read: false,
@@ -1004,6 +1005,8 @@ impl Machine<'_, '_> {
                     aliases: Vec::new(),
                     git: card.why.contains(&Evidence::Git),
                     isolate: card.isolate,
+                    sandbox_image: None,
+                    sandbox_network: None,
                     open: true,
                     available: true,
                 };
@@ -1034,7 +1037,7 @@ impl Machine<'_, '_> {
         if let Some(s) = &session {
             t.agent = Some(s.agent.clone());
             t.model = s.model.clone();
-            t.local_server = s.local_server.clone();
+            t.effort = None;
         }
         t.session_id = session.map(|s| s.id);
         t.placed = Some(Placed::Picked);
@@ -1103,10 +1106,8 @@ impl Machine<'_, '_> {
             // A resume keeps its conversation's model: not every agent's
             // tool does that by itself.
             let kept = target.as_ref().and_then(|s| s.model.clone());
-            let local_server = target
-                .as_ref()
-                .map_or_else(|| t.local_server.clone(), |s| s.local_server.clone());
             let model = kept.or_else(|| t.model.clone());
+            let effort = target.is_none().then(|| t.effort.clone()).flatten();
             // A new run is named by the title a model gave the work.
             let title = t.route.as_ref().and_then(|r| r.title.clone());
             let generated = (t.source == Source::Generated)
@@ -1126,7 +1127,6 @@ impl Machine<'_, '_> {
                 resume: None,
                 named_at: title.as_ref().map(|_| self.now),
                 name: title,
-                local_server: local_server.clone(),
                 model: model.clone(),
                 cwd,
                 exit: None,
@@ -1144,8 +1144,9 @@ impl Machine<'_, '_> {
                 project,
                 cwd: session.cwd,
                 agent,
-                local_server,
                 model,
+                effort,
+                sheet_prompt: t.source == Source::Sheet && target.is_none() && !empty_task(&t),
                 prompt: if generated.is_some() {
                     t.text.clone()
                 } else {
@@ -1201,14 +1202,7 @@ impl Machine<'_, '_> {
                     return Ok(Some(GONE));
                 }
             }
-            let waiting = self
-                .tx
-                .open_questions()?
-                .into_iter()
-                .any(|q| q.session_id == Some(id) && q.source == QuestionSource::Agent);
-            return Ok(
-                waiting.then_some("Answer the session’s question before sending another task.")
-            );
+            return Ok(None);
         }
         let available = match (t.project_id, t.card_id) {
             (Some(id), _) => self.tx.project(id)?.is_some_and(|p| p.open && p.available),
@@ -1249,9 +1243,8 @@ impl Machine<'_, '_> {
                 terminal: Some(terminal),
             });
         } else if s.state == S::Starting && thought.as_ref().is_some_and(empty_task) {
-            // A session launched without a task text waits at its prompt once
-            // its process runs in the terminal.
-            s.state = S::Idle;
+            // Process attachment completes the empty capture. The agent's
+            // own startup event moves the session to idle.
             s.thought_id = None;
             if let Some(mut t) = thought {
                 t.phase = P::Done;
@@ -1398,7 +1391,6 @@ impl Machine<'_, '_> {
             resume: None,
             name: None,
             named_at: None,
-            local_server: None,
             model: None,
             cwd,
             exit: None,
@@ -1411,10 +1403,28 @@ impl Machine<'_, '_> {
     }
 
     fn ready(&mut self, mut s: Session) -> Result<()> {
-        self.went_on(&s)?;
-
+        self.close_startup_dialogs(&s, Q::Answered)?;
         s.state = S::Idle;
         Ok(self.tx.update_session(&s)?)
+    }
+
+    /// Only dialogs observed by the core follow the screen. A provider's own
+    /// question stays open until its corresponding completion event.
+    fn close_startup_dialogs(&mut self, s: &Session, to: Q) -> Result<()> {
+        let mut startup = BTreeSet::new();
+        for q in self.tx.open_questions()? {
+            if q.session_id == Some(s.id) && q.turn == Some(s.turn) {
+                let key = format!("hook {} {} shown {}", s.id.uuid(), s.turn, q.prompt);
+                if self
+                    .tx
+                    .question_by_request(&key)?
+                    .is_some_and(|shown| shown.id == q.id)
+                {
+                    startup.insert(q.id);
+                }
+            }
+        }
+        self.close(|q| startup.contains(&q.id), to)
     }
 
     /// The agent went on from what it showed in its terminal before it was
@@ -1517,8 +1527,8 @@ impl Machine<'_, '_> {
             route: None,
             placed: Some(Placed::Picked),
             agent: Some(s.agent.clone()),
-            local_server: s.local_server.clone(),
             model: s.model.clone(),
+            effort: None,
             workdir: None,
             hold_until: None,
             read: false,
@@ -1558,8 +1568,14 @@ impl Machine<'_, '_> {
             source: None,
         };
         let (question, key) = self.in_terminal(&s, ask)?;
-        if self.tx.question_by_request(&key)?.is_some() {
+        let earlier = self.tx.question_by_request(&key)?;
+        if earlier.as_ref().is_some_and(|q| q.state != Q::Withdrawn) {
             return Err(Error::Ignored(Ignored::Repeat));
+        }
+        self.close_startup_dialogs(&s, Q::Withdrawn)?;
+        if let Some(q) = earlier {
+            self.tx.set_question_state(q.id, Q::Open)?;
+            return self.refresh(q.thought_id);
         }
         self.open(question, key)
     }

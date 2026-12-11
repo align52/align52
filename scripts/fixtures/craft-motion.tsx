@@ -1,6 +1,6 @@
 // Exercise the published parts directly, including unmounting a pending read.
 import { render } from 'preact';
-import { Failed, Loading, NeedsYou, Refused } from '../../ui/src/signs';
+import { Failed, Loading, Refused } from '../../ui/src/signs';
 import { Turning, turnOf } from '../../ui/src/craft/sign.tsx';
 import { MARKS } from '../../ui/src/marks.ts';
 import '../../ui/src/tokens.css';
@@ -43,12 +43,6 @@ function sample(name: string) {
       <Failed>
         The drawing could not be read. <button>Read again</button>
       </Failed>
-    );
-  if (name === 'needs-you')
-    return (
-      <button>
-        <NeedsYou /> Answer
-      </button>
     );
   return null;
 }

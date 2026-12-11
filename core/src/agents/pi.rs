@@ -86,6 +86,19 @@ export default function (pi) {
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32768, maxTokens: 4096 }],
     });
   }
+  // Older Pi versions parse '-' and '@' before handing positional messages to extensions.
+  // Undo the one CLI escape only on the matching launch input.
+  if (process.env.ALIGN52_PI_ESCAPED_PROMPT === "1") {
+    const initial = process.argv.at(-1);
+    let first = true;
+    pi.on("input", (event) => {
+      if (!first) return;
+      first = false;
+      if (event.text === initial && /^ [@-]/u.test(initial)) {
+        return { action: "transform", text: initial.slice(1) };
+      }
+    });
+  }
   let sent = Promise.resolve();
   let count = 0;
   let said = {};
@@ -211,6 +224,13 @@ impl Agent for Pi {
                 .into_iter()
                 .flat_map(|m| ["--model".into(), m.into()]),
         );
+        if run.resume.is_none() {
+            argv.extend(
+                run.effort
+                    .into_iter()
+                    .flat_map(|e| ["--thinking".into(), e.into()]),
+            );
+        }
         let attached = self.attach(run.hook, run.home).into_iter();
         argv.extend(attached.map(|a| a.to_string_lossy().into_owned()));
         // Leave the project trust prompt to Pi unless the person opted in.
@@ -228,8 +248,18 @@ impl Agent for Pi {
             true => format!(" {told}"),
             false => told,
         };
-        argv.push(told);
+        if !told.is_empty() {
+            argv.push(told);
+        }
         argv
+    }
+
+    fn launch_environment(&self, run: &Run) -> Vec<(&'static str, String)> {
+        let mut env = self.environment(run.hook, run.home);
+        if run.told(self).starts_with(['@', '-']) {
+            env.push(("ALIGN52_PI_ESCAPED_PROMPT", "1".into()));
+        }
+        env
     }
 
     fn resume_argv(&self, handle: &str, model: Option<&str>) -> Option<Vec<String>> {
@@ -283,7 +313,7 @@ impl Agent for Pi {
     fn prompts(&self) -> &'static [Prompt] {
         &[
             // A folder with a `.pi` of its own that it was not told to
-            // trust: a run the core starts is told, one typed by hand asks.
+            // trust. An explicit project option can opt in to its resources.
             Prompt {
                 shows: "Trust project folder?",
                 asks: "Pi is asking whether to trust this folder",

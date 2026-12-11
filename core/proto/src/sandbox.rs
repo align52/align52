@@ -1,0 +1,178 @@
+//! Sandbox ("Safe YOLO") shared configuration, validation and model-provider host allowlist.
+
+/// Maximum length of a container image reference.
+pub const MAX_SANDBOX_IMAGE: usize = 256;
+
+words! {
+    /// Outbound network policy for a project's sandbox containers.
+    #[derive(Default)]
+    pub enum SandboxNetwork {
+        /// `--network=none`: no outbound network interface inside the sandbox.
+        None,
+        /// Private `--internal` container network with an allowlisted egress proxy
+        /// reaching only model providers' HTTPS endpoints.
+        #[default]
+        Providers,
+        /// Standard container bridge networking with full outbound access.
+        Full,
+    }
+}
+
+impl SandboxNetwork {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SandboxNetwork::None => "none",
+            SandboxNetwork::Providers => "providers",
+            SandboxNetwork::Full => "full",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SandboxNetwork::None => "No network",
+            SandboxNetwork::Providers => "Model providers",
+            SandboxNetwork::Full => "Full network",
+        }
+    }
+}
+
+/// Exact lowercase HTTPS hostnames (port 443 only) reachable from a sandbox
+/// configured with [`SandboxNetwork::Providers`].
+///
+/// Wildcards are intentionally avoided so a sandboxed agent cannot reach
+/// arbitrary storage buckets, repositories or general web services hosted on
+/// shared parent domains.
+pub const MODEL_PROVIDER_HOSTS: &[&str] = &[
+    // Anthropic / Claude Code
+    "api.anthropic.com",
+    // OpenAI / Codex
+    "api.openai.com",
+    "auth.openai.com",
+    "chatgpt.com",
+    // Google / Gemini / Antigravity
+    "generativelanguage.googleapis.com",
+    "cloudcode-pa.googleapis.com",
+    "daily-cloudcode-pa.sandbox.googleapis.com",
+    "oauth2.googleapis.com",
+    // OpenRouter, DeepSeek, Mistral, Groq, xAI, Together, Fireworks, Cerebras
+    "openrouter.ai",
+    "api.deepseek.com",
+    "api.mistral.ai",
+    "api.groq.com",
+    "api.x.ai",
+    "api.together.xyz",
+    "api.fireworks.ai",
+    "api.cerebras.ai",
+    // Baseten, NVIDIA, Moonshot, MiniMax, GitHub Copilot, OpenCode
+    "inference.baseten.co",
+    "integrate.api.nvidia.com",
+    "api.moonshot.ai",
+    "api.moonshot.cn",
+    "api.minimax.io",
+    "api.minimax.chat",
+    "api.githubcopilot.com",
+    "opencode.ai",
+];
+
+/// Returns whether `host` matches one of [`MODEL_PROVIDER_HOSTS`].
+pub fn is_allowed_provider_host(host: &str) -> bool {
+    let trimmed = host.strip_suffix('.').unwrap_or(host);
+    if trimmed.is_empty() || trimmed.len() > 253 || !trimmed.is_ascii() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    MODEL_PROVIDER_HOSTS.contains(&lower.as_str())
+}
+
+/// Validates and normalizes a container image reference from Settings.
+/// An empty or whitespace-only string returns `Ok(None)` (clears the setting).
+pub fn normalize_sandbox_image(raw: &str) -> Result<Option<String>, &'static str> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    validate_sandbox_image(trimmed)?;
+    Ok(Some(trimmed.to_owned()))
+}
+
+/// Validates a non-empty OCI container image reference without invoking a shell.
+pub fn validate_sandbox_image(image: &str) -> Result<(), &'static str> {
+    if image.is_empty() {
+        return Err("Enter a container image name such as debian:bookworm.");
+    }
+    if image.len() > MAX_SANDBOX_IMAGE {
+        return Err("The container image name is too long.");
+    }
+    if image.starts_with('-') || image.starts_with('/') || image.starts_with(':') {
+        return Err("A container image name cannot start with a dash, slash or colon.");
+    }
+    if image.contains("..") || image.contains("//") {
+        return Err("Enter a valid container image name.");
+    }
+    if !image
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"._:/@-".contains(&b))
+    {
+        return Err(
+            "Use only a container image name such as debian:bookworm without spaces or shell characters.",
+        );
+    }
+    if image.ends_with('/') || image.ends_with(':') || image.ends_with('@') {
+        return Err("Enter a complete container image name.");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_validation_admits_oci_references_and_refuses_flags_or_shell_syntax() {
+        for ok in [
+            "alpine:latest",
+            "debian:bookworm",
+            "node:22-slim",
+            "ghcr.io/acme/dev-sandbox:v1.2.3",
+            "localhost:5000/my_app/image@sha256:0123456789abcdef",
+        ] {
+            assert_eq!(normalize_sandbox_image(ok).unwrap().as_deref(), Some(ok));
+        }
+        assert_eq!(normalize_sandbox_image("   ").unwrap(), None);
+        for bad in [
+            "-v",
+            "--privileged",
+            "alpine latest",
+            "alpine;rm -rf /",
+            "alpine$(id)",
+            "alpine`id`",
+            "/etc/passwd",
+            "repo//img",
+            "repo/../img",
+            "alpine:",
+            "alpine/",
+            "alpine\nlatest",
+        ] {
+            assert!(
+                validate_sandbox_image(bad).is_err(),
+                "expected {bad:?} to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn provider_allowlist_matches_exact_hosts_only() {
+        assert!(is_allowed_provider_host("api.anthropic.com"));
+        assert!(is_allowed_provider_host("API.OPENAI.COM."));
+        assert!(is_allowed_provider_host(
+            "generativelanguage.googleapis.com"
+        ));
+        assert!(!is_allowed_provider_host("example.com"));
+        assert!(!is_allowed_provider_host("evil.api.anthropic.com"));
+        assert!(!is_allowed_provider_host("api.anthropic.com.evil.test"));
+        assert!(!is_allowed_provider_host("storage.googleapis.com"));
+        assert!(!is_allowed_provider_host("github.com"));
+        assert!(!is_allowed_provider_host("127.0.0.1"));
+        assert!(!is_allowed_provider_host("169.254.169.254"));
+    }
+}

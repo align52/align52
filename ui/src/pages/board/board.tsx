@@ -1,14 +1,14 @@
 import { BrandMark, I } from '../../ui.tsx';
 import type { ComponentChildren } from 'preact';
 import { Thumbnail } from './thumbnail.tsx';
-import { useEffect, useLayoutEffect, useMemo, useRef, useReducer, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useReducer, useState } from 'preact/hooks';
 import type { BinDisk, BoardNote, BoardPage } from '../../../../core/proto/protocol.ts';
 import { call } from '../../page.ts';
 import { BinCount, Key, Mark, Name, StateSign } from '../../kit/index.ts';
 import { startDevServer, useDevPreview } from '../../workspace/dev-preview.tsx';
 import { PageTabView } from '../pane.tsx';
 import { PageCanvas } from './canvas.tsx';
-import { computeBoardLayout, type StoredPositions } from './layout.ts';
+import type { StoredPositions } from './layout.ts';
 import { reconcileLeaving, visibleStateMap, type LeavingTile } from './leaving.ts';
 import { binArrivals, binnedItems, boardCounts, emptyBinVersions, findBoardPage, pageAddress, toKitState } from './model.ts';
 import { beginPlacement, confirmPlacement, reconcilePlacement, revertPlacement, type PendingPlaces } from './placement.ts';
@@ -38,16 +38,12 @@ type Action =
   | { type: 'confirm-place'; op: number }
   | { type: 'revert-place'; op: number };
 
-function savedPositions(
-  tiles: readonly BoardPage[],
-  previous: StoredPositions,
-  pending: PendingPlaces,
-  restored: StoredPositions = {},
-): StoredPositions {
+/** The places the person gave: where the person moved an area as a whole, shared by its pages. Every card takes its place
+ *  from the board's order, so nothing else is remembered. */
+function savedPositions(tiles: readonly BoardPage[], pending: PendingPlaces): StoredPositions {
   return Object.fromEntries(tiles.flatMap((page) => {
     const name = pageAddress(page);
-    const held = pending.get(name)?.place;
-    const at = held ?? (Object.hasOwn(restored, name) ? page.place ?? restored[name] : page.place ?? (Object.hasOwn(previous, name) ? previous[name] : undefined));
+    const at = pending.get(name)?.place ?? page.place;
     return at ? [[name, at]] : [];
   }));
 }
@@ -61,18 +57,14 @@ function update(state: State, action: Action): State {
   }
   if (action.type === 'place') {
     const pending = beginPlacement(state.pending, state.positions, action.op, action.places);
-    const saved = savedPositions(state.tiles, state.positions, pending);
-    const positions = Object.fromEntries(computeBoardLayout(state.tiles, saved).positions);
-    return { ...state, pending, positions };
+    return { ...state, pending, positions: savedPositions(state.tiles, pending) };
   }
   if (action.type === 'confirm-place') {
     return { ...state, pending: confirmPlacement(state.pending, state.pages, action.op) };
   }
   if (action.type === 'revert-place') {
-    const { pending, restored } = revertPlacement(state.pending, action.op);
-    const saved = savedPositions(state.tiles, state.positions, pending, restored);
-    const positions = Object.fromEntries(computeBoardLayout(state.tiles, saved).positions);
-    return { ...state, pending, positions };
+    const { pending } = revertPlacement(state.pending, action.op);
+    return { ...state, pending, positions: savedPositions(state.tiles, pending) };
   }
   const pages = action.pages;
   const { leaving } = reconcileLeaving(visibleStateMap(state.pages), pages, state.leaving);
@@ -81,8 +73,7 @@ function update(state: State, action: Action): State {
     p.state !== 'idea_bin' ? [p] : leaving.has(pageAddress(p)) ? [old.get(pageAddress(p)) ?? p] : [],
   );
   const pending = reconcilePlacement(state.pending, pages);
-  const saved = savedPositions(tiles, state.positions, pending);
-  const positions = Object.fromEntries(computeBoardLayout(tiles, saved).positions);
+  const positions = savedPositions(tiles, pending);
   return { areas: action.areas, pages, notes: action.notes, tiles, binDisk: action.binDisk, positions, pending, leaving };
 }
 
@@ -105,20 +96,9 @@ function SelectionActions({page, stills, remove, copy, send}: {page:BoardPage; s
     return () => {active = false;};
   }, [page.version, stills]);
   const personal = page.maker.agent === 'you' && page.state === 'draft';
-  return <><Key icon={<I n="arrow"/>} onClick={send}>Send to agent</Key>
-    <Key icon={<I n="copy"/>} rank="quiet" onClick={() => copy(pageAddress(page))}>Copy name</Key>
-    {remove && <Key icon={<I n="bin"/>} rank="quiet" onClick={remove}>{personal ? 'Delete ' + (sketch ? 'sketch' : 'page') : 'Move to idea bin'}</Key>}</>;
-}
-
-// A page with an explicit place always uses the project record. Remember the
-// remaining coordinates so reopening the board does not lay out old tiles as new arrivals.
-function automaticPositions(key: string): StoredPositions {
-  try {
-    const saved = JSON.parse(localStorage.getItem(key) ?? '{}');
-    return Object.fromEntries(Object.entries(saved).filter(([, point]) =>
-      point && typeof point === 'object' && 'x' in point && 'y' in point &&
-      Number.isFinite(point.x) && Number.isFinite(point.y))) as StoredPositions;
-  } catch { return {}; }
+  return <><Key trailing={<I n="chev"/>} onClick={send}>Send to agent</Key>
+    <Key rank="quiet" onClick={() => copy(pageAddress(page))}>Copy name</Key>
+    {remove && <Key rank="quiet" onClick={remove}>{personal ? 'Delete ' + (sketch ? 'sketch' : 'page') : 'Move to idea bin'}</Key>}</>;
 }
 
 function storedBinSeen(key: string): number {
@@ -129,24 +109,10 @@ function storedBinSeen(key: string): number {
 }
 
 function ProjectPages({project, projectName, openPage, statistics, statisticsView}: PageBoardProps) {
-  const placementKey = 'align52.boardPositions.' + project;
   const binSeenKey = 'align52.binSeen.' + project;
-  const initialPositions = useMemo(() => automaticPositions(placementKey), [placementKey]);
-  const [state, dispatch] = useReducer(update, initialPositions, positions => ({
-    areas:[], pages:[], notes:[], tiles:[], binDisk:null, leaving:new Map(), pending:new Map(), positions,
+  const [state, dispatch] = useReducer(update, null, () => ({
+    areas:[], pages:[], notes:[], tiles:[], binDisk:null, leaving:new Map(), pending:new Map(), positions:{},
   }));
-  useLayoutEffect(() => {
-    if (state.positions === initialPositions) return;
-    const automatic = Object.fromEntries(state.tiles.filter(p => !p.place && !state.pending.has(pageAddress(p))).map(p => {
-      const name = pageAddress(p);
-      return [name,state.positions[name]];
-    }));
-    try {
-      const saved = JSON.stringify(automatic);
-      if (saved === '{}') localStorage.removeItem(placementKey);
-      else if (localStorage.getItem(placementKey) !== saved) localStorage.setItem(placementKey,saved);
-    } catch { /* The in-memory positions still work when local storage is unavailable. */ }
-  }, [placementKey, initialPositions, state.tiles, state.positions]);
   const preview = useDevPreview();
   const [selected, choose] = useState('');
   const [selectedNote, chooseNote] = useState('');
@@ -333,18 +299,12 @@ function ProjectPages({project, projectName, openPage, statistics, statisticsVie
         noteKeys={pickedNote && !binOpen && !preview.address && tool === 'select' && <>
           <Key icon={giveTo ? <Mark maker={giveTo.maker} size={14}/> : <I n="arrow"/>} onClick={() => sendTo(pickedNote.id)}>
             {'Send to ' + (giveTo ? giveTo.group === 'New session' ? giveTo.label : giveTo.group : 'agent')}</Key>
-          {writable && <Key icon={<I n="bin"/>} rank="quiet" onClick={() => void binNote(pickedNote)}>Move to idea bin</Key>}</>}
+          {writable && <Key rank="quiet" onClick={() => void binNote(pickedNote)}>Move to idea bin</Key>}</>}
         report={fail} finishDrawing={() => setTool('select')}
         dropArea={(area,places) => {
           const op = ++placeOp.current;
           dispatch({ type: 'place', op, places });
           void caller.edit({project_id:project, edit:{kind:'place_area',area,places}})
-            .then(() => dispatch({ type: 'confirm-place', op }), e => { dispatch({ type: 'revert-place', op }); fail(String(e)); });
-        }}
-        drop={(name,place) => {
-          const op = ++placeOp.current;
-          dispatch({ type: 'place', op, places: { [name]: place } });
-          void caller.edit({project_id: project, edit:{kind:'place', name, place}})
             .then(() => dispatch({ type: 'confirm-place', op }), e => { dispatch({ type: 'revert-place', op }); fail(String(e)); });
         }} dissolved={name => dispatch({type:'dissolved',name})}/>
       </div>
@@ -356,7 +316,7 @@ function ProjectPages({project, projectName, openPage, statistics, statisticsVie
       await caller.edit({project_id:project,edit:{kind:'empty_bin',versions:emptyBinVersions(bin)}});
     }) : undefined} close={closeBin} open={open}/>}
     </div>}
-    {compose && <PersonGive project={project} name={compose}
+    {compose && <PersonGive project={project} name={compose} version={composedNote?.version ?? composedPage?.version}
       title={composedNote ? noteTitle(composedNote.text) : composedPage?.title} note={!!composedNote}
       face={composedPage && <Thumbnail page={composedPage} stills={stills}/>} bridge={bridge} close={()=>sendTo('')}
       sessions={sessionsFor(composedNote ?? composedPage)} agents={agents}/>}

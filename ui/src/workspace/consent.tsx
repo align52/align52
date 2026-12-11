@@ -1,3 +1,5 @@
+import { Key as ActionKey } from '../kit/key.tsx';
+import { Key as Action } from '../kit/index.ts';
 import { Failed, Loading } from '../signs/index.tsx';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { type Local, local, model, watch } from '../speech/local.ts';
@@ -8,113 +10,6 @@ import { type Act, Frame } from './sheets.tsx';
 import { HERE, KEYS_KEPT } from '../system.ts';
 
 const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
-
-// ——— Placing thoughts ———
-
-/** A time as the person's clock shows it. */
-export const signInWithChatGPT = () => {
-  if (signing) return;
-  signing = true;
-  void call('chatgpt.sign_in', {}).then((target) => call('host.open', { target })).catch(fail).finally(() => (signing = false));
-};
-const signOut = () => void call('chatgpt.sign_out', {}).catch(fail);
-/** A sign-in with ChatGPT asked for and not answered yet. */
-let signing = false;
-
-export function SignIn() {
-  const c=pref('chatgpt');
-  return <>{c?.state==='signed_in' ? <><span class="v">{c.name??'Signed in'}</span><button type="button" class="btn" onClick={signOut}>Sign out</button></> :
-    c?.state==='waiting' ? <button type="button" class="btn" onClick={signOut}>Cancel sign-in</button> :
-      <><button type="button" class="btn" onClick={signInWithChatGPT}>Sign in with ChatGPT</button>{c?.error && <Failed as="span" class="v">{c.error}</Failed>}</>}</>;
-}
-// ——— The own model ———
-
-/** Ollama's usual address on this machine, where a server is looked for without being told. */
-export const OLLAMA = 'http://127.0.0.1:11434/v1';
-/** The three fields while they are open, what the server at the address lists of models (none while it has not
- *  answered: then the model is typed), the models of a server found on this machine, and why the last try failed. */
-const own = { open: false, address: '', model: '', key: '', models: null as string[] | null, found: null as string[] | null, err: '' };
-const trimmed = () => own.address.trim().replace(/\/+$/, '');
-let timer: ReturnType<typeof setTimeout> | undefined;
-
-/** Asks the server at the address typed for its models, once the typing has paused. A server that does not answer is
- *  no error: the model is typed instead. */
-function look(wait = 400) {
-  clearTimeout(timer);
-  timer = setTimeout(() => {
-    const address = trimmed();
-    if (!address) return ((own.models = null), redraw());
-    const gone = () => address !== trimmed();
-    void call('own_model.list', { address }).then(
-      ({ models }) => !gone() && ((own.models = models), !own.model && models[0] && (own.model = models[0]), redraw()),
-      () => !gone() && ((own.models = null), redraw()));
-  }, wait);
-}
-
-/** Looks for a server on this machine at Ollama's usual address; one that does not answer costs nothing and says nothing. */
-const detect = () => void call('own_model.list', { address: OLLAMA }).then(({ models }) => ((own.found = models), redraw()), () => own.found && ((own.found = null), redraw()));
-
-/** Opens the three fields: with `address` (a server found), else the own model's, else empty. */
-export function openOwn(address?: string) {
-  const set = pref('own_model');
-  Object.assign(own, { open: true, address: address ?? set?.address ?? '', model: address ? '' : (set?.model ?? ''), key: '', models: null, err: '' });
-  look(0);
-  redraw();
-}
-
-/** A server answers on this machine at Ollama's usual address, and no own model is set up. */
-export const foundOllama = () => !pref('own_model') && !!own.found;
-/** Looks for one, once, as the page that offers it appears. */
-export const useFound = () => useEffect(() => void (pref('own_model') || !serves('own_model.list') || detect()), [!!pref('own_model')]);
-
-const setUp = (then?: () => void) => {
-  const address = trimmed(), model = own.model.trim();
-  if (!address || !model) return (own.err = 'Local model needs an address and a model.', redraw());
-  void call('own_model.set', { address, model, key: own.key.trim() || undefined }).then(() => ((own.open = false), (own.key = ''), redraw(), then?.()), (e) => ((own.err = said(e)), redraw()));
-};
-const takeAway = () => void call('own_model.remove', {}).then(() => ((own.open = false), redraw()), fail);
-
-/** The three fields, in place: the address, the model (a chooser once the server has answered with its models, else
- *  typed) and the key, if the server wants one, shown as dots. `then` runs once the model is set up. */
-export function OwnFields({ then }: { then?: () => void }) {
-  if (!own.open) return null;
-  const set = pref('own_model'), keyed = pref('keys').includes(trimmed());
-  const type = (what: 'address' | 'model' | 'key') => (e: Event) => ((own[what] = (e.currentTarget as HTMLInputElement).value), (own.err = ''), what === 'address' ? look() : redraw());
-  const enter = (e: KeyboardEvent) => e.key === 'Enter' && !e.isComposing && (e.preventDefault(), e.stopPropagation(), setUp(then));
-  const models = own.models?.length ? (own.models.includes(own.model) || !own.model ? own.models : [own.model, ...own.models]) : null;
-  return (
-    <div class="own" role="group" aria-label="Local model">
-      <input id="own-address" class="text" aria-label="Address" spellcheck={false} autocomplete="off" maxLength={200} placeholder="Server address" value={own.address} onInput={type('address')} onKeyDown={enter} />
-      {models ? <MenuChip name="Model" value={own.model} options={models.map(m=>({value:m,label:m}))} choose={m=>{own.model=m;redraw();}} />
-        : <input id="own-model" class="text" aria-label="Model" placeholder="Model name" spellcheck={false} autocomplete="off" maxLength={200} value={own.model} onInput={type('model')} onKeyDown={enter} />}
-      <input id="own-key" class="text" aria-label="Key" type="password" autocomplete="off" spellcheck={false} maxLength={512} placeholder={keyed ? '••••••••' : 'Server key (optional)'} value={own.key} onInput={type('key')} onKeyDown={enter} />
-      {own.err && <Failed class="v">{own.err}</Failed>}
-      <div class="rank-f">
-        <button type="button" class="btn" onClick={() => setUp(then)}>Use</button>
-        <button type="button" class="btn" onClick={() => ((own.open = false), redraw())}>Cancel</button>
-        {set && <button type="button" class="btn" onClick={takeAway}>Remove</button>}
-      </div>
-    </div>
-  );
-}
-
-/** The own model's row while it is not set up, under ChatGPT's: its name and the button that opens the fields; where a
- *  server answers on this machine, "Ollama on this Mac" and "Use…" with its address already there. Set up, it is a row
- *  of the list like the others (`Ranks`). The fields open under it. */
-export function OwnRow(){
-  useFound();
-  const button = useRef<HTMLButtonElement>(null), wasOpen = useRef(false);
-  useLayoutEffect(() => {
-    if (own.open) document.getElementById('own-address')?.focus();
-    else if (wasOpen.current) button.current?.focus();
-    wasOpen.current = own.open;
-  }, [own.open]);
-  useLayoutEffect(() => () => { own.open = false; own.key = ''; clearTimeout(timer); }, []);
-  const set=pref('own_model');
-  // While the fields are open the address is in its own field, not said twice.
-  return <>{set && !own.open && <span class="v">{set.address}</span>}{!own.open && <button type="button" ref={button} class="btn" onClick={()=>openOwn(!set&&foundOllama()?OLLAMA:undefined)}>{set?'Change':foundOllama()?`Ollama on ${HERE}`:'Set up…'}</button>}
-    {set && !own.open && <button type="button" class="btn" onClick={takeAway}>Remove</button>}<OwnFields/></>;
-}
 
 const SERVICES = [
   { name: 'OpenAI', server: 'https://api.openai.com', model: 'gpt-transcribe' },
@@ -128,7 +23,7 @@ const setKey = (server: string, key: string) => call('key.set', { server, key })
 function Key({ server, value, onInput }: { server: string; value?: string; onInput?: (v: string) => void }) {
   const [err, say] = useState('');
   if (pref('keys').includes(server))
-    return <><span class="v">Saved {KEYS_KEPT[0]!.toLowerCase()}{KEYS_KEPT.slice(1)}</span><button type="button" class="btn" onClick={() => void call('key.remove', { server }).catch(fail)}>Remove</button></>;
+    return <><span class="v">Saved {KEYS_KEPT[0]!.toLowerCase()}{KEYS_KEPT.slice(1)}</span><ActionKey type="button" class="btn" onClick={() => void call('key.remove', { server }).catch(fail)}>Remove</ActionKey></>;
   return (
     <>
       <input class="text wide" type="password" aria-label="Key" autocomplete="off" spellcheck={false} maxLength={512} placeholder="Key"
@@ -161,7 +56,7 @@ function OnThisMac({ l, used }: { l: Local | null; used: boolean }) {
   const part = l.have > 0 && l.have < l.of;
   return (
     <>
-      {l.model === 'ready' && <><span class="v">{used ? 'Ready' : 'Ready, not in use'}, {MODEL}, {mb(l.of)} on {HERE}</span><button type="button" class="btn" onClick={() => act('remove')}>Remove</button></>}
+      {l.model === 'ready' && <><span class="v">{used ? 'Ready' : 'Ready, not in use'}, {MODEL}, {mb(l.of)}</span><Action onClick={() => act('remove')}>Remove speech model</Action></>}
       {l.model === 'fetching' && (
         <>
           <span class="v" role="status">Downloading {Math.floor((100 * l.have) / l.of)}% of {mb(l.of)}</span>
@@ -171,16 +66,16 @@ function OnThisMac({ l, used }: { l: Local | null; used: boolean }) {
       {l.model === 'none' && (
         <>
           <span class="v">{part ? `Stopped at ${Math.floor((100 * l.have) / l.of)}% of ${mb(l.of)}` : `Needs a model first: ${MODEL}, ${mb(l.of)}`}</span>
-          <button type="button" class="btn" onClick={() => act('install')}>{part ? 'Resume download' : 'Download model'}</button>
-          {part && <button type="button" class="btn" onClick={() => act('remove')}>Remove</button>}
+          <ActionKey type="button" class="btn" onClick={() => act('install')}>{part ? 'Resume download' : 'Download model'}</ActionKey>
+          {part && <Action onClick={() => act('remove')}>Remove speech model</Action>}
         </>
       )}
       {l.model === 'failed' && (
         <>
           <Failed as="span" class="v">{l.error}</Failed>
           {part && <span class="v">{mb(l.have)} saved</span>}
-          <button type="button" class="btn" onClick={() => act('install')}>{part ? 'Resume download' : 'Try again'}</button>
-          {l.have > 0 && <button type="button" class="btn" onClick={() => act('remove')}>Remove</button>}
+          <ActionKey type="button" class="btn" onClick={() => act('install')}>{part ? 'Resume download' : 'Try again'}</ActionKey>
+          {l.have > 0 && <Action onClick={() => act('remove')}>Remove speech model</Action>}
         </>
       )}
       {err && <Failed as="span" class="v">{err}</Failed>}
@@ -190,7 +85,7 @@ function OnThisMac({ l, used }: { l: Local | null; used: boolean }) {
 
 /** Settings, "Speech": where what the person says is turned into text, on this Mac or by a service, what each needs,
  *  and the languages they speak. */
-export function Speech() {
+export function Speech({ children }: { children?: import('preact').ComponentChildren }) {
   const by = pref('speech_by'), languages = pref('speech_languages'), l = local.now;
   const here = !by || shown === 'local', fetched = l?.model === 'ready';
   // Asked again whenever Settings opens: the host looks at the file.
@@ -218,9 +113,10 @@ export function Speech() {
     <>
       <Row name={WHERE} hint={hint}>
         <Choice name={WHERE} value={here ? 'local' : 'service'} all={[['local', 'On ' + HERE], ['service', 'At a speech service']]} set={choose} />
-        {here ? <OnThisMac l={l} used={!by} /> : <><span class="v">By {svc}, {by.model}</span><button type="button" class="btn" onClick={() => open({ kind: 'speech' })}>Change…</button></>}
+        <div class="speech-status">{here ? <OnThisMac l={l} used={!by} /> : <><span class="v">By {svc}, {by.model}</span><ActionKey type="button" class="btn" onClick={() => open({ kind: 'speech' })}>Change speech service</ActionKey></>}</div>
       </Row>
       {by && !here && <Row name={`Key for ${svc}`} hint={`Sent only to ${svc}, with each recording, and never shown again.`}><Key server={by.server} /></Row>}
+      {children}
       <Row name={SPOKEN} hint={!languages.length ? 'Any language is listened for; choosing yours, up to four, helps Align52 write down the right words.'
         : `What you say is written in whichever of these you speak${languages.length >= 4 ? '; turn one off to choose another' : ', up to four'}.`}>
         <MenuChip name={SPOKEN} value="" label={LANGUAGES.filter(([k])=>languages.includes(k)).map(([,v])=>v).join(', ') || 'Any language'} checked={languages}

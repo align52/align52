@@ -64,14 +64,58 @@ pub fn detect(agent: &dyn Agent) -> AgentHealth {
     let version = printed
         .as_ref()
         .ok()
-        .filter(|(code, _)| !start.theirs || *code == Some(0))
+        .filter(|(code, _)| *code == Some(0))
         .and_then(|(_, streams)| {
             streams
                 .iter()
                 .filter_map(|s| (checks.version_of)(s))
                 .find(|v| v.contains(|c: char| c.is_ascii_digit()))
         });
-    health.version = version.as_deref().map(|v| fit(v, 200));
+    health.version = version.as_deref().map(|v| {
+        if !crate::secrets::remote() {
+            return fit(v, 200);
+        }
+        v.chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+            .take(200)
+            .collect()
+    });
+    if !start.theirs && !checks.version.is_empty() && version.is_none() {
+        let name = agent.name();
+        let slow = printed
+            .as_ref()
+            .err()
+            .is_some_and(|s| s.contains("did not answer within"));
+        health.command_fails = Some(if slow {
+            format!("{name} did not answer its version check within four seconds.")
+        } else {
+            format!("{name} cannot start on this machine.")
+        });
+        health.supported = false;
+        return health;
+    }
+    if crate::secrets::remote()
+        && agent.id() == "codex"
+        && let Some(version) = &health.version
+    {
+        let cwd = crate::terminal::home();
+        if let Ok(exe) = crate::roles::program()
+            && let Some(mut check) = agent.probe(&exe, &cwd, None)
+        {
+            check.argv.splice(..1, start.asks());
+            if let Err(why) = probe(check, &cwd, start.theirs) {
+                health.supported = false;
+                health.command_fails = Some(if why.starts_with("Codex listed ") {
+                    format!(
+                        "Update Codex on this machine because version {version} is too old for Align52."
+                    )
+                } else {
+                    format!("Codex {version} could not confirm the hooks Align52 needs.")
+                });
+                return health;
+            }
+        }
+    }
     // Their command did not start the agent: it says so, and nothing of a
     // sign-in, which its program would have answered in the agent's place.
     if start.theirs && !checks.version.is_empty() && version.is_none() {
@@ -148,13 +192,18 @@ pub fn found(agent: &dyn Agent) -> AgentHealth {
         resume: caps.resume,
         permissions: caps.permissions,
         questions: caps.questions,
+        choices: None,
     };
     let start = super::started(agent);
     health.installed = start.is_ok();
     // Their command, refused as it is stored, or one that cannot start.
     let theirs = !super::command(agent).is_empty();
     let fails = start.err().filter(|_| theirs);
-    health.command_fails = super::command_refused(agent).or(fails);
+    health.command_fails = crate::terminal::login::snapshot()
+        .err()
+        .map(|e| e.to_string())
+        .or_else(|| super::command_refused(agent))
+        .or(fails);
     health
 }
 
@@ -360,7 +409,7 @@ fn command(program: &Path, args: &[impl AsRef<std::ffi::OsStr>], theirs: bool) -
         .env_clear()
         .envs(crate::terminal::environment_of_checks());
     #[cfg(unix)]
-    if theirs {
+    if theirs || crate::secrets::remote() {
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
     }
     #[cfg(windows)]
@@ -371,6 +420,16 @@ fn command(program: &Path, args: &[impl AsRef<std::ffi::OsStr>], theirs: bool) -
 /// Runs what starts the agent with `args`, and returns its exit code and
 /// what it printed on either output, within [`LIMIT`].
 fn output(start: &super::Start, args: &[&str]) -> Result<(Option<i32>, [String; 2]), String> {
+    output_with_limit(start, args, LIMIT)
+}
+
+/// Runs what starts the agent with `args`, and returns its exit code and
+/// what it printed on either output, within `limit`.
+pub(crate) fn output_with_limit(
+    start: &super::Start,
+    args: &[&str],
+    limit: Duration,
+) -> Result<(Option<i32>, [String; 2]), String> {
     let args = start
         .head
         .iter()
@@ -406,7 +465,7 @@ fn output(start: &super::Start, args: &[&str]) -> Result<(Option<i32>, [String; 
         });
     }
     drop(done);
-    let deadline = Instant::now() + LIMIT;
+    let deadline = Instant::now() + limit;
     let mut streams = [String::new(), String::new()];
     for _ in 0..2 {
         match ended.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
@@ -414,7 +473,7 @@ fn output(start: &super::Start, args: &[&str]) -> Result<(Option<i32>, [String; 
             Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {
                 end(&mut child, &tree, start.theirs);
-                return Err(format!("it did not answer within {} s", LIMIT.as_secs()));
+                return Err(format!("it did not answer within {} s", limit.as_secs()));
             }
         }
     }
@@ -422,9 +481,13 @@ fn output(start: &super::Start, args: &[&str]) -> Result<(Option<i32>, [String; 
         match child.try_wait() {
             Ok(Some(status)) => break status.code(),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-            _ => {
+            Ok(None) => {
                 end(&mut child, &tree, start.theirs);
-                break None;
+                return Err(format!("it did not answer within {} s", limit.as_secs()));
+            }
+            Err(error) => {
+                end(&mut child, &tree, start.theirs);
+                return Err(error.to_string());
             }
         }
     };
@@ -437,7 +500,7 @@ fn output(start: &super::Start, args: &[&str]) -> Result<(Option<i32>, [String; 
 fn end(child: &mut Child, tree: &crate::sys::Tree, theirs: bool) {
     tree.kill();
     #[cfg(unix)]
-    if theirs {
+    if theirs || crate::secrets::remote() {
         crate::sys::signal_group(child.id(), true);
     }
     #[cfg(windows)]

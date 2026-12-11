@@ -60,7 +60,7 @@ async function run(browser, url) {
     const end=button(p,'Restart now (ends 2 sessions)'), wait=button(p,'Wait for sessions to end');
     const restartBox=await end.boundingBox();
     const color=key=>key.evaluate(el=>getComputedStyle(el).color);
-    const fill=key=>key.evaluate(el=>getComputedStyle(el).backgroundColor);
+    const fill=key=>key.evaluate(el=>getComputedStyle(el).backgroundImage);
     const red=await color(end);
     assert.notEqual(red,await color(wait));
     assert.equal(Math.round((await end.boundingBox()).y),Math.round((await wait.boundingBox()).y));
@@ -82,9 +82,14 @@ async function run(browser, url) {
     await p.evaluate(()=>__fake.records.coreStatus.terminals=1);
     await button(p,'Restart now (ends 2 sessions)').click();
     assert.deepEqual(await p.evaluate(()=>__fake.retirements),['idle']);
-    await button(p,'Restart now (ends 1 session)').click();
+    const finalRestart=button(p,'Restart now (ends 1 session)');
+    assert.equal(await color(finalRestart),red);
+    await finalRestart.click();
     await p.getByText('Restarting the core…').waitFor();
-    assert.equal(await color(button(p,'Restart now (ends 1 session)')),red);
+    assert(await finalRestart.isDisabled());
+    await p.mouse.move(0,0);
+    await p.waitForFunction(()=>!document.querySelector('.core-actions button:hover'));
+    assert.equal(await color(finalRestart),await color(wait));
     assert.deepEqual(await p.evaluate(()=>__fake.retirements),['idle','now']);
     console.log('passed incompatible welcome, wait, changed count and explicit restart');
   } finally {await p.context().close();}
@@ -140,7 +145,7 @@ async function run(browser, url) {
       records.prefs=records.prefs.filter(p=>p.id!=='text_size').concat({id:'text_size',value:'large',rev:100});
     });
   }
-  await screen('settings-about','one',async p=>{
+  await screen('settings-general','one',async p=>{
     await p.getByText('Align52 could not check for updates.').waitFor();
     await p.evaluate(()=>{delete __fake.records.faults['host.update'];__fake.records.checked={state:'current',version:'4.1'};});
     await button(p,'Check again').click();
@@ -156,8 +161,8 @@ async function run(browser, url) {
       __fake.records.faults['host.restart']='This host has no restart operation';
       __fake.emit({do:'update',state:'restart_failed',operation:'restart',version:'4.2',details:'Could not start the installed app.',why:'The update was installed, but Align52 could not restart.'});
     });
-    // About says what the sidebar says: its key opens the same restart window, whose key restarts the core with its
-    // terminals remembered and then asks the host again; a host that cannot start the new version says so in About.
+    // General says what the sidebar says: its key opens the same restart window, whose key restarts the core with its
+    // terminals remembered and then asks the host again; a host that cannot start the new version says so in General.
     await button(p,'Restart Align52 4.2').click();
     const restart=p.getByRole('dialog',{name:'Align52 4.2'});
     await restart.getByRole('button',{name:'Restart Align52 4.2'}).click();
@@ -166,10 +171,10 @@ async function run(browser, url) {
     assert.equal(await p.evaluate(()=>__fake.updates.filter(a=>a.install).length),0);
   },({records})=>{records.faults={'host.update':'Update service unavailable'};});
   await screen('capture','empty',async p=>{
-    const menu=p.getByRole('menu',{name:'New session'});
-    assert.equal(await menu.innerText(),'No agent command found on this machine');
-    assert.equal(await menu.locator('button').count(),0);
-    await picture(p,'session-menu');
+    const sheet=p.getByRole('dialog',{name:'New session'});
+    assert.equal(await sheet.locator('.session-message').innerText(),'No agent command found on this machine');
+    assert.deepEqual(await sheet.getByRole('button').allInnerTexts().then(t=>t.map(s=>s.replace(/\s+/g,' ').trim())),['Cuegrid cuegrid','Close esc']);
+    await picture(p,'session-sheet');
   });
   await screen('preview','longest',async p=>{
     await p.evaluate(()=>__ws.menu.dry=true);
@@ -208,13 +213,13 @@ async function run(browser, url) {
     assert(await key.isDisabled());
     assert.equal(await p.locator('.empty-window,.side .new-project').count(),0);
     await p.keyboard.press('Meta+n');
-    assert.equal(await p.locator('#session-menu:popover-open').count(),0);
+    assert.equal(await p.locator('#session-sheet').count(),0);
     await p.evaluate(()=>__fake.welcome());
     await p.waitForFunction(()=>__ws.ui.ready);
     await ground(p);
     await key.click();
-    await p.getByRole('menu',{name:'New session'}).waitFor();
-    console.log('passed delayed startup and first connected session menu');
+    await p.getByRole('dialog',{name:'New session'}).waitFor();
+    console.log('passed delayed startup and first connected New session sheet');
 
   } finally {await p.context().close();}
   await screen('welcome-projects','empty',async p=>{
@@ -270,7 +275,7 @@ async function run(browser, url) {
   });
 }
 /** The update notice at the sidebar's foot (update.tsx) and the restart window behind its key (restart.tsx), in a
- *  window wide enough for the sidebar: each state of a new version as drawn (.align52/drafts/update-notice.html, B), what
+ *  window wide enough for the sidebar: each state of a new version, what
  *  stops and what comes back, Escape, and the restart's calls. `ALIGN52_JOIN_PICTURES` keeps a picture of each. */
 async function updateNotice(browser, url) {
   const scene=fixture('many','startup'), r=scene.records;
@@ -289,7 +294,7 @@ async function updateNotice(browser, url) {
   r.update={state:'available',version:'4.0.2',notes:'Statistics for every agent\n\nUsage and tokens of every agent in one view.'};
   const shots=process.env.ALIGN52_JOIN_PICTURES;
   const page=await open(browser,{label:'workspace',records:r,url,dpr:2,fixed:new Date(now),viewport:{width:1100,height:760}});
-  /** The sidebar's lower part with its foot and the rail under it. */
+  /** The sidebar's lower part with its foot. */
   const foot=async name=>{
     if (!shots) return;
     fs.mkdirSync(shots,{recursive:true});
@@ -304,23 +309,23 @@ async function updateNotice(browser, url) {
   try {
     await page.emulateMedia({reducedMotion:'reduce'});
     const notice=page.locator('.side-update');
-    // Ready: the version and its notes one press away, the release's first line, the key that installs.
+    // Ready: the version and its notes one press away, the key that installs.
     await button(page,'Install Align52 4.0.2').waitFor();
     assert.equal(await notice.locator('.un-v').innerText(),'4.0.2');
-    assert.equal(await notice.locator('.un-line').innerText(),'Statistics for every agent');
+    assert(await notice.getByRole('button',{name:'Settings',exact:true}).isVisible());
     assert(await notice.getByRole('button',{name:'Notes'}).isVisible());
     const side=await page.locator('.side').boundingBox(), box=await notice.boundingBox();
     assert(Math.abs(box.y+box.height-(side.y+side.height))<1 && Math.abs(box.x-side.x)<1,'The notice is the foot of the sidebar, bottom left');
-    assert.equal(await page.locator('.rail .newer').count(),0,'The rail keeps no line of its own about a new version');
+    assert.equal(await page.locator('.rail').count(),0,'The rail keeps no line of its own about a new version');
     await oneLine(notice);
     await foot('ready');
     await button(page,'Install Align52 4.0.2').click();
     assert.deepEqual(await page.evaluate(()=>__fake.updates.filter(a=>a.install)),[{install:true}]);
-    // Downloading, then installing: the hairline above the foot fills, no key.
+    // Downloading, then installing: the hairline above the foot fills, and Settings stays available.
     await page.evaluate(()=>__fake.emit({do:'update',state:'downloading',version:'4.0.2',percent:62}));
     await notice.getByText('62%',{exact:true}).waitFor();
     assert.equal(await notice.locator('.un-bar').evaluate(el=>Math.round(el.offsetWidth/el.parentElement.offsetWidth*100)),62);
-    assert.equal(await notice.locator('button').count(),0);
+    assert.equal(await notice.locator('button').count(),1);
     await foot('installing');
     await page.evaluate(()=>__fake.emit({do:'update',state:'installing',version:'4.0.2'}));
     await notice.getByText('Installing',{exact:true}).waitFor();

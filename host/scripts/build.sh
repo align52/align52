@@ -6,6 +6,7 @@
 set -euo pipefail
 host="$(cd "$(dirname "$0")/.." && pwd)"
 root="$(cd "$host/.." && pwd)"
+node "$host/scripts/remote-linux.cjs" --stage
 cd "$root/ui"
 [ -d node_modules ] || npm ci --no-audit --no-fund
 npm run --silent build
@@ -16,5 +17,6 @@ config=()
 if [ -n "${ALIGN52_VERSION:-}" ]; then config=(--config "{\"version\":\"$ALIGN52_VERSION\"}"); fi
 CARGO_TARGET_DIR="$host/target/bundles.noindex" "$root/ui/node_modules/.bin/tauri" build --bundles app --no-sign ${config[@]+"${config[@]}"}
 app="$host/target/bundles.noindex/release/bundle/macos/$(node -p "require('$host/tauri.conf.json').productName").app"
+node "$host/scripts/remote-linux.cjs" --bundle "$app/Contents/Resources/remote-linux"
 echo "Built $app"
 if [ "${1:-}" = --open ]; then open "$app"; fi

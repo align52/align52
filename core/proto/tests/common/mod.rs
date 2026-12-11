@@ -20,7 +20,6 @@ pub fn time(after: u64) -> Time {
 
 pub fn thought() -> Thought {
     Thought {
-        local_server: None,
         id: id(1),
         rev: rev(7),
         text: "Fix the login redirect".into(),
@@ -38,6 +37,7 @@ pub fn thought() -> Thought {
         brief: Some("Make the login page return to the page that sent the person there".into()),
         agent: Some("claude".into()),
         model: None,
+        effort: None,
         workdir: Some(Workdir {
             conflict_files: None,
             path: "/data/worktrees/login".into(),
@@ -115,11 +115,12 @@ pub fn change() -> Change {
         aliases: vec!["tt".into()],
         git: true,
         isolate: Isolate::Busy,
+        sandbox_image: None,
+        sandbox_network: None,
         open: true,
         available: true,
     };
     let session = Session {
-        local_server: None,
         id: id(3),
         rev: rev(5),
         project_id: id(2),
@@ -413,7 +414,6 @@ pub fn samples() -> Vec<(&'static str, Frame)> {
             control(call::ThoughtCapture::request(
                 CallId(3),
                 &Capture {
-                    local_server: None,
                     id: id(1),
                     text: "Fix the login redirect".into(),
                     strokes: vec![],
@@ -424,6 +424,7 @@ pub fn samples() -> Vec<(&'static str, Frame)> {
                     session_id: None,
                     agent: Some("claude".into()),
                     model: None,
+                    effort: None,
                     current: None,
                     view: None,
                     auto: false,

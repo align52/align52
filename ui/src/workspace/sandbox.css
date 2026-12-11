@@ -1,0 +1,64 @@
+/* Package R6: Sandbox Settings rows, active sandbox bar, and diff Keep/Discard review.
+   All colour, type, spacing and hairline tokens come from tokens.css. */
+
+/* ── Settings › Projects sandbox rows ───────────────────────────────────────────────────────────────────────────── */
+.sb-image-input{min-width:0;max-width:340px;width:100%}
+.sb-image-err{font:var(--f-small);color:var(--fail)}
+
+/* ── Active sandbox bar inside a sandbox session pane ───────────────────────────────────────────────────────────── */
+.pane:has(>.sb-bar),.pane:has(>.sb-pending-list){--ending-track:auto}
+.pane:has(>.ending-rows):has(>.sb-bar),
+.pane:has(>.ending-rows):has(>.sb-pending-list),
+.pane:has(>.sb-pending-list):has(>.sb-bar){
+  grid-template-rows:var(--tab-h) auto auto [content] minmax(0,1fr) fit-content(60%);
+}
+.pane:has(>.ending-rows):has(>.sb-pending-list):has(>.sb-bar){
+  grid-template-rows:var(--tab-h) auto auto auto [content] minmax(0,1fr) fit-content(60%);
+}
+.sb-bar{display:flex;align-items:center;gap:var(--sp3);flex:none;height:var(--bar-h);padding:0 var(--sp4);border-bottom:var(--hairline) solid var(--line);background:var(--bg);white-space:nowrap;min-width:0;container:sb-bar/inline-size}
+.sb-bar-name{font:var(--f-label);color:var(--fg);flex:none}
+.sb-bar-image{min-width:0;overflow:hidden;text-overflow:ellipsis;font:var(--f-num);color:var(--fg2)}
+.sb-bar-net{flex:none;font:var(--f-small);color:var(--fg2)}
+.sb-bar-err{min-width:0;overflow:hidden;text-overflow:ellipsis;font:var(--f-small);color:var(--fail)}
+.sb-bar-end{margin-left:auto;flex:none}
+
+@container sb-bar (max-width:460px){
+  .sb-bar-image{display:none}
+}
+
+/* ── Sandbox diff review pane ───────────────────────────────────────────────────────────────────────────────────── */
+.result-pane>header.sb-diff-head{display:flex;align-items:center;min-width:0;width:100%}
+.sb-diff-title-row{display:flex;align-items:center;gap:var(--sp3);min-width:0;width:100%;white-space:nowrap}
+.sb-diff-title-row h1{margin:0;min-width:0;overflow:hidden;text-overflow:ellipsis;font:var(--f-title);color:var(--fg)}
+.sb-diff-meta{min-width:0;overflow:hidden;text-overflow:ellipsis;font:var(--f-num);color:var(--fg2)}
+.sb-diff-net{flex:none;font:var(--f-small);color:var(--fg2)}
+.sb-diff-title-row .diff{margin-left:auto;flex:none}
+.sb-diff-actions{display:flex;align-items:center;gap:var(--sp2)}
+.sb-discard-confirm{flex:none}
+
+@container result (max-width:560px){
+  .sb-diff-meta{display:none}
+}
+
+/* ── Pending unsettled sandbox strip ────────────────────────────────────────────────────────────────────────────── */
+.sb-pending-list{display:flex;flex-direction:column;border-bottom:var(--hairline) solid var(--line);background:var(--bg)}
+.sb-pending-row{display:flex;align-items:center;gap:var(--sp3);height:var(--settings-row);padding:0 var(--sp4);white-space:nowrap;min-width:0}
+.sb-pending-item + .sb-pending-item{border-top:var(--hairline) solid var(--line)}
+.sb-pending-name{font:var(--f-label);color:var(--fg);min-width:0;overflow:hidden;text-overflow:ellipsis}
+.sb-pending-row .btn{margin-left:auto;flex:none}
+
+/* ── New session Sandbox option cue ─────────────────────────────────────────────────────────────────────────────── */
+.session-env-net{margin-left:auto;font:var(--f-num);color:var(--fg3);flex:none}
+.session-env-option.chosen .session-env-net{margin-right:var(--sp2)}
+
+.sb-diff-pane .sb-review-notices .file{grid-template-columns:26ch minmax(0,1fr);column-gap:var(--sp3);border-bottom:var(--hairline) solid var(--line);white-space:nowrap}
+.sb-diff-pane .file .path{direction:ltr}
+
+.sb-size-row{display:flex;align-items:center;gap:var(--sp2);min-width:0;min-height:var(--settings-row);border-bottom:var(--hairline) solid var(--line);white-space:nowrap;font:var(--f-small)}
+.sb-size-row strong{color:var(--fail);font:var(--f-label);margin-right:var(--sp2)}
+.sb-size-row span{color:var(--fg2)}
+.sb-size-row bdi{min-width:0;overflow:hidden;text-overflow:ellipsis;font:var(--f-code)}
+
+.sb-removed-row{display:flex;align-items:center;gap:var(--sp2);min-width:0;min-height:var(--settings-row);white-space:nowrap;font:var(--f-small)}
+.sb-removed-row+.sb-removed-row{border-top:var(--hairline) solid var(--line)}
+.sb-removed-row code{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;font:var(--f-code)}

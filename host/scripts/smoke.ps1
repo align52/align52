@@ -34,7 +34,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../../scripts/test-folder.ps1')
 $tmp = Get-FixtureFolder 'align52-smoke'
 try {
-New-Item -ItemType Directory -Force "$tmp\data", "$tmp\project", "$tmp\agents" | Out-Null
+New-Item -ItemType Directory -Force "$tmp\data", "$tmp\project", "$tmp\agents", "$tmp\home" | Out-Null
 $failed = 0
 function Pass($what) { Write-Host "PASS $what" }
 function Fail($what, $why = '') { Write-Host "FAIL $what$(if ($why) { ": $("$why".Replace("`n", ' | '))" })"; $script:failed++ }
@@ -113,6 +113,8 @@ if ($slow) {
 Start-App (Join-Path $App 'align52-app.exe') @{
     ALIGN52_PASSIVE = '1'
     ALIGN52_DATA = "$tmp\data"
+    HOME = "$tmp\home"
+    USERPROFILE = "$tmp\home"
     ALIGN52_PICK = "$tmp\project"
     ALIGN52_OPEN = "$tmp\opener.cmd"
     ALIGN52_CORE_EXE = $(if ($slow) { $slow } else { $Core })
@@ -152,7 +154,7 @@ function Press($selector, $key, $control = 'false', $shift = 'false') { $null = 
 function Thought($words, $field) { "String([...__ws.records.thoughts.values()].find(t => t.text === '$words')?.$field)" }
 function Call($name, $json) { Send "call $name $json"; $null = Until "`"event`":`"reply`",`"name`":`"$name`"" 5 }
 # A thought captured for the project as a client sends one.
-function Run($words) { $null = Js "(__ws.call('thought.capture', { id: __ws.uuid7(), text: '$words', strokes: [], source: 'typed', project_id: '$project' }), 1)" }
+function Run($words) { $null = Js "(__ws.call('thought.capture', { id: __ws.uuid7(), text: '$words', strokes: [], source: 'typed', project_id: '$project', agent: 'fixture' }), 1)" }
 function Js-Path($path) { $path.Replace('\', '\\') }
 # Whether the app has said a line with this text in it, now or within $seconds.
 function Seen($text, $seconds = 0) {
@@ -294,7 +296,6 @@ try {
             } else { Fail 'empty window after the welcome''s last step' "it said: $last" }
         }
         # A core built with its fixtures detects its agents when asked, as a normal one does at start.
-        Call 'put' '{"c":"prefs","id":"agent","patch":"fixture"}'
         Call 'agents.detect' '{}'
         $null = Js "(__ws.menu.dry = true, 1)"
         Shot 'home'
@@ -362,17 +363,19 @@ try {
         # ——— New session (Ctrl+N): choosing a project starts an agent whose tab and sidebar row carry its mark,
         # waiting at Idle ("Waiting for a prompt") until its first prompt starts a turn.
         $null = Js "(window.smokePriorTerminals = new Set(__ws.records.terminals.keys()), __ws.command('new-task'), 1)"
-        if ((Has "String(!!document.activeElement?.closest('#session-menu:popover-open') && __ws.ui.sheet === null && !document.querySelector('.popup-layer:not([inert]) .sheet'))" 'true' 6) -and (Has (Text '#session-menu') 'Fixture agent' 5)) {
-            Pass 'New session opens the project and agent menu above the workspace'
-            Shot 'new-session-menu'
+        if (Has "String(!!document.activeElement?.matches('#session-sheet textarea') && __ws.ui.sheet === null && !document.querySelector('.popup-layer:not([inert]) .sheet'))" 'true' 6) {
+            Pass 'New session opens its sheet above the workspace with the prompt taking the keyboard'
+            Shot 'new-session-sheet'
         } else { Fail 'New session opens' $last }
-        $null = Js "(document.querySelector('#session-menu .session-project')?.click(), 1)"
-        if ((Has "document.querySelector('#session-menu')?.getAttribute('aria-label') + ' ' + (document.querySelector('#session-menu button[value=`"$project`"]')?.textContent ?? '')" "Choose project project" 5)) {
-            $null = Js "(document.querySelector('#session-menu button[value=`"$project`"]')?.click(), 1)"
-            if (Has "document.querySelector('#session-menu')?.getAttribute('aria-label') + ' ' + !!document.querySelector('#session-menu button[value=fixture]')" 'New session true' 5) {
-                $null = Js "(document.querySelector('#session-menu button[value=fixture]')?.click(), 1)"
-                Pass 'choosing a project in New session starts the chosen agent in a terminal there'
-            } else { Fail 'New session returns to agents' $last }
+        $null = Js "(document.querySelector('#session-sheet .session-project button')?.click(), 1)"
+        if (Has "String(!!document.querySelector('.surface-menu[aria-label=Project] [role=menuitemradio]'))" 'true' 5) {
+            $null = Js "([...document.querySelectorAll('.surface-menu[aria-label=Project] [role=menuitemradio]')].find(b => b.title === __ws.records.projects.get('$project')?.name)?.click(), 1)"
+            $null = Js "(document.querySelector('#session-sheet button[aria-label=Agent]')?.click(), 1)"
+            if (Has "document.querySelector('.surface-menu[aria-label=Agent]')?.innerText ?? ''" 'Fixture agent' 5) {
+                $null = Js "([...document.querySelectorAll('.surface-menu[aria-label=Agent] [role=menuitemradio]')].find(b => b.title === 'Fixture agent')?.click(), 1)"
+                $null = Js "([...document.querySelectorAll('#session-sheet footer button')].at(-1)?.click(), 1)"
+                Pass 'the New session sheet starts the chosen agent in a terminal of the chosen project'
+            } else { Fail 'New session lists agents' $last }
         } else { Fail 'New session lists projects' $last }
         if (Has "String(!!__ws.current()?.id && !smokePriorTerminals.has(__ws.current().id) && __ws.records.terminals.get(__ws.current().id)?.agent === 'fixture')" 'true' 12) {
             $ns = Js '__ws.current().id' 2
@@ -407,27 +410,25 @@ try {
         # The fixture agent, like Claude Code in a folder it does not trust yet, asks in its terminal first.
         Line 'print:Do you trust the files in this folder?'
         if (Has (Text '.strip') 'asks in its terminal' 10) { Pass 'a folder-trust prompt in a starting agent''s terminal shows in its pane''s strip'; Shot 'trust' } else { Fail 'the trust prompt shows in its pane' $last }
-        # Rule 5: on a question only its terminal answers, Alt-Shift-Y/N/J bring the window to that terminal without sending input.
+        # Alt-Shift-J brings the waiting terminal forward.
         $inputsBefore = @($seen | Where-Object { $_.Contains('"event":"input"') }).Count
-        $moved = 0
-        foreach ($hk in 'y', 'n', 'j') {
-            $null = Js "(__ws.show('statistics'), 1)"
-            if (Has '__ws.ui.view' 'statistics' 4) {
-                Send "hotkey $hk"
-                if (Has '__ws.ui.view' $project 6) { $moved++ }
-            }
+        $null = Js "(__ws.show('statistics'), 1)"
+        $focused = $false
+        if (Has '__ws.ui.view' 'statistics' 4) {
+            Send 'hotkey j'
+            $focused = Has '__ws.ui.view' $project 6
         }
         $inputsAfter = @($seen | Where-Object { $_.Contains('"event":"input"') }).Count
-        if ($moved -eq 3 -and $inputsAfter -eq $inputsBefore) {
-            Pass 'rule 5: on a terminal-only question, the answer keys bring the window to that terminal and never answer for the person'
-        } else { Fail 'rule 5 answer keys on a terminal question' "$moved of 3; inputs $inputsBefore -> $inputsAfter" }
+        if ($focused -and $inputsAfter -eq $inputsBefore) {
+            Pass 'the waiting-terminal shortcut focuses the terminal and leaves the prompt unanswered'
+        } else { Fail 'the waiting-terminal shortcut' }
         Line 'event:ready'
         Line 'event:turn_started'
         Line 'ask:Deploy to staging?'
         if ((Has (Text '.strip') 'Deploy to staging?' 10) -and $last.Contains('Yes')) { Pass 'the agent''s question shows in its pane''s strip with its answers'; Shot 'pane-question' } else { Fail 'the question shows in its pane' $last }
         if (Has "String(!!document.querySelector('.side [aria-label=`"A terminal waits`"]'))" 'true' 5) { Pass 'the sidebar marks the waiting terminal' } else { Fail 'waiting terminal sign in sidebar' $last }
-        Send 'affirm'
-        if (Has '__ws.text()' 'answer:yes' 10) { Pass 'affirm, as its global shortcut sends it, answers the agent' } else { Fail 'affirm answers the question' (Js '__ws.text()' 2) }
+        $null = Js "(document.querySelector('.strip button[title=Yes]').click(), 1)"
+        if (Has '__ws.text()' 'answer:yes' 10) { Pass 'answering in the workspace reaches the agent' } else { Fail 'Yes in the question strip' (Js '__ws.text()' 2) }
         Line 'event:turn_finished:All green.'
         if (Has "document.querySelector('.tabw.on .st')?.dataset.s + ' ' + document.querySelector('.row.s.sel .st')?.dataset.s" 'ready ready' 10) { Pass 'the turn''s end is a result: the tab and the sidebar row mark it unread' } else { Fail 'the result marks' $last }
     }
@@ -664,33 +665,34 @@ try {
             $null = Js "(__ws.call('terminal.stop', { id: '$wsShell' }), 1)"
         }
 
-        # Scrolling without scrollbars + Settings checks (centered, Ctrl+2/ArrowDown, login refusal, About, Terminal switches, Text size, Models)
+        # Scrolling without scrollbars + Settings checks (centered, Ctrl+2/ArrowDown, login refusal, updates and text size)
         $bars = "[...document.querySelectorAll('*')].filter(e => { const s = getComputedStyle(e); return /auto|scroll/.test(s.overflowY + s.overflowX) && (s.scrollbarWidth !== 'none' || e.offsetWidth - e.clientWidth - parseFloat(s.borderLeftWidth) - parseFloat(s.borderRightWidth) > 0.5); }).map(e => e.tagName + '.' + e.className).join(' ')"
-        $null = Js "(__ws.show('statistics'), __ws.open({ kind: 'settings', at: 'about' }), 1)"
-        $aboutOk = (Has "([...document.querySelectorAll('.set-pane .set')].find(r => r.querySelector('.t')?.textContent === 'Check for new versions')?.querySelector('.v')?.textContent ?? '')" 'Not for this copy' 5) -and
-            (Has "([...document.querySelectorAll('.set-pane .set')].find(r => r.querySelector('.t')?.textContent === 'Your tasks')?.querySelector('.v')?.textContent ?? '')" 'To the selected agent' 5) -and
+        $null = Js "(__ws.show('statistics'), __ws.open({ kind: 'settings', at: 'general' }), 1)"
+        $generalOk = (Has "([...document.querySelectorAll('.set-pane .set')].find(r => r.querySelector('.t')?.textContent === 'Align52 version')?.querySelectorAll('.v')[1]?.textContent ?? '')" 'Updates unavailable in this copy' 5) -and
+            (Has "([...document.querySelectorAll('.set-pane .set')].find(r => r.querySelector('.t')?.textContent === 'Your sessions')?.querySelector('.v')?.textContent ?? '')" 'To the agent you choose' 5) -and
             (Has "([...document.querySelectorAll('.set-pane .set')].find(r => r.querySelector('.t')?.textContent === 'Anything else')?.querySelector('.v')?.textContent ?? '')" 'Nothing' 5)
-        if ($aboutOk) { Pass 'Settings > About reports Not for this copy, Your tasks To the selected agent, and Anything else Nothing'; Shot 'settings-about' } else { Fail 'Settings > About rows' $last }
+        if ($generalOk) { Pass 'Settings > General reports Updates unavailable in this copy, Your sessions To the agent you choose, and Anything else Nothing'; Shot 'settings-general' } else { Fail 'Settings > General rows' $last }
         if (-not (Js $bars 3)) { Pass 'no scroller in the workspace shows a scrollbar' } else { Fail 'scrolling without bars' (Js $bars 2) }
         Press '.sheet' '2' 'true'
         $atExpr = "__ws.ui.sheet?.at + ' ' + (document.querySelector('.set-nav [aria-selected=true]')?.textContent ?? '').replace(/[^A-Za-z]/g, '')"
         if (Has $atExpr 'agents Agents' 4) {
             $null = Js "(document.querySelector('#set-tab-agents')?.focus(), 1)"
             Press '#set-tab-agents' 'ArrowDown'
-            if (Has $atExpr 'models Models' 4) {
+            if (Has $atExpr 'projects Projects' 4) {
                 Pass 'Settings navigates sections with Ctrl+2 and arrow keys'
                 $null = Js "(__ws.open({ kind: 'settings', at: 'projects' }), 1)"
                 if (Has $atExpr 'projects Projects' 4) { Shot 'settings-projects' } else { Fail 'Settings > Projects' $last }
             } else { Fail 'Settings arrow navigation' $last }
         } else { Fail 'Settings Ctrl+2 navigation' $last }
-        $null = Js "(__ws.open({ kind: 'settings', at: 'thoughts' }), 1)"
+        Press '.sheet' '4' 'true'
+        if (Has $atExpr 'environments Environments' 4) {
+            Press '#set-tab-environments' 'ArrowDown'
+            if (Has $atExpr 'appearance Appearance' 4) { Pass 'Ctrl+4 opens Environments and the next section is Appearance' } else { Fail 'Appearance follows Environments' $last }
+        } else { Fail 'Settings Ctrl+4 navigation' $last }
+        $null = Js "(__ws.open({ kind: 'settings', at: 'general' }), 1)"
         if ((Has "([...document.querySelectorAll('.set-pane .set')].find(r => r.querySelector('.t')?.textContent === 'Open Align52 when the computer starts')?.querySelector('.v')?.textContent ?? '')" 'Unavailable in a test build' 5) -and "$(Js "__ws.call('host.login', { on: true }).then(() => 'took it', e => e.message)" 3)" -eq "A check's run never opens by itself") {
             Pass 'opening at login refuses in a test build and shows no switch'
         } else { Fail 'opening at login in a test build' $last }
-        $null = Js "(__ws.open({ kind: 'settings', at: 'models' }), 1)"
-        if ((Has (Text '.settings') 'Local model' 5) -and $last.Contains('Agents on the local model')) {
-            Pass 'Settings > Models shows the local model and its agent choices'
-        } else { Fail 'Settings > Models' $last }
         $null = Js "(__ws.open({ kind: 'settings', at: 'appearance' }), 1)"
         $null = Js "(r => { const b = [...r.querySelectorAll('[role=radio]:enabled')].find(x => x.textContent === 'Large'); b?.click(); return !!b; })([...document.querySelectorAll('.set-pane .set')].find(r => r.querySelector('.t')?.textContent === 'Text size'))"
         $sizesExpr = "[getComputedStyle(document.body).fontSize, getComputedStyle(document.body).lineHeight, document.documentElement.dataset.text].join(' ')"
@@ -730,17 +732,24 @@ try {
         }
         # The keys that answer an agent's question from any app (host\src\keys.rs), held only while one waits: this
         # system's own, Alt-Shift with J (to the question), Y and N, since Control-Alt is AltGr on Windows.
-        $answers = Js "__ws.call('host.answer_key', {}).then(r => ['question', 'yes', 'no'].map(w => (k => k ? [k.control, k.alt, k.shift, k.meta, k.code].join(' ') : 'none')(r[w])).join(' | '), $refused)"
-        if ("$answers" -eq 'false true true false KeyJ | false true true false KeyY | false true true false KeyN') { Pass 'the answer keys are Windows'' own: Alt-Shift-J goes to the question, Alt-Shift-Y and Alt-Shift-N answer it' } else { Fail 'the answer keys' "the host said (Control Alt Shift Windows key): $answers" }
+        $answers = Js "__ws.call('host.answer_key', {}).then(r => ['question'].map(w => (k => k ? [k.control, k.alt, k.shift, k.meta, k.code].join(' ') : 'none')(r[w])).join(' | '), $refused)"
+        if ("$answers" -eq 'false true true false KeyJ') { Pass 'Alt-Shift-J goes to the waiting terminal' } else { Fail 'the waiting-terminal shortcut' "the host said (Control Alt Shift Windows key): $answers" }
     }
     Send 'state'
     $status = ConvertFrom-Json (Until '"event":"state"' 5)
     if ($status.status.description -eq 'Align52' -and ($status.windows -join ' ') -eq 'workspace') {
         Pass 'the workspace and resting tray icon are available'
     } else { Fail 'the workspace and resting tray icon' }
+    Send 'where front'
     Send 'capture'
-    if (Has "String(!!document.activeElement?.closest('#session-menu:popover-open'))" 'true' 6) { Pass 'the global capture key opens New session' } else { Fail 'global capture' }
+    if (Has "String(!!document.activeElement?.matches('#session-sheet textarea'))" 'true' 6) { Pass 'the global capture key opens New session' } else { Fail 'global capture' }
     Send 'key workspace Escape'
+    Send 'where behind'
+    Send 'capture'
+    if (Has "String(!!document.activeElement?.matches('#session-sheet textarea') && !__speech.live())" 'true' 10 'new-session') {
+        Pass 'the global start key opens only the New session sheet over another app'
+    } else { Fail 'background New session' }
+    Send 'key new-session Escape'
     Send 'state'
     if (Until '"event":"state"' 5) { Pass 'the app says its state' } else { Fail 'the app says its state' }
 } finally {

@@ -172,6 +172,194 @@ async function sample(browser, url, width, size) {
   } finally { await page.context().close(); }
 }
 
+// “Find”, direction C “Line list”. ⌘F opens the field with the keys; every line of the scrollback that holds the text
+// is listed once (a wrapped line too); ↑ ↓, Enter and ⇧Enter move the current match, its ring and the list's lit row;
+// a line clicked is jumped to; Aa stands only for a capital letter and turns case off and on; No matches says so in
+// the failure colour; Escape gives the terminal its keys back; and nothing in the field's head touches another thing.
+const findScreen = [
+  '12:04:29.104 WARN core::retry attempt=1 delay=200ms refused',
+  '12:04:30.305 WARN core::retry attempt=2 delay=400ms refused',
+  ...Array.from({length:40},(_,i)=>'cue '+i+' of the rehearsal'),
+  '› fix the flaky jitter test in core, it fails about one run in ten',
+  '⏺ Read(core/src/retry.rs)',
+  '  ⎿  Read 86 lines (ctrl+o to expand)',
+  '⏺ The backoff doubles per attempt with no ceiling, so a long outage turns one retry into minutes of waiting, and the line goes on past the right edge of any pane so that it wraps onto rows below with retry at its end',
+  '⏺ Bash(cargo test -p core retry)',
+  '  ⎿  running 6 tests',
+  '     test retry::backoff_doubles ... ok',
+  '     test retry::keeps_jitter_in_range ... FAILED',
+  '     test retry::resets_after_success ... ok',
+  'retry once, retry twice, Retry thrice',
+  '⏺ The jitter outgrows the delay once attempt reaches 6. I will cap it.',
+  '⏺ Update(core/src/retry.rs)',
+];
+async function findLines(browser, url, width) {
+  const page = await visit(browser,url,'terminal','one',({records})=>{ records.screens[records.terminals[0].id] = findScreen.join('\n'); });
+  const name = engine.name()+'-'+width+'-find';
+  try {
+    await page.setViewportSize({width,height:760});
+    await page.waitForFunction(()=>__ws.text?.(__ws.current().id)?.includes('Update(core/src/retry.rs)'));
+    const pane = page.locator('.pane').first(), find = page.locator('.terminal-find'), field = find.locator('input');
+    const photograph = async (shot) => {
+      if (!output) return;
+      await settle();
+      const p = await pane.boundingBox(), box = await find.boundingBox();
+      const x = Math.max(p.x, box.x - 200), y = p.y, right = p.x + p.width, bottom = Math.min(p.y + p.height, box.y + box.height + 140);
+      await page.screenshot({path:path.join(output,name+'-'+shot+'.png'),clip:{x,y,width:right-x,height:bottom-y},caret:'hide'});
+    };
+    // Every motion in the field (the lines unfolding, the lit row's glide) at its end, so boxes are read at rest.
+    const settle = () => page.evaluate(()=>Promise.all(document.querySelector('.terminal-find')?.getAnimations({subtree:true}).map(a=>a.finished.catch(()=>{})) ?? []));
+    // xterm.js draws its decorations in its next frame: read the state after two.
+    const state = async () => (await frame(page), page.evaluate(()=>{
+      const rows=[...document.querySelectorAll('.find-row')], field=document.querySelector('.terminal-find');
+      const term=__ws.engines.get(__ws.current().id).term, b=term.buffer.active;
+      return {status:field.querySelector('[role=status]').textContent, rows:rows.map(r=>r.textContent), on:rows.findIndex(r=>r.getAttribute('aria-selected')==='true'),
+        focused:document.activeElement===field.querySelector('input'), top:b.viewportY, rowsShown:term.rows,
+        rings:document.querySelectorAll('.xterm-decoration.find-ring').length, lit:[...document.querySelectorAll('.xterm-decoration.find-ring.lit')].filter(d=>d.getClientRects().length).map(d=>{const r=d.getBoundingClientRect(); return {x:r.x,y:r.y,w:r.width,h:r.height};}),
+        ticks:document.querySelectorAll('.find-edge i:not(.on)').length, tick:document.querySelectorAll('.find-edge i.on').length,
+        keys:field.querySelectorAll('.find-key').length, aa:field.querySelector('.find-case')?.getAttribute('aria-pressed') ?? null};
+    }));
+    // What the field should list: each line that holds the text once, and for each match the line it is in.
+    const expect = (text, exact) => {
+      const re = new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'), exact ? 'g' : 'gi');
+      const lines = findScreen.filter(l=>l.match(re));
+      return {lines, matchLine:lines.flatMap((l,i)=>l.match(re).map(()=>i))};
+    };
+    const at = s => { const m = /^(\d+) of (\d+)$/.exec(s.status); assert(m, name+' count reads “k of n”: '+s.status); return [Number(m[1])-1, Number(m[2])]; };
+    const intersects = (a,b) => a.x < b.x+b.width && b.x < a.x+a.width && a.y < b.y+b.height && b.y < a.y+a.height;
+    // The head's parts side by side: the field, Aa, the count, the keys and Close, with room between each two.
+    const apart = async (shot) => {
+      await settle();
+      const boxes = await find.locator('.find-head').evaluate(head=>[head.querySelector('input'),...head.querySelectorAll('.find-case,[role=status],button')]
+        .filter((el,i,all)=>all.indexOf(el)===i && el.getClientRects().length).map(el=>{const r=el.getBoundingClientRect(); return {what:el.className||el.getAttribute('role')||el.tagName,x:r.x,y:r.y,width:r.width,height:r.height,over:el.scrollWidth>el.clientWidth+1}}));
+      const head = await find.locator('.find-head').boundingBox();
+      boxes.sort((a,b)=>a.x-b.x);
+      for (const b of boxes) {
+        assert(!b.over, name+' '+shot+': '+b.what+' shows all of its text');
+        assert(b.x >= head.x-.5 && b.x+b.width <= head.x+head.width+.5, name+' '+shot+': '+b.what+' stays inside the head');
+      }
+      for (let i = 1; i < boxes.length; i++) assert(boxes[i-1].x+boxes[i-1].width < boxes[i].x, name+' '+shot+': '+boxes[i-1].what+' and '+boxes[i].what+' touch');
+      const rows = await find.locator('.find-row').evaluateAll(rs=>rs.map(r=>({h:r.getBoundingClientRect().height,over:r.scrollHeight>r.clientHeight+1})));
+      for (const r of rows) assert(r.h <= 25 && !r.over, name+' '+shot+': a listed line stays on one row');
+    };
+
+    await page.locator('.xterm-helper-textarea').first().focus();
+    await page.keyboard.press('ControlOrMeta+KeyF');
+    await field.waitFor();
+    assert(await field.evaluate(el=>document.activeElement===el), name+': ⌘F opens the field with the keys');
+    assert.equal(await field.getAttribute('placeholder'),'Text');
+    assert.equal(await find.locator('.find-list,.find-key,.find-case').count(),0, name+': an empty field has no list and no keys');
+    assert.equal(await field.evaluate(el=>getComputedStyle(el).outlineStyle),'none', name+': the field draws no focus ring');
+    await photograph('opened');
+
+    // A terminal activation requests focus on the next frame. Find can open
+    // in the same turn and must still own the next key after that frame.
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => {
+      const id = __ws.current().id;
+      __ws.focusSession(id);
+      __ws.open({kind:'find', id});
+    });
+    await frame(page);
+    assert(await field.evaluate(el => document.activeElement === el), name + ': a pending tab activation keeps Find focused');
+
+    await page.keyboard.type('retry');
+    const all = expect('retry',false);
+    await page.waitForFunction(n=>document.querySelectorAll('.find-row').length===n,all.lines.length);
+    let s = await state();
+    let [i, n] = at(s);
+    assert.equal(n, all.matchLine.length, name+': the count is every match');
+    assert.equal(s.rows.length, new Set(s.rows).size, name+': each line is listed once');
+    s.rows.forEach((row,k)=>assert(all.lines[k].includes(row.replace(/^…/,'')), name+': listed line '+k+' is the line “'+all.lines[k]+'”, not “'+row+'”'));
+    assert(s.rows.some(r=>r.includes('retry into minutes')) && s.rows.filter(r=>/retry once/.test(r)).length===1, name+': a wrapped line and a line with three matches are each one row');
+    assert.equal(s.on, all.matchLine[i], name+': the lit row is the current match’s line');
+    assert(s.rings >= 1 && s.lit.length >= 1 && s.ticks >= 1 && s.tick === 1 && s.keys === 2 && s.aa === null, name+': matches are ringed and ticked, the keys arrive, Aa does not: '+JSON.stringify(s));
+    assert(s.focused, name+': the field keeps the keys');
+    assert.deepEqual(await find.locator('.find-row b').evaluateAll(bs=>[...new Set(bs.map(b=>b.textContent.toLowerCase()))]),['retry'], name+': the match is what is bright in a line');
+    await apart('matches');
+    const list = await find.locator('.find-list').evaluate(el=>({scrolls:el.scrollHeight>el.clientHeight, h:el.closest('.terminal-find').getBoundingClientRect().height, pane:el.closest('.pane').querySelector('.surface').getBoundingClientRect().height}));
+    assert(list.scrolls && list.h <= Math.max(list.pane/3+41,127), name+': the list scrolls inside about a third of the pane: '+JSON.stringify(list));
+    await photograph('matches');
+
+    // ↓ and Enter go to the match below, ↑ and ⇧Enter to the one above, round the ends; the lit row follows into view.
+    for (const [key, by] of [['ArrowDown',1],['Enter',1],['Shift+Enter',-1],['ArrowUp',-1],['ArrowUp',-1]]) {
+      await field.press(key);
+      s = await state();
+      const [j] = at(s);
+      assert.equal(j, (i+by+n)%n, name+': '+key+' moves the current match');
+      assert.equal(s.on, all.matchLine[j], name+': '+key+' moves the lit row');
+      i = j;
+    }
+    await settle();
+    const lit = await find.evaluate(el=>{
+      const list=el.querySelector('.find-list'), lit=list.querySelector('.find-lit').getBoundingClientRect(), on=list.querySelector('[aria-selected=true]').getBoundingClientRect(), l=list.getBoundingClientRect();
+      return {at:Math.abs(lit.y-on.y), inside:on.y>=l.y-.5 && on.bottom<=l.bottom+.5};
+    });
+    assert(lit.at < .5 && lit.inside, name+': the lit row rests on the current line, in view: '+JSON.stringify(lit));
+    await find.locator('.find-key').first().hover();
+    const hint = find.locator('.find-key').first().locator('.find-hint');
+    await hint.waitFor({state:'visible'});
+    assert.match(await hint.innerText(), /^Match above/);
+    assert.equal(await hint.locator('kbd').count(),1);
+    await photograph('moved');
+    await find.locator('.find-key').nth(1).hover();
+    assert.match(await find.locator('.find-key').nth(1).locator('.find-hint').innerText(), /^Match below/);
+    await find.locator('.find-key').nth(1).click();
+    s = await state();
+    assert.equal(at(s)[0], (i+1)%n, name+': the key below moves to the match below');
+    assert(s.focused, name+': a key leaves the keys in the field');
+    i = at(s)[0];
+
+    // A line clicked: its first match is current, and the terminal shows it, clear of the field.
+    await field.press('ArrowDown');
+    const row = find.locator('.find-row').first();
+    await row.scrollIntoViewIfNeeded();
+    await row.click();
+    await page.waitForFunction(()=>[...document.querySelectorAll('.xterm-decoration.find-ring.lit')].some(d=>d.getClientRects().length));
+    s = await state();
+    assert.equal(at(s)[0], 0, name+': a line clicked is its first match');
+    assert.equal(s.on, 0);
+    assert(s.focused, name+': a line clicked leaves the keys in the field');
+    assert(s.top <= 0 && s.lit.length >= 1, name+': the terminal scrolls to the line: '+JSON.stringify(s));
+    const box = await find.boundingBox();
+    for (const r of s.lit) assert(!intersects(r, box), name+': the current match is not under the field');
+
+    // Aa only for a capital letter: on at once, and off again for any case.
+    await field.fill('Retry');
+    s = await state();
+    assert.equal(s.aa, 'true', name+': Aa stands lit for a capital letter');
+    assert.equal(at(s)[1], expect('Retry',true).matchLine.length, name+': a capital letter matches its case');
+    await apart('case');
+    await photograph('case');
+    await find.locator('.find-case').hover();
+    assert.equal(await find.locator('.find-case .find-hint').innerText(), 'Any case');
+    await find.locator('.find-case').click();
+    s = await state();
+    assert.equal(s.aa, 'false');
+    assert.equal(at(s)[1], all.matchLine.length, name+': Aa off matches any case');
+    assert(s.focused);
+    await field.fill('retr');
+    assert.equal((await state()).aa, null, name+': no Aa without a capital letter');
+
+    // Nothing found: said in the failure colour, with no list, keys, rings or ticks.
+    await field.fill('jitter_max');
+    s = await state();
+    assert.equal(s.status, 'No matches');
+    assert(!s.rows.length && !s.keys && !s.rings && !s.ticks && !s.tick, name+': nothing found leaves nothing behind: '+JSON.stringify(s));
+    assert.equal(await find.locator('[role=status]').evaluate(el=>getComputedStyle(el).color), await page.evaluate(()=>{const p=document.createElement('p'); p.style.color='var(--fail)'; document.body.append(p); const c=getComputedStyle(p).color; p.remove(); return c;}));
+    await apart('none');
+    await photograph('none');
+
+    await field.fill('retry');
+    await field.press('Escape');
+    await page.waitForFunction(()=>!document.querySelector('.terminal-find'));
+    assert(await page.evaluate(()=>!!document.activeElement?.closest('.xterm')), name+': Escape gives the terminal its keys back');
+    assert.equal(await page.locator('.xterm-decoration.find-ring,.find-edge').count(),0, name+': closing takes the rings and ticks away');
+    assert.deepEqual(page.errors ?? [], []);
+    console.log(name, 'ok');
+  } finally { await page.context().close(); }
+}
+
 async function main() {
   if (output) fs.mkdirSync(output,{recursive:true});
   const server=await serve(path.resolve(__dirname,'../ui/dist'));
@@ -181,6 +369,7 @@ async function main() {
       await sample(browser,server.url,width,size);
       console.log(engine.name(),width,size);
     }
+    for (const width of [1180,360]) await findLines(browser,server.url,width);
     // “Result”. A narrow file list and its diff share an edge. An empty list
     // has no index border between the task heading and the remaining actions.
     for (const empty of [false,true]) {
@@ -249,4 +438,4 @@ async function main() {
   } finally { await browser.close(); await server.close(); }
 }
 if (require.main === module) main().catch(e=>{console.error(e);process.exitCode=1});
-module.exports = {sample};
+module.exports = {sample, findLines};

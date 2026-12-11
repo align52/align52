@@ -200,12 +200,17 @@ impl Agent for Claude {
 
     fn launch(&self, run: &Run) -> Vec<String> {
         let mut argv = vec![self.program().to_owned()];
-        // As 1.2: a resumed conversation keeps its model.
+        // As 1.2: a resumed conversation keeps its model and effort.
         if run.resume.is_none() {
             argv.extend(
                 run.model
                     .into_iter()
                     .flat_map(|m| ["--model".into(), m.into()]),
+            );
+            argv.extend(
+                run.effort
+                    .into_iter()
+                    .flat_map(|e| ["--effort".into(), e.into()]),
             );
         }
         argv.extend([
@@ -257,10 +262,44 @@ impl Agent for Claude {
     /// folder it does not trust, and before any hook runs (design §7: it has
     /// no way to trust a folder for one run).
     fn prompts(&self) -> &'static [Prompt] {
-        &[Prompt {
-            shows: "Yes, I trust this folder",
-            asks: "Claude Code is asking whether to trust this folder",
-        }]
+        &[
+            Prompt {
+                shows: "Yes, I trust this folder",
+                asks: "Claude Code is asking whether to trust this folder",
+            },
+            Prompt {
+                shows: "Do you want to use this API key?",
+                asks: "Claude Code is asking which sign-in to use",
+            },
+            Prompt {
+                shows: "Yes, I accept",
+                asks: "Claude Code is asking you to confirm its permission mode",
+            },
+            Prompt {
+                shows: "Use this MCP server",
+                asks: "Claude Code is asking you to approve a project MCP server",
+            },
+            Prompt {
+                shows: "new MCP servers found in this project",
+                asks: "Claude Code is asking you to approve project MCP servers",
+            },
+            Prompt {
+                shows: "Choose the text style",
+                asks: "Claude Code is asking you to choose its terminal theme",
+            },
+            Prompt {
+                shows: "Select login method",
+                asks: "Claude Code is asking you to sign in",
+            },
+            Prompt {
+                shows: "WARNING: Loading development channels",
+                asks: "Claude Code is asking you to approve development channels",
+            },
+            Prompt {
+                shows: "Trust these hooks",
+                asks: "Claude Code is asking you to review project hooks",
+            },
+        ]
     }
 
     fn detect(&self) -> Detect {

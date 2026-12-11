@@ -13,6 +13,8 @@ export interface PagesTransport {
 }
 
 export interface PageSnapshot {
+  project?: PageIndex['project'];
+  epoch?: PageIndex['epoch'];
   preview?: PageIndex['preview'];
   version: string;
   areas: string[];
@@ -55,6 +57,7 @@ export async function fetchPageSnapshot(
       }
       throw error;
     }
+    const { project, epoch, version } = index;
     const pages: BoardPage[] = [...index.pages];
     const notes: BoardNote[] = [...(index.notes ?? [])];
     const binDisk = index.bin_disk;
@@ -69,6 +72,10 @@ export async function fetchPageSnapshot(
         }
         throw error;
       }
+      if (project !== index.project || epoch !== index.epoch || version !== index.version) {
+        conflicted = true;
+        break;
+      }
       pages.push(...index.pages);
     }
     if (!isActive()) return null;
@@ -79,7 +86,8 @@ export async function fetchPageSnapshot(
     return {
       ...(index.preview ? { preview: index.preview } : {}),
       ...(binDisk !== undefined ? { bin_disk: binDisk } : {}),
-      version: index.version,
+      ...(project != null ? { project, epoch } : {}),
+      version,
       areas: [...index.areas],
       pages,
       notes,

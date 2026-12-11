@@ -7,5 +7,29 @@ fn main() {
     // Whether this build updates itself, and a key in place of tauri.conf.json's: the release workflow's (src/update.rs).
     println!("cargo:rerun-if-env-changed=ALIGN52_UPDATES");
     println!("cargo:rerun-if-env-changed=ALIGN52_UPDATE_KEY");
+    if std::env::var("PROFILE").as_deref() == Ok("release") {
+        for path in [
+            "binaries/remote-linux",
+            "scripts/remote-linux.cjs",
+            "scripts/core-build.cjs",
+            "../core/src",
+            "../core/proto/src",
+            "../core/Cargo.toml",
+            "../core/proto/Cargo.toml",
+            "../core/Cargo.lock",
+            "tauri.conf.json",
+        ] {
+            println!("cargo:rerun-if-changed={path}");
+        }
+        println!("cargo:rerun-if-env-changed=ALIGN52_VERSION");
+        let verified = std::process::Command::new("node")
+            .args(["scripts/remote-linux.cjs", "--check"])
+            .status()
+            .expect("Node is required to verify the remote Linux cores");
+        assert!(verified.success(), "The release requires both verified remote Linux cores");
+    } else {
+        // An unbundled debug host can exercise local sessions on its own.
+        std::fs::create_dir_all("binaries/remote-linux").expect("create debug resources directory");
+    }
     tauri_build::build()
 }

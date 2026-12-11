@@ -22,6 +22,10 @@
 //! and a document a newer build wrote reads here with the fields it does not
 //! know ignored.
 
+mod commands;
+mod launch_commands;
+pub use launch_commands::LaunchCommand;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
@@ -81,6 +85,35 @@ pub const MIGRATIONS: &[&str] = &[
     "ALTER TABLE plan_options ADD COLUMN board_remind INTEGER NOT NULL DEFAULT 0;",
     // What Return did in the retired Composer.
     "DELETE FROM prefs WHERE id='return_sends';",
+    SCHEMA_USAGE_LIMIT_HISTORY,
+    "CREATE TABLE start_commands (agent TEXT PRIMARY KEY, program TEXT NOT NULL, private TEXT) STRICT;
+     CREATE TABLE retired_credentials (name TEXT PRIMARY KEY) STRICT;
+     INSERT INTO retired_credentials SELECT 'chatgpt' FROM prefs WHERE id='chatgpt';
+     INSERT INTO retired_credentials
+       SELECT m.data->>'$.value.address' FROM prefs m, prefs k, json_each(k.data,'$.value') key
+       WHERE m.id='own_model' AND k.id='keys' AND key.value=m.data->>'$.value.address'
+         AND (key.value LIKE 'https://%' OR key.value LIKE 'http://%')
+         AND NOT EXISTS (SELECT 1 FROM prefs WHERE id='speech_by' AND data->>'$.value.server'=key.value);
+     UPDATE prefs SET data=json_set(data,'$.value',json((SELECT json_group_array(value)
+       FROM json_each(prefs.data,'$.value') WHERE value NOT IN (SELECT name FROM retired_credentials))))
+       WHERE id='keys' AND EXISTS (SELECT 1 FROM json_each(prefs.data,'$.value')
+         WHERE value IN (SELECT name FROM retired_credentials));",
+    "CREATE TABLE launch_commands (kind TEXT NOT NULL, subject TEXT NOT NULL, agent TEXT NOT NULL,
+       program TEXT NOT NULL, private TEXT, omitted INTEGER NOT NULL, PRIMARY KEY(kind,subject,agent)) STRICT;
+     CREATE TRIGGER forget_terminal_command AFTER DELETE ON terminals BEGIN
+       DELETE FROM launch_commands WHERE kind='terminal' AND subject=OLD.id; END;
+     CREATE TRIGGER forget_thought_command AFTER DELETE ON thoughts BEGIN
+       DELETE FROM launch_commands WHERE kind='thought' AND subject=OLD.id; END;",
+    // Final 7 stored the initial sheet argument in agent terminals. Match
+    // its actual input so a configured option on an empty launch stays intact.
+    "UPDATE terminals AS term SET data=json_set(data,'$.argv[#-1]','[prompt]'),
+       rev=(SELECT rev+1 FROM meta)
+     WHERE data->>'kind'='agent' AND EXISTS (
+       SELECT 1 FROM thoughts AS t
+       WHERE t.session_id=term.id AND t.data->>'source'='sheet' AND length(t.data->>'text')>0
+         AND term.data->>'$.argv[#-1]' IN (t.data->>'text',' '||(t.data->>'text'),'--prompt='||(t.data->>'text'))
+     );
+     UPDATE meta SET rev=rev+1 WHERE changes()>0;",
 ];
 
 /// A SHA-256 digest: of a device key, a session token or a call's arguments.
@@ -215,6 +248,67 @@ pub struct Store {
 }
 
 impl Store {
+    pub(crate) fn collect_start_values(&self) -> Result<()> {
+        commands::collect(&self.db)
+    }
+
+    pub(crate) fn retire_credentials(
+        &self,
+        data: &Path,
+        vault: &dyn crate::secrets::Vault,
+    ) -> Result<()> {
+        let registration = data.join("chatgpt.json");
+        let mut stmt = self.db.prepare("SELECT name FROM retired_credentials")?;
+        let names = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if names.is_empty() && !registration.exists() {
+            return Ok(());
+        }
+        if !crate::secrets::remote() {
+            if names.iter().any(|name| name == "chatgpt") || registration.exists() {
+                for part in 0..16 {
+                    vault
+                        .remove(&format!("chatgpt.{part}"))
+                        .map_err(|why| Error::Io(std::io::Error::other(why)))?;
+                }
+            }
+            for address in names.iter().filter(|name| *name != "chatgpt") {
+                vault
+                    .remove(address)
+                    .map_err(|why| Error::Io(std::io::Error::other(why)))?;
+            }
+        }
+        match std::fs::remove_file(registration) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(Error::Io(e)),
+            _ => {}
+        }
+        self.db.execute("DELETE FROM retired_credentials", [])?;
+        Ok(())
+    }
+
+    /// Read only the window theme before the host creates its first webview.
+    /// The service's ordinary preference subscription supplies later changes.
+    pub fn window_theme(db: &Path) -> Result<align52_proto::WindowTheme> {
+        use align52_proto::WindowTheme;
+        if !db.try_exists().map_err(Error::Io)? {
+            return Ok(WindowTheme::Graphite);
+        }
+        let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let value: Option<String> = conn
+            .query_row("SELECT data FROM prefs WHERE id = 'theme'", [], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        match value
+            .map(|row| serde_json::from_str::<PrefValue>(&row))
+            .transpose()?
+        {
+            Some(PrefValue::Theme(theme)) => Ok(theme),
+            _ => Ok(WindowTheme::Graphite),
+        }
+    }
+
     /// An outside command in a worker can find the main project even when
     /// that project is itself a linked checkout. Read the existing record
     /// without booting the service or running its recovery or migrations.
@@ -297,7 +391,16 @@ impl Store {
         if tx.db.table_exists(None, "record_runs")? {
             tx.interrupt_recorded_runs(now)?;
         }
+        if crate::secrets::remote()
+            && crate::agents::omits_environment()
+            && tx.db.table_exists(None, "launch_commands")?
+        {
+            commands::retire_remote_prefixes(&mut tx)?;
+        }
         let change = tx.commit()?;
+        if store.db.table_exists(None, "start_commands")? {
+            commands::collect(&store.db)?;
+        }
         Ok((store, change))
     }
 
@@ -356,6 +459,8 @@ fn scratch(path: &Path, now: Time) -> Result<Project> {
         aliases: Vec::new(),
         git: false,
         isolate: Isolate::Never,
+        sandbox_image: None,
+        sandbox_network: None,
         open: true,
         available: true,
     })
@@ -699,6 +804,25 @@ impl<'s> Tx<'s> {
     /// The recovery pass (design §3): nothing of an earlier boot still runs,
     /// so it closes what was left open and never opens or starts anything.
     fn recover(&mut self, now: Time) -> Result<()> {
+        let keys = self
+            .db
+            .prepare("SELECT id FROM prefs")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for key in keys {
+            if serde_json::from_value::<PrefKey>(Value::String(key.clone())).is_err() {
+                self.db.execute("DELETE FROM prefs WHERE id=?1", [key])?;
+            }
+        }
+        if let Some(Pref {
+            value: PrefValue::AgentCommands(list),
+            ..
+        }) = self.pref(PrefKey::AgentCommands)?
+            && self.start_commands()?.is_empty()
+            && !list.is_empty()
+        {
+            self.put_pref(&PrefValue::AgentCommands(list))?;
+        }
         let running = "WHERE state = 'running' AND boot < ?1";
         for t in self.all::<Terminal>(Table::Terminals, running, [self.boot as i64])? {
             self.update_terminal(&Terminal {
@@ -1030,6 +1154,14 @@ impl<'s> Tx<'s> {
     /// Every open question, oldest first.
     pub fn open_questions(&self) -> Result<Vec<Question>> {
         self.all(Table::Questions, "WHERE state = 'open' ORDER BY id", [])
+    }
+
+    /// An adopted session can share a shell terminal with another agent.
+    pub fn prompt_question_open(&self, session: SessionId) -> Result<bool> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM questions q JOIN sessions s ON s.id = q.session_id
+            WHERE q.state = 'open' AND (s.id = ?1 OR s.terminal_id =
+                (SELECT terminal_id FROM sessions WHERE id = ?1)))";
+        Ok(self.value(sql, &session)?.unwrap_or(false))
     }
 
     /// Whether a thought has an open question, read without loading one.
@@ -1686,11 +1818,53 @@ impl Tx<'_> {
         self.delete(Table::Layouts, &project)
     }
 
+    pub(crate) fn last_agent(&self) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT data->>'agent' FROM sessions ORDER BY rowid DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub(crate) fn start_commands(&self) -> Result<Vec<align52_proto::AgentCommand>> {
+        commands::list(&self.db)
+    }
+
     pub fn put_pref(&mut self, value: &PrefValue) -> Result<()> {
+        if let PrefValue::AgentCommands(list) = value {
+            let previous = self.start_commands()?;
+            if crate::secrets::remote() && crate::agents::omits_environment() {
+                for entry in &previous {
+                    if !list.contains(entry) {
+                        self.db.execute(
+                            "DELETE FROM launch_commands WHERE kind='legacy' AND agent=?1",
+                            [&entry.agent],
+                        )?;
+                    }
+                }
+            }
+            self.db.execute("DELETE FROM start_commands", [])?;
+            let mut visible = list.clone();
+            for entry in &mut visible {
+                let old = previous.iter().find(|c| c.agent == entry.agent);
+                let full =
+                    crate::agents::restore_command(&entry.command, old.map(|c| c.command.as_str()));
+                entry.command = commands::save(&self.db, &entry.agent, &full)?;
+            }
+            return self.upsert(Table::Prefs, &PrefValue::AgentCommands(visible));
+        }
         self.upsert(Table::Prefs, value)
     }
 
     pub fn delete_pref(&mut self, pref: PrefKey) -> Result<bool> {
+        if pref == PrefKey::AgentCommands {
+            self.db
+                .execute("DELETE FROM launch_commands WHERE kind='legacy'", [])?;
+            self.db.execute("DELETE FROM start_commands", [])?;
+        }
         self.delete(Table::Prefs, &pref)
     }
 
@@ -2180,6 +2354,21 @@ CREATE INDEX IF NOT EXISTS usage_commit_time ON usage_commits(project, time);
 CREATE TABLE IF NOT EXISTS usage_heads (project TEXT PRIMARY KEY, head TEXT NOT NULL, read INTEGER NOT NULL) STRICT;
 ";
 
+/// “Statistics” (`usage/limits.rs`): bounded history of limit readings per
+/// agent and window, to measure how much of a window's used share happened
+/// elsewhere.
+const SCHEMA_USAGE_LIMIT_HISTORY: &str = "
+CREATE TABLE IF NOT EXISTS usage_limit_history (
+  agent TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  read INTEGER NOT NULL,
+  percent REAL NOT NULL,
+  resets INTEGER,
+  PRIMARY KEY(agent, kind, name, read)
+) STRICT;
+";
+
 type Follows = std::collections::HashMap<String, crate::usage::read::Follow>;
 type MessagesSeen = std::collections::HashMap<String, crate::usage::read::Count>;
 /// A turn's part: its agent, session, key and figures.
@@ -2354,6 +2543,25 @@ impl Tx<'_> {
         .collect()
     }
 
+    /// Every part of every turn of one session, ordered by start time.
+    pub(crate) fn usage_session_turns(
+        &self,
+        agent: &str,
+        session: &str,
+    ) -> Result<Vec<(String, align52_proto::UsageTurn)>> {
+        let mut q = self.db.prepare_cached(
+            "SELECT turn, data FROM usage_turns WHERE agent=?1 AND session=?2 ORDER BY time",
+        )?;
+        let rows = q.query_map([agent, session], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        rows.map(|r| {
+            let (turn, data) = r?;
+            Ok((turn, serde_json::from_str(&data)?))
+        })
+        .collect()
+    }
+
     pub(crate) fn usage_limits(&self) -> Result<Vec<align52_proto::AgentLimits>> {
         let mut q = self
             .db
@@ -2369,6 +2577,100 @@ impl Tx<'_> {
             params![l.agent, serde_json::to_string(l)?],
         )?;
         Ok(())
+    }
+
+    /// Persists one limit reading for `(agent, kind, name)` and keeps at most
+    /// [`crate::usage::limits::HISTORY_CAP`] newest readings for that window.
+    pub(crate) fn usage_record_limit_reading(
+        &self,
+        agent: &str,
+        kind: align52_proto::LimitKind,
+        name: &str,
+        read: u64,
+        percent: f64,
+        resets: Option<u64>,
+    ) -> Result<()> {
+        let kind = crate::usage::limits::kind_key(kind);
+        self.db.execute(
+            "INSERT INTO usage_limit_history(agent, kind, name, read, percent, resets)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(agent, kind, name, read)
+             DO UPDATE SET percent=excluded.percent, resets=excluded.resets",
+            params![
+                agent,
+                kind,
+                name,
+                read as i64,
+                percent,
+                resets.map(|r| r as i64)
+            ],
+        )?;
+        self.db.execute(
+            "DELETE FROM usage_limit_history
+             WHERE agent=?1 AND kind=?2 AND name=?3
+               AND read NOT IN (
+                 SELECT read FROM usage_limit_history
+                 WHERE agent=?1 AND kind=?2 AND name=?3
+                 ORDER BY read DESC
+                 LIMIT ?4
+               )",
+            params![agent, kind, name, crate::usage::limits::HISTORY_CAP as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Seeds a pre-existing limit reading into history if that timestamp is
+    /// not yet present.
+    pub(crate) fn usage_seed_limit_reading(
+        &self,
+        agent: &str,
+        kind: align52_proto::LimitKind,
+        name: &str,
+        read: u64,
+        percent: f64,
+        resets: Option<u64>,
+    ) -> Result<()> {
+        let kind = crate::usage::limits::kind_key(kind);
+        self.db.execute(
+            "INSERT OR IGNORE INTO usage_limit_history(agent, kind, name, read, percent, resets)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                agent,
+                kind,
+                name,
+                read as i64,
+                percent,
+                resets.map(|r| r as i64)
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Persisted readings of one limit window, oldest first.
+    pub(crate) fn usage_limit_history(
+        &self,
+        agent: &str,
+        kind: align52_proto::LimitKind,
+        name: &str,
+    ) -> Result<Vec<crate::usage::limits::LimitReading>> {
+        let kind = crate::usage::limits::kind_key(kind);
+        let mut q = self.db.prepare_cached(
+            "SELECT read, percent, resets FROM usage_limit_history
+             WHERE agent=?1 AND kind=?2 AND name=?3
+             ORDER BY read ASC",
+        )?;
+        let rows = q.query_map([agent, kind, name], |r| {
+            let read: i64 = r.get(0)?;
+            let percent: f64 = r.get(1)?;
+            let resets: Option<i64> = r.get(2)?;
+            Ok(crate::usage::limits::LimitReading {
+                read: read.max(0) as u64,
+                percent,
+                resets: resets.map(|v| v.max(0) as u64),
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
     }
 
     /// Forgets turns and sessions that ended before `turns`, and the files
@@ -2393,6 +2695,10 @@ impl Tx<'_> {
         )?;
         self.db
             .execute("DELETE FROM usage_commits WHERE time < ?1", [turns as i64])?;
+        self.db.execute(
+            "DELETE FROM usage_limit_history WHERE read < ?1",
+            [turns as i64],
+        )?;
         Ok(())
     }
 

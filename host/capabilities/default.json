@@ -1,5 +1,5 @@
 {
   "identifier": "default",
-  "windows": ["workspace", "ws-*"],
+  "windows": ["workspace", "ws-*", "new-session"],
   "permissions": ["core:default", "core:window:allow-start-dragging"]
 }

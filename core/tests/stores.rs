@@ -194,7 +194,13 @@ while IFS= read -r line; do
   case "$line" in
   hook:*)
     eval "$hook" < '{fixtures}/{name}/'"${{line#hook:}}.json"
-    echo " hooked:${{line#hook:}}:$?" ;;
+    echo " hooked:${{line#hook:}}:$?"
+    if [ "$line" = hook:session-start ]; then
+      case {name} in
+        claude) printf '\033[2J\033[H❯ ' ;;
+        codex) printf '\033[2J\033[H› \033[2;1H? for shortcuts\033[1;3H' ;;
+      esac
+    fi ;;
   quit) exit 0 ;;
   esac
 done

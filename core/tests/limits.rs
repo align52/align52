@@ -288,6 +288,8 @@ fn the_largest_row_of_every_collection_goes_out_in_a_snapshot_and_a_change() {
         aliases: Vec::new(),
         git: false,
         isolate: align52_proto::Isolate::Never,
+        sandbox_image: None,
+        sandbox_network: None,
         open: true,
         available: true,
     };
@@ -304,6 +306,7 @@ fn the_largest_row_of_every_collection_goes_out_in_a_snapshot_and_a_change() {
         color: Some(escaped(MAX_LINE)),
         aliases: Some(vec![escaped(MAX_LINE - 2)]),
         isolate: None,
+        ..ProjectPatch::default()
     };
     put(&mut s, PutTarget::Projects { id: p, patch }).unwrap();
     // The largest layout `put` takes; its last accepted write stays.

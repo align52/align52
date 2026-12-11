@@ -147,24 +147,24 @@ async function withFixture(shots) {
     const edge = (action) => app.ask('workspace', `__TAURI_INTERNALS__.invoke('plugin:event|emit_to',{
       target:{kind:'WebviewWindow',label:'workspace'},event:'ui',payload:{do:${JSON.stringify(action)}}})`.replace(/\n/g,' '));
     const startBg = async () => {
-      await edge('capture-down');
+      await edge('talk-down');
       return app.until('workspace', "__speech.live()", 'true', 5);
     };
     let live = await startBg();
     const sample3 = await waitAudioSamples({ minSec: 0.18, minWallMs: 600, label: 'background hold', restart: async () => { live = await startBg(); } });
-    await edge('capture-up');
-    const saved = sample3.ok && await app.until('workspace', `String(__ws.records.thoughts.size === ${beforeHold.length + 1} &&
-      [...__ws.records.thoughts.values()].some(t=>!${JSON.stringify(beforeHold)}.includes(t.id) &&
-      t.source==='voice' && t.project_id===${JSON.stringify(project)}))`.replace(/\n/g,' '), 'true', 10);
+    await edge('talk-up');
+    const saved = sample3.ok && await app.until('workspace', `String(__ws.records.thoughts.size === ${beforeHold.length} &&
+      document.querySelector('#session-sheet textarea')?.value.trim().length > 0)`.replace(/\n/g,' '), 'true', 10);
     const stopped = await app.until('workspace', "__speech.live()", 'false', 5);
     check(lastProject && live && sample3.ok && saved && stopped,
-      'holding and releasing from another app records once for the last project and stops the microphone',
+      'holding and releasing from another app puts words in New session and stops the microphone',
       JSON.stringify({lastProject, live, samples: audioSummary(sample3), saved, stopped, speech:await app.ask('workspace', '__speech.talk.said')}));
     await sleep(300);
     check(running(helper).length === 0, 'the helper is gone once it has answered', running(helper).join(' '));
+    await p.ask("document.querySelector('#session-sheet').dispatchEvent(new Event('cancel',{cancelable:true}))");
     // Removed: the file is gone and Settings offers it again.
     await p.settings();
-    await p.press('Remove');
+    await p.press('Remove speech model');
     check(await app.until('workspace', `[...document.querySelectorAll('.settings .set .v')].map((v) => v.textContent).join('|')`, 'Needs a model first', 5) && !fs.existsSync(file), 'Remove removes the model', await p.row());
     // A model that is there and cannot be read: said where the person is, and Settings offers the download again.
     // Held through the talk key's edges until the helper has reported it, so a short press cannot end it as a click.
@@ -172,9 +172,10 @@ async function withFixture(shots) {
     await p.later();
     await p.settings();
     await p.later();
-    await edge('capture-down');
+    await edge('talk-down');
     const told = await app.until('workspace', `__speech.talk.said`, 'The local speech model is missing or damaged.', 6);
-    await edge('capture-up');
+    await edge('talk-up');
+    await p.ask("document.querySelector('#session-sheet')?.dispatchEvent(new Event('cancel',{cancelable:true}))");
     await p.settings();
     check(told && (await p.quiet()) && !fs.existsSync(file) && /Needs a model first/.test(await p.row()) && running(helper).length === 0,
       'a model the helper cannot read is said in words, with what to do; it is removed, Settings offers it again and nothing is left listening',
@@ -203,9 +204,9 @@ async function withModel(model, shots) {
     const seen = await app.until('workspace', `[...document.querySelectorAll('.settings .set .v')].map((v) => v.textContent).join('|')`, 'Downloading ', 5);
     if (shots) await app.snapshot('workspace', path.join(shots, 'app-downloading.png'));
     const t0 = Date.now();
-    const ready = await app.until('workspace', `[...document.querySelectorAll('.settings .set .v')].map((v) => v.textContent).join('|')`, 'Ready, Whisper large-v3 turbo, 574 MB on this Mac', 120);
+    const ready = await app.until('workspace', `[...document.querySelectorAll('.settings .set .v')].map((v) => v.textContent).join('|')`, 'Ready, Whisper large-v3 turbo, 574 MB', 120);
     check(seen && ready && fs.statSync(helper).size === bytes, `the real model (${Math.round(bytes / 1e6)} MB) is fetched with its progress shown, checked against its SHA-256 and ready (${((Date.now() - t0) / 1000).toFixed(1)} s from a file on this machine)`, await p.row());
-    await p.press('Remove');
+    await p.press('Remove speech model');
     check(await app.until('workspace', `[...document.querySelectorAll('.settings .set .v')].map((v) => v.textContent).join('|')`, 'Needs a model first', 5) && !fs.existsSync(helper), 'Remove removes the real model');
     return await p.covered();
   } finally {

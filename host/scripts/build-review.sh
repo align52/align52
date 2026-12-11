@@ -8,6 +8,7 @@
 set -euo pipefail
 host="$(cd "$(dirname "$0")/.." && pwd)"
 root="$(cd "$host/.." && pwd)"
+node "$host/scripts/remote-linux.cjs" --stage
 cd "$root/ui"
 [ -d node_modules ] || npm ci --no-audit --no-fund
 npm run --silent build
@@ -18,5 +19,6 @@ cd "$host"
 CARGO_TARGET_DIR="$host/target/review.noindex" "$root/ui/node_modules/.bin/tauri" build --bundles app --no-sign \
   --config tauri.review.conf.json --features review
 app="$host/target/review.noindex/release/bundle/macos/Align52 Review.app"
+node "$host/scripts/remote-linux.cjs" --bundle "$app/Contents/Resources/remote-linux"
 echo "Built $app"
 if [ "${1:-}" = --open ]; then open "$app"; fi

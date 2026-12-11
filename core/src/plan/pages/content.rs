@@ -298,3 +298,110 @@ pub(crate) fn fetch(root: &Path, args: FetchPage) -> Result<PageContent, Error> 
         },
     })
 }
+
+/// Only executable content needs the live renderer. Parse markup so examples,
+/// comments and JSON data blocks do not turn a still into a runnable page.
+// HTML's event-handler attributes (including SVG animation and pointer events).
+// An arbitrary custom attribute beginning with "on" does not make a still executable.
+fn event_handler(attr: &str) -> bool {
+    const EVENTS: &str = "abort afterprint animationcancel animationend animationiteration animationstart auxclick beforeinput beforematch beforeprint beforetoggle beforeunload begin blur cancel canplay canplaythrough change click close command contextlost contextmenu contextrestored copy cuechange cut dblclick drag dragend dragenter dragleave dragover dragstart drop durationchange emptied end ended error focus focusin focusout formdata fullscreenchange fullscreenerror gotpointercapture hashchange input invalid keydown keypress keyup load loadeddata loadedmetadata loadstart lostpointercapture message messageerror mousedown mouseenter mouseleave mousemove mouseout mouseover mouseup offline online pagehide pageshow paste pause play playing pointercancel pointerdown pointerenter pointerleave pointermove pointerout pointerover pointerrawupdate pointerup popstate progress ratechange repeat reset resize scroll scrollend securitypolicyviolation seeked seeking select selectionchange selectstart slotchange stalled storage submit suspend timeupdate toggle touchcancel touchend touchmove touchstart transitioncancel transitionend transitionrun transitionstart unload volumechange waiting webkitanimationend webkitanimationiteration webkitanimationstart webkittransitionend wheel";
+    attr.strip_prefix("on")
+        .is_some_and(|event| EVENTS.split_ascii_whitespace().any(|name| name == event))
+}
+
+// URL parsing ignores leading C0 controls and spaces, and ASCII tabs and
+// newlines within the scheme. Match the decoded attribute value.
+fn javascript_url(value: &str) -> bool {
+    value
+        .trim_start_matches(|c| c <= ' ')
+        .bytes()
+        .filter(|b| !matches!(b, b'\t' | b'\r' | b'\n'))
+        .map(|b| b.to_ascii_lowercase())
+        .take(11)
+        .eq(b"javascript:".iter().copied())
+}
+
+pub(super) fn runnable(form: &str, file: &str, source: &str) -> bool {
+    match form {
+        "jsx" | "notebook" => true,
+        "file" | "cell" => file.rsplit_once('.').is_some_and(|(_, ext)| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "py" | "js" | "mjs" | "cjs" | "ts" | "mts" | "cts" | "sh" | "bash" | "sql"
+            )
+        }),
+        "html" | "svg" => {
+            let doc = Document::from(source);
+            doc.select("script").iter().any(|el| {
+                let mime = el.attr_or("type", "").trim().to_ascii_lowercase();
+                let mime = mime.split(';').next().unwrap_or("").trim();
+                matches!(
+                    mime,
+                    "" | "module"
+                        | "text/javascript"
+                        | "application/javascript"
+                        | "application/ecmascript"
+                        | "text/ecmascript"
+                ) && (!el.text().trim().is_empty()
+                    || ["src", "href", "xlink:href"]
+                        .iter()
+                        .any(|name| el.attr(name).is_some_and(|v| !v.trim().is_empty())))
+            }) || doc.select("iframe[srcdoc], object, embed").exists()
+                || doc.select("meta[http-equiv]").iter().any(|el| {
+                    el.attr_or("http-equiv", "")
+                        .trim()
+                        .eq_ignore_ascii_case("refresh")
+                })
+                || doc
+                    .select("svg animate, svg animateMotion, svg animateTransform, svg set")
+                    .exists()
+                || doc.select("*").iter().any(|el| {
+                    el.attrs().iter().any(|attr| {
+                        let name = attr.name.local.as_ref();
+                        (event_handler(name) && !attr.value.trim().is_empty())
+                            || (matches!(
+                                name,
+                                "href" | "src" | "action" | "formaction" | "xlink:href"
+                            ) && javascript_url(&attr.value))
+                    })
+                })
+        }
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod runnable_tests {
+    use super::*;
+    #[test]
+    fn distinguishes_markup_from_executable_pages() {
+        for still in [
+            "<p>Static</p>",
+            "<!-- <script>play()</script> -->",
+            "<script type='application/json'>{}</script>",
+            "<script></script>",
+            "<p title='javascript:example'>Example</p>",
+            "<!-- <embed> --><meta http-equiv=content-language content=en>",
+            "<p once='yes'>A still</p><set>Static set</set>",
+        ] {
+            assert!(!runnable("html", "page.html", still));
+        }
+        for live in [
+            "<script type=module src='app.js'></script>",
+            "<iframe srcdoc='hello'></iframe>",
+            "<a href='  JAVAS&#9;CRIPT:void(0)'>Link</a>",
+            "<meta HTTP-EQUIV='REFRESH' content='0;url=next.html'>",
+            "<object data='drawing.svg'></object>",
+            "<embed src='drawing.svg'>",
+            "<button onclick='play()'>Play</button>",
+            "<svg><animate attributeName='x' to='10'/></svg>",
+        ] {
+            assert!(runnable("html", "page.html", live));
+        }
+        assert!(runnable(
+            "svg",
+            "page.svg",
+            "<svg><script>play()</script></svg>"
+        ));
+    }
+}

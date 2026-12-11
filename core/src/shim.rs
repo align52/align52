@@ -27,6 +27,7 @@ const UNHELD: &str = "the agent no longer runs in its shell, so the follow-up wa
 
 #[derive(Default)]
 pub struct Shims {
+    pub(crate) changed: tokio::sync::watch::Sender<()>,
     /// Each adopted session with the connection of the shim that adopted it.
     adopted: Vec<(SessionId, Rc<Link>)>,
     /// Set by `fixture.script`'s `pause`: follow-ups not typed yet, each
@@ -79,6 +80,7 @@ pub fn adopt(cx: &mut Cx, args: Adopt) -> Result<SessionId, Error> {
             &format!("{} The agent’s own permissions apply.\r\n", error.message),
         );
     }
+    let adapter = crate::agents::live(&args.agent).unwrap();
     let event = Event::Adopt {
         session,
         terminal,
@@ -89,6 +91,7 @@ pub fn adopt(cx: &mut Cx, args: Adopt) -> Result<SessionId, Error> {
         let why = effects::refusal("session.adopt", r);
         return Err(why.unwrap_or_else(|| Error::new(Code::Conflict, "session.adopt repeated")));
     }
+    crate::terminal::watch(cx.core, terminal, session, adapter, false);
     cx.core.terminals.clear_resume(terminal);
     crate::terminal::schedule_relaunch(cx.core);
 
@@ -143,6 +146,39 @@ fn holder(core: &Core, session: SessionId) -> Option<Rc<Link>> {
         .map(|(_, link)| link.clone())
 }
 
+pub(crate) async fn wait_for_prompt(
+    me: &std::rc::Weak<std::cell::RefCell<Core>>,
+    session: SessionId,
+) -> Result<(), String> {
+    let core = me.upgrade().ok_or(UNHELD)?;
+    let mut changes = core.borrow().shims.changed.subscribe();
+    if !crate::launch::prompt_blocked(&mut core.borrow_mut(), session)? {
+        return Ok(());
+    }
+    core.borrow_mut()
+        .prompt_waiting(session, true)
+        .map_err(|e| e.to_string())?;
+    drop(core);
+    let result = loop {
+        if changes.changed().await.is_err() {
+            break Err(UNHELD.to_owned());
+        }
+        let Some(core) = me.upgrade() else {
+            return Err(UNHELD.into());
+        };
+        match crate::launch::prompt_blocked(&mut core.borrow_mut(), session) {
+            Ok(true) => continue,
+            other => break other.map(|_| ()),
+        }
+    };
+    if let Some(core) = me.upgrade() {
+        core.borrow_mut()
+            .prompt_waiting(session, false)
+            .map_err(|e| e.to_string())?;
+    }
+    result
+}
+
 /// The device addresses a session, even when its terminal subsequently returns
 /// to a login shell. A successful reply means its PTY writer accepted the line.
 pub fn give_page(cx: &mut Cx, args: align52_proto::GivePage) -> Option<align52_proto::Control> {
@@ -169,34 +205,50 @@ pub fn give_page(cx: &mut Cx, args: align52_proto::GivePage) -> Option<align52_p
     };
     let (core, device, id) = (cx.core.me.clone(), cx.link.clone(), cx.id);
     tokio::task::spawn_local(async move {
+        let mut acquired = false;
         let send = async {
-            if let Some(link) = &shim {
-                let yes = link.call::<call::ShimHold>(&ShimHold {
-                    hold: true,
-                    stop: false,
-                });
-                if !matches!(
-                    tokio::time::timeout(ANSWER, yes).await,
-                    Ok(Ok(Outcome::Ok(_)))
-                ) {
-                    return Err(UNHELD.to_owned());
+            loop {
+                wait_for_prompt(&core, args.session_id).await?;
+                let live = core.upgrade().ok_or(UNHELD)?;
+                if let Some(link) = &shim {
+                    acquired = true;
+                    let yes = link.call::<call::ShimHold>(&ShimHold {
+                        hold: true,
+                        stop: false,
+                    });
+                    if !matches!(
+                        tokio::time::timeout(ANSWER, yes).await,
+                        Ok(Ok(Outcome::Ok(_)))
+                    ) {
+                        return Err(UNHELD.to_owned());
+                    }
                 }
+                if let Some(link) = &shim
+                    && crate::launch::prompt_blocked(&mut live.borrow_mut(), args.session_id)?
+                {
+                    link.call::<call::ShimHold>(&ShimHold {
+                        hold: false,
+                        stop: false,
+                    });
+                    acquired = false;
+                    continue;
+                }
+                let core = live;
+                let held = shim
+                    .as_ref()
+                    .map(|link| crate::launch::Holder(link.pid.get()));
+                let typing = crate::launch::send_to_prompt(
+                    &mut core.borrow_mut(),
+                    args.session_id,
+                    held.as_ref(),
+                    args.bracketed,
+                    |_| args.text,
+                )?;
+                break effects::written(typing, shim.is_some()).await;
             }
-            let core = core.upgrade().ok_or_else(|| UNHELD.to_owned())?;
-            let held = shim
-                .as_ref()
-                .map(|link| crate::launch::Holder(link.pid.get()));
-            let typing = crate::launch::send_to_prompt(
-                &mut core.borrow_mut(),
-                args.session_id,
-                held.as_ref(),
-                args.bracketed,
-                |_| args.text,
-            )?;
-            effects::written(typing, shim.is_some()).await
         }
         .await;
-        if let Some(link) = shim {
+        if acquired && let Some(link) = shim {
             link.call::<call::ShimHold>(&ShimHold {
                 hold: false,
                 stop: false,

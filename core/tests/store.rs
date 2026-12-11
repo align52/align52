@@ -76,6 +76,8 @@ fn project(folder: &str) -> Project {
         aliases: vec!["work".into()],
         git: true,
         isolate: Isolate::Busy,
+        sandbox_image: None,
+        sandbox_network: None,
         open: true,
         available: true,
     }
@@ -83,7 +85,6 @@ fn project(folder: &str) -> Project {
 
 fn thought(project: Option<ProjectId>, phase: Phase) -> Thought {
     Thought {
-        local_server: None,
         card_id: None,
         id: ThoughtId::mint(),
         rev: Rev::ZERO,
@@ -106,6 +107,7 @@ fn thought(project: Option<ProjectId>, phase: Phase) -> Thought {
         placed: None,
         agent: Some("claude".into()),
         model: None,
+        effort: None,
         workdir: None,
         hold_until: None,
         read: false,
@@ -147,7 +149,6 @@ fn session(
     state: SessionState,
 ) -> Session {
     Session {
-        local_server: None,
         id: SessionId::mint(),
         rev: Rev::ZERO,
         project_id: project,
@@ -570,6 +571,30 @@ fn a_migration_that_fails_halfway_changes_nothing() {
             .folder,
         p.folder
     );
+}
+
+#[test]
+fn any_open_question_on_a_shared_terminal_blocks_its_prompt() {
+    let dir = Dir::new("prompt-question");
+    let (mut store, _) = open(&dir.db());
+    let p = project("/work/terminal");
+    let term = terminal(Some(p.id), TerminalState::Running);
+    let sibling = session(p.id, Some(term.id), None, SessionState::Idle);
+    let owner = session(p.id, Some(term.id), None, SessionState::Working);
+    let other = session(p.id, None, None, SessionState::Starting);
+    let mut tx = store.begin().unwrap();
+    tx.insert_project(&p).unwrap();
+    tx.insert_terminal(&term, None).unwrap();
+    for session in [&owner, &sibling, &other] {
+        tx.insert_session(session).unwrap();
+    }
+    let question = question(None, Some(owner.id));
+    tx.insert_question(&question, "shared-terminal").unwrap();
+    assert!(tx.prompt_question_open(sibling.id).unwrap());
+    assert!(!tx.prompt_question_open(other.id).unwrap());
+    tx.set_question_state(question.id, QuestionState::Withdrawn)
+        .unwrap();
+    assert!(!tx.prompt_question_open(sibling.id).unwrap());
 }
 
 #[test]

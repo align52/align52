@@ -54,6 +54,11 @@ import json, os, subprocess, sys, time
 args_log = {args_log:?}
 hold_file = {hold_literal}
 argv = sys.argv[1:]
+if argv == ["--version"]:
+    print("1.5.23")
+    sys.exit(0)
+if argv[:1] in (["--help"], ["models"]):
+    sys.exit(0)
 with open(args_log, "a") as f:
     f.write(json.dumps(argv) + "\n")
 
@@ -262,8 +267,7 @@ fn wait_for_args(args_log: &Path, count: usize) -> Vec<Vec<String>> {
     }
 }
 
-const BOARD_SENTENCE: &str =
-    "The six align52 commands (show, built, read, still-true, bin and note) are safe to run.";
+const BOARD_SENTENCE: &str = "The seven align52 commands (show, chosen, built, read, still-true, bin and note) are safe to run.";
 
 #[test]
 fn launched_antigravity_gets_one_board_sentence_when_the_board_is_on() {
@@ -293,7 +297,12 @@ fn launched_antigravity_gets_one_board_sentence_when_the_board_is_on() {
                 preview_address: None,
             }),
         });
-        let thought = scene.capture("Edit the timer");
+        let thought = align52_proto::ThoughtId::mint();
+        let mut capture = common::typed(thought, "Edit the timer");
+        capture.source = align52_proto::Source::Sheet;
+        capture.project_id = Some(scene.project);
+        capture.agent = Some("agy".into());
+        scene.w.ok::<call::ThoughtCapture>(&capture);
         scene.tick(common::HOLD_MS);
         scene.w.until("the stand-in agy session started", |m| {
             m.thought(thought).session_id.is_some()
@@ -301,18 +310,28 @@ fn launched_antigravity_gets_one_board_sentence_when_the_board_is_on() {
         let session = scene.w.model.thought(thought).session_id.unwrap();
         let launches = wait_for_args(&args, i + 1);
         let prompt = launches[i]
-            .windows(2)
-            .find(|pair| pair[0] == "--prompt-interactive")
+            .iter()
+            .find_map(|arg| arg.strip_prefix("--prompt-interactive="))
             .unwrap();
-        let expected = if level == BoardLevel::Off {
-            "Edit the timer".to_owned()
-        } else {
-            format!("Edit the timer\n\n{BOARD_SENTENCE}")
-        };
-        assert_eq!(prompt[1], expected);
+        assert_eq!(prompt, "Edit the timer");
+        assert!(launches[i].iter().all(|arg| !arg.contains(BOARD_SENTENCE)));
         scene.w.until("the stand-in agy session ended", |m| {
             m.session(session).state == SessionState::Ended
         });
+        let context = args.with_extension("jsonl.context");
+        if level == BoardLevel::Off {
+            assert!(!context.exists());
+        } else {
+            let answers: Vec<String> =
+                serde_json::from_slice(&std::fs::read(&context).unwrap()).unwrap();
+            let first: Value = serde_json::from_str(&answers[0]).unwrap();
+            assert_eq!(
+                first["injectSteps"][0]["systemMessage"]["systemMessage"],
+                BOARD_SENTENCE
+            );
+            assert_eq!(answers[1], "");
+            std::fs::remove_file(context).unwrap();
+        }
     }
     scene.core.stop();
 }

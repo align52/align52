@@ -15,7 +15,10 @@
 //! and times are kept. The other agents report what their hook payload
 //! carries (`session.usage`).
 
+pub(crate) mod history;
 pub(crate) mod limits;
+pub(crate) mod models;
+pub(crate) mod prices;
 pub(crate) mod read;
 pub(crate) mod stats;
 pub(crate) use stats::touched;
@@ -47,6 +50,8 @@ const FRESH: u64 = 5 * 60_000;
 /// Turns given per session and in all in one `usage.read`, to keep its answer within a frame.
 const TURNS_PER_SESSION: usize = 120;
 const TURNS: usize = 2400;
+const RANGE_TURNS: usize = 1000;
+const MAX_RANGE_SESSIONS: usize = 500;
 
 /// Where the reading of the agents' folders stands.
 #[derive(Default)]
@@ -65,6 +70,8 @@ pub struct State {
     claude_last: Option<u64>,
     /// What the statistics views draw beyond tokens and limits.
     pub(crate) stats: stats::Stats,
+    /// Cached LiteLLM model list prices.
+    pub(crate) prices: prices::Prices,
 }
 
 /// The session of Align52's whose hook named a file.
@@ -259,6 +266,7 @@ fn list(wanted: Option<Vec<Wanted>>, follows: HashMap<String, Follow>, now: u64)
 pub(crate) fn start(core: &mut Core) {
     pass(core, None);
     stats::gather(core);
+    prices::load_or_refresh(core, false);
     let me = core.me.clone();
     tokio::task::spawn_local(async move {
         loop {
@@ -267,6 +275,7 @@ pub(crate) fn start(core: &mut Core) {
             let mut core = core.borrow_mut();
             pass(&mut core, None);
             stats::gather(&mut core);
+            prices::load_or_refresh(&mut core, false);
         }
     });
 }
@@ -312,6 +321,9 @@ fn next(core: &mut Core) {
         batch.push(job);
     }
     if batch.is_empty() {
+        if core.usage.whole {
+            return history_pass(core);
+        }
         return finish(core);
     }
     for job in &mut batch {
@@ -339,6 +351,152 @@ fn next(core: &mut Core) {
             next(core);
         },
     );
+}
+
+fn history_pass(core: &mut Core) {
+    let now = core.seams.now().get();
+    let since = now.saturating_sub(DAYS * DAY);
+    let wall_now = crate::effects::wall().get();
+    let wall_since = wall_now.saturating_sub(DAYS * DAY);
+    let Ok((follows, seen_opencode, seen_codex, seen_agy)) = effects::read(core, |tx| {
+        let follows = tx.usage_follows()?;
+        let seen_opencode = tx.usage_seen(history::OPENCODE_KEY)?;
+        let seen_codex = tx.usage_seen(history::CODEX_DB_KEY)?;
+        let mut seen_agy = HashMap::new();
+        for key in follows.keys() {
+            if key.starts_with(history::AGY_DB_PREFIX) {
+                seen_agy.insert(key.clone(), tx.usage_seen(key)?);
+            }
+        }
+        Ok((follows, seen_opencode, seen_codex, seen_agy))
+    }) else {
+        return finish(core);
+    };
+    let snap = history::Snapshot {
+        home: crate::terminal::home(),
+        now,
+        since,
+        wall_now,
+        wall_since,
+        follows,
+        seen_opencode,
+        seen_codex,
+        seen_agy,
+        read_agy: crate::agents::find("agy").is_some(),
+        read_opencode: crate::agents::find("opencode").is_some(),
+        read_codex: crate::agents::find("codex").is_some(),
+    };
+    aside(
+        core,
+        move || history::read_all(snap),
+        |core, found| {
+            if let Some(sources) = found
+                && !sources.is_empty()
+            {
+                write_history(core, sources);
+            }
+            finish(core);
+        },
+    );
+}
+
+fn write_history(core: &mut Core, sources: Vec<history::HistorySource>) {
+    let now = core.seams.now();
+    let mut any = false;
+    let written = effects::write(core, |tx| {
+        let projects = tx.projects().map_err(effects::stored)?;
+        for src in sources {
+            any |= store_history(tx, src, now, &projects).map_err(effects::stored)?;
+        }
+        Ok(())
+    });
+    if written.is_ok() && any {
+        changed(core);
+    }
+}
+
+fn store_history(
+    tx: &mut crate::store::Tx,
+    src: history::HistorySource,
+    now: Time,
+    projects: &[Project],
+) -> crate::store::Result<bool> {
+    tx.usage_put_follow(&src.follow_key, &src.follow)?;
+    if !src.seen.is_empty() {
+        tx.usage_put_seen(&src.follow_key, &src.seen)?;
+    }
+    let mut changed = false;
+    for hs in src.sessions {
+        let old = tx.usage_session(hs.agent, &hs.session)?;
+        if hs.backfill_only && old.is_some() {
+            continue;
+        }
+        let mut s = old.clone().unwrap_or_else(|| UsageSession {
+            agent: hs.agent.into(),
+            session: hs.session.clone(),
+            terminal: None,
+            folder: None,
+            project: None,
+            models: vec![],
+            first: Time::ZERO,
+            last: Time::ZERO,
+            tokens: Default::default(),
+            sub_agents: Default::default(),
+            agent_cost_usd: None,
+            value_usd: None,
+            known: Known::Measured,
+            note: None,
+            read: now,
+            turns: vec![],
+            more_turns: 0,
+            unread: 0,
+            waits: vec![],
+            worker: false,
+        });
+        for t in &hs.turns {
+            let time = Time::new(t.time).filter(|t| t.get() > 0).unwrap_or(now);
+            let end = Time::new(t.end).filter(|t| t.get() > 0).unwrap_or(time);
+            let turn = UsageTurn {
+                time,
+                end,
+                model: t.model.clone(),
+                sub_agent: t.sub_agent,
+                tokens: t.tokens.clone(),
+                writes: vec![],
+            };
+            tx.usage_add_turn(hs.agent, &hs.session, &t.key, &turn)?;
+            s.tokens.add(&turn.tokens);
+            if t.sub_agent {
+                s.sub_agents.add(&turn.tokens);
+            }
+            if let Some(m) = &t.model
+                && !s.models.contains(m)
+            {
+                s.models.push(m.clone());
+            }
+            s.first = if s.first == Time::ZERO {
+                time
+            } else {
+                s.first.min(time)
+            };
+            s.last = s.last.max(end);
+        }
+        if s.folder.is_none() {
+            s.folder = hs.folder;
+        }
+        if s.project.is_none() {
+            s.project = project_of(s.folder.as_deref(), projects);
+        }
+        if let Some(kind) = Kind::of(hs.agent) {
+            s.note = note(kind, s.unread);
+        }
+        if s.tokens.total > 0 && (old.as_ref() != Some(&s) || !hs.turns.is_empty()) {
+            s.read = now;
+            tx.usage_put_session(&s)?;
+            changed = true;
+        }
+    }
+    Ok(changed)
 }
 
 fn finish(core: &mut Core) {
@@ -455,6 +613,7 @@ fn store(
         tokens: Default::default(),
         sub_agents: Default::default(),
         agent_cost_usd: None,
+        value_usd: None,
         known: Known::Measured,
         note: None,
         read: now,
@@ -553,6 +712,33 @@ fn merge_limits(
                     && w.read.get().saturating_sub(old.read.get()) < FRESH
             })
     });
+    if let Some(prev) = &old {
+        for w in &prev.windows {
+            if let LimitState::Used { percent, resets } = w.state {
+                tx.usage_seed_limit_reading(
+                    agent,
+                    w.kind,
+                    &w.name,
+                    w.read.get(),
+                    percent,
+                    resets.map(Time::get),
+                )?;
+            }
+        }
+    }
+    for w in &mut windows {
+        w.elsewhere = None;
+        if let LimitState::Used { percent, resets } = w.state {
+            tx.usage_record_limit_reading(
+                agent,
+                w.kind,
+                &w.name,
+                w.read.get(),
+                percent,
+                resets.map(Time::get),
+            )?;
+        }
+    }
     read::merge(&mut l.windows, windows);
     l.plan = plan.or(l.plan);
     l.limited = limited.or(l.limited);
@@ -607,7 +793,7 @@ pub(crate) fn turn(cx: &mut Cx, args: TurnUsage) -> Result<(), Error> {
     {
         return Err(invalid());
     }
-    if !args.limits.is_empty() && session.local_server.is_none() {
+    if !args.limits.is_empty() {
         let limits = (args.limits.into_iter())
             .map(|l| UsageLimit { read: now, ..l })
             .collect();
@@ -695,6 +881,7 @@ fn refresh_claude(core: &mut Core, asked: bool) {
                         state: LimitState::Unknown { why: why.clone() },
                         read: now,
                         source: LimitSource::GetUsage,
+                        elsewhere: None,
                     };
                     let windows = vec![
                         unknown(LimitKind::FiveHour, "five_hour"),
@@ -818,7 +1005,7 @@ fn sources() -> Vec<UsageSource> {
         limits,
         note: note.map(str::to_owned),
         sub_agents: match agent {
-            "claude" | "codex" => Known::Measured,
+            "claude" | "codex" | "opencode" => Known::Measured,
             _ => Known::Unknown,
         },
         short: agent == "agy",
@@ -845,13 +1032,7 @@ fn sources() -> Vec<UsageSource> {
             Known::Measured,
             note(Kind::Agy, 0).as_deref(),
         ),
-        s(
-            "opencode",
-            Known::Unknown,
-            false,
-            Known::Unknown,
-            Some("OpenCode keeps its counts in a database; only its hook's last step is read."),
-        ),
+        s("opencode", Known::Measured, true, Known::Unknown, None),
         s(
             "pi",
             Known::Unknown,
@@ -883,26 +1064,33 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
         pass(cx.core, None);
         stats::gather(cx.core);
     }
+    prices::load_or_refresh(cx.core, args.refresh);
     let earliest = month_start(today, -12);
-    let named = |text: &Option<String>, or: i64| match text {
-        Some(text) => {
-            day_parse(text).ok_or_else(|| Error::new(Code::Invalid, "The day is not a date."))
-        }
-        None => Ok(or),
+    let max_to = (month_start(today, 1) - 1).max(today + 6);
+    let parse = |text: &str| {
+        day_parse(text).ok_or_else(|| Error::new(Code::Invalid, "The day is not a date."))
     };
-    let (period_from, period_to) = (named(&args.from, today - 6)?, named(&args.to, today)?);
+    let explicit_range = args.from.is_some() || args.to.is_some();
+    let (period_from, period_to) = match (&args.from, &args.to) {
+        (Some(f), Some(t)) => (parse(f)?, parse(t)?),
+        (Some(f), None) => (parse(f)?, today),
+        (None, Some(t)) => {
+            let to = parse(t)?;
+            ((to - 6).max(earliest), to)
+        }
+        (None, None) => (today - 6, today),
+    };
     let month = (earliest..=today).contains(&period_from)
         && period_from == month_start(period_from, 0)
         && period_to + 1 == month_start(period_from, 1);
     if period_from < earliest
         || period_from > today
         || period_to < period_from
-        || period_to - period_from > 30
-        || (!month && period_to > today)
+        || period_to > max_to
     {
         return Err(Error::new(
             Code::Invalid,
-            "Choose up to 31 days within the retained months.",
+            "Choose a date range within the retained months.",
         ));
     }
     let previous = if month {
@@ -910,41 +1098,82 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
     } else {
         period_from - (period_to - period_from + 1)
     };
-    // Existing reads within the recent window still return its full 30 days.
-    // Older calendar reads fetch only the requested month and its comparison.
-    let recent = period_from >= today - 29;
-    let first = if recent { today - 29 } else { period_from };
-    let last = if recent {
-        today.max(period_to)
+    // Default reads (without from/to) return the last 30 days.
+    // Explicit from/to reads return the exact requested day range.
+    let (first, last) = if explicit_range {
+        (period_from, period_to)
     } else {
-        period_to
+        (today - 29, today)
     };
     let (from, to) = (
         day_start(first.min(previous), args.zone),
         day_start(last + 1, args.zone),
     );
-    let (day_from, day_to) = (day_start(day, args.zone), day_start(day + 1, args.zone));
+    let (today_from, today_to) = (day_start(today, args.zone), day_start(today + 1, args.zone));
+    // Sessions cover `day` when given, `from..=to` when an explicit range is
+    // given without `day`, or today on a default read.
+    let (day_from, day_to) = match &args.day {
+        Some(_) => (day_start(day, args.zone), day_start(day + 1, args.zone)),
+        None if explicit_range => (
+            day_start(period_from, args.zone),
+            day_start(period_to + 1, args.zone),
+        ),
+        None => (today_from, today_to),
+    };
+    let multi_day_sessions = args.day.is_none() && explicit_range && period_to > period_from;
     let since = from.min(day_from);
-    let (sessions, mut turns, day_turns, mut limits, projects) = effects::read(cx.core, |tx| {
-        Ok((
-            tx.usage_sessions_since(since)?,
-            tx.usage_turns(from, to)?,
-            tx.usage_turns(day_from, day_to)?,
-            tx.usage_limits()?,
-            tx.projects()?,
-        ))
-    })?;
+    let (sessions, mut turns, mut day_turns, mut limits, projects) =
+        effects::read(cx.core, |tx| {
+            Ok((
+                tx.usage_sessions_since(since)?,
+                tx.usage_turns(from, to)?,
+                tx.usage_turns(day_from, day_to)?,
+                tx.usage_limits()?,
+                tx.projects()?,
+            ))
+        })?;
+    turns.retain(|(agent, _, _, t)| !models::excluded_turn(agent, t.model.as_deref()));
+    day_turns.retain(|(agent, _, _, t)| !models::excluded_turn(agent, t.model.as_deref()));
+    let mut recorded_models: HashMap<String, Vec<String>> = HashMap::new();
+    for (agent, _, _, t) in turns.iter().chain(day_turns.iter()) {
+        if let Some(m) = &t.model {
+            recorded_models
+                .entry(agent.clone())
+                .or_default()
+                .push(m.clone());
+        }
+    }
+    for s in &sessions {
+        for m in &s.models {
+            if !models::excluded_turn(&s.agent, Some(m)) {
+                recorded_models
+                    .entry(s.agent.clone())
+                    .or_default()
+                    .push(m.clone());
+            }
+        }
+    }
+    let normalizer =
+        models::ModelNormalizer::build(cx.core, &recorded_models, &cx.core.usage.prices.table);
+    for (agent, _, key, t) in turns.iter_mut().chain(day_turns.iter_mut()) {
+        let base = normalizer.normalize_opt(agent, t.model.as_deref(), &cx.core.usage.prices.table);
+        if base != t.model {
+            t.model = base;
+            *key = models::rewrite_turn_key(key, t.model.as_deref());
+        }
+    }
     let sessions: HashMap<(String, String), UsageSession> = sessions
         .into_iter()
         .map(|mut s| {
             if s.project.is_none() {
                 s.project = project_of(s.folder.as_deref(), &projects);
             }
+            s.models = normalizer.normalize_list(&s.agent, &s.models, &cx.core.usage.prices.table);
             ((s.agent.clone(), s.session.clone()), s)
         })
         .collect();
-    let mut days: BTreeMap<(i64, String, Option<String>, Option<ProjectId>), UsageDay> =
-        BTreeMap::new();
+    type DayKey = (i64, String, Option<String>, Option<ProjectId>);
+    let mut days: BTreeMap<DayKey, (UsageDay, bool)> = BTreeMap::new();
     let mut instrument = UsageInstrument {
         earliest_month: day_name(earliest),
         ..Default::default()
@@ -968,24 +1197,50 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
                     .or_insert_with(|| vec![0; hours])[bucket] += t.tokens.total;
             }
         }
-        if index < first {
+        if index < first || index > last {
             continue;
         }
-        let row = days
+        let has_parts = t.tokens.total == 0
+            || t.tokens.input.is_some()
+            || t.tokens.output.is_some()
+            || t.tokens.cache_read.is_some()
+            || t.tokens.cache_write.is_some()
+            || t.tokens.reasoning.is_some();
+        let (row, parts_known) = days
             .entry((index, agent.clone(), t.model.clone(), project))
-            .or_insert_with(|| UsageDay {
-                day: day_name(index),
-                agent: agent.clone(),
-                model: t.model.clone(),
-                project,
-                tokens: Default::default(),
-                sub_agents: Default::default(),
-                known: Known::Measured,
+            .or_insert_with(|| {
+                (
+                    UsageDay {
+                        day: day_name(index),
+                        agent: agent.clone(),
+                        model: t.model.clone(),
+                        project,
+                        tokens: Default::default(),
+                        sub_agents: Default::default(),
+                        known: Known::Measured,
+                        value_usd: None,
+                    },
+                    true,
+                )
             });
+        *parts_known &= has_parts;
         row.tokens.add(&t.tokens);
         if t.sub_agent {
             row.sub_agents.add(&t.tokens);
         }
+    }
+    for (row, parts_known) in days.values_mut() {
+        row.value_usd = if *parts_known {
+            row.model.as_deref().and_then(|m| {
+                cx.core
+                    .usage
+                    .prices
+                    .table
+                    .value_usd_for(Some(&row.agent), m, &row.tokens)
+            })
+        } else {
+            None
+        };
     }
     // Keep write identities from the surrounding days for turns crossing a boundary.
     // Historical reads may also request today's session details independently.
@@ -1019,20 +1274,108 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
                 day_start(period_to + 1, args.zone),
             ),
             day: (day_from, day_to),
+            today: (today_from, today_to),
             project: args.project,
             turns: &turns,
             sessions: &sessions,
         },
         &mut instrument,
     )?;
+    let turn_budget = if multi_day_sessions {
+        RANGE_TURNS
+    } else {
+        TURNS
+    };
+    let mut matched: Vec<_> = of_day
+        .into_iter()
+        .filter_map(|(key, ts)| {
+            let s = sessions.get(&key)?.clone();
+            if args.project.is_some_and(|p| s.project != Some(p)) {
+                return None;
+            }
+            Some((key, s, ts))
+        })
+        .collect();
+    if multi_day_sessions && matched.len() > MAX_RANGE_SESSIONS {
+        matched.sort_by_key(|(_, s, _)| std::cmp::Reverse(s.tokens.total));
+        matched.truncate(MAX_RANGE_SESSIONS);
+    }
+    let session_keys: Vec<(String, String)> = matched.iter().map(|(k, _, _)| k.clone()).collect();
+    let all_session_turns: HashMap<(String, String), Vec<UsageTurn>> = if !session_keys.is_empty() {
+        effects::read(cx.core, |tx| {
+            let mut map = HashMap::with_capacity(session_keys.len());
+            for (agent, session) in &session_keys {
+                let rows = tx.usage_session_turns(agent, session)?;
+                map.insert(
+                    (agent.clone(), session.clone()),
+                    rows.into_iter().map(|(_, t)| t).collect(),
+                );
+            }
+            Ok(map)
+        })?
+    } else {
+        HashMap::new()
+    };
     let mut given = 0;
     let mut day_sessions = vec![];
-    for (key, ts) in of_day {
-        let Some(mut s) = sessions.get(&key).cloned() else {
-            continue;
-        };
-        if args.project.is_some_and(|p| s.project != Some(p)) {
-            continue;
+    for (key, mut s, ts) in matched {
+        if let Some(raw_turns) = all_session_turns.get(&key) {
+            let any_excluded = raw_turns
+                .iter()
+                .any(|t| models::excluded_turn(&key.0, t.model.as_deref()));
+            let kept_turns: Vec<UsageTurn> = raw_turns
+                .iter()
+                .filter(|t| !models::excluded_turn(&key.0, t.model.as_deref()))
+                .map(|t| UsageTurn {
+                    model: normalizer.normalize_opt(
+                        &key.0,
+                        t.model.as_deref(),
+                        &cx.core.usage.prices.table,
+                    ),
+                    ..t.clone()
+                })
+                .collect();
+            if any_excluded {
+                if kept_turns.is_empty() {
+                    continue;
+                }
+                let mut tokens = Tokens::default();
+                let mut sub_agents = Tokens::default();
+                let mut session_models = Vec::new();
+                let mut first = Time::ZERO;
+                let mut last = Time::ZERO;
+                for t in &kept_turns {
+                    tokens.add(&t.tokens);
+                    if t.sub_agent {
+                        sub_agents.add(&t.tokens);
+                    }
+                    if let Some(m) = &t.model
+                        && !session_models.contains(m)
+                    {
+                        session_models.push(m.clone());
+                    }
+                    first = if first == Time::ZERO {
+                        t.time
+                    } else {
+                        first.min(t.time)
+                    };
+                    last = last.max(t.end);
+                }
+                s.tokens = tokens;
+                s.sub_agents = sub_agents;
+                s.models = session_models;
+                s.first = first;
+                s.last = last;
+            }
+            if !cx.core.usage.prices.table.is_empty() {
+                let computed = cx
+                    .core
+                    .usage
+                    .prices
+                    .table
+                    .session_value_usd(&s, &kept_turns);
+                s.value_usd = computed.or(s.value_usd);
+            }
         }
         let ts: Vec<(String, UsageTurn)> = (ts.into_iter())
             .map(|(turn, mut t)| {
@@ -1047,7 +1390,7 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
         s.worker |= s.terminal.is_some_and(|t| found.workers.contains(&t));
         let mut ts: Vec<UsageTurn> = ts.into_iter().map(|(_, t)| t).collect();
         ts.sort_by_key(|t| t.time);
-        let room = TURNS_PER_SESSION.min(TURNS.saturating_sub(given));
+        let room = TURNS_PER_SESSION.min(turn_budget.saturating_sub(given));
         let cut = ts.len().saturating_sub(room);
         s.more_turns = cut as u32;
         s.turns = ts.split_off(cut);
@@ -1065,6 +1408,74 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
                 w.state = LimitState::Unknown {
                     why: "The window started again after the last reading.".into(),
                 };
+                w.elsewhere = None;
+            }
+        }
+    }
+    // Populate `elsewhere` from each active window's persisted reading history
+    // and this device's recorded turns of that agent in one consistent snapshot.
+    let (limit_histories, extra_limit_turns) = effects::read(cx.core, |tx| {
+        let mut map = HashMap::new();
+        let mut min_read: Option<u64> = None;
+        let mut max_read: Option<u64> = None;
+        for l in &limits {
+            for w in &l.windows {
+                if matches!(w.state, LimitState::Used { .. }) {
+                    let key = (
+                        l.agent.clone(),
+                        limits::kind_key(w.kind).to_owned(),
+                        w.name.clone(),
+                    );
+                    let hist = tx.usage_limit_history(&l.agent, w.kind, &w.name)?;
+                    let cur = limits::current_window(&hist, w.read.get());
+                    if cur.len() >= 2 {
+                        let first = cur[0].read;
+                        let last = cur[cur.len() - 1].read;
+                        min_read = Some(min_read.map_or(first, |m| m.min(first)));
+                        max_read = Some(max_read.map_or(last, |m| m.max(last)));
+                    }
+                    map.insert(key, hist);
+                }
+            }
+        }
+        let extra = if let (Some(lo), Some(hi)) = (min_read, max_read) {
+            let q_from = lo.saturating_sub(DAY);
+            let q_to = hi.saturating_add(1);
+            if q_from >= from && q_to <= to {
+                None
+            } else {
+                Some(tx.usage_turns(q_from, q_to)?)
+            }
+        } else {
+            None
+        };
+        Ok((map, extra))
+    })?;
+    let mut agent_turns: HashMap<String, Vec<(u64, u64)>> = HashMap::new();
+    if !limit_histories.is_empty() {
+        let source = extra_limit_turns.as_deref().unwrap_or(&turns);
+        for (agent, _, _, t) in source {
+            if t.tokens.total > 0 && !models::excluded_turn(agent, t.model.as_deref()) {
+                agent_turns
+                    .entry(agent.clone())
+                    .or_default()
+                    .push((t.time.get(), t.end.get()));
+            }
+        }
+    }
+    for l in &mut limits {
+        let turns_of_agent = agent_turns.get(&l.agent).map_or(&[][..], Vec::as_slice);
+        for w in &mut l.windows {
+            if let LimitState::Used { percent, .. } = w.state {
+                let key = (
+                    l.agent.clone(),
+                    limits::kind_key(w.kind).to_owned(),
+                    w.name.clone(),
+                );
+                let computed = limit_histories.get(&key).and_then(|hist| {
+                    limits::elsewhere(hist, w.read.get(), percent, turns_of_agent)
+                });
+                w.elsewhere = computed.or(w.elsewhere);
             }
         }
     }
@@ -1087,7 +1498,7 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
         reading: cx.core.usage.running,
         sources: sources(),
         limits,
-        days: days.into_values().collect(),
+        days: days.into_values().map(|(row, _)| row).collect(),
         sessions: day_sessions,
         period: UsagePeriod {
             from: day_name(period_from),
@@ -1111,15 +1522,34 @@ pub(crate) fn usage(cx: &mut Cx, _: Empty) -> Result<Vec<PlanUsage>, Error> {
             .filter(|k| crate::agents::find(k.id()).is_some())
         {
             if let Some(s) = tx.usage_latest(kind.id())? {
-                rows.push(PlanUsage {
-                    run: None,
-                    agent: kind.id().into(),
-                    plan: "Last session".into(),
-                    unit: "tokens".into(),
-                    used: s.tokens.total as f64,
-                    limit: None,
-                    resets: None,
-                });
+                let used = if kind == Kind::Codex {
+                    let turns = tx.usage_session_turns(kind.id(), &s.session)?;
+                    if turns
+                        .iter()
+                        .any(|(_, t)| models::excluded_turn(kind.id(), t.model.as_deref()))
+                    {
+                        turns
+                            .iter()
+                            .filter(|(_, t)| !models::excluded_turn(kind.id(), t.model.as_deref()))
+                            .map(|(_, t)| t.tokens.total)
+                            .sum()
+                    } else {
+                        s.tokens.total
+                    }
+                } else {
+                    s.tokens.total
+                };
+                if used > 0 || s.tokens.total == 0 {
+                    rows.push(PlanUsage {
+                        run: None,
+                        agent: kind.id().into(),
+                        plan: "Last session".into(),
+                        unit: "tokens".into(),
+                        used: used as f64,
+                        limit: None,
+                        resets: None,
+                    });
+                }
             }
         }
         for l in tx.usage_limits()? {
@@ -1193,12 +1623,6 @@ pub(crate) fn report(cx: &mut Cx, mut row: PlanUsage) -> Result<(), Error> {
     }) {
         return Err(Error::new(Code::Invalid, "Invalid run token count."));
     }
-    if session.local_server.is_some() {
-        if row.unit == "percent" {
-            return Ok(());
-        }
-        row.plan = format!("Local model, {}", row.plan);
-    }
     if row.resets.is_some_and(|end| end <= cx.core.seams.now()) {
         return Ok(());
     }
@@ -1209,7 +1633,11 @@ pub(crate) fn report(cx: &mut Cx, mut row: PlanUsage) -> Result<(), Error> {
             tx.update_session(&session).map_err(effects::stored)?;
         }
         Ok(())
-    })
+    })?;
+    if row.agent == "opencode" && !cx.core.usage.running {
+        pass(cx.core, None);
+    }
+    Ok(())
 }
 
 fn tokens(agent: &str, plan: &str, used: Option<u64>) -> Option<PlanUsage> {
@@ -1537,6 +1965,7 @@ mod tests {
             state: LimitState::Absent,
             read: Time::ZERO,
             source: LimitSource::Rollout,
+            elsewhere: None,
         };
         assert_eq!(
             label(Some("pro"), &w(LimitKind::Weekly, "codex")),

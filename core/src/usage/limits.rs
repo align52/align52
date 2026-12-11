@@ -15,6 +15,94 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 /// The id the control request is sent under.
 const REQUEST_ID: &str = "align52-usage";
+/// Maximum persisted readings retained per agent and window.
+pub const HISTORY_CAP: usize = 2048;
+/// Tolerance for small clock/rounding jitter in a window's reported reset time.
+const RESET_JITTER_MS: u64 = 5 * 60_000;
+
+/// One persisted reading of a limit window's used share.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LimitReading {
+    pub read: u64,
+    pub percent: f64,
+    pub resets: Option<u64>,
+}
+
+/// Stable database key for a [`LimitKind`].
+pub fn kind_key(kind: LimitKind) -> &'static str {
+    match kind {
+        LimitKind::FiveHour => "five_hour",
+        LimitKind::Weekly => "weekly",
+        LimitKind::Model => "model",
+        LimitKind::Spend => "spend",
+        LimitKind::Other => "other",
+    }
+}
+
+fn window_reset(prev: LimitReading, window_resets: Option<u64>, next: LimitReading) -> bool {
+    if window_resets.is_some_and(|r| r <= next.read) {
+        return true;
+    }
+    if let (Some(r1), Some(r2)) = (window_resets, next.resets)
+        && r2.abs_diff(r1) > RESET_JITTER_MS
+    {
+        return true;
+    }
+    window_resets.is_none() && next.resets.is_none() && next.percent < prev.percent
+}
+
+/// Slices `readings` (sorted by `read ASC`) to the contiguous suffix belonging
+/// to the current window up to `current_read`.
+pub fn current_window(readings: &[LimitReading], current_read: u64) -> &[LimitReading] {
+    let end = readings.partition_point(|r| r.read <= current_read);
+    let up_to = &readings[..end];
+    if up_to.is_empty() {
+        return up_to;
+    }
+    let mut start = 0;
+    let mut window_resets = up_to[0].resets;
+    for i in 1..up_to.len() {
+        if window_reset(up_to[i - 1], window_resets, up_to[i]) {
+            start = i;
+            window_resets = up_to[i].resets;
+        } else {
+            window_resets = up_to[i].resets.or(window_resets);
+        }
+    }
+    &up_to[start..]
+}
+
+/// Percentage points of the window's used share that this device's own turns
+/// do not explain. Counts an increase between two consecutive readings as
+/// elsewhere only when this device recorded no turn of that agent overlapping
+/// `(prev.read, next.read]`, summed within the current window. `None` until at
+/// least two readings exist in the window.
+pub fn elsewhere(
+    readings: &[LimitReading],
+    current_read: u64,
+    current_percent: f64,
+    turns: &[(u64, u64)],
+) -> Option<f64> {
+    let window = current_window(readings, current_read);
+    if window.len() < 2 {
+        return None;
+    }
+    let mut total = 0.0;
+    for pair in window.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let delta = b.percent - a.percent;
+        if delta <= 0.0 || b.read <= a.read {
+            continue;
+        }
+        let local_turn = turns
+            .iter()
+            .any(|&(start, end)| end.max(start) > a.read && start <= b.read);
+        if !local_turn {
+            total += delta;
+        }
+    }
+    Some(total.clamp(0.0, current_percent.max(0.0)))
+}
 
 /// Claude Code's arguments for a process that takes control requests on
 /// standard input. Without session persistence its answer is empty.
@@ -114,6 +202,7 @@ fn window(kind: LimitKind, name: &str, w: &Value, read: Time, source: LimitSourc
         state,
         read,
         source,
+        elsewhere: None,
     }
 }
 
@@ -159,6 +248,7 @@ pub fn claude_reading(v: &Value, read: Time) -> Result<Reading, String> {
                 },
                 read,
                 source,
+                elsewhere: None,
             },
         });
     }
@@ -431,6 +521,7 @@ pub fn agy_quota(p: &Value, read: Time) -> Vec<UsageLimit> {
             state,
             read,
             source: LimitSource::StatusPayload,
+            elsewhere: None,
         });
     }
     out
@@ -804,5 +895,92 @@ mod tests {
                 resets: Some(t(read.get() + 12_500)),
             }
         );
+    }
+
+    #[test]
+    fn elsewhere_accumulates_unexplained_jumps_respects_turns_and_resets_at_window_reset() {
+        let r = |read, percent, resets| LimitReading {
+            read,
+            percent,
+            resets,
+        };
+        // Fewer than two readings in the window gives None.
+        assert_eq!(elsewhere(&[], 1_000, 10.0, &[]), None);
+        assert_eq!(
+            elsewhere(&[r(1_000, 10.0, Some(50_000))], 1_000, 10.0, &[]),
+            None
+        );
+
+        // Two readings with no increase gives Some(0.0).
+        let flat = [r(1_000, 10.0, Some(50_000)), r(2_000, 10.0, Some(50_000))];
+        assert_eq!(elsewhere(&flat, 2_000, 10.0, &[]), Some(0.0));
+
+        // Consecutive readings with and without overlapping local turns, plus minor reset jitter.
+        let readings = [
+            r(1_000, 10.0, Some(50_000)),
+            r(2_000, 18.0, Some(52_000)), // +8, no local turn (turn ending at 1_000 does not count)
+            r(3_000, 28.0, Some(50_500)), // +10, explained by turn [2_200, 2_500]
+            r(4_000, 33.0, Some(50_000)), // +5, explained by turn [2_900, 3_100] overlapping (3_000, 4_000]
+            r(5_000, 39.0, Some(50_000)), // +6, no local turn (turn starting at 5_100 is after)
+        ];
+        let turns = [(500, 1_000), (2_200, 2_500), (2_900, 3_100), (5_100, 5_400)];
+        let got = elsewhere(&readings, 5_000, 39.0, &turns).unwrap();
+        assert!((got - 14.0).abs() < 1e-9, "got {got}");
+
+        // After the window resets at 50_000, first reading yields None, second starts fresh.
+        let after_reset = [
+            r(1_000, 10.0, Some(50_000)),
+            r(2_000, 25.0, Some(50_000)),
+            r(55_000, 3.0, Some(105_000)),
+        ];
+        assert_eq!(elsewhere(&after_reset, 55_000, 3.0, &[]), None);
+
+        let two_after_reset = [
+            r(1_000, 10.0, Some(50_000)),
+            r(2_000, 25.0, Some(50_000)),
+            r(55_000, 3.0, Some(105_000)),
+            r(60_000, 9.5, Some(105_000)),
+        ];
+        let got = elsewhere(&two_after_reset, 60_000, 9.5, &[]).unwrap();
+        assert!((got - 6.5).abs() < 1e-9, "got {got}");
+    }
+
+    #[test]
+    fn limit_history_persists_in_store_and_bounds_entries_per_window() {
+        let dir = std::env::temp_dir().join(format!("tt-limhist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("core.db");
+        {
+            let (mut store, _) = crate::store::Store::open(&db, t(1)).unwrap();
+            let tx = store.begin().unwrap();
+            for i in 0..(HISTORY_CAP as u64 + 12) {
+                tx.usage_record_limit_reading(
+                    "claude",
+                    LimitKind::Weekly,
+                    "seven_day",
+                    10_000 + i * 1_000,
+                    (i % 100) as f64,
+                    Some(999_999_999),
+                )
+                .unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        // Reopen the store: history survives and stays capped at HISTORY_CAP newest readings.
+        let (mut store, _) = crate::store::Store::open(&db, t(2)).unwrap();
+        let hist = store
+            .begin()
+            .unwrap()
+            .usage_limit_history("claude", LimitKind::Weekly, "seven_day")
+            .unwrap();
+        assert_eq!(hist.len(), HISTORY_CAP);
+        assert_eq!(hist.first().unwrap().read, 10_000 + 12 * 1_000);
+        assert_eq!(
+            hist.last().unwrap().read,
+            10_000 + (HISTORY_CAP as u64 + 11) * 1_000
+        );
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

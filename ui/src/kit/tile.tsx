@@ -25,9 +25,12 @@ export interface TileProps extends PageFacts {
   onOpen?: () => void;
   /** Holds the pointer's or the keyboard's look still for the gallery's photographs. */
   show?: 'hover' | 'focus';
+  /** Lines under the title: the board puts a card's notes here. */
+  notes?: ComponentChildren;
+  runMark?: ComponentChildren;
 }
 
-export function Tile({ title, name, state, maker, by, date, dateTime, selected = false, changed = false, fileCount, leaving = false, children, picture, face, nameField, editing, onEditName, onPress, onOpen, show }: TileProps) {
+export function Tile({ title, name, state, maker, by, date, dateTime, selected = false, changed = false, fileCount, leaving = false, children, picture, face, nameField, editing, onEditName, onPress, onOpen, show, notes, runMark }: TileProps) {
   const step = useDissolve(leaving), shown = leaving ? 'bin' : state;
   const whole = useRaster(leaving ? 'leaving' : 'solid', step);
   const says = `${title}, ${name}, ${STATE_WORDS[shown]}${changed ? ', described files have changed' : ''}, ${by}, ${date}`;
@@ -41,14 +44,15 @@ export function Tile({ title, name, state, maker, by, date, dateTime, selected =
       </div>
       <div class="kit-tile-words">
         <Mark maker={maker} size={16} />
-        <strong class="kit-tile-title" title={title}>{title}</strong>
+        <strong class="kit-tile-title" title={title}>{title}{runMark}</strong>
         <StateSign state={shown} />
         {maker === 'you' && <span class="kit-note-label">Note</span>}
+        {notes}
         {nameField ?? (onEditName ? <button class="kit-edit-name" aria-label={'Edit name ' + name}
           onClick={e => { e.stopPropagation(); onEditName(); }}><PlainName name={name} /><span class="kit-note-edit">Note</span></button> : <PlainName name={name} />)}
         {changed ? <ChangedSign count={fileCount} /> : <span />}
         <span class="kit-tile-by">{by}</span>
-        <time class="kit-tile-date" dateTime={dateTime}>{date}</time>
+        <span class="kit-tile-date"><time dateTime={dateTime}>{date}</time></span>
       </div>
       <Cells at={whole.cells} />
     </div>

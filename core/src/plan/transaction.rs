@@ -128,6 +128,22 @@ pub(super) fn recover(project: &Path, root: &Path) -> Result<(), Error> {
 }
 
 pub(super) fn commit(plan: &Plan, edits: &[files::Replacement]) -> Result<(), Error> {
+    let mut extended;
+    let edits = if let Some(receipt) = plan.remote_receipt()? {
+        extended = edits.to_vec();
+        extended.insert(extended.len().saturating_sub(1), receipt);
+        &extended[..]
+    } else {
+        edits
+    };
+    let mut metered;
+    let edits = if let Some(charge) = plan.quota_edit(edits)? {
+        metered = edits.to_vec();
+        metered.insert(metered.len().saturating_sub(1), charge);
+        &metered[..]
+    } else {
+        edits
+    };
     let Some(last) = edits.last() else {
         return Ok(());
     };

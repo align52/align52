@@ -151,6 +151,8 @@ fn wave_one_notebook_cells_get_addresses_without_changing_the_index_on_read() {
         br#"{"cells":[{"source":"one"},{"source":"two"}]}"#,
     );
     let p = BoardPage {
+        run_reason: None,
+        runnable: None,
         kept_on_board: None,
         place: None,
         generation: None,
@@ -162,6 +164,7 @@ fn wave_one_notebook_cells_get_addresses_without_changing_the_index_on_read() {
         form: "notebook".into(),
         files: vec![t.blob],
         maker: PageMaker {
+            target: None,
             agent: "you".into(),
             session: None,
         },
@@ -174,6 +177,8 @@ fn wave_one_notebook_cells_get_addresses_without_changing_the_index_on_read() {
         anchors: vec![],
         described_files_changed: false,
         binned: None,
+        chosen_note: None,
+        rank: None,
     };
     let raw = encode(&BTreeMap::from([("laps".into(), p)]))
         .unwrap()
@@ -199,10 +204,12 @@ fn wave_one_notebook_cells_get_addresses_without_changing_the_index_on_read() {
 fn a_selected_react_piece_still_reads_its_attached_picture() {
     let root = align52_test_folder::root();
     let maker = PageMaker {
+        target: None,
         agent: "you".into(),
         session: None,
     };
     let show = PageEdit::Show(ShowPage {
+        run_reason: None,
         fresh_name: None,
         source_path: None,
         name: Some("laps".into()),

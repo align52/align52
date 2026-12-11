@@ -1,3 +1,6 @@
+import { Key as ActionKey } from '../kit/key.tsx';
+import { LOCAL_TARGET } from '../client.ts';
+import { records } from '../page.ts';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { cancelEnding, countdowns, finishEnding, label, layout, projectName, ui } from './model.ts';
 import { Failed } from '../signs/index.tsx';
@@ -63,15 +66,17 @@ function EndingRow({ id, deadline }: { id: string; deadline: number }) {
       <span class="ending-what" tabIndex={0} aria-label={description}>{what}{sending ? '…' : ''}</span>}
     {pending.phase === 'countdown' && <><span class="ending-time" role="timer">in {seconds} s</span>
       {details && <span class="ending-program">{details}</span>}</>}
-    {!sending && <button key="undo" type="button" class="btn" onClick={() => cancelEnding(id, true)}>{failed ? 'Dismiss' : 'Undo'}</button>}
-    <button key="end" ref={endButton} type="button" class={sending ? 'btn danger is-off' : 'btn danger'} aria-disabled={sending}
-      onClick={e => { e.currentTarget.focus(); if (!sending) { sentFromButton.current = true; void finishEnding(request); } }}>{verb}{failed ? ' again' : sending ? '…' : ' now'}</button>
+    {!sending && <ActionKey key="undo" type="button" class="btn" onClick={() => cancelEnding(id, true)}>{failed ? 'Dismiss' : 'Undo'}</ActionKey>}
+    <ActionKey key="end" ref={endButton} type="button" class={sending ? 'btn danger is-off' : 'btn danger'} aria-disabled={sending}
+      onClick={e => { e.currentTarget.focus(); if (!sending) { sentFromButton.current = true; void finishEnding(request); } }}>{verb}{failed ? ' again' : sending ? '…' : ' now'}</ActionKey>
   </div>;
 }
 
 /** The row itself, the focused sidebar target, or the focused pane owns Esc.
  * A pane can have several closing tabs. Its active tab gets first refusal. */
 export function endingAt(target: Element | null) {
+  const row = target?.closest<HTMLElement>('.srow');
+  if (row && (row.dataset.target ?? LOCAL_TARGET) !== records.activeTarget) return undefined;
   const exact = target?.closest<HTMLElement>('[data-ending],.srow,.tab')?.dataset;
   const id = exact?.ending ?? exact?.id;
   if (id && countdowns.has(id)) return id;

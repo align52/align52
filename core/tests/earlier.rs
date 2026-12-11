@@ -24,16 +24,11 @@ use std::process::Command;
 use std::time::Duration;
 
 /// The calls only this build has.
-const NEWER: [&str; 9] = [
+const NEWER: [&str; 4] = [
     "route.guess",
     "route.preview",
     "placings.count",
     "placings.clear",
-    "chatgpt.sign_in",
-    "chatgpt.sign_out",
-    "own_model.set",
-    "own_model.remove",
-    "own_model.list",
 ];
 
 fn patience() -> Duration {

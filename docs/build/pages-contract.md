@@ -1,13 +1,5 @@
 # Pages in Align52 4.0
 
-## Changes since the draft of 2563fc98
-
-- **Live mode.** Run page now opens a disposable native child WebView containing an opaque sandboxed document. Layout, controls, canvas, animation frames, timers and local ES modules run in the browser engine. QuickJS, LinkeDOM, the snapshot relay and interpreter budgets are gone. Renderers supply a document and its revision's companion bytes. The still and the four core calls keep their existing contracts. macOS and Windows have native live surfaces. Linux currently offers the still.
-- **Piece addresses.** An existing page wins a two-part address. The collision handling added in `64402c45` retains the source selector. New aliases now append the word `option`, reserve the other declared names and report the full assigned address in the show reply. Clients must use the returned name. Existing stored revisions and their record inverses keep their saved addresses.
-- **Companions.** Since `8cdce73d`, a whole page resolves literal stylesheet, image and script references against its uploaded manifest. Live mode extends that lookup to module imports. Piece projections receive only their projected content.
-- **Transfers.** Since `a7ddd425`, content offsets, upload offsets and content continuation positions use the protocol's JSON-safe `Offset`. Follow the chunk, batch and control-frame limits below.
-- **Documentation and checks.** `96085bbb` tracked the full contract. `503987b8` exercised both domain errors and their nearest-name suggestions through the fixture CLI. Both error replies and exit statuses are retained.
-
 A page is a decision or explanation an agent shows beside its terminal. Showing it publishes a draft immediately. The person can paste its name into a conversation. A client can also use that name to read the page or one of its pieces. Every mutation takes effect when the command succeeds. There is no approval step.
 
 ## Addresses and content
@@ -52,7 +44,8 @@ All paths below are relative to the project. The JSON object in `.align52/projec
 | `files[]` | Ordered objects with `name` and lowercase SHA-256 `digest`. The first file supplies the page |
 | `maker` | `{agent,session}` of the most recent show. The service derives it from the authenticated terminal and its session. Device writes use `you`. The outside CLI uses the terminal agent’s environment markers, with `you` as fallback. Outside and device writes have a null session |
 | `time`, `version` | Unix milliseconds when last shown and an opaque revision token. Every show, build, anchor acknowledgment and retirement sets a fresh revision. Take-back restores the saved revision |
-| `state`, `selected` | `draft`, `truth` or `idea_bin`, plus the sole selected piece name when reduced |
+| `state`, `selected` | `draft`, `chosen`, `truth` or `idea_bin`, plus the sole selected piece name when reduced |
+| `chosen_note` | Optional note ID of the sentence recorded by `chosen` |
 | `place` | Optional board coordinates `{x,y}` in project space. A placement edit records its inverse and preserves the content version. |
 | `pieces[]` | Each has `name`, `state` and nullable `source`. A null source selects that name in the primary file. An explicit source holds `{file,form,selector}`. A null selector uses the entire saved file. This keeps archived pieces readable across revisions |
 | `threads[]` | Target address strings from repeated `--on`, in order. Forward references are allowed |
@@ -67,11 +60,14 @@ Each write holds the existing project lock, publishes needed blobs, then journal
 | --- | --- | --- |
 | Absent | Show | One draft with its maker, files, declarations, threads and anchors |
 | Draft, truth or idea bin | Show at the same page address | One replacement draft. Its current declarations are draft. Previously binned pieces absent from the replacement keep their archived source and name. The record retains the preceding version |
+| Draft | Choose with a sentence | Chosen, with the sentence recorded as a note by the calling agent on the page or piece |
+| Chosen | Choose with a new sentence | Stays chosen; updates the chosen note’s sentence and timestamp |
+| Truth or idea bin | Choose | Refused with a one-line error |
 | Any state | Build the page | Truth with the whole current file. Current-source pieces become truth. Pieces retained solely from another file revision stay in the bin |
 | Any state | Build a named piece | The parent and that piece become truth. The parent displays the selected content. All other pieces become idea bin and retain their addresses |
 | Existing piece, including idea bin | Show a file at the piece address | Its parent becomes a draft showing the new file as the selected draft piece. Other pieces go to the bin with their source |
 | Draft belonging to an ending session | End that session | The page and all its pieces become idea bin. Each affected page gets a separate reversible record |
-| Truth, or draft owned by another session | End a session | State and maker stay as they were |
+| Truth, chosen, or draft owned by another session | End a session | State and maker stay as they were |
 | Any state | Acknowledge anchors on page or piece | Record the parent’s anchors as seen now, refresh fingerprints, clear its change flag and preserve its state |
 | Result of a recorded write | Take back | Restore the previous page, including its exact source, selection, state, maker and anchors |
 
@@ -83,7 +79,7 @@ The service follows a definition when the CLI supplies a primary source under th
 
 Claude Code, Antigravity, Codex, OpenCode and Pi receive the same board instructions, ending with the current areas. Managed AGENTS.md preserves the person’s surrounding text. Default project instruction discovery suppresses duplicate prompt text. A new area updates an existing managed block. A session startup hook consumes pending context once.
 
-“Agents and the board” is a per-project setting. Mention is the default and supplies the start text through project instruction files. Remind also offers one sentence at the first qualifying turn end in a person-started project session. A successful show or renewal consumes that opportunity. Native edit reports and paired shell tool events identify files whose bytes changed. The anchor sentence below has its own eligibility. Off removes the managed blocks, hook registrations and command allowances from the project. All four commands remain available.
+“Agents and the board” is a per-project setting. Mention is the default and supplies the start text through project instruction files. Remind also offers one sentence at the first qualifying turn end in a person-started project session. A successful show or renewal consumes that opportunity. Native edit reports and paired shell tool events identify files whose bytes changed. The anchor sentence below has its own eligibility. Off removes the managed blocks, hook registrations and command allowances from the project. All seven commands remain available.
 
 Authenticated session hooks capture a checkout baseline at `PageBegin`, accept reported write paths and their working directory at `PageWrites`, and compare the files on `PageEnd`. A change to a file anchor or a named declaration can add one sentence naming the affected visible pages to the agent’s turn. Renewing a page in that turn suppresses its reminder. Changes elsewhere in a watched file still set its visible flag. After three acknowledged changes for the same anchor, further changes set the flag silently. Repeated ends do not repeat the reminder. In overlapping turns an ambiguous writer leaves only the flag.
 
@@ -91,13 +87,16 @@ Authenticated session hooks capture a checkout baseline at `PageBegin`, accept r
 
 A show input may be any readable file, including an absolute path outside the project. `align52 show - --as <name>` reads one input from stdin and uses the final component of the supplied name as its filename. Stored copies work without a project-relative source.
 
-Bare `align52`, `align52 --help` and `align52 help` print these four lines. Each verb’s `--help` prints its own line.
+Bare `align52`, `align52 --help` and `align52 help` print these seven lines followed by the visual and workflow note. Each verb’s `--help` prints its own line. Use `align52 chosen <name> "…"` once the person has decided which direction or approved a draft, before building it, and `align52 built <name>` after.
 
 ```text
 align52 show <file> [--in <area>] [--as <name>] [--title "…"] [--on <name>] [--describes <path[:symbol]>]… [--pieces a,b,c]
+align52 chosen <name> "…"
 align52 built <name>
 align52 read [<name>]
 align52 still-true <name>
+align52 bin <name>… [--why "…"]
+align52 note <name> "…"
 ```
 
 Successful replies go to stdout and exit zero. The following transcript uses a project containing `button.md` and `wave.bin`. The Markdown sections are Start button, Paper and Glass.
@@ -110,6 +109,12 @@ Showed interface/start-button as a draft.
 New area interface. Areas: interface.
 $ align52 show button.md --in interface
 Renewed interface/start-button as a draft. Use --as <another-name> to show a separate page.
+$ align52 chosen interface/start-button "Use paper"
+Chose interface/start-button. Noted use-paper on interface/start-button.
+$ align52 read
+Areas: interface.
+interface/start-button (chosen)
+use-paper (note by you, on interface/start-button): "Use paper"
 $ align52 built interface/start-button
 Built interface/start-button.
 $ align52 built interface/start-button/paper
@@ -117,6 +122,7 @@ Built interface/start-button/paper.
 $ align52 read
 Areas: interface.
 interface/start-button (truth)
+use-paper (note by you, on interface/start-button): "Use paper"
 $ align52 read interface/start-button
 interface/start-button (truth) — Start button. Pieces: paper
 "## Paper\nFold.\n"
@@ -140,7 +146,7 @@ $ align52 show buton.md
 align52: Cannot read buton.md. Give a readable file path. Nearest: button.md, wave.bin.
 ```
 
-Normal CLI usage, project selection, storage and transport errors apply independently. A new area, unknown form, unbuilt page, absent anchor, unresolved thread or address renewal needs no confirmation. The onboarding writer grants the four page commands to Claude Code, Codex and OpenCode using project-owned receipts. Antigravity and Pi retain their native approval flow.
+Normal CLI usage, project selection, storage and transport errors apply independently. A new area, unknown form, unbuilt page, absent anchor, unresolved thread or address renewal needs no confirmation. The onboarding writer grants the seven page commands to Claude Code, Codex and OpenCode using project-owned receipts. Antigravity and Pi retain their native approval flow.
 
 ## Wire contract for clients and renderers
 
@@ -151,7 +157,7 @@ The five calls in the following table accept authenticated device or session cal
 | `pages.list` | `{project_id?, since?, cursor?}` | `{version, areas, pages, next?}`. Each page is the complete metadata object above. The device sees all states. A session receives visible page and piece metadata and the area names |
 | `pages.content` | `{project_id?, name, file?, offset, version?}` | `{name,title,state,form,file,version,pieces,bytes,next?}`. Start with offset zero. Omit file for the page’s primary representation. On a whole page, a manifest filename can select a companion. A selected or named piece applies its saved projection. Bytes are a JSON array of octets |
 | `pages.upload` | `{name, offset, bytes}` | `null`. Offset zero starts or replaces a temporary upload on this connection. Further offsets must append contiguously. An empty file gets one empty chunk |
-| `pages.edit` | `{project_id?, edit}` | The same success text the CLI prints. Show uses `{kind:"show",files,area?,name?,title?,threads,anchors,pieces,fresh_name?,source_path?}` with uploaded filenames in order. Other edits are `built`, `still_true`, `place`, `paper`, `remove_from_board`, `restore_page`, `delete_forever` and `place_area` |
+| `pages.edit` | `{project_id?, edit}` | The same success text the CLI prints. Show uses `{kind:"show",files,area?,name?,title?,threads,anchors,pieces,fresh_name?,source_path?}` with uploaded filenames in order. Other edits are `chosen`, `built`, `still_true`, `bin`, `note`, `place`, `paper`, `remove_from_board`, `restore_page`, `delete_forever`, `rename_area`, `bin_area`, `restore_piece`, `place_area`, `empty_bin`, `save_note`, `place_note`, `bin_note`, `restore_note` and `delete_note` |
 | `pages.anchor_notes` | `{project_id?,name,version}` | Human-readable fallback notes for that page or piece. A stale version returns a conflict |
 
 The `settings.project` reply can include `board_level` (`off`, `mention` or `remind`). When omitted, `agents_md: true` selects Mention and `false` selects Off. The `page_shell_begin` and `page_shell_end` variants of `session.page_hook` carry the same string in `call` to identify one shell invocation.

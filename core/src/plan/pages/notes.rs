@@ -60,12 +60,17 @@ pub(crate) fn title(text: &str) -> &str {
         .unwrap_or("")
 }
 
-fn person(maker: &PageMaker) -> bool {
+pub(super) fn person(maker: &PageMaker) -> bool {
     maker.agent == PERSON && maker.session.is_none()
 }
 
 /// A name from the title's first words that no page, piece or other note uses.
-fn mint_id(index: &Index, notes: &NoteIndex, text: &str, preferred: Option<&str>) -> String {
+pub(super) fn mint_id(
+    index: &Index,
+    notes: &NoteIndex,
+    text: &str,
+    preferred: Option<&str>,
+) -> String {
     let words = title(text)
         .split_whitespace()
         .take(6)
@@ -93,7 +98,7 @@ fn mint_id(index: &Index, notes: &NoteIndex, text: &str, preferred: Option<&str>
 
 /// Agents write, change and bin only their own notes; the person may change any note.
 pub(crate) fn owned(note: &BoardNote, maker: &PageMaker) -> Result<(), Error> {
-    if person(maker) || note.maker.agent == maker.agent {
+    if person(maker) || (note.maker.agent == maker.agent && note.maker.target == maker.target) {
         return Ok(());
     }
     let by = if note.maker.agent == PERSON {
@@ -145,7 +150,7 @@ fn page_text(root: &Path, digest: &str) -> Option<String> {
 /// placed by the person, never built, with no links, anchors or followed file.
 fn legacy_note(page: &BoardPage) -> bool {
     person(&page.maker)
-        && page.state != PageState::Truth
+        && !matches!(page.state, PageState::Truth | PageState::Chosen)
         && page.files.len() == 1
         && page.place.is_some()
         && page.selected.is_none()
@@ -300,6 +305,10 @@ impl Plan {
         for mut row in rows {
             if let Some(w) = self.writer {
                 row.session = Some(w.session);
+                row.target = self
+                    .remote_edit
+                    .as_ref()
+                    .map(|r| r.member.target.to_string());
                 row.terminal = Some(w.terminal);
             }
             writes.push(record::replacement(&self.root, &row)?);
@@ -471,6 +480,7 @@ impl Plan {
             }
             _ => return Err(invalid("Not a note edit.")),
         };
+        self.set_remote_outcome(&reply);
         self.write_notes(before, &notes, vec![row])?;
         Ok(reply)
     }
@@ -547,12 +557,14 @@ mod tests {
 
     fn maker(agent: &str, session: bool) -> PageMaker {
         PageMaker {
+            target: None,
             agent: agent.into(),
             session: session.then(SessionId::mint),
         }
     }
     fn show(file: &str, name: &str) -> PageEdit {
         PageEdit::Show(ShowPage {
+            run_reason: None,
             fresh_name: None,
             files: vec![file.into()],
             source_path: None,
@@ -898,36 +910,31 @@ mod tests {
         let you = maker("you", false);
         let claude = maker("claude", true);
         locked(root, |plan| {
-            // An earlier version stored the person's canvas notes as placed pages.
-            let page = |file: &str, name: &str, bytes: &[u8], x: i32| {
-                plan.edit_pages(show(file, name), vec![bytes.to_vec()], you.clone())?;
-                plan.edit_pages(
-                    PageEdit::Place {
-                        name: name.into(),
-                        place: PagePlace { x, y: -24 },
-                    },
-                    vec![],
-                    you.clone(),
-                )
+            let page = |file: &str, name: &str, bytes: &[u8]| {
+                plan.edit_pages(show(file, name), vec![bytes.to_vec()], you.clone())
             };
             page(
                 "between-sets.md",
                 "between-sets",
                 b"Between sets\nKeep the split.\n",
-                72,
             )?;
-            page("lap.txt", "lap", b"Lap count", 384)?;
-            page(
-                "sketch.svg",
-                "sketch",
-                br#"<svg class="align52-sketch"/>"#,
-                696,
-            )?;
+            page("lap.txt", "lap", b"Lap count")?;
+            page("sketch.svg", "sketch", br#"<svg class="align52-sketch"/>"#)?;
             plan.edit_pages(
                 show("timer.html", "timer"),
                 vec![b"<p>Timer</p>".to_vec()],
                 claude.clone(),
             )?;
+            // An earlier version stored the person's canvas notes as placed pages.
+            let mut pages = super::super::decode(files::document(root, INDEX)?.as_deref())?;
+            for (name, x) in [("between-sets", 72), ("lap", 384), ("sketch", 696)] {
+                pages.get_mut(name).unwrap().place = Some(PagePlace { x, y: -24 });
+            }
+            fs::write(
+                plan.document(INDEX)?,
+                super::super::encode(&pages)?.unwrap(),
+            )
+            .unwrap();
             let lap = plan.current_pages()?;
             assert_eq!(lap.pages.len(), 2, "reading converts");
             let mut all = lap.notes;

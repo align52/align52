@@ -1,7 +1,9 @@
+import { Key as ActionKey } from '../kit/key.tsx';
+import { Key as Action } from '../kit/index.ts';
 import { Failed } from '../signs/index.tsx';
 // New versions, as the host tells them (host/src/update.rs), and a newer core that waits to take over from the running
 // one (core.retire): one notice at the foot of the sidebar while either waits, the restart window behind its key
-// (restart.tsx), and a row in Settings › About that says the same. About asks when it is shown while the person lets
+// (restart.tsx), and a row in Settings › General that says the same. About asks when it is shown while the person lets
 // Align52 ask by itself (the `update_checks` preference, its switch). Nothing is installed and nothing restarts but at
 // the person's word; nothing interrupts. On a Mac installing restarts nothing: the restart waits for its own key. On
 // Windows the installer closes Align52 itself, so installing is the restart of the app there.
@@ -9,6 +11,7 @@ import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
 import { getVersion } from '@tauri-apps/api/app';
 import type { HostUpdate } from '../client.ts';
+import { Key as Press } from '../kit/key.tsx';
 import { BrandMark, I } from '../ui.tsx';
 import { mac } from '../system.ts';
 import { Row, Switch, setPref } from './form.tsx';
@@ -25,7 +28,7 @@ export const update = {
 
 /** When a released build asks GitHub for a new version (host/src/update.rs): when About is shown, and at the first
  *  capture of a day. A build made on a person's own machine never asks: the host says `off`. */
-export const ASKS = 'when About opens and at the first task of a day';
+export const ASKS = 'when General opens and at the first session capture of the day';
 
 /** What the host said, by its `ui` event or a reply. */
 export function heard(said: HostUpdate | null) {
@@ -67,26 +70,25 @@ export const openRestart = () => open({ kind: 'restart' });
 
 const openNotes = (version: string) => {
   update.notesFor = version;
-  open({ kind: 'settings', at: 'about' });
+  open({ kind: 'settings', at: 'general' });
 };
 
 /** The foot of the sidebar while a new version or a restart waits: the version row, and one key. */
-export function UpdateNotice() {
+export function UpdateNotice({gear}: {gear: ComponentChildren}) {
   const n = notice();
   if (!n) return null;
   const head = (end?: ComponentChildren) => (
     <div class="un-h">
       <span class="un-m" aria-hidden="true"><BrandMark size={16} /></span>
-      <span class="un-n">Align52</span>{n.version && <>{' '}<span class="un-v">{n.version}</span></>}{end}
+      <span class="un-n">Align52</span>{n.version && <>{' '}<span class="un-v">{n.version}</span></>}{end}{gear}
     </div>
   );
   switch (n.mode) {
     case 'ready':
       return (
         <section class="side-update" aria-label="New version">
-          {head(n.notes.trim() && <button type="button" class="un-q" title={`Release notes for ${n.version}`} onClick={() => openNotes(n.version)}>Notes</button>)}
-          {n.headline && <div class="un-line">{n.headline}</div>}
-          <div class="un-keys"><button type="button" class="key" onClick={install}>Install Align52 {n.version}</button></div>
+          {head(n.notes.trim() && <span class="un-notes"><Press trailing={<I n="chev"/>} title={`Release notes for ${n.version}`} onClick={() => openNotes(n.version)}>Notes</Press></span>)}
+          <div class="un-keys"><Press rank="primary" onClick={install}>{`Install Align52 ${n.version}`}</Press></div>
         </section>
       );
     case 'installing':
@@ -100,7 +102,7 @@ export function UpdateNotice() {
       return (
         <section class="side-update" aria-label="New version">
           {head()}
-          <div class="un-keys"><button type="button" class="key" onClick={openRestart}>{restartLabel(n.version)}</button></div>
+          <div class="un-keys"><Press rank="primary" onClick={openRestart}>{restartLabel(n.version)}</Press></div>
         </section>
       );
     case 'failed': {
@@ -113,7 +115,7 @@ export function UpdateNotice() {
             {n.running && <div class="un-kv"><span>Running</span><span class="un-t">{n.running}</span></div>}
           </div>
           <div class="un-keys">
-            <button type="button" class="key" onClick={again ? openRestart : install}>{again ? restartLabel(n.version) : `Install Align52 ${n.version}`}</button>
+            <Press rank="primary" onClick={again ? openRestart : install}>{again ? restartLabel(n.version) : `Install Align52 ${n.version}`}</Press>
           </div>
         </section>
       );
@@ -131,7 +133,7 @@ const allow = (on: boolean) => {
 
 /** About's row: the switch, where things stand in words, and the one thing to do now, as the sidebar's notice says it.
  *  Off, Check now asks once. */
-export function UpdateRow() {
+export function UpdateRow({version}: {version?: string}) {
   const on = checks();
   const [notesVersion, showNotes] = useState(update.notesFor);
   useEffect(() => void askUpdate(checks()), []);
@@ -147,50 +149,52 @@ export function UpdateRow() {
     }, 65000);
     return () => { clearInterval(poll); clearTimeout(limit); };
   }, [u.state]);
-  if (u.state === 'off' && !records.glance?.retiring) return <Row name={NAME} hint="This copy was built on this computer, so it never checks for new versions."><span class="v">Not for this copy</span></Row>;
-  const toggle = u.state !== 'off' && <Switch on={on} name={NAME} set={allow} />;
-  const now = <button type="button" class="btn" onClick={() => void askUpdate(true, true)}>Check now</button>;
-  const n = notice();
-  if (n?.mode === 'restart') {
-    return <Row name={NAME}>{toggle}
-      <span class="v">{n.version ? `Version ${n.version} is installed` : 'A new version is installed'}</span>
-      <button type="button" class="btn" onClick={openRestart}>{restartLabel(n.version)}</button></Row>;
+  const toggle = u.state !== 'off' && <Row name={NAME}><Switch on={on} name={NAME} set={allow} /></Row>;
+  const now = <span class="to"><Action onClick={() => void askUpdate(true, true)}>Check for updates</Action></span>;
+  const number = <span class="v mono">{version}</span>;
+  function status() {
+    const n = notice();
+    if (n?.mode === 'restart') {
+      return <Row name="Align52 version">{number}
+        <span class="v">{n.version ? `Version ${n.version} is installed` : 'A new version is installed'}</span>
+        <ActionKey type="button" class="btn" onClick={openRestart}>{restartLabel(n.version)}</ActionKey></Row>;
+    }
+    switch (u.state) {
+      case 'off':
+        return <Row name="Align52 version">{number}<span class="v">Updates unavailable in this copy</span></Row>;
+      case 'unknown':
+        return <Row name="Align52 version">{number}<span class="v">Not checked</span>{now}</Row>;
+      case 'looking':
+        return <Row name="Align52 version" hint={on ? `Align52 asks GitHub ${ASKS}, and installs one only when you say.` : 'Align52 asks GitHub this once, and installs a new version only when you say.'}>{number}<span class="v">Checking…</span></Row>;
+      case 'current':
+        return <Row name="Align52 version">{number}<span class="v">Up to date</span>{now}</Row>;
+      case 'available':
+        return (
+          <Row name="Align52 version" hint={mac ? 'The restart waits for your word; your work keeps running while it installs.' : 'Align52 closes while it installs and opens again; your agents keep working.'}>
+            {number}<span class="v">Version {u.version} is ready</span>
+            <ActionKey rank="primary" type="button" class="btn" onClick={install}>Install Align52 {u.version}</ActionKey>
+            {u.notes && <ActionKey type="button" class="disc" aria-expanded={notesVersion === u.version} onClick={() => showNotes(notesVersion === u.version ? '' : u.version)}><I n="chev" /><span>Release notes for {u.version}</span></ActionKey>}
+            {u.notes && notesVersion === u.version && <pre class="instr" tabIndex={0}>{u.notes}</pre>}
+          </Row>
+        );
+      case 'downloading':
+        return <Row name="Align52 version">{number}<span class="v">Downloading version {u.version}{u.percent == null ? '…' : `, ${u.percent}%`}</span></Row>;
+      case 'installing':
+        return <Row name="Align52 version" hint={mac ? undefined : 'Align52 opens again by itself.'}>{number}<span class="v">Installing version {u.version}…</span></Row>;
+      case 'installed':
+        return <Row name="Align52 version">{number}<span class="v">Version {u.version} is installed</span>
+          <ActionKey type="button" class="btn" onClick={openRestart}>{restartLabel(u.version)}</ActionKey></Row>;
+      case 'restarting':
+        return <Row name="Align52 version">{number}<span class="v">Restarting Align52…</span></Row>;
+      case 'restart_failed':
+        return <Row name="Align52 version" hint={u.details}>{number}<Failed as="span" class="v">{u.why}</Failed>
+          <ActionKey type="button" class="btn" onClick={openRestart}>{restartLabel(u.version)}</ActionKey></Row>;
+      case 'failed':
+        return <Row name="Align52 version" hint={u.details}>{number}<Failed as="span" class="v">{u.why}</Failed>
+          {u.version && u.operation !== 'check'
+            ? <ActionKey rank="primary" type="button" class="btn" onClick={install}>Install Align52 {u.version}</ActionKey>
+            : <ActionKey type="button" class="btn" onClick={() => void askUpdate(true, true)}>Check again</ActionKey>}</Row>;
+    }
   }
-  switch (u.state) {
-    case 'off':
-      return null;
-    case 'unknown':
-      return <Row name={NAME}>{toggle}<span class="v">Not checked</span>{now}</Row>;
-    case 'looking':
-      return <Row name={NAME} hint={on ? `Align52 asks GitHub ${ASKS}, and installs one only when you say.` : 'Align52 asks GitHub this once, and installs a new version only when you say.'}>{toggle}<span class="v">Checking…</span></Row>;
-    case 'current':
-      return on ? <Row name={NAME} hint={`Version ${u.version} is the newest; Align52 asks GitHub again ${ASKS}.`}>{toggle}<span class="v">Up to date</span></Row>
-        : <Row name={NAME} hint={`Version ${u.version} is the newest; Align52 asks GitHub again only when you check now.`}>{toggle}<span class="v">Up to date</span>{now}</Row>;
-    case 'available':
-      return (
-        <Row name={NAME} hint={mac ? 'The restart waits for your word; your work keeps running while it installs.' : 'Align52 closes while it installs and opens again; your agents keep working.'}>
-          {toggle}<span class="v">Version {u.version} is ready</span>
-          <button type="button" class="btn" onClick={install}>Install Align52 {u.version}</button>
-          {u.notes && <button type="button" class="disc" aria-expanded={notesVersion === u.version} onClick={() => showNotes(notesVersion === u.version ? '' : u.version)}><I n="chev" /><span>Release notes for {u.version}</span></button>}
-          {u.notes && notesVersion === u.version && <pre class="instr" tabIndex={0}>{u.notes}</pre>}
-        </Row>
-      );
-    case 'downloading':
-      return <Row name={NAME}>{toggle}<span class="v">Downloading version {u.version}{u.percent == null ? '…' : `, ${u.percent}%`}</span></Row>;
-    case 'installing':
-      return <Row name={NAME} hint={mac ? undefined : 'Align52 opens again by itself.'}>{toggle}<span class="v">Installing version {u.version}…</span></Row>;
-    case 'installed':
-      return <Row name={NAME}>{toggle}<span class="v">Version {u.version} is installed</span>
-        <button type="button" class="btn" onClick={openRestart}>{restartLabel(u.version)}</button></Row>;
-    case 'restarting':
-      return <Row name={NAME}>{toggle}<span class="v">Restarting Align52…</span></Row>;
-    case 'restart_failed':
-      return <Row name={NAME} hint={u.details}>{toggle}<Failed as="span" class="v">{u.why}</Failed>
-        <button type="button" class="btn" onClick={openRestart}>{restartLabel(u.version)}</button></Row>;
-    case 'failed':
-      return <Row name={NAME} hint={u.details}>{toggle}<Failed as="span" class="v">{u.why}</Failed>
-        {u.version && u.operation !== 'check'
-          ? <button type="button" class="btn" onClick={install}>Install Align52 {u.version}</button>
-          : <button type="button" class="btn" onClick={() => void askUpdate(true, true)}>Check again</button>}</Row>;
-  }
+  return <>{status()}{toggle}</>;
 }

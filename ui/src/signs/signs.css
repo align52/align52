@@ -4,8 +4,7 @@
 [data-sign=loading]{display:block;position:relative;overflow:hidden;}
 .loading-skeleton[data-sign=loading]{border-radius:var(--r1);background:var(--line2);width:65%;height:var(--sp2)}
 .loading-spinner[data-sign=loading]{display:inline-block;width:14px;height:14px;flex:none;border-radius:var(--r-round);background:transparent;border:2px solid var(--line2);border-top-color:var(--lit-ice)}
-[data-sign=needs-you]{display:inline-block;width:7px;height:7px;flex:none;fill:var(--asks)}
-[data-sign=failed]:not([data-marked])::before{content:"";display:inline-block;vertical-align:middle;width:7px;height:7px;margin-inline-end:var(--sp2);border-radius:var(--r-round);background:var(--fail)}
+[data-sign=failed]:not([data-marked]){color:var(--fail)}
 [data-sign=refused]{color:var(--fg2)}
 @keyframes loading{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
 @keyframes loading-spin{to{transform:rotate(360deg)}}

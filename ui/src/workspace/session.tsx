@@ -1,3 +1,4 @@
+import { Key as ActionKey } from '../kit/key.tsx';
 import { RowSurface } from '../kit/rows.tsx';
 import { dragWords } from './board-drag.ts';
 import { Failed } from '../signs/index.tsx';
@@ -124,9 +125,9 @@ export function SessionSheet({ id }: { id: string }) {
         </div>
         {changes && <Told t={changes} />}
         {turns.map((t) => <Turn key={t.id} t={t} s={s} questions={all(t)} results={[...records.results.values()].filter((r) => r.thought_id === t.id)} />)}
-        {missing && past.error && <Failed>{past.error} <button class="btn" onClick={() => void older()}>Read earlier turns again</button></Failed>}
+        {missing && past.error && <Failed>{past.error} <ActionKey class="btn" onClick={() => void older()}>Read earlier turns again</ActionKey></Failed>}
         {missing && !past.error && (past.loading || pages.current < 12 ? <p class="sx-n" role="status">Reading its earlier turns…</p>
-          : <button type="button" class="more" onClick={() => ((pages.current = 0), void older())}>Read further back<I n="chev" /></button>)}
+          : <ActionKey rank="quiet" type="button" class="more" onClick={() => ((pages.current = 0), void older())}>Read further back<I n="chev" /></ActionKey>)}
       </div>
     </Frame>
   );

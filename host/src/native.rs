@@ -402,7 +402,8 @@ pub fn confine(webview: *mut std::ffi::c_void, rules: &str, store: &std::path::P
     // SAFETY: public WebKit API, on the main thread; the block is copied by the store.
     unsafe {
         let store: *mut AnyObject = msg_send![objc2::class!(WKContentRuleListStore), storeWithURL: &*at];
-        let _: () = msg_send![store, compileContentRuleListForIdentifier: &*NSString::from_str("align52-frames"),
+        let identifier = if rules == crate::frames::RULES { "align52-frames" } else { "align52-remote-preview" };
+        let _: () = msg_send![store, compileContentRuleListForIdentifier: &*NSString::from_str(identifier),
             encodedContentRuleList: &*NSString::from_str(rules), completionHandler: &*compiled];
     }
 }
@@ -547,6 +548,59 @@ pub fn live_page_configuration(server: bool) -> Result<Retained<objc2_web_kit::W
     }
 }
 
+/// Only this nonpersistent data store can authenticate to the preview proxy.
+pub fn preview_configuration(
+    origin: &tauri::Url,
+    proxy: Option<&crate::targets::preview_proxy::PreviewProxy>,
+) -> Result<Retained<objc2_web_kit::WKWebViewConfiguration>, String> {
+    use objc2::{runtime::AnyObject, sel};
+    use objc2_foundation::NSArray;
+    use std::ffi::{c_char, CString};
+    let config = live_page_configuration(true)?;
+    unsafe {
+        let supported: bool = msg_send![&*config, respondsToSelector: sel!(_setAllowedNetworkHosts:)];
+        if !supported {
+            return Err("WebKit cannot restrict this environment preview to its own host.".into());
+        }
+        let host = objc2_foundation::NSString::from_str(origin.host_str().ok_or("The preview has no host.")?);
+        let allowed: Retained<AnyObject> = msg_send![objc2::class!(NSSet), setWithObject: &*host];
+        let _: () = msg_send![&*config, _setAllowedNetworkHosts: &*allowed];
+    }
+    let Some(proxy) = proxy else { return Ok(config) };
+    #[link(name = "Network", kind = "framework")]
+    extern "C" {
+        fn nw_endpoint_create_host(host: *const c_char, port: *const c_char) -> *mut AnyObject;
+    }
+    // Resolve the macOS 14 symbols lazily so local windows still run on macOS 13.
+    let unavailable = "This version of macOS cannot isolate an environment web preview.";
+    unsafe {
+        let store: Retained<AnyObject> = msg_send![&*config, websiteDataStore];
+        let supported: bool = msg_send![&*store, respondsToSelector: sel!(setProxyConfigurations:)];
+        if !supported {
+            return Err(unavailable.into());
+        }
+        let create = libc::dlsym(libc::RTLD_DEFAULT, c"nw_proxy_config_create_http_connect".as_ptr());
+        let credentials = libc::dlsym(libc::RTLD_DEFAULT, c"nw_proxy_config_set_username_and_password".as_ptr());
+        if create.is_null() || credentials.is_null() {
+            return Err(unavailable.into());
+        }
+        let create: unsafe extern "C" fn(*mut AnyObject, *mut AnyObject) -> *mut AnyObject =
+            std::mem::transmute(create);
+        let credentials: unsafe extern "C" fn(*mut AnyObject, *const c_char, *const c_char) =
+            std::mem::transmute(credentials);
+        let port = CString::new(proxy.port.to_string()).unwrap();
+        let password = CString::new(proxy.password.as_str()).unwrap();
+        let endpoint =
+            Retained::from_raw(nw_endpoint_create_host(c"127.0.0.1".as_ptr(), port.as_ptr())).ok_or(unavailable)?;
+        let route = Retained::from_raw(create(Retained::as_ptr(&endpoint).cast_mut(), std::ptr::null_mut()))
+            .ok_or(unavailable)?;
+        credentials(Retained::as_ptr(&route).cast_mut(), c"preview".as_ptr(), password.as_ptr());
+        let routes = NSArray::from_slice(&[&*route]);
+        let _: () = msg_send![&*store, setProxyConfigurations: &*routes];
+    }
+    Ok(config)
+}
+
 /// The page's WKUIDelegate has no window creation or permission grants.
 /// File input activation always completes as a cancelled panel.
 pub fn close_live_file_panel(view: &wry::WebView) {
@@ -573,8 +627,66 @@ pub fn close_live_file_panel(view: &wry::WebView) {
     });
 }
 
+fn preview_certificate(trust: &mut security_framework::trust::SecTrust, name: &str) -> bool {
+    use security_framework::{policy::SecPolicy, secure_transport::SslProtocolSide};
+    let policy = SecPolicy::create_ssl(SslProtocolSide::SERVER, Some(name));
+    trust.set_network_fetch_allowed(false).is_ok()
+        && trust.set_policy(&policy).is_ok()
+        && trust.evaluate_with_error().is_ok()
+}
+
+#[test]
+fn preview_tls_checks_the_registered_name_and_system_chain() {
+    use security_framework::{certificate::SecCertificate, trust::SecTrust};
+    use std::process::{Command, Stdio};
+    let dir = tempfile::tempdir().unwrap();
+    // This anchor is scoped to one test trust object, never installed.
+    let cert = Command::new("openssl")
+        .current_dir(dir.path())
+        .args([
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=DNS:localhost",
+            "-addext",
+            "extendedKeyUsage=serverAuth",
+            "-keyout",
+            "fixture.key",
+            "-outform",
+            "DER",
+        ])
+        .stderr(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(cert.status.success());
+    let cert = SecCertificate::from_der(&cert.stdout).unwrap();
+    let policy = security_framework::policy::SecPolicy::create_ssl(
+        security_framework::secure_transport::SslProtocolSide::SERVER,
+        Some("localhost"),
+    );
+    let mut trust = SecTrust::create_with_certificates(std::slice::from_ref(&cert), &[policy]).unwrap();
+    trust.set_trust_anchor_certificates_only(true).unwrap();
+    assert!(!preview_certificate(&mut trust, "localhost"));
+    trust.set_anchor_certificates(&[cert]).unwrap();
+    assert!(preview_certificate(&mut trust, "localhost"));
+    assert!(!preview_certificate(&mut trust, "preview.localhost"));
+}
+
 /// Check both the requested URL and the response URL after HTTP redirects.
-pub fn dev_navigation(view: &wry::WebView, origin: tauri::Url) {
+pub fn dev_navigation(
+    view: &wry::WebView,
+    origin: tauri::Url,
+    external: bool,
+    tls_name: Option<String>,
+    failed: Option<Box<dyn Fn()>>,
+) {
     use objc2::{
         runtime::{AnyObject, NSObject},
         DefinedClass, MainThreadOnly,
@@ -585,27 +697,61 @@ pub fn dev_navigation(view: &wry::WebView, origin: tauri::Url) {
         #[unsafe(super(NSObject))]
         #[thread_kind=MainThreadOnly]
         #[name="Align52DevNavigation"]
-        #[ivars=tauri::Url]
+        #[ivars=(tauri::Url, bool, Option<String>, Option<Box<dyn Fn()>>)]
         struct Navigation;
         impl Navigation {
+            #[unsafe(method(webView:didFailProvisionalNavigation:withError:))]
+            fn failed(&self, _view: &AnyObject, _navigation: *mut AnyObject, error: &AnyObject) {
+                let code: isize = unsafe { msg_send![error, code] };
+                // WebKit cancels superseded navigations when the person reloads.
+                if code != -999 { if let Some(report) = &self.ivars().3 { report(); } }
+            }
+            #[unsafe(method(webView:didReceiveAuthenticationChallenge:completionHandler:))]
+            fn challenge(&self, _view: &AnyObject, challenge: &AnyObject,
+                         decide: &block2::Block<dyn Fn(isize, *mut AnyObject)>) {
+                use core_foundation::base::TCFType;
+                use security_framework::trust::SecTrust;
+                use objc2_foundation::NSString;
+                let nothing = std::ptr::null_mut();
+                let Some(name) = &self.ivars().2 else { decide.call((1, nothing)); return; };
+                unsafe {
+                    let space: Retained<AnyObject> = msg_send![challenge, protectionSpace];
+                    let method: Retained<NSString> = msg_send![&*space, authenticationMethod];
+                    if method.to_string() != "NSURLAuthenticationMethodServerTrust" { decide.call((2, nothing)); return; }
+                    let host: Retained<NSString> = msg_send![&*space, host];
+                    let port: isize = msg_send![&*space, port];
+                    let origin = &self.ivars().0;
+                    let raw: *mut AnyObject = msg_send![&*space, serverTrust];
+                    if host.to_string() != origin.host_str().unwrap_or("") || Some(port as u16) != origin.port() || raw.is_null() {
+                        decide.call((2, nothing)); return;
+                    }
+                    // Verify the system chain for the registered server. The private
+                    // proxy's routing name is never a certificate identity.
+                    let mut trust = SecTrust::wrap_under_get_rule(raw.cast());
+                    if preview_certificate(&mut trust, name) {
+                        let credential: Retained<AnyObject> = msg_send![objc2::class!(NSURLCredential), credentialForTrust: raw];
+                        decide.call((0, Retained::as_ptr(&credential).cast_mut()));
+                    } else { decide.call((2, nothing)); }
+                }
+            }
             #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
             fn action(&self,_view:&AnyObject,action:&WKNavigationAction, decide:&block2::Block<dyn Fn(isize)>) {
                 let allowed = unsafe {
                     let link = action.navigationType() == WKNavigationType::LinkActivated;
                     action.request().URL().and_then(|u|u.absoluteString()).is_some_and(|url|
-                        !action.shouldPerformDownload() && crate::live_page::server_navigation(self.ivars(),&url.to_string(),link))
+                        !action.shouldPerformDownload() && crate::live_page::server_navigation(&self.ivars().0,&url.to_string(),link && self.ivars().1))
                 };
                 decide.call((isize::from(allowed),));
             }
             #[unsafe(method(webView:decidePolicyForNavigationResponse:decisionHandler:))]
             fn response(&self,_view:&AnyObject,response:&WKNavigationResponse,decide:&block2::Block<dyn Fn(isize)>) {
-                let allowed = unsafe { response.canShowMIMEType() && response.response().URL().and_then(|u|u.absoluteString()).is_some_and(|url|crate::live_page::server_navigation(self.ivars(),&url.to_string(),false)) };
+                let allowed = unsafe { response.canShowMIMEType() && response.response().URL().and_then(|u|u.absoluteString()).is_some_and(|url|crate::live_page::server_navigation(&self.ivars().0,&url.to_string(),false)) };
                 decide.call((isize::from(allowed),));
             }
         }
     );
     let view = view.webview();
-    let delegate = Navigation::alloc(mtm()).set_ivars(origin);
+    let delegate = Navigation::alloc(mtm()).set_ivars((origin, external, tls_name, failed));
     unsafe {
         let delegate: Retained<Navigation> = msg_send![super(delegate), init];
         // WKWebView keeps its delegate weakly. Tie its ownership to this view.

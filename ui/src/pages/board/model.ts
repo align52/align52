@@ -26,9 +26,43 @@ export function pieceAddress(page: Pick<BoardPage, 'area' | 'name'>, piece: stri
   return `${pageAddress(page)}/${piece}`;
 }
 
-/** Map wire state (`idea_bin`) to the kit's state word (`bin`). */
-export function toKitState(state: WirePageState): KitPageState {
-  return state === 'idea_bin' ? 'bin' : state;
+/** A page's state as the board reads it: a draft, a draft `chosen` and being built, truth, or in the idea bin. */
+export type BoardState = WirePageState;
+
+/** Where a card stands in its area: waiting on the person (a draft), being built (chosen), or built (truth). */
+export type Bucket = 'wait' | 'building' | 'built';
+export const BUCKETS: readonly Bucket[] = ['wait', 'building', 'built'];
+export const BUCKET_WORDS: Readonly<Record<Bucket, string>> = { wait: 'Waiting on you', building: 'Being built', built: 'Built' };
+
+/** The bucket of a state; a page in the idea bin has none. */
+export function bucketOf(state: BoardState): Bucket | undefined {
+  return state === 'draft' ? 'wait' : state === 'chosen' ? 'building' : state === 'truth' ? 'built' : undefined;
+}
+
+/** Map wire state (`idea_bin`) to the kit's state word (`bin`); a chosen page still wears the draft's sign. */
+export function toKitState(state: BoardState): KitPageState {
+  return state === 'idea_bin' ? 'bin' : state === 'chosen' ? 'draft' : state;
+}
+
+/** The notes each card holds, newest first: a note on a page or on one of its pieces belongs to that page's card. */
+export function cardNotes(notes: readonly BoardNote[], pages: readonly BoardPage[]): Map<string, BoardNote[]> {
+  const cards = new Map(pages.map((p) => [pageAddress(p), p]));
+  const out = new Map<string, BoardNote[]>();
+  for (const note of notes) {
+    if (note.binned || !note.on) continue;
+    let card = cards.has(note.on) ? note.on : undefined;
+    const cut = note.on.lastIndexOf('/');
+    if (!card && cut > 0) {
+      const parent = note.on.slice(0, cut), leaf = note.on.slice(cut + 1);
+      if (cards.get(parent)?.pieces.some((p) => p.name === leaf)) card = parent;
+    }
+    if (!card) continue;
+    const list = out.get(card) ?? [];
+    list.push(note);
+    out.set(card, list);
+  }
+  for (const list of out.values()) list.sort((a, b) => b.time - a.time || a.id.localeCompare(b.id));
+  return out;
 }
 
 /** Resolve only published addresses. Forward references acquire an edge on their next snapshot. */
@@ -40,6 +74,30 @@ export function threadTargets(pages: readonly BoardPage[]): Map<string, string> 
   }
   for (const page of pages) targets.set(pageAddress(page), pageAddress(page));
   return targets;
+}
+
+/** Cards linked by `--on`: a card shown on another page names that page in one line, and hovering either lights the
+ *  other. `on` holds, for each card shown on another, the first such page on the board; `linked` holds each card's
+ *  links in both directions. Only cards on the board count: a page in the idea bin links nothing. */
+export function cardLinks(pages: readonly BoardPage[]): { on: Map<string, string>; linked: Map<string, Set<string>> } {
+  const shown = pages.filter((p) => p.state !== 'idea_bin');
+  const targets = threadTargets(shown);
+  const on = new Map<string, string>(), linked = new Map<string, Set<string>>();
+  const tie = (a: string, b: string) => {
+    if (!linked.has(a)) linked.set(a, new Set());
+    linked.get(a)!.add(b);
+  };
+  for (const page of shown) {
+    const address = pageAddress(page);
+    for (const raw of page.threads) {
+      const to = targets.get(raw);
+      if (!to || to === address) continue;
+      if (!on.has(address)) on.set(address, to);
+      tie(address, to);
+      tie(to, address);
+    }
+  }
+  return { on, linked };
 }
 
 /** Readable name of a page maker (`claude` -> `Claude Code`, `you` -> `You`). */

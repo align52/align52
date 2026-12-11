@@ -44,7 +44,7 @@ function state(){
 const chords={
   terminal:['Meta+t','Shift+Meta+n','Meta+w','Meta+d','Shift+Meta+d','Meta+u','Meta+p','Meta+i','Meta+f','Meta+=','Meta+-','Meta+0','Meta+ArrowDown','Meta+Backspace'],
   preview:['Meta+r','Meta+p'],find:['Enter','Shift+Enter','Escape'],capture:['Meta+j','Meta+k','Meta+l','Escape'],
-  'settings-about':['Meta+1','Meta+2','Meta+3','Meta+4','Meta+5','Meta+6','Meta+7','Meta+8','Meta+9','Meta+w','Escape'],
+  'settings-general':['Meta+1','Meta+2','Meta+3','Meta+4','Meta+5','Meta+6','Meta+w','Escape'],
   reply:['1','t','Escape'],move:['1','Escape'],session:['f','Enter','Meta+Backspace'],
   settle:['Meta+Backspace','Escape'],board:['v','n','p','i','c','1','2','3','4','5','6','f','Escape']
 };
@@ -53,7 +53,7 @@ async function chord(browser,url,screen,key){
   try {
     if(screen==='terminal') await page.locator('.xterm-helper-textarea').first().focus();
     if(screen==='board') await page.locator('.project-board').first().focus().catch(()=>{});
-    if(screen==='settings-about') await page.getByRole('tab',{selected:true}).focus();
+    if(screen==='settings-general') await page.getByRole('tab',{selected:true}).focus();
     if(screen==='find') await page.getByRole('textbox',{name:'Find',exact:true}).focus();
     if(screen==='session' && key==='Enter') await page.waitForTimeout(650);
     await page.evaluate(()=>{window.lastPress=null;document.addEventListener('keydown',e=>{

@@ -23,45 +23,50 @@ async function popupChecks(browser,url) {
     const page = await open(browser,{label:'workspace',url,records,system});
     const shortcut = system === 'windows' ? 'Control+n' : 'Meta+n';
     const key = page.getByRole('button',{name:'New session',exact:true});
-    const menu = page.locator('#session-menu:popover-open');
+    const sheet = page.getByRole('dialog',{name:'New session'});
+    const project = sheet.getByRole('button',{name:'Project',exact:true});
+    const prompt = () => page.waitForFunction(() => document.activeElement?.matches('#session-sheet textarea'));
     try {
       const first = records.projects.find(p => p.kind === 'folder');
       const other = records.projects.find(p => p.kind === 'folder' && p.id !== first.id);
       await page.evaluate(id=>__ws.show(id),first.id);
       const opener = page.getByRole('button',{name:'Split right',exact:true});
       await opener.focus();
+      // The shortcut opens the sheet on the project in view with the prompt taking the keyboard; Escape gives it back.
       await page.keyboard.press(shortcut);
-      assert.equal(await menu.locator('.session-project').innerText().then(s=>s.split(/\s+/)[0]),first.name);
+      await prompt();
+      assert.equal(await page.locator('#session-menu, [role=menu]').count(),0);
+      assert.equal((await project.innerText()).split(/\s+/)[0],first.name);
       await page.keyboard.press('Escape');
+      await sheet.waitFor({state:'detached'});
       assert(await opener.evaluate(el=>document.activeElement===el),'Escape restores the control where the shortcut was pressed');
       await key.click();
-      await page.locator('.rail').click({position:{x:5,y:5}});
-      await menu.waitFor({state:'detached'});
+      await prompt();
+      await sheet.getByRole('button',{name:/^Close/}).click();
+      await sheet.waitFor({state:'detached'});
+      // Another project from the quiet key on top; the empty sheet starts the agent in a terminal there.
       await page.keyboard.press(shortcut);
-      await page.keyboard.press('ArrowRight');
-      assert.equal(await menu.getByRole('menuitem').first().getAttribute('value'),first.id);
-      await page.keyboard.type(other.name);
-      assert.equal(await menu.getByRole('menuitem').count(),1);
-      await page.keyboard.press('Enter');
-      assert((await menu.locator('.session-project').innerText()).includes(other.name));
-      await page.keyboard.press('ArrowUp');
-      await page.keyboard.press('ArrowDown');
-      await page.keyboard.type('cla');
-      assert.equal(await menu.getByRole('menuitem').last().getAttribute('value'),'claude');
-      assert.equal(await menu.locator('.session-query').innerText(),'cla');
+      await project.click();
+      await page.getByRole('menuitemradio',{name:other.name,exact:true}).click();
+      assert((await project.innerText()).includes(other.name));
+      await sheet.getByRole('button',{name:'Agent',exact:true}).click();
+      await page.getByRole('menuitemradio',{name:'Claude Code',exact:true}).click();
+      const start = sheet.getByRole('button',{name:'Start Claude Code',exact:true});
+      await start.waitFor();
       const pane = await page.evaluate(id=>__ws.L.selectedPane(__ws.layout(id))?.id,other.id);
       const previous = await page.evaluate(id=>__ws.L.tabs(__ws.layout(id)),other.id);
-      await page.keyboard.press('Enter');
+      await page.keyboard.press(system === 'windows' ? 'Control+Enter' : 'Meta+Enter');
       await page.waitForFunction(()=>document.activeElement?.closest('.xterm'));
       const started = await page.evaluate(()=>__ws.current());
       assert.equal(started.project,other.id);
       if (pane) assert.equal(started.pane,pane);
       assert(started.id && !previous.includes(started.id));
       assert.equal(await page.evaluate(()=>__fake.calls.filter(c=>c==='thought.capture').length),0);
+      // The agent started last comes first next time.
       await page.keyboard.press(shortcut);
-      assert.equal(await menu.getByRole('menuitem').nth(1).getAttribute('value'),'claude');
-      assert.equal(await page.evaluate(()=>document.activeElement.value),'claude');
-      await page.keyboard.press('Enter');
+      await prompt();
+      assert.equal((await sheet.getByRole('button',{name:'Agent',exact:true}).innerText()).trim(),'Claude Code');
+      await start.click();
       await page.waitForFunction(old=>__ws.current()?.id && __ws.current().id !== old && document.activeElement?.closest('.xterm'),started.id);
       assert.deepEqual(page.errors,[]);
     } finally {await page.context().close();}
@@ -70,11 +75,13 @@ async function popupChecks(browser,url) {
   const empty = await open(browser,{label:'workspace',url,records:{...scene('normal'),agents:[]}});
   try {
     await empty.keyboard.press('Meta+n');
-    const menu = empty.getByRole('menu',{name:'New session'});
-    assert.equal(await menu.innerText(),'No agent command found on this machine');
-    assert.equal(await menu.getByRole('menuitem').count(),0);
+    const sheet = empty.getByRole('dialog',{name:'New session'});
+    await sheet.waitFor();
+    assert.equal(await sheet.locator('.session-message').innerText(),'No agent command found on this machine');
+    assert.equal(await sheet.getByRole('button',{name:/Start .+ and send/}).count(),0);
+    await sheet.getByRole('button',{name:/Close/}).waitFor();
     await empty.keyboard.press('Escape');
-    await menu.waitFor({state:'detached'});
+    await sheet.waitFor({state:'detached'});
   } finally {await empty.context().close();}
 
   const settings = await visit(browser,url,'settings-agents','many');
@@ -229,12 +236,13 @@ async function tabMarkChecks(browser, url) {
 
     // Run the stand-in agent in the shell so Align52's shim adopts it; it never sends hooks.
     sendBytes(opened.s, 'fixture\n');
-    await page.waitForFunction(id => [...__ws.records.sessions.values()].some(s => s.terminal_id === id && s.agent === 'fixture' && s.state === 'idle'), agentId, { timeout: 10000 });
-    assert.equal(await agentTab.locator('.st.of .amark').count(), 1, 'adopted stand-in agent keeps its mark without reporting hooks');
-    assert.equal(await agentTab.locator('.amark[data-working]').count(), 0, 'agent sitting at its prompt has no working motion on its tab mark');
-    assert.equal(await agentTab.locator('.st.of[data-s="ended"]').count(), 1, 'agent sitting at its prompt uses the quiet waiting state');
+    await page.waitForFunction(id => [...__ws.records.sessions.values()].some(s =>
+      s.terminal_id === id && s.agent === 'fixture' && s.state === 'starting'
+    ), agentId, { timeout: 10000 });
+    await agentTab.locator('.st.of[data-s="working"] .amark').waitFor();
+    assert.equal(await agentTab.locator('.st').getAttribute('aria-label'), 'Starting');
     const agentRow = page.locator(`.row.s[data-id="${agentId}"]`);
-    assert.equal(await agentRow.locator('.amark[data-working]').count(), 0, 'agent sitting at its prompt has no working motion in the sidebar');
+    await agentRow.locator('.st[aria-label="Starting"]').waitFor();
 
     // End the stand-in agent process: the terminal returns to a plain shell and the mark is gone.
     fs.unlinkSync(hold);

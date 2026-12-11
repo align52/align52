@@ -9,9 +9,9 @@ async function main() {
     await wait('!!window.__ws && __ws.ui.ready');
     await app.prepare();
     await ask("(document.querySelector('.bar .newt').focus(), document.querySelector('.bar .newt').click(), true)");
-    await wait("!!document.activeElement.closest('#session-menu')");
+    await wait("!!document.activeElement.matches('#session-sheet textarea')");
     async function cycle(root) {
-      const keys = await ask(`(()=>{const rows=[...document.querySelector('${root}').querySelectorAll('button:enabled,input,textarea')].filter(el=>el.offsetWidth && getComputedStyle(el).visibility==='visible');rows.forEach((el,i)=>el.dataset.testStop=i);return rows.length;})()`);
+      const keys = await ask(`(()=>{const rows=[...document.querySelector('${root}').querySelectorAll('button:enabled,input,textarea,[tabindex="0"]')].filter(el=>el.offsetWidth && getComputedStyle(el).visibility==='visible');rows.forEach((el,i)=>el.dataset.testStop=i);return rows.length;})()`);
       assert(keys > 0);
       for (const direction of [1,-1]) for (let i=0;i<keys;i++) {
         const at=Number(await ask('document.activeElement.dataset.testStop'));
@@ -20,13 +20,14 @@ async function main() {
         await wait(`document.activeElement.dataset.testStop==='${next}' && !!document.activeElement.closest('${root}')`);
       }
     }
-    await cycle('#session-menu');
-    await ask("document.querySelector('.session-project').click()");
-    await wait("document.querySelector('#session-menu').getAttribute('aria-label')==='Choose project'");
-    await cycle('#session-menu');
+    await cycle('#session-sheet');
+    await ask("document.querySelector('#session-sheet .session-project button').click()");
+    await wait("!!document.querySelector('.surface-menu[aria-label=Project]')");
     app.send('key workspace Escape');
-    await wait("!document.querySelector('#session-menu:popover-open') && document.activeElement.matches('.bar .newt')");
-    console.log('Native Tab and Shift Tab reached every session and project choice, and Escape restored the key.');
+    await wait("!document.querySelector('.surface-menu[aria-label=Project]') && document.activeElement.matches('#session-sheet .session-project button')");
+    app.send('key workspace Escape');
+    await wait("!document.querySelector('#session-sheet') && document.activeElement.matches('.bar .newt')");
+    console.log('Native Tab and Shift Tab reached every control of the New session sheet, and Escape closed the project list, then the sheet, and restored the key.');
   } finally {await app.quit();}
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

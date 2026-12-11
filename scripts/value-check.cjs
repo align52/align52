@@ -28,7 +28,7 @@ const craftName = /--(?:sp\d+|r\d+|r-[\w-]+|t-[\w-]+|layer-[\w-]+|ease(?:-[\w-]+
 const defined = new Set([...source('tokens.css').matchAll(/(--[\w-]+)\s*:/g)].map((m) => m[1]));
 const issues = [];
 for (const [name,value] of Object.entries({raised:'#111114',fg:'#f5f5f7',fg2:'#afb0b8',line2:'#37383f','lit-ice':'#9cc4f8',patina:'#7fd69c',asks:'#f7b65c'})) {
-  assert.ok(source('tokens.css').includes('--'+name+':'+value+';'), 'Chosen surface token '+name);
+  assert.ok(new RegExp('--'+name+':\\s*'+value+';').test(source('tokens.css')), 'Chosen surface token '+name);
 }
 for (const file of files) {
   for (const [name] of source(file).matchAll(craftName)) {

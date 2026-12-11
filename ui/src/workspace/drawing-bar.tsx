@@ -1,3 +1,4 @@
+import { Key as ActionKey } from '../kit/key.tsx';
 // The board pen and the sketch editor share the shape tools, line weights and colour picker.
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { I } from '../ui.tsx';
@@ -32,18 +33,18 @@ export function DrawingBar({ tool, pick, weight, weigh, palette, color, choose, 
     <div class="drawing-bar" role="toolbar" aria-label="Drawing" onPointerDown={(e) => e.stopPropagation()}>
       <div class="bar-keys" role="group" aria-label="Shape">
         {penTools.map((t) => (
-          <button key={t.tool} type="button" class="bar-key" data-pen={t.tool} aria-pressed={tool === t.tool}
+          <ActionKey square key={t.tool} type="button" class="bar-key" data-pen={t.tool} aria-pressed={tool === t.tool}
             aria-label={t.name} aria-keyshortcuts={t.key} title={t.name + ' (' + t.key + ')'} onClick={() => pick(t.tool)}>
             <PenGlyph tool={t.tool} />
-          </button>
+          </ActionKey>
         ))}
       </div>
       <div class="bar-keys" role="group" aria-label="Line weight">
         {weights.map((w) => (
-          <button key={w} type="button" class="bar-key" data-weight={w} aria-pressed={weight === w}
+          <ActionKey square key={w} type="button" class="bar-key" data-weight={w} aria-pressed={weight === w}
             aria-label={['Thin', 'Medium', 'Bold'][w - 1] + ' line'} title={['Thin', 'Medium', 'Bold'][w - 1] + ' line'} onClick={() => weigh(w)}>
             <WeightGlyph weight={w} />
-          </button>
+          </ActionKey>
         ))}
       </div>
       <div class="bar-keys bar-colours" role="group" aria-label="Colour">
@@ -51,15 +52,15 @@ export function DrawingBar({ tool, pick, weight, weigh, palette, color, choose, 
           <button key={c.value + i} type="button" class="ink" style={{ '--ink': c.value }} aria-label={'Draw in ' + c.name.toLowerCase()}
             title={c.name} aria-pressed={color === i} onClick={() => choose(i)} />
         ))}
-        <button type="button" class="bar-key" aria-label="Add colour" title="Add colour" aria-expanded={adding} onClick={() => setAdding(!adding)}>
+        <ActionKey square type="button" class="bar-key" aria-label="Add colour" title="Add colour" aria-expanded={adding} onClick={() => setAdding(!adding)}>
           <I n="plus" />
-        </button>
+        </ActionKey>
       </div>
       {children}
       {done && (
-        <button type="button" class="btn bar-done" aria-keyshortcuts="Escape" onClick={done}>
+        <ActionKey type="button" class="btn bar-done" aria-keyshortcuts="Escape" onClick={done}>
           <span>Done drawing</span><kbd>esc</kbd>
-        </button>
+        </ActionKey>
       )}
       {adding && <ColourField close={() => setAdding(false)} add={(hex) => (add(hex), setAdding(false))} />}
     </div>
@@ -106,7 +107,7 @@ function ColourField({ add, close }: { add: (hex: string) => void; close: () => 
         onKeyDown={(e) => {
           if (e.key === 'Enter' && ok) (e.preventDefault(), add(hex.toLowerCase()));
         }} />
-      <button type="button" class="btn" disabled={!ok} onClick={() => add(hex.toLowerCase())}>Add colour</button>
+      <ActionKey type="button" class="btn" disabled={!ok} onClick={() => add(hex.toLowerCase())}>Add colour</ActionKey>
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import type { BoardPage, CellOutput } from '../../../../core/proto/protocol.ts';
-import { client } from '../../page.ts';
+import { client, records } from '../../page.ts';
+import { recordKey } from '../../client.ts';
 import { readFile, readPage } from '../pane.tsx';
 import { isRunForm, notebook, renderRunStill } from '../forms/run/still.ts';
 import { styleRunStill } from '../forms/run/style.ts';
@@ -11,11 +12,12 @@ export const indexTransport: PagesTransport = {
 };
 
 // Board and terminal rows share the device's single outstanding list call.
-let current: {project: string; listeners: Set<WatchHandlers>; snapshot?: PageSnapshot; stop: () => void} | undefined;
+let current: {key: string; listeners: Set<WatchHandlers>; snapshot?: PageSnapshot; stop: () => void} | undefined;
 export function subscribeBoard(project: string, handlers: WatchHandlers) {
-  if (!current || current.project !== project) {
+  const key = recordKey(records.activeTarget, project);
+  if (!current || current.key !== key) {
     current?.stop();
-    const entry: NonNullable<typeof current> = {project, listeners:new Set(), stop:() => {}};
+    const entry: NonNullable<typeof current> = {key, listeners:new Set(), stop:() => {}};
     current = entry;
     entry.stop = watchPageIndex(indexTransport, project, {
       onSnapshot(snapshot) { entry.snapshot = snapshot; for (const listener of entry.listeners) listener.onSnapshot(snapshot); },

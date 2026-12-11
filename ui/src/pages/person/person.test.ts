@@ -228,7 +228,7 @@ test('non-resumable creator sessions are omitted and the remaining destinations 
 });
 
 test('a concurrent launch of the same agent is never chosen for a pending prompt', () => {
-  const row = { id: 'other', project_id: 'p', agent: 'codex', terminal_id: 't1', state: 'idle' as const };
+  const row = { id: 'other', project_id: 'p', agent: 'codex', resume: null as string | null, terminal_id: 't1', state: 'idle' as const };
   const records = {
     thoughts: new Map([['capture', { session_id: 'mine', phase: 'done' as const }]]),
     sessions: new Map([[row.id, row]]), terminals: new Map([['t1', { state: 'running' as const }]]),

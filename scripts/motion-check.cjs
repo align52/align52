@@ -1,6 +1,6 @@
 // Rules 10 and 11, with Prism's values (plan, “Package 30”, point 7). Check every authored keyframe and
-// transition, then exercise the components with the OS and in-app motion controls. Styles move transform and
-// opacity only. A drawing's play may also let a line draw itself (stroke-dasharray), and nothing else.
+// transition, then exercise the components with the OS and in-app motion controls. Transform and opacity are
+// the defaults. The chart drawings and control state transitions below have narrower rules of their own.
 const assert = require('node:assert/strict');
 const engine = require('./check-browser.cjs');
 const { styles, files, source, finish } = require('./craft-source.cjs');
@@ -20,6 +20,45 @@ const WORK = [
 ];
 const endless = (d) => d.parent.selectors?.every((s) => WORK.some((w) => w.test(s.trim())));
 const LOOPS = ' (the two motions of work: a part of a work sign, [data-work=sign]; the crest of a shimmering word, [data-work=shimmer] or its own ::before)';
+// These controls interpolate between two real states. Keep the allowances on the
+// exact control or chart drawing so a new layout transition still needs review.
+const transitions = {
+  'workspace/session-controls.css': {
+    '.effort-point::before': ['background-color'],
+    '.effort-point > i': ['box-shadow'],
+    '.effort-point > b': ['color'],
+    '.effort-thumb': ['left'],
+  },
+  'workspace/statistics.css': {
+    '.st-tab .st-prow': ['background-color', 'box-shadow', 'color'],
+    '.st-tab .st-prow .st-go': ['background-color', 'box-shadow', 'color'],
+    '.st-seg button': ['background-color', 'box-shadow', 'color'],
+  },
+  'workspace/window.css': { '.terminal-find': ['width'], '.find-edge i.on': ['top'] },
+};
+// Revealing a raster through a clip preserves the size of each cell. The
+// SVG line draws along its length, and the live raster advances its mask.
+const chartFrames = {
+  'st-grow': ['clip-path'], 'st-up': ['clip-path'], 'st-draw': ['stroke-dashoffset'],
+  'st-tw': ['mask-position', '-webkit-mask-position'],
+};
+const liveChart = {
+  '.st-lane::after': 'st-np', '.st-blk.cur::after': 'st-sweep', '.st-ld i': 'st-ld',
+  '.st-mt .edge': 'st-blink', '.st-pbar.livetip::after': 'st-tw',
+  '.st-stacks.live .st-col.today .st-stk::after': 'st-tw',
+};
+function chartLoop(d, file) {
+  return file === 'workspace/statistics.css' && d.prop === 'animation' &&
+    d.parent.parent.name === 'media' && d.parent.parent.params === '(prefers-reduced-motion:no-preference)' &&
+    d.parent.selectors.every(s => liveChart[s] === d.value.split(/\s+/)[0]);
+}
+// Only the neighbouring board items slide into a drop gap during a drag.
+const gapItems = ':root:not([data-effects=still],[data-effects=off]) [data-ordering] :is(.pb-tile:not([data-lifted]),.pb-slot,.pb-bucket,.pb-topic,.pb-mini,.pb-fold-key)';
+function dropGap(d, file, property) {
+  return file === 'pages/board/board.css' && ['left', 'top'].includes(property) &&
+    d.parent.selector === gapItems && d.parent.parent.name === 'media' &&
+    /^\(prefers-reduced-motion:\s*no-preference\)$/.test(d.parent.parent.params);
+}
 function split(value) {
   return value.split(/,(?![^()]*\))/);
 }
@@ -27,16 +66,19 @@ function inspectCSS(css, file) {
   const problems = [];
   css.walkAtRules(/keyframes$/, (at) =>
     at.walkDecls((d) => {
-      if (!movable.has(d.prop)) problems.push(file + ' ' + at.params + ' moves ' + d.prop);
+      if (!movable.has(d.prop) && !(file === 'workspace/statistics.css' && chartFrames[at.params]?.includes(d.prop))) problems.push(file + ' ' + at.params + ' moves ' + d.prop);
     }),
   );
   css.walkDecls((d) => {
     if (d.prop === 'transition' || d.prop === 'transition-property') {
       for (const property of split(d.value).map((v) => v.trim().split(/\s/)[0])) {
-        if (!movable.has(property) && property !== 'none') problems.push(file + ' transition ' + property);
+        const scoped = d.parent.selectors?.every(s => transitions[file]?.[s]?.includes(property));
+        if (!movable.has(property) && property !== 'none' && !scoped && !dropGap(d, file, property)) problems.push(file + ' transition ' + property);
       }
     }
-    if (/^animation/.test(d.prop) && /\binfinite\b/.test(d.value) && !endless(d)) problems.push(file + ' endless ' + d.value + LOOPS);
+    const requestEdge = file === 'parts.css' && d.value === 'asks-run var(--t-run-request) var(--ease-run-request) infinite' &&
+      d.parent.selectors.every(s => ['.kit-key[data-asks-run]::after','.run-mark[data-asks-run]::after'].includes(s));
+    if (!requestEdge && /^animation/.test(d.prop) && /\binfinite\b/.test(d.value) && !endless(d) && !chartLoop(d, file)) problems.push(file + ' endless ' + d.value + LOOPS);
   });
   return problems;
 }
@@ -81,6 +123,14 @@ async function main() {
   const loops = inspectCSS(postcss.parse('.wrong{animation:b 1s infinite}[data-work=sign] .x{animation:b 1s infinite}[data-work=sign]::before{animation:b 1s infinite}[data-work=light]{animation:b 1s infinite}[data-work=signs]{animation:b 1s infinite}[data-working]{animation:b 1s infinite}.a[data-work=sign],.wrong{animation:b 1s infinite}.board-card[data-live]::before{animation:b 1s infinite}[data-sign=working]{animation:b 1s infinite}[data-work=shimmer]::after{animation:b 1s infinite}[data-work=light]::after{animation:b 1s infinite}[data-work=light]::before{animation:b 1s infinite}'), 'test');
   assert.equal(loops.length, 12, loops.join('\n'));
   assert.ok(loops.every((p) => p.includes('[data-work=sign]') && p.includes('[data-work=shimmer]')), loops.join('\n'));
+  const board = css => inspectCSS(postcss.parse(css), 'pages/board/board.css');
+  assert.equal(board(gapItems + '{transition:top 1s}').length, 1);
+  assert.equal(board('@media (prefers-reduced-motion:no-preference){.pb-tile{transition:left 1s}}').length, 1);
+  const scoped = (css, file) => inspectCSS(postcss.parse(css), 'workspace/' + file + '.css');
+  assert.equal(scoped('.terminal-find,.other{transition:width 1s}', 'window').length, 1);
+  assert.equal(scoped('@keyframes st-grow{from{width:0}}', 'statistics').length, 1);
+  assert.equal(scoped('.st-lane::after{animation:st-np 1s infinite}', 'statistics').length, 1);
+  assert.equal(scoped('@media (prefers-reduced-motion:no-preference){.st-lane::after{animation:other 1s infinite}}', 'statistics').length, 1);
   finish('Motion properties', issues, keyframes + ' keyframes');
   const example = await specimen(),
     browser = await engine.launch();
@@ -110,7 +160,7 @@ async function main() {
     for (const still of ['full', 'os', 'app']) {
       await page.emulateMedia({ reducedMotion: still === 'os' ? 'reduce' : 'no-preference' });
       await page.evaluate((s) => (document.documentElement.dataset.effects = s === 'app' ? 'still' : 'full'), still);
-      for (const name of [...signs, 'needs-you', 'failed']) {
+      for (const name of [...signs, 'failed']) {
         await show(name);
         await page.clock.runFor(name.startsWith('loading') ? 1120 : 32);
         const animations = await names();

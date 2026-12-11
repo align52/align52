@@ -40,10 +40,14 @@ pub fn kill(pid: u32) {
 /// core to exit that would never return into an error at that line, on
 /// every platform alike. Dropping the watchdog disarms it.
 pub struct Watchdog {
-    _armed: Sender<()>,
+    progress: Sender<()>,
 }
 
 impl Watchdog {
+    pub fn progress(&self) {
+        let _ = self.progress.send(());
+    }
+
     pub fn new(core: &Child, said: Said) -> Watchdog {
         Self::patient(core, PATIENCE, said)
     }
@@ -55,14 +59,19 @@ impl Watchdog {
         let pid = core.id();
         let test = std::thread::current().name().unwrap_or("a test").to_owned();
         std::thread::spawn(move || {
-            if disarmed.recv_timeout(patience) == Err(RecvTimeoutError::Timeout) {
-                eprintln!("{test} still holds its core after {patience:?}: killing it");
-                eprintln!("what it did until then:\n{}", super::notes(&test));
-                eprintln!("{}", super::last_words(&said));
-                kill(pid);
+            loop {
+                match disarmed.recv_timeout(patience) {
+                    Ok(()) => continue,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                    Err(RecvTimeoutError::Timeout) => break,
+                }
             }
+            eprintln!("{test} still holds its core after {patience:?}: killing it");
+            eprintln!("what it did until then:\n{}", super::notes(&test));
+            eprintln!("{}", super::last_words(&said));
+            kill(pid);
         });
-        Watchdog { _armed: armed }
+        Watchdog { progress: armed }
     }
 }
 

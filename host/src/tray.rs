@@ -30,7 +30,6 @@ impl Prompt {
 #[derive(Default)]
 struct State {
     status: Status,
-    error: Option<String>,
     shown: Option<(bool, Option<u8>, bool, u32)>,
     menu: Vec<(String, String)>,
 }
@@ -199,18 +198,22 @@ pub fn start(app: &AppHandle) -> tauri::Result<()> {
 
 pub fn state() -> serde_json::Value {
     let st = STATE.lock().unwrap();
-    serde_json::json!({"prompts": st.status.prompts, "level": st.status.level, "error": st.error,
+    serde_json::json!({"prompts": st.status.prompts, "level": st.status.level,
         "description": description(!st.status.prompts.is_empty(), st.shown.and_then(|(_, level, _, _)| level))})
 }
 
 pub fn menu_event(app: &AppHandle, id: &str) {
     if let Some(terminal) = id.strip_prefix("tray-terminal-") {
-        let _ = crate::workspace::show(app, Some(&format!("terminal:{terminal}")));
+        let (target, terminal) = terminal
+            .split_once('/')
+            .and_then(|(id, t)| Some((id.parse().ok()?, t)))
+            .unwrap_or((align52_proto::Uuid::nil(), terminal));
+        let _ = crate::show_target(app, target, &format!("terminal:{terminal}"));
         return;
     }
     match id {
         "tray-open" => drop(crate::workspace::show(app, None)),
-        "tray-settings" => drop(crate::workspace::show(app, Some("settings:thoughts"))),
+        "tray-settings" => drop(crate::workspace::show(app, Some("settings:general"))),
         "tray-quit" => app.exit(0),
         other => crate::workspace::on_menu(app, other),
     }
@@ -218,11 +221,6 @@ pub fn menu_event(app: &AppHandle, id: &str) {
 
 pub fn update(app: &AppHandle, status: Status) {
     STATE.lock().unwrap().status = status;
-    redraw(app);
-}
-
-pub fn capture_status(app: &AppHandle, error: Option<&str>) {
-    STATE.lock().unwrap().error = error.map(str::to_owned);
     redraw(app);
 }
 
@@ -287,11 +285,8 @@ fn refresh(app: &AppHandle) -> tauri::Result<()> {
         }
         st.shown = Some((waits, level, light, size));
     }
-    let mut rows = Vec::new();
-    if let Some(error) = &st.error {
-        rows.push(("tray-error".to_owned(), error.clone()));
-    }
-    rows.extend(st.status.prompts.iter().map(|q| (format!("tray-terminal-{}", q.terminal), q.label.clone())));
+    let rows: Vec<_> =
+        st.status.prompts.iter().map(|q| (format!("tray-terminal-{}", q.terminal), q.label.clone())).collect();
     if rows != st.menu {
         let menu = &app.state::<StatusMenu>().0;
         for _ in 0..st.menu.len() + usize::from(!st.menu.is_empty()) {
@@ -301,7 +296,7 @@ fn refresh(app: &AppHandle) -> tauri::Result<()> {
             menu.prepend(&PredefinedMenuItem::separator(app)?)?;
         }
         for (id, label) in rows.iter().rev() {
-            menu.prepend(&MenuItem::with_id(app, id, label.replace('&', "&&"), id != "tray-error", None::<&str>)?)?;
+            menu.prepend(&MenuItem::with_id(app, id, label.replace('&', "&&"), true, None::<&str>)?)?;
         }
         st.menu = rows;
     }

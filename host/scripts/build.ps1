@@ -21,6 +21,9 @@ $hostDir = Split-Path $PSScriptRoot -Parent
 $root = Split-Path $hostDir -Parent
 $triple = "$Target-pc-windows-msvc"
 
+node "$PSScriptRoot/remote-linux.cjs" --stage
+if ($LASTEXITCODE -ne 0) { throw "Cannot stage the remote Linux cores" }
+
 Push-Location "$root\ui"
 try {
     if (-not (Test-Path node_modules)) { npm ci --no-audit --no-fund }
@@ -97,6 +100,9 @@ New-Item -ItemType Directory -Force $app | Out-Null
 Copy-Item "$out\$bin.exe" "$app\$bin.exe"
 Copy-Item "$hostDir\binaries\align52-$triple.exe" "$app\align52.exe"
 Copy-Item "$stage\*" $app -Recurse
+Copy-Item "$hostDir\binaries\remote-linux" "$app\remote-linux" -Recurse
+node "$PSScriptRoot/remote-linux.cjs" --bundle "$app\remote-linux"
+if ($LASTEXITCODE) { throw "The portable app requires both verified remote Linux cores." }
 $zip = "$out\$($product -replace ' ', '-')-$Target.zip"
 Remove-Item $zip -ErrorAction SilentlyContinue
 Compress-Archive -Path $app -DestinationPath $zip

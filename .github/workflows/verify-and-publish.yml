@@ -236,8 +236,14 @@ jobs:
       GROUP: workspace-pages
     steps: *mac-page-steps
 
+  linux_resources:
+    name: Linux resources for the Mac package
+    needs: changes
+    if: fromJSON(needs.changes.outputs.plan).host
+    uses: ./.github/workflows/remote-linux.yml
+
   host:
-    needs: [changes, site]
+    needs: [changes, site, linux_resources]
     if: ${{ !cancelled() && needs.changes.result == 'success' && fromJSON(needs.changes.outputs.plan).host }}
     name: Host on macOS (lint, release build)
     runs-on: macos-26
@@ -259,6 +265,10 @@ jobs:
       - name: Format
         run: cargo fmt --check
         working-directory: host
+      - uses: actions/download-artifact@v4
+        with:
+          name: remote-linux
+          path: build/remote-linux
       - name: Build the app (pages, core, host)
         run: host/scripts/build.sh
       - name: Lint

@@ -64,6 +64,7 @@ fn run<'a>(prompt: &'a str, model: Option<&'a str>, resume: Option<&'a str>) -> 
         prompt,
         words: None,
         model,
+        effort: None,
         resume,
         hook: Path::new("/opt/align52/align52"),
         home: Path::new("/data/agents/pi"),
@@ -266,7 +267,7 @@ fn pi_runs_with_align52s_extension_and_reads_a_projects_own_files_only_when_let(
         Path::new("/data/agents/pi"),
     );
     assert_eq!(attached, ["-e", &*extension]);
-    assert!(pi().probe(Path::new("/x"), Path::new("/y")).is_none());
+    assert!(pi().probe(Path::new("/x"), Path::new("/y"), None).is_none());
     assert!(
         pi().environment(Path::new("/x"), Path::new("/y"))
             .is_empty()

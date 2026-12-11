@@ -1,0 +1,196 @@
+/* Stage-1 remote environments: Settings › Environments, New session environment picker,
+   first-connection rollout, sign-in prompts, sidebar/tab tags & states, and remote folder picker.
+   Every colour, type role, radius and spacing step comes from tokens.css. */
+
+/* ── Environment marks ──────────────────────────────────────────────────────────────────────────────────────────── */
+.env-mark{display:inline-flex;align-items:center;justify-content:center;flex:none;width:16px;height:16px;color:var(--fg2)}
+.env-mark>.i{width:100%;height:100%}
+.env-mark.env-docker{color:var(--env-docker)}
+.env-mark.env-ubuntu{color:var(--env-ubuntu)}
+.env-mark.env-debian{color:var(--env-debian)}
+
+/* ── Settings › Environments ────────────────────────────────────────────────────────────────────────────────────── */
+.env-pane{display:flex;flex-direction:column;min-width:0;padding:var(--sp2) 0 var(--sp4);container:env-pane/inline-size}
+.env-list{display:grid;min-width:0}
+.env-item{min-width:0}
+.env-item + .env-item{border-top:var(--hairline) solid var(--line)}
+.env-list > .env-item:nth-child(even) > .env-row{background:var(--field-fill)}
+.env-row{position:relative;display:grid;grid-template-columns:var(--ctl-h) minmax(96px,1fr) 76px minmax(112px,1.3fr) 78px;align-items:center;gap:var(--sp3);height:var(--settings-row);padding:0 var(--sp4);white-space:nowrap}
+.env-row.env-head{height:26px;font:var(--f-section);color:var(--fg2);border-top:0;background:transparent}
+.env-row .env-name{min-width:0;overflow:hidden;text-overflow:ellipsis;font:var(--f-label);color:var(--fg)}
+.env-row .env-kind,.env-row .env-state{min-width:0;overflow:hidden;text-overflow:ellipsis;font:var(--f-small);color:var(--fg2)}
+.env-row .env-addr{min-width:0;overflow:hidden;text-overflow:ellipsis;font:var(--f-num);color:var(--fg2);font-variant-numeric:tabular-nums}
+/* Quiet remove button in the trailing slot on hover or keyboard focus, matching sidebar rows. */
+.env-row > .env-rm{position:absolute;right:var(--sp3);top:50%;transform:translateY(-50%);width:var(--ctl-h);height:var(--ctl-h);color:var(--fg2);opacity:0;pointer-events:none}
+.env-row > .env-rm .i{width:12px;height:12px}
+.env-row:is(:hover,:focus-within) > .env-rm{opacity:.85;pointer-events:auto}
+.env-row > .env-rm:hover{opacity:1;background:var(--line2);color:var(--fg)}
+.env-row:has(>.env-rm):is(:hover,:focus-within) > .env-state{visibility:hidden}
+
+/* Inline removal confirmation band: flat hairlines top and bottom, no nested box. */
+.env-removal{display:flex;flex-direction:column;gap:var(--sp2);padding:var(--sp3) var(--sp4);border-block:var(--hairline) solid var(--line2);background:var(--raised)}
+.env-removal-main{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--sp2) var(--sp3);min-width:0}
+.env-removal-id{display:inline-flex;align-items:center;gap:var(--sp2);min-width:0}
+.env-removal-id .env-name{font:var(--f-label);color:var(--fg);white-space:nowrap}
+.env-removal-id .env-addr{font:var(--f-num);color:var(--fg2);white-space:nowrap}
+.env-removal-tail{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:var(--sp2) var(--sp3);margin-left:auto;min-width:0}
+.env-removal-note{font:var(--f-small);color:var(--fg2)}
+.env-removal-acts{display:flex;align-items:center;gap:var(--sp2);flex:none}
+.env-removal-err{font:var(--f-small);color:var(--fail)}
+
+.env-add-group{display:flex;align-items:center;min-height:var(--settings-row);margin-top:var(--sp3);padding:var(--sp1) var(--sp4)}
+
+.env-discover{display:flex;flex-direction:column;min-width:0;margin-top:var(--sp1)}
+.env-discover-loading{padding:var(--sp2) var(--sp4)}
+.env-found-list{display:grid;min-width:0}
+.env-found{display:grid;grid-template-columns:18px minmax(72px,1fr) 168px minmax(96px,1.3fr) 14px;align-items:center;gap:var(--sp3);width:100%;height:var(--settings-row);padding:0 var(--sp4);border-top:var(--hairline) solid var(--line);font:var(--f-small);color:var(--fg);text-align:left;white-space:nowrap}
+.env-found:hover{background:var(--hover)}
+.env-found:active{background:var(--sel)}
+.env-found .env-name{min-width:0;overflow:hidden;text-overflow:ellipsis;font:var(--f-label);color:var(--fg)}
+.env-found .env-source{min-width:0;overflow:hidden;text-overflow:ellipsis;font:var(--f-small);color:var(--fg2)}
+.env-found .env-addr{min-width:0;overflow:hidden;text-overflow:ellipsis;font:var(--f-num);color:var(--fg2);font-variant-numeric:tabular-nums}
+.env-found > .i{width:12px;height:12px;color:var(--fg3);justify-self:end}
+
+.env-manual{border-top:var(--hairline) solid var(--line);margin-top:var(--sp1)}
+.env-manual-toggle{display:flex;align-items:center;gap:var(--sp2);width:100%;height:var(--settings-row);padding:0 var(--sp4);font:var(--f-small);color:var(--fg2);white-space:nowrap}
+.env-manual-toggle:hover{background:var(--hover);color:var(--fg)}
+.env-manual-toggle > .i{width:12px;height:12px;color:var(--fg3);transition:transform var(--t-fast) var(--ease)}
+.env-manual-toggle[aria-expanded=true] > .i{transform:rotate(90deg)}
+.env-manual-body{display:flex;flex-direction:column;gap:var(--sp2);padding:0 var(--sp4) var(--sp3)}
+.env-manual-inline{display:flex;align-items:center;gap:var(--sp2);min-width:0}
+.env-ssh-input{flex:1 1 200px;min-width:0;height:var(--ctl-l);padding:var(--sp1) var(--sp2);font:var(--f-code);color:var(--fg)}
+.env-manual-err{font:var(--f-small);color:var(--fail)}
+
+@container env-pane (max-width:520px){
+  .env-row{grid-template-columns:18px minmax(84px,1fr) minmax(96px,1.2fr) 72px;gap:var(--sp2)}
+  .env-col-kind{display:none}
+  .env-found{grid-template-columns:18px minmax(72px,1fr) minmax(96px,1.2fr) 14px;gap:var(--sp2)}
+  .env-found .env-source{display:none}
+}
+@container env-pane (max-width:360px){
+  .env-row{grid-template-columns:18px minmax(0,1fr) 72px}
+  .env-col-addr{display:none}
+  .env-found{grid-template-columns:18px minmax(0,1fr) 14px}
+  .env-found .env-addr{display:none}
+}
+
+/* ── New session: environment picker (only rendered when > 1 environment exists) ────────────────────────────────── */
+.session-env-group{display:grid;border-top:var(--hairline) solid var(--line)}
+.session-env-group:not([data-open]){border-bottom:var(--hairline) solid var(--line)}
+.session-env-group > .kit-row-surface + .kit-row-surface{border-top:0}
+.session-menu .session-env-head{justify-content:flex-start}
+.session-menu .session-env-value{margin-left:auto;font:var(--f-num);color:var(--fg2);flex:none}
+.session-menu .session-env-head > .i{flex:none;width:12px;height:12px;color:var(--fg3);transition:transform var(--t-fast) var(--ease)}
+.session-menu .session-env-head[aria-expanded=true] > .i{transform:rotate(90deg)}
+.session-menu .session-env-option{padding-left:var(--sp5)}
+.session-menu .session-env-option.chosen{background:var(--sel);color:var(--fg)}
+.session-menu .session-env-check{margin-left:auto;display:inline-flex;color:var(--fg2);flex:none}
+.session-menu .session-env-check .i{width:14px;height:14px}
+
+/* ── Quiet environment tag on remote sidebar rows and remote tabs ───────────────────────────────────────────────── */
+.env-tag{display:inline-flex;align-items:center;flex:none;max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 var(--sp1);background:var(--fill);border:var(--hairline) solid var(--line);border-radius:var(--r1);font:var(--f-num);color:var(--fg2)}
+.row.s.told[data-remote-state]{padding-right:var(--sp2)}
+.srow:is(:hover,:focus-within)>.row.s .env-tag{visibility:hidden}
+.row.s.told .s-head{display:flex;align-items:baseline;justify-content:space-between;gap:var(--sp1);min-width:0}
+.row.s.told .s-head .task{flex:1 1 auto;min-width:0;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row.s.offline{opacity:.58}
+.row.s.offline > .st[data-s=asks] path{fill:var(--asks)!important}
+.srow[data-target] .row.s:is(.offline,.sel) .told-facts{color:var(--fg)}
+.env-offline-facts{display:flex;align-items:baseline;gap:var(--sp2);min-width:0;overflow:hidden;white-space:nowrap;font:var(--f-cap);color:var(--fg2)}
+.env-offline-facts > span{flex:none}
+.env-offline-facts > .env-last-seen{min-width:0;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto}
+.tab .env-tag{margin-left:var(--sp1)}
+
+/* ── In-pane remote views: first rollout, sign-in prompts, missing agent ────────────────────────────────────────── */
+.rt-pane{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:auto;background:var(--bg);color:var(--fg)}
+.rt-pane-head{display:flex;align-items:center;gap:var(--sp2);flex:none;height:var(--bar-h);padding:0 var(--sp4);border-bottom:var(--hairline) solid var(--line);white-space:nowrap}
+.rt-pane-name{font:var(--f-title);color:var(--fg);min-width:0;overflow:hidden;text-overflow:ellipsis}
+.rt-pane-addr{margin-left:auto;font:var(--f-num);color:var(--fg2);flex:none}
+
+.rt-stages{display:flex;flex-direction:column;min-width:0}
+.rt-stage{display:grid;grid-template-columns:24px minmax(96px,1fr) minmax(96px,1fr) 16px;align-items:center;gap:var(--sp3);height:var(--settings-row);margin:0 var(--sp4);border-bottom:var(--hairline) solid var(--line);white-space:nowrap}
+.rt-stage:last-child{border-bottom:0}
+.rt-num{font:var(--f-num);color:var(--fg3);font-variant-numeric:tabular-nums}
+.rt-stage-name{font:var(--f-label);color:var(--fg);min-width:0;overflow:hidden;text-overflow:ellipsis}
+.rt-stage-detail{font:var(--f-num);color:var(--fg2);min-width:0;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.rt-stage-mark{display:inline-grid;place-items:center;width:16px;height:16px;color:var(--fg2)}
+.rt-stage-mark .i{width:14px;height:14px}
+.rt-pane-foot{display:flex;align-items:center;gap:var(--sp2);padding:var(--sp3) var(--sp4)}
+.rt-fail-body{display:flex;flex-direction:column;gap:var(--sp2);padding:var(--sp4)}
+
+.rt-prompt-body{display:flex;flex-direction:column;align-items:flex-start;padding:var(--sp4);max-width:520px;width:100%}
+.rt-prompt-label{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--f-label);color:var(--fg)}
+.rt-pane .rt-prompt-input{appearance:none;background:var(--field-fill);border:0;border-bottom:var(--hairline) solid var(--fg3);border-radius:var(--r1) var(--r1) 0 0;box-shadow:none;display:block;width:100%;min-width:0;height:var(--ctl-l);padding:var(--sp1) var(--sp2);margin-top:var(--sp2);font:var(--f-code);color:var(--fg)}
+.rt-pane .rt-prompt-input:focus{border-bottom-color:var(--fg2)}
+.rt-finger{margin-top:var(--sp2);max-width:100%;overflow-x:auto;font:var(--f-num);color:var(--fg2);white-space:nowrap;-webkit-user-select:text;user-select:text}
+.rt-meaning{margin-top:var(--sp2);font:var(--f-small);color:var(--fg2);text-wrap:pretty}
+.rt-prompt-err{margin-top:var(--sp2);font:var(--f-small);color:var(--fail)}
+.rt-actions{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp2);margin-top:var(--sp4)}
+
+
+.rt-missing{flex-direction:row;align-items:flex-start;gap:var(--sp3);padding:var(--sp5) var(--sp4)}
+.rt-missing-body{display:flex;flex-direction:column;min-width:0}
+.rt-missing-title{font:var(--f-title);color:var(--fg)}
+.rt-missing-sub{margin-top:var(--sp1);font:var(--f-small);color:var(--fg2)}
+.rt-connecting{display:flex;align-items:center;padding:var(--sp5) var(--sp4)}
+
+/* ── Remote folder picker sheet ─────────────────────────────────────────────────────────────────────────────────── */
+.rf-title{display:inline-flex;align-items:center;gap:var(--sp2);min-width:0}
+.rf-addr{font:var(--f-num);color:var(--fg2);white-space:nowrap}
+.rf-sheet{display:flex;flex-direction:column;min-width:0;border-top:var(--hairline) solid var(--line)}
+.rf-nav{display:flex;align-items:center;gap:var(--sp2);min-width:0;padding:var(--sp2) var(--sp4);border-bottom:var(--hairline) solid var(--line)}
+.rf-up{flex:none;gap:var(--sp1);padding:0 var(--sp2)}
+.rf-up-icon{display:inline-flex;transform:rotate(180deg)}
+.rf-up-icon .i{width:12px;height:12px}
+.rf-crumbs{display:flex;align-items:center;gap:var(--sp1);min-width:0;overflow-x:auto;white-space:nowrap}
+.rf-crumb-item{display:inline-flex;align-items:center;gap:var(--sp1);flex:none}
+.rf-sep{font:var(--f-num);color:var(--fg3)}
+.rf-crumb{height:var(--ctl-h);padding:0 var(--sp1);border-radius:var(--r1);font:var(--f-num);color:var(--fg2);white-space:nowrap}
+.rf-crumb:hover{background:var(--hover);color:var(--fg)}
+.rf-crumb.current{color:var(--fg)}
+.rf-filter-bar{display:flex;align-items:center;gap:var(--sp2);padding:var(--sp2) var(--sp4);border-bottom:var(--hairline) solid var(--line)}
+.rf-filter{flex:1 1 auto;min-width:0;height:var(--ctl-l);padding:var(--sp1) var(--sp2);font:var(--f-code);color:var(--fg)}
+.rf-body{min-height:180px;max-height:360px;overflow:auto}
+.rf-loading,.rf-empty,.rf-error{padding:var(--sp4);font:var(--f-small);color:var(--fg2)}
+.rf-list{display:grid;min-width:0}
+.rf-row{display:grid;grid-template-columns:16px minmax(0,1fr) 14px;align-items:center;gap:var(--sp2);width:100%;height:var(--settings-row);padding:0 var(--sp4);font:var(--f-label);color:var(--fg);text-align:left;white-space:nowrap}
+.rf-row:hover{background:var(--hover)}
+.rf-row:active,.rf-row.sel{background:var(--sel)}
+.rf-row > .i:first-child{width:14px;height:14px;color:var(--fg2)}
+.rf-row > .i:last-child{width:12px;height:12px;color:var(--fg3);justify-self:end}
+.rf-name{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.rf-more{font:var(--f-small);color:var(--fg2)}
+
+.project-environment-section h3{margin:var(--sp4) 0 var(--sp1);font:var(--f-label);color:var(--fg2)}
+.project-member .c,.membership-actions .c{display:flex;align-items:center;gap:var(--sp2);min-width:0}
+.project-member .member-kind{min-width:64px;color:var(--fg2);font:var(--f-small)}
+.member-path{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--f-num);color:var(--fg2)}
+.membership-actions .c{flex-wrap:wrap}
+.membership-actions button{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+.set-pane :is(.project-environment-section,.project-candidate){display:grid;grid-template-columns:subgrid}
+.set-pane :is(.project-environment-section,.project-candidate)>*{grid-column:1/-1;min-width:0}
+.project-environment-section h3{padding-inline:var(--sp4)}
+.project-member .t{display:flex;align-items:center;gap:var(--sp2)}
+.project-member .t span,.project-member .c{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex-wrap:nowrap}
+.set-pane:has(.project-environment-section) .set{padding-block:var(--sp2)}
+.set-pane:has(.project-environment-section) .kit-row-surface + :is(section,.project-settings){margin-top:0}
+.srow[data-target]>.row.s.told{padding-right:var(--sp2)}
+
+.session-sheet .session-environment{display:flex;align-items:center;padding-inline:var(--sp4);padding-bottom:var(--sp2)}
+.session-sheet .session-environment .session-entry{display:flex;align-items:center;gap:var(--sp2)}
+.srow[data-target] .s-head{display:grid;grid-template-columns:minmax(0,max-content) minmax(0,1fr);justify-content:start}
+.srow[data-target] .s-head .env-tag{justify-self:end;max-width:100%;border:0;background:transparent;color:var(--fg3)}
+.env-agent{display:grid;grid-template-columns:minmax(108px,1fr) minmax(0,2fr);align-items:center;gap:var(--sp2);padding:var(--sp1) var(--sp4);border-top:var(--hairline) solid var(--line);white-space:nowrap}
+.env-agent .agent-command{margin:0;min-width:0}
+.env-agent .ag-note{grid-column:1/-1;padding-inline-start:calc(var(--agent-mark-width) + var(--sp2));color:var(--asks);overflow:hidden;text-overflow:ellipsis}
+.env-agent .ag-note [data-sign=failed]{color:inherit}
+.env-agent .agent-name{min-width:0;overflow:hidden;text-overflow:ellipsis}
+
+.env-row button[aria-expanded="true"] svg{transform:rotate(90deg)}
+
+.session-sheet .rt-prompt-input{border-radius:0}
+
+/* The host and computer outlines sit inside their 16 px view boxes. */
+.session-environment .kit-key > .env-mark:has([data-icon=computer]){--ink-before:-1.4px;--ink-after:-1.4px}
+.session-environment .kit-key > .env-mark:has([data-icon=host]){--ink-before:-1.65px;--ink-after:-1.65px}

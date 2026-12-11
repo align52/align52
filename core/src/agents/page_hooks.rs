@@ -42,7 +42,60 @@ fn ledger(data: &Path, root: &Path, agent: &str) -> PathBuf {
     data.join(DIR).join(format!("{digest}-{agent}.json"))
 }
 
-fn command(agent: &str) -> String {
+/// Codex identifies project handlers by file, event, group index and handler index.
+pub(super) fn codex_keys(data: &Path, root: &Path) -> std::collections::BTreeSet<String> {
+    let mut keys = std::collections::BTreeSet::new();
+    let Ok(bytes) = std::fs::read(ledger(data, root, "codex")) else {
+        return keys;
+    };
+    let Ok(owner) = serde_json::from_slice::<Receipt>(&bytes) else {
+        return keys;
+    };
+    if owner.root != root || owner.agent != "codex" {
+        return keys;
+    }
+    let Ok(path) = files::path(root, ".codex/hooks.json") else {
+        return keys;
+    };
+    let Some(doc) = std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+    else {
+        return keys;
+    };
+    for (event, wire) in [
+        ("PreToolUse", "pre_tool_use"),
+        ("PostToolUse", "post_tool_use"),
+        ("UserPromptSubmit", "user_prompt_submit"),
+        ("Stop", "stop"),
+    ] {
+        let handler = json!({"command":command("codex"), "type":"command"});
+        let group = if event == "PreToolUse" {
+            json!({"matcher":"exec_command","hooks":[handler]})
+        } else {
+            json!({"hooks":[handler]})
+        };
+        if !owner
+            .additions
+            .iter()
+            .chain(&owner.shell_events)
+            .any(|a| a.list_item(&["hooks", event]) == Some(&group))
+        {
+            continue;
+        }
+        if let Some(groups) = doc["hooks"][event].as_array() {
+            let mut matching = groups.iter().enumerate().filter(|(_, g)| *g == &group);
+            if let Some((index, _)) = matching.next()
+                && matching.next().is_none()
+            {
+                keys.insert(format!("{}:{wire}:{index}:0", path.display()));
+            }
+        }
+    }
+    keys
+}
+
+pub(super) fn command(agent: &str) -> String {
     if cfg!(windows) {
         format!(
             r#"if defined ALIGN52_TOKEN if defined ALIGN52_PAGES_EXE "%ALIGN52_PAGES_EXE%" hook {agent} pages"#
@@ -292,6 +345,59 @@ pub(crate) fn finish_worker(data: &Path, root: &Path) -> Result<bool, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_receipted_canonical_codex_handler_has_a_trust_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("checkout");
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        update(&data, &root, "codex", BoardLevel::Off).unwrap();
+        update(&data, &root, "codex", BoardLevel::Mention).unwrap();
+        let keys = codex_keys(&data, &root);
+        assert_eq!(keys.len(), 4);
+        let path = root.join(".codex/hooks.json");
+        let probe_flags = || {
+            use crate::agents::Agent;
+            let exe = Path::new("/fixture/align52");
+            let mut probe = crate::agents::codex::Codex
+                .probe(exe, &root, Some(&data))
+                .unwrap();
+            assert!(!probe.argv.iter().any(|a| a.starts_with("projects=")));
+            let mut recorded: serde_json::Value = serde_json::from_str(include_str!(
+                "../../tests/fixtures/agents/codex/hooks-list.json"
+            ))
+            .unwrap();
+            let hooks = recorded["result"]["data"][0]["hooks"]
+                .as_array_mut()
+                .unwrap();
+            for hook in hooks.iter_mut() {
+                hook["command"] = json!(format!("{} hook codex", crate::agents::quoted(exe)));
+            }
+            for (provider, wire, matcher) in [
+                ("preToolUse", "pre_tool_use", Some("exec_command")),
+                ("postToolUse", "post_tool_use", None),
+                ("userPromptSubmit", "user_prompt_submit", None),
+                ("stop", "stop", None),
+            ] {
+                hooks.push(json!({"key":format!("{}:{wire}:0:0",path.display()),
+                    "currentHash":format!("board-{wire}"),"source":"project","sourcePath":path,
+                    "eventName":provider,"matcher":matcher,"handlerType":"command",
+                    "command": command("codex"), "trustStatus":"untrusted"}));
+            }
+            (probe.read)(&recorded.to_string()).unwrap().unwrap()[1].clone()
+        };
+        assert_eq!(probe_flags().matches("board-").count(), 4);
+        let mut doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        doc["hooks"]["Stop"][0]["hooks"][0]["timeout"] = json!(123);
+        std::fs::write(&path, doc.to_string()).unwrap();
+        assert_eq!(probe_flags().matches("board-").count(), 3);
+        assert_eq!(codex_keys(&data, &root).len(), 3);
+        std::fs::remove_file(ledger(&data, &root, "codex")).unwrap();
+        assert!(codex_keys(&data, &root).is_empty());
+        assert!(!probe_flags().contains("board-"));
+    }
     #[test]
     fn edited_plugin_keeps_personal_crlf_lines_and_the_checkouts_line_endings() {
         let installed = "flag=true\nrun()\n";

@@ -2,6 +2,7 @@
 //! its session, so closing its control pipe works even after SIGKILL of the
 //! core. The parent pins its child's PID until the whole session is gone.
 
+pub(crate) mod proof;
 use crate::sys;
 use crate::terminal::process::Plan;
 use std::ffi::OsString;
@@ -39,7 +40,6 @@ pub(crate) fn start(
         .arg("terminal-owner")
         .arg(tty)
         .arg(std::path::absolute(cwd)?)
-        .args(plan.argv)
         // Only the command works in the project's copy. Its parent may
         // still be waiting for the Stop deadline when the person discards it.
         .current_dir("/")
@@ -49,8 +49,25 @@ pub(crate) fn start(
         .stdout(Stdio::piped())
         // This inherited open file description bridges even a crash during spawn.
         .stderr(plan.lifetime.try_clone()?);
+    let proof = proof::configure(&mut owner)?;
+    // Only the intended terminal child receives its launch overrides. The owner
+    // receives them on its private control pipe after the existing broker proof.
+    let launch = serde_json::to_vec(&(plan.argv, plan.child_env))?;
+    let size = u32::try_from(launch.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
     let mut child = owner.spawn()?;
-    let control = child.stdin.take().unwrap();
+    let mut control = child.stdin.take().unwrap();
+    let write = (|| {
+        if let Some(bytes) = proof {
+            control.write_all(&bytes)?;
+        }
+        control.write_all(&size.to_le_bytes())?;
+        control.write_all(&launch)
+    })();
+    if let Err(error) = write {
+        drop(control);
+        let _ = child.wait();
+        return Err(error);
+    }
     let mut reports = BufReader::new(child.stdout.take().unwrap());
     let mut first = String::new();
     let started = reports.read_line(&mut first).and_then(|_| {
@@ -87,7 +104,37 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> ExitCode {
     let (Some(tty), Some(cwd)) = (args.next(), args.next()) else {
         return ExitCode::FAILURE;
     };
-    let started = spawn(Path::new(&tty), Path::new(&cwd), args);
+    let broker = proof::Broker::prepare();
+    let started = broker
+        .as_ref()
+        .map_err(|e| io::Error::other(e.to_string()))
+        .and_then(|broker| {
+            let mut input = io::stdin().lock();
+            let mut size = [0; 4];
+            input.read_exact(&mut size)?;
+            let length = u32::from_le_bytes(size);
+            let mut bytes = Vec::new();
+            input.take(u64::from(length)).read_to_end(&mut bytes)?;
+            if bytes.len() != length as usize {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            let (argv, overrides): (Vec<String>, Vec<(String, OsString)>) =
+                serde_json::from_slice(&bytes)?;
+            let mut child = spawn(
+                Path::new(&tty),
+                Path::new(&cwd),
+                argv.into_iter().map(OsString::from),
+                overrides,
+            )?;
+            if let Some(broker) = broker
+                && let Err(e) = broker.listen(child.id())
+            {
+                sys::signal_group(child.id(), true);
+                let _ = child.wait();
+                return Err(e);
+            }
+            Ok(child)
+        });
     let answer = started.as_ref().map(Child::id).map_err(ToString::to_string);
     let sent = writeln!(
         io::stdout().lock(),
@@ -131,12 +178,19 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> ExitCode {
 }
 
 #[allow(unsafe_code)]
-fn spawn(tty: &Path, cwd: &Path, mut args: impl Iterator<Item = OsString>) -> io::Result<Child> {
+fn spawn(
+    tty: &Path,
+    cwd: &Path,
+    mut args: impl Iterator<Item = OsString>,
+    overrides: Vec<(String, OsString)>,
+) -> io::Result<Child> {
     let slave = File::options()
         .read(true)
         .write(true)
         .custom_flags(libc::O_NOCTTY)
         .open(tty)?;
+    use std::os::unix::fs::PermissionsExt;
+    slave.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     let mut command = match args.next() {
         Some(program) => Command::new(program),
         None => {
@@ -155,6 +209,9 @@ fn spawn(tty: &Path, cwd: &Path, mut args: impl Iterator<Item = OsString>) -> io
                     if cfg!(target_os = "macos") {
                         cmd.arg0(format!("-{base}"));
                     }
+                    if std::env::var_os("ALIGN52_LOGIN_READY").is_some() {
+                        cmd.arg("--no-config");
+                    }
                     cmd.env("ALIGN52_FISH_INIT", file);
                     cmd.arg("-C")
                         .arg("source \"$ALIGN52_FISH_INIT\"; set -e ALIGN52_FISH_INIT");
@@ -169,6 +226,7 @@ fn spawn(tty: &Path, cwd: &Path, mut args: impl Iterator<Item = OsString>) -> io
         }
     };
     command
+        .envs(overrides)
         .args(args)
         .current_dir(cwd)
         .stdin(slave.try_clone()?)

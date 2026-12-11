@@ -1,0 +1,173 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { LOCAL_TARGET, type Environment, recordKey } from '../client.ts';
+import {
+  EnvironmentStore,
+  LOCAL_ENVIRONMENT,
+  discoveredAddress,
+  discoveredSourceLabel,
+  environmentAddress,
+  environmentKind,
+  environmentStateLabel,
+  formatBytes,
+  formatMachine,
+  nameFromSshDestination,
+  parseHostKeyLabel,
+  rolloutErrorMessage,
+  validateSshDestination,
+} from './environments.ts';
+
+const DEVBOX_ID = '22222222-2222-7222-8222-222222222222';
+const STAGING_ID = '33333333-3333-7333-8333-333333333333';
+const API_DEV_ID = '44444444-4444-7444-8444-444444444444';
+const UBUNTU_ID = '55555555-5555-7555-8555-555555555555';
+
+function memoryStorage() {
+  const map = new Map<string, string>();
+  return {
+    getItem: (k: string) => map.get(k) ?? null,
+    setItem: (k: string, v: string) => void map.set(k, v),
+  };
+}
+
+const sampleEnvs = (): Environment[] => [
+  { id: UBUNTU_ID, name: 'Ubuntu', hops: [{ kind: 'wsl', distro: 'Ubuntu' }], state: 'offline', offline: true, asleep: true },
+  { id: DEVBOX_ID, name: 'devbox', hops: [{ kind: 'ssh', host: 'sam@devbox' }], state: 'online', offline: false },
+  { id: STAGING_ID, name: 'staging', hops: [{ kind: 'ssh', host: 'sam@staging' }], state: 'offline', offline: true },
+  { id: API_DEV_ID, name: 'api-dev', hops: [{ kind: 'ssh', host: 'sam@devbox' }, { kind: 'docker', container: 'api-dev', runtime: 'docker' }], state: 'online', offline: false },
+];
+
+test('environment kind, address and state labels match the decided screens', () => {
+  const envs = sampleEnvs();
+  assert.equal(environmentKind(LOCAL_ENVIRONMENT), 'Local');
+  assert.equal(environmentAddress(LOCAL_ENVIRONMENT, envs), 'localhost');
+  assert.equal(environmentStateLabel(LOCAL_ENVIRONMENT), 'Connected');
+
+  assert.equal(environmentKind(envs[0]!), 'WSL 2');
+  assert.equal(environmentAddress(envs[0]!, envs), 'wsl://Ubuntu');
+  assert.equal(environmentStateLabel(envs[0]!), 'Asleep');
+
+  assert.equal(environmentKind(envs[1]!), 'SSH');
+  assert.equal(environmentAddress(envs[1]!, envs), 'sam@devbox');
+  assert.equal(environmentStateLabel(envs[1]!), 'Connected');
+
+  assert.equal(environmentKind(envs[2]!), 'SSH');
+  assert.equal(environmentStateLabel(envs[2]!), 'Offline');
+
+  assert.equal(environmentKind(envs[3]!), 'Container');
+  assert.equal(environmentAddress(envs[3]!, envs), 'devbox / api-dev');
+
+  assert.equal(discoveredSourceLabel({ name: 'buildbox', hops: [{ kind: 'ssh', host: 'sam@buildbox' }], source: 'ssh_config' }), 'SSH config');
+  assert.equal(discoveredSourceLabel({ name: 'Debian', hops: [{ kind: 'wsl', distro: 'Debian' }], source: 'wsl' }), 'Installed WSL distribution');
+  assert.equal(discoveredSourceLabel({ name: 'web-dev', hops: [{ kind: 'docker', container: 'web-dev', runtime: 'docker' }], source: 'container' }), 'Running on this computer');
+  assert.equal(discoveredSourceLabel({ name: 'worker-dev', hops: [{ kind: 'ssh', host: 'sam@devbox' }, { kind: 'docker', container: 'worker-dev', runtime: 'docker' }], source: 'container', parent: 'devbox' }), 'Running on devbox');
+  assert.equal(discoveredAddress({ name: 'worker-dev', hops: [{ kind: 'ssh', host: 'sam@devbox' }, { kind: 'docker', container: 'worker-dev', runtime: 'docker' }], source: 'container', parent: 'devbox' }, envs), 'devbox / worker-dev');
+});
+
+test('SSH destination validation matches the contract target rules', () => {
+  assert.deepEqual(validateSshDestination('sam@devbox'), { host: 'sam@devbox' });
+  assert.deepEqual(validateSshDestination(' [::1] '), { host: '[::1]' });
+  assert.equal(nameFromSshDestination('sam@buildbox'), 'buildbox');
+  assert.equal(nameFromSshDestination('devbox:2222'), 'devbox');
+  assert.ok('error' in validateSshDestination(''));
+  assert.ok('error' in validateSshDestination('-oProxyCommand=evil'));
+  assert.ok('error' in validateSshDestination('sam@devbox; id'));
+  assert.ok('error' in validateSshDestination('sam@devbox $(whoami)'));
+  assert.ok('error' in validateSshDestination('@devbox'));
+  assert.ok('error' in validateSshDestination('sam@'));
+});
+
+test('first rollout shows the four steps and a second connection shows none', () => {
+  const storage = memoryStorage();
+  const store = new EnvironmentStore(storage);
+  store.setEnvironments(sampleEnvs().map((e) => e.id === DEVBOX_ID ? { ...e, state: 'offline', offline: true } : e));
+
+  const first = store.beginConnect(DEVBOX_ID, 'attempt-1');
+  assert.equal(first.showSteps, true);
+  assert.equal(first.done.auth, false);
+
+  store.onProgress({ target: DEVBOX_ID, attempt: 'attempt-1', generation: 1, phase: 'probe', os: 'linux', arch: 'x86_64' });
+  assert.equal(store.rollouts.get(DEVBOX_ID)?.done.auth, true);
+  assert.equal(formatMachine(store.rollouts.get(DEVBOX_ID)?.os, store.rollouts.get(DEVBOX_ID)?.arch), 'Linux x86_64');
+
+  store.onProgress({ target: DEVBOX_ID, attempt: 'attempt-1', generation: 1, phase: 'push', sent: 2_100_000, total: 2_100_000 });
+  assert.equal(store.rollouts.get(DEVBOX_ID)?.done.probe, true);
+  assert.equal(store.rollouts.get(DEVBOX_ID)?.done.push, true);
+  assert.equal(formatBytes(store.rollouts.get(DEVBOX_ID)!.total!), '2.1 MB');
+
+  store.onProgress({ target: DEVBOX_ID, attempt: 'attempt-1', generation: 1, phase: 'ready' });
+  assert.deepEqual(store.rollouts.get(DEVBOX_ID)?.done, { auth: true, probe: true, push: true, ready: true });
+  assert.equal(store.rolledOut.has(DEVBOX_ID), true);
+
+  // Second connection skips the four steps on warm cache (including after a fresh window reload).
+  const reloaded = new EnvironmentStore(storage);
+  reloaded.setEnvironments(sampleEnvs().map((e) => e.id === DEVBOX_ID ? { ...e, state: 'offline', offline: true } : e));
+  const second = reloaded.beginConnect(DEVBOX_ID, 'attempt-2');
+  assert.equal(second.showSteps, false);
+  reloaded.onProgress({ target: DEVBOX_ID, attempt: 'attempt-2', generation: 2, phase: 'probe' });
+  reloaded.onProgress({ target: DEVBOX_ID, attempt: 'attempt-2', generation: 2, phase: 'start' });
+  reloaded.onProgress({ target: DEVBOX_ID, attempt: 'attempt-2', generation: 2, phase: 'ready' });
+  assert.equal(reloaded.rollouts.get(DEVBOX_ID)?.showSteps, false);
+});
+
+test('sign-in prompts respect generation fencing, consume once, and parse host key fingerprints', () => {
+  const store = new EnvironmentStore(memoryStorage());
+  store.setEnvironments(sampleEnvs());
+  assert.equal(store.onPrompt({ target: DEVBOX_ID, attempt: 'a1', generation: 2, prompt: 'p1', kind: 'password', label: 'Password for sam' }), true);
+  assert.equal(store.prompts.get(DEVBOX_ID)?.prompt, 'p1');
+  // Stale generation prompt is ignored.
+  assert.equal(store.onPrompt({ target: DEVBOX_ID, attempt: 'a0', generation: 1, prompt: 'p0', kind: 'password', label: 'Stale' }), false);
+  assert.equal(store.prompts.get(DEVBOX_ID)?.prompt, 'p1');
+  // Consumed once only.
+  assert.equal(store.consumePrompt(DEVBOX_ID, 'p1'), true);
+  assert.equal(store.consumePrompt(DEVBOX_ID, 'p1'), false);
+  assert.equal(store.prompts.get(DEVBOX_ID), undefined);
+
+  assert.deepEqual(parseHostKeyLabel({
+    label: 'ED25519 fingerprint\nSHA256:LRc9+jdYYjhVtzIcH8gy7GFvjiPkUn0HkiED0Mv4xaQ',
+  }), {
+    heading: 'ED25519 fingerprint',
+    fingerprint: 'SHA256:LRc9+jdYYjhVtzIcH8gy7GFvjiPkUn0HkiED0Mv4xaQ',
+  });
+  assert.equal(rolloutErrorMessage('devbox', 'timeout'), 'Connecting to devbox timed out.');
+});
+
+test('offline rows keep their last seen state, sleep shows reconnecting, and local rows have no tag', () => {
+  const store = new EnvironmentStore(memoryStorage());
+  store.setEnvironments(sampleEnvs());
+
+  // Local session never shows an environment tag.
+  const localPres = store.sessionPresentation(LOCAL_TARGET, 't-local', { s: 'working', words: 'Working' });
+  assert.equal(localPres.tag, '');
+  assert.equal(localPres.offline, false);
+
+  // Offline staging session preserves its last seen state keyed by (target, id).
+  store.lastSeen.set(recordKey(STAGING_ID, 't-1'), { s: 'asks', words: 'Needs your answer' });
+  const offPres = store.sessionPresentation(STAGING_ID, 't-1');
+  assert.equal(offPres.tag, 'staging');
+  assert.equal(offPres.offline, true);
+  assert.equal(offPres.stateLabel, 'Offline');
+  assert.equal(offPres.lastSeenLabel, 'Last seen waiting');
+  assert.equal(offPres.lastSeenState, 'asks');
+
+  // Sleep loss shows Reconnecting after sleep (not dimmed offline), and environment_back clears it.
+  store.onLost({ target: DEVBOX_ID, generation: 3, code: 'sleep' }, () => [{ target: DEVBOX_ID, id: 't-2', cue: { s: 'working', words: 'Working' } }]);
+  const sleepPres = store.sessionPresentation(DEVBOX_ID, 't-2');
+  assert.equal(sleepPres.tag, 'devbox');
+  assert.equal(sleepPres.offline, false);
+  assert.equal(sleepPres.reconnecting, true);
+  assert.equal(sleepPres.stateLabel, 'Reconnecting after sleep');
+
+  store.onBack({ target: DEVBOX_ID, generation: 4 });
+  const backPres = store.sessionPresentation(DEVBOX_ID, 't-2');
+  assert.equal(backPres.reconnecting, false);
+  assert.equal(backPres.offline, false);
+  assert.equal(backPres.tag, 'devbox');
+
+  // Container without agent reports No agent installed keyed by (target, id).
+  store.setMissingAgent({ target: API_DEV_ID, id: 't-3', project: 'p1', agent: 'claude' });
+  const missingPres = store.sessionPresentation(API_DEV_ID, 't-3');
+  assert.equal(missingPres.tag, 'api-dev');
+  assert.equal(missingPres.missingAgent, true);
+  assert.equal(missingPres.stateLabel, 'No agent installed');
+});

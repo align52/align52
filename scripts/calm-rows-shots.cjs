@@ -7,8 +7,8 @@
 // usage: node scripts/calm-rows-shots.cjs <outdir>   (ui/dist must be built; exit status 1 on a failure)
 const fs = require('node:fs');
 const path = require('node:path');
-const { chromium } = require('playwright');
-const { serve, open, workspaceReady, settingsRowsReady } = require('./motion-pages.cjs');
+const engine = require('./check-browser.cjs');
+const { serve, open, workspaceReady } = require('./motion-pages.cjs');
 const { scene } = require('./instrument-fixtures.cjs');
 const { projects } = require('./projects-fixtures.cjs');
 
@@ -21,7 +21,7 @@ const expect = (ok, what) => (console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`), ok
 async function section(page, at) {
   await workspaceReady(page);
   await page.evaluate((a) => ((window.__ws.ui.sheet = { kind: 'settings', at: a }), window.__motion.redraw()), at);
-  await settingsRowsReady(page);
+  await page.locator('#set-tab-' + at + '[aria-selected=true]').waitFor();
 }
 const sheet = (page, name) => page.locator('.sheet').screenshot({ path: path.join(out, `${name}.png`) });
 const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.innerText ?? '', sel);
@@ -42,7 +42,7 @@ function results() {
 
 async function main() {
   const server = await serve(path.resolve(__dirname, '../ui/dist'));
-  const browser = await chromium.launch({ headless: true });
+  const browser = await engine.launch({ headless: true });
   try {
     // ——— Settings › Agents ———
     const agents = scene('busy');
@@ -60,26 +60,26 @@ async function main() {
     const at = await plain(page, '.set-pane');
     expect(!at.dots && at.rings === 0, `Agents at rest: no "·", no ring (${JSON.stringify(at)})`);
     const first = await page.locator('.set-pane > .set > .t').first().textContent();
-    expect(first === 'New tasks start with', `Agents: the first row is "${first}"`);
+    expect(first === 'When agents start', `Agents: the first row is "${first}"`);
     expect(await page.locator('.sh-hint').textContent() === '', 'the foot is empty at rest');
     await page.getByRole('button', { name: 'Claude Code details', exact: true }).click();
     await page.waitForTimeout(200);
     await sheet(page, 'agents-open');
-    expect(await page.locator('.ag-d .set > .t:text-is("Status")').count() === 0, 'an opened row has no Status line');
-    const chev = await page.evaluate(() => [...document.querySelectorAll('.line.ag .chev')].map((c) => {
-      const l = c.closest('.line.ag'), b = l.querySelector('.acts .btn');
+    expect(await page.locator('.agent-details .set > .t:text-is("Status")').count() === 0, 'an opened row has no Status line');
+    const chev = await page.evaluate(() => [...document.querySelectorAll('.agent-entry .fold-detail')].map((c) => {
+      const l = c.closest('.agent-entry'), b = l.querySelector('.agent-sign-in .kit-key');
       return { bg: getComputedStyle(c).backgroundColor, gap: b ? c.getBoundingClientRect().left - b.getBoundingClientRect().right : 99 };
     }));
     expect(chev.every((c) => c.bg === 'rgba(0, 0, 0, 0)' && c.gap >= 12), `every chevron is plain, with a gap from any button (${JSON.stringify(chev)})`);
-    const start = page.locator('.line.ag[data-agent=claude] input.ag-cmd');
+    const start = page.locator('.agent-entry[data-agent=claude] input.ag-cmd');
     await start.focus();
     await page.waitForTimeout(200);
     await sheet(page, 'agents-start-command');
     await page.context().close();
 
-    // Behaviour, Models and the remaining settings sections.
-    for (const [name, at_, records] of [['models', 'models', scene('busy')], ['thoughts', 'thoughts', scene('busy')], ['voice', 'voice', scene('busy')], ['appearance', 'appearance', scene('busy')], ['terminal', 'terminal', scene('busy')], ['about', 'about', scene('busy')]]) {
-      page = await open(browser, { label: 'workspace', records, url: server.url, dpr: 2 });
+    for (const name of ['general','environments','voice','appearance']) {
+      const at_ = name;
+      page = await open(browser, { label:'workspace', records:scene('busy'), url:server.url, dpr:2 });
       await section(page, at_);
       await page.waitForTimeout(150);
       const r = await plain(page, '.set-pane');

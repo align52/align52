@@ -1,5 +1,3 @@
-import { historyBucketAt, historyMask, historySpan, monthPeriod, type Range } from './statistics-data.ts';
-import { CELL } from '../kit/dither.ts';
 // The Statistics windows' reading of `usage.read` (statistics-read.ts): figures in words, limits as meters, lanes.
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -86,8 +84,8 @@ test("today's lanes: one per session, stretches named by the part written most, 
       turn(m(10, 0), m(10, 40), 30, [[m(10, 10), 'part/site', 'session']]), turn(m(14, 20), m(14, 30), 5)], [{ start: m(9, 41), end: m(9, 58), source: 'question' }]),
   ];
   const now: UsageNow[] = [
-    { session: 'live-a', agent: 'claude', agent_session: 'a', project: 'p', terminal: null, state: 'working', since: m(14, 20), tokens: 92, tokens_at: m(14, 30), worker: false },
-    { session: 'live-c', agent: 'agy', agent_session: null, project: 'p', terminal: null, state: 'waiting', since: m(14, 31), tokens: null, tokens_at: null, worker: false },
+    { session: 'live-a', agent: 'claude', agent_session: 'a', project: 'p', terminal: null, state: 'working', since: m(14, 20), tokens: { input: null, output: null, cache_read: null, cache_write: null, reasoning: null, total: 92 }, tokens_at: m(14, 30), spans: [], worker: false },
+    { session: 'live-c', agent: 'agy', agent_session: null, project: 'p', terminal: null, state: 'waiting', since: m(14, 31), tokens: { input: null, output: null, cache_read: null, cache_write: null, reasoning: null, total: 0 }, tokens_at: null, spans: [], worker: false },
   ];
   const got = lanes(sessions, now, names, at, day);
   assert.deepEqual(got.lanes.map((l) => [l.agent, l.tokens, l.state]), [['claude', 92, 'working'], ['codex', 121, null], ['agy', null, 'waiting']]);
@@ -102,46 +100,4 @@ test("today's lanes: one per session, stretches named by the part written most, 
   assert.equal(got.start, m(8));
   assert.deepEqual(got.hours.map((h) => (h - day) / HOUR), [8, 9, 10, 11, 12, 13, 14]);
   assert.ok(got.end > at);
-});
-
-test('calendar months include leap days and cross the year boundary', () => {
-  assert.deepEqual(monthPeriod('2024-03-31', -1), {from:'2024-02-01',to:'2024-02-29'});
-  assert.deepEqual(monthPeriod('2026-01-03', -1), {from:'2025-12-01',to:'2025-12-31'});
-  assert.equal(dayStartAt('2026-11-02',330), Date.parse('2026-11-01T18:30Z'));
-});
-
-test('history hover hit range and highlight mask match exact drawn cell columns in every range', () => {
-  const cases: [Range, number, number[]][] = [
-    ['day', 24, [24, 25, 47, 71, 143, 287, 335]],
-    ['week', 168, [168, 169, 251, 335, 350]],
-    ['month', 28, [28, 83, 195, 335]],
-    ['month', 30, [30, 89, 209, 359]],
-    ['month', 31, [31, 61, 185, 309, 340, 370, 371]],
-  ];
-  for (const [range, count, widths] of cases) {
-    for (const cols of widths) {
-      const total = cols * CELL;
-      for (let i = 0; i < count; i++) {
-        const { x, width } = historySpan(i, count, cols, range);
-        for (let col = x; col < x + width; col++) {
-          assert.equal(historyBucketAt((col + 0.5) / cols, count, cols), i);
-        }
-        const mask = historyMask(i, count, cols, range, CELL);
-        const from = (parseFloat(mask.from) / 100) * total;
-        const to = (parseFloat(mask.to) / 100) * total;
-        for (let b = 0; b < count; b++) {
-          const bs = historySpan(b, count, cols, range);
-          for (let col = bs.x; col < bs.x + bs.width; col++) {
-            const dotStart = col * CELL;
-            const dotEnd = col * CELL + 3;
-            if (b === i) {
-              assert.ok(from <= dotStart && dotEnd <= to, `${range} count=${count} cols=${cols} i=${i} col=${col} should be inside [${from}, ${to}]`);
-            } else {
-              assert.ok(dotEnd <= from || dotStart >= to, `${range} count=${count} cols=${cols} i=${i} b=${b} col=${col} should be outside [${from}, ${to}]`);
-            }
-          }
-        }
-      }
-    }
-  }
 });

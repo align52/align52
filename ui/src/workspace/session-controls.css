@@ -1,0 +1,85 @@
+.kit-destination, .session-controls, .session-model-option, .session-weekly {
+  display:flex; align-items:center; gap:var(--sp2); min-width:0; white-space:nowrap;
+}
+.kit-destination > .surface-chip, .session-controls > .surface-chip { min-width:0; width:auto; }
+.session-controls > .surface-chip { flex:0 1 auto; }
+.session-model-option { justify-content:space-between; width:100%; overflow:hidden; }
+.session-model-option > small { margin-left:auto; padding-left:var(--sp4); color:var(--fg3); }
+.session-more { color:var(--fg2); }
+.session-more > .i { flex:none; width:12px; height:12px; color:var(--fg3); }
+[aria-expanded=true] > .session-more > .i { transform:rotate(90deg); }
+.session-weekly { flex:none; margin-left:auto; padding-left:var(--sp3); font:var(--f-cap); color:var(--fg2); }
+.session-weekly i { width:34px; height:5px; background:linear-gradient(to right,var(--fg2) var(--used),color-mix(in srgb,var(--fg3) 45%,transparent) 0); mask:repeating-linear-gradient(to right,#000 0 2px,transparent 2px 3px); }
+
+/* The effort slider. Points sit 5 px in from each end, one step (--S) apart; each point's column takes the pointer,
+   and a press anywhere lands on the nearest point. The grain of the track grows toward the strongest level and is
+   lit in the agent's colour up to the thumb. Flat: a wash under the pointer, a glow on the thumb, nothing raised. */
+.effort-slider {
+  --c:var(--session-ink,var(--fg)); --S:calc((100% - 10px) / max(1, var(--n) - 1));
+  --off:color-mix(in srgb,var(--fg) 20%,transparent); --off-point:color-mix(in srgb,var(--fg) 30%,transparent);
+  position:relative; height:40px; min-width:0; color:var(--c); cursor:pointer; touch-action:none; user-select:none; -webkit-user-select:none;
+}
+.effort-slider:focus-visible { outline:none; }
+.effort-run { position:absolute; top:7px; height:6px; left:calc(5px + var(--S) * var(--k) + 6px); width:calc(var(--S) - 12px);
+  background:linear-gradient(90deg,var(--c) calc(var(--fill) * 100%),var(--off) 0);
+  -webkit-mask:conic-gradient(at var(--dot) var(--dot),#0000 0 75%,#000 0) 0 0/3px 3px; mask:conic-gradient(at var(--dot) var(--dot),#0000 0 75%,#000 0) 0 0/3px 3px; }
+.effort-point { position:absolute; top:0; bottom:0; left:calc(5px + var(--S) * (var(--k) - .5)); width:var(--S); }
+.effort-point:first-of-type { left:0; width:calc(5px + var(--S) / 2); }
+.effort-point:last-of-type { left:auto; right:0; width:calc(5px + var(--S) / 2); }
+.effort-point:only-of-type { left:0; right:auto; }
+.effort-point::before { content:""; position:absolute; inset:-4px 0; border-radius:var(--r-control); transition:background-color var(--t-settle-short) var(--ease); }
+.effort-slider:not([data-dragging]) .effort-point:hover::before { background:color-mix(in srgb,var(--c) 7%,transparent); }
+.effort-point > i { position:absolute; top:7px; left:50%; width:6px; height:6px; margin-left:calc(-1 * var(--tight-gap)); background:var(--off-point); transition:box-shadow var(--t-settle-short) var(--ease); }
+.effort-point:first-of-type > i { left:5px; }
+.effort-point:last-of-type:not(:only-of-type) > i { left:auto; right:5px; margin:0 calc(-1 * var(--tight-gap)) 0 0; }
+.effort-point[data-lit] > i { background:var(--c); }
+.effort-slider:not([data-dragging]) .effort-point:hover > i, .effort-point[data-target] > i {
+  background:var(--c); box-shadow:0 0 0 2px color-mix(in srgb,var(--c) 30%,transparent); }
+.effort-point > b { position:absolute; left:0; right:0; bottom:0; font:var(--f-cap); font-weight:500; color:var(--fg2); text-align:center; white-space:nowrap; transition:color var(--t-settle-short) var(--ease); }
+.effort-point:first-of-type > b { text-align:left; }
+.effort-point:last-of-type:not(:only-of-type) > b { text-align:right; }
+.effort-slider:not([data-dragging]) .effort-point:hover > b { color:var(--fg); }
+.effort-slider:not([data-dragging]) .effort-point[data-chosen] > b, .effort-point[data-target] > b { color:var(--c); }
+.effort-thumb { position:absolute; top:0; left:calc(5px + (100% - 10px) * var(--pos)); width:10px; height:20px; margin-left:calc(-1 * var(--mark-gap)); pointer-events:none;
+  filter:drop-shadow(0 0 4px color-mix(in srgb,var(--c) 50%,transparent)); transition:left var(--t-menu-in) var(--ease); }
+.effort-slider:not([data-chosen]):not([data-dragging]) .effort-thumb { display:none; }
+.effort-thumb > i { display:block; height:100%; background:repeating-linear-gradient(180deg,rgb(var(--shade-rgb)/.34) 0 2px,#0000 2px 3px) center/2px 8px no-repeat,var(--c);
+  clip-path:polygon(2px 0,8px 0,10px 2px,10px 18px,8px 20px,2px 20px,0 18px,0 2px); }
+/* The keyboard's ring; a press or a drag leaves none. */
+.effort-slider:focus-visible:not([data-pointer]) .effort-thumb { outline:1.5px solid var(--accent); outline-offset:3px; border-radius:var(--r-small); }
+.effort-slider[data-dragging] .effort-thumb { transition:none; filter:drop-shadow(0 0 7px color-mix(in srgb,var(--c) 70%,transparent)); }
+
+/* Send to agent and the New session sheet: the slider stands under the agent and model, in the footer's place. */
+.kit-compose > .effort-slider { margin:var(--sp1) var(--sp3); }
+.kit-compose:has(> .effort-slider) footer, .session-sheet footer { border-top:0; padding-top:var(--sp2); flex-wrap:nowrap; }
+/* The New session sheet: the project as a quiet key over the prompt, then agent, model and effort. */
+.session-sheet header { padding-block:var(--sp2); }
+.session-sheet .session-project > .surface-chip { border-radius:var(--craft-radius-key); background:none; box-shadow:none; color:var(--fg); }
+.session-sheet .session-project > .surface-chip:enabled:is(:hover, [aria-expanded=true]) { background:var(--hover); }
+.session-sheet .session-project > .surface-chip:enabled:active { background:var(--sel); }
+.session-entry { display:flex; align-items:center; gap:var(--sp2); min-width:0; }
+.session-entry > span { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.session-entry > small { flex:none; color:var(--fg3); font:var(--f-small); }
+.session-entry > .kit-mark { flex:none; }
+.session-project .session-entry > small { font:inherit; color:var(--fg2); }
+.session-sheet .session-message { margin:var(--sp4) var(--sp3) 0; color:var(--fg2); }
+
+@media (max-width:520px) {
+  .kit-compose:has(> .effort-slider) footer .kit-key:has(.i) > span { display:none; }
+  .kit-compose:has(> .effort-slider) footer .kit-key { min-width:0; flex-shrink:1; }
+  .kit-compose:has(> .effort-slider) footer .kit-key > span { overflow:hidden; text-overflow:ellipsis; }
+  .session-weekly i { display:none; }
+}
+
+.session-defaults { width:100%; table-layout:fixed; border-collapse:collapse; text-align:left; }
+.session-defaults th, .session-defaults td { padding:var(--sp2); vertical-align:middle; }
+.session-defaults th:first-child { width:28%; padding-left:var(--sp4); }
+.session-defaults th:last-child { width:40%; padding-right:var(--sp4); }
+.session-defaults thead th { font:var(--f-cap); color:var(--fg3); }
+.session-defaults tbody th { font:var(--f-label); white-space:nowrap; }
+.session-defaults tbody tr { border-top:var(--hairline) solid var(--line2); }
+/* Grey stays the agent's own setting until a choice is made here. */
+.session-defaults [data-inherited] .surface-chip { color:var(--fg2); }
+.session-defaults [data-inherited] .effort-slider { --c:color-mix(in srgb,var(--fg2) 80%,transparent); }
+.session-defaults .session-controls { overflow:hidden; }
+.session-defaults td:last-child { padding-block:var(--sp3); }

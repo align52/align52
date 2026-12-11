@@ -60,6 +60,8 @@ pub fn run(
     (hear, heard): Wait,
 ) -> Result<Ran, Failed> {
     let deadline = Instant::now() + limit;
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let piped = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -136,6 +138,8 @@ pub fn run(
 
 /// Ends the program and, on Windows, what it started.
 fn end(child: &mut Child, tree: &crate::sys::Tree) {
+    #[cfg(unix)]
+    crate::sys::signal_group(child.id(), true);
     tree.kill();
     let _ = child.kill();
     let _ = child.wait();

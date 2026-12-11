@@ -40,6 +40,10 @@ pub(crate) fn path(root: &Path, rel: &str) -> Result<PathBuf, Error> {
     for part in rel.split('/') {
         path.push(part);
         match path.symlink_metadata() {
+            #[cfg(windows)]
+            Ok(m) if std::os::windows::fs::MetadataExt::file_attributes(&m) & 0x400 != 0 => {
+                return Err(invalid(format!("{rel} goes through a reparse point.")));
+            }
             Ok(m) if m.is_symlink() => {
                 return Err(invalid(format!("{rel} goes through a symbolic link.")));
             }
@@ -282,7 +286,7 @@ pub(crate) fn atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
 /// A Take can touch a Markdown file, a seal and a proposal. On a failed
 /// write, restore the files already changed, provided the editor has not
 /// changed them again in the meantime.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Replacement {
     pub path: PathBuf,
     pub before: Option<String>,

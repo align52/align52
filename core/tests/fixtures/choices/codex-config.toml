@@ -1,0 +1,7 @@
+model = "gpt-6.2-sol"
+model_reasoning_effort = "high"
+service_tier = "default"
+
+[projects."/tmp/example"]
+trust_level = "trusted"
+model = "should-not-override-top-level"

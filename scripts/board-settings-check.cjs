@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { chromium } = require('playwright');
+const engine = require('./check-browser.cjs');
 const { scene, open, serve } = require('./motion-pages.cjs');
 const { pageService } = require('./page-service.cjs');
 const { temporaryFolder } = require('./test-folder.cjs');
@@ -17,7 +17,7 @@ async function check(out) {
   try {
     await core.rpc('project.add', { id, folder });
     server = await serve(path.resolve(__dirname, '../ui/dist'));
-    browser = await chromium.launch();
+    browser = await engine.launch();
     fs.mkdirSync(out, { recursive: true });
     for (const width of [1440, 720]) {
       const page = await open(browser, { label: 'workspace', records, url: server.url,
@@ -25,6 +25,8 @@ async function check(out) {
       try {
         await page.waitForFunction(() => window.__ws?.ui.ready);
         await page.evaluate(() => __ws.open({ kind: 'settings', at: 'projects' }));
+        const projectRow = page.locator('.project-summary').filter({hasText:'Tidepool'});
+        if (await projectRow.getAttribute('aria-expanded') !== 'true') await projectRow.click();
         const choices = page.getByRole('radiogroup', { name: 'Agents and the board' });
         await choices.waitFor();
         for (const name of ['Off', 'Mention', 'Remind']) {
@@ -42,4 +44,4 @@ async function check(out) {
   } finally { await browser?.close(); await server?.close(); await core.close(); }
 }
 
-check(process.argv[2]).catch(e => { console.error(e); process.exitCode = 1; });
+check(process.argv.slice(2).find(arg => !arg.startsWith('--'))).catch(e => { console.error(e); process.exitCode = 1; });

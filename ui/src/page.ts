@@ -4,9 +4,10 @@ import { type AgentHealth, PREF_DEFAULTS, type Question, type SpeechTerms, type 
 import { tauriBridge } from './bridge.ts';
 import { mac } from './system.ts';
 import { CallError, Client, Records, type Name, type Where } from './client.ts';
-import { type Answering, TALK, answerUsual } from './keys.ts';
+import { TALK, answerUsual } from './keys.ts';
 
-export const client = new Client(tauriBridge());
+export let client = new Client(tauriBridge());
+export function usePrimary(peer: Client) { client = peer; }
 export const records = new Records();
 /** Whether the core has answered and this page holds its first records (each page's first `sub`). Until then the page
  *  claims nothing it does not know yet (where a task goes, what is set up, what runs), and a task started meanwhile
@@ -27,7 +28,6 @@ export const serves = (name: Name) => client.offers(name);
 export const pref = <K extends keyof typeof PREF_DEFAULTS>(k: K) => (records.prefs.get(k)?.value ?? PREF_DEFAULTS[k]) as (typeof PREF_DEFAULTS)[K];
 /** The key held to talk: the `talk_key` preference, else the system's usual one (keys.ts TALK). */
 export const talkKey = () => pref('talk_key') ?? TALK;
-const ANSWER_PREFS = { question: 'question_key', yes: 'yes_key', no: 'no_key' } as const;
 /** Whether this copy takes keys from other apps, as the host said (host/src/keys.rs `TAKES`): a review build takes
  *  none, so names none. Until the host says, it does. */
 export const globalKeys = { takes: true };
@@ -35,7 +35,7 @@ export const globalKeys = { takes: true };
 export const askGlobalKeys = (told: () => void) => void call('host.answer_key', {}).then((r) => r?.takes === false && ((globalKeys.takes = false), told()), () => {});
 /** A key that answers a waiting question from any app: its preference, else this system's own (keys.ts); none in a
  *  copy that takes no keys from other apps. */
-export const answerKey = (which: Answering) => (globalKeys.takes ? (pref(ANSWER_PREFS[which]) ?? answerUsual(which)) : null);
+export const answerKey = () => (globalKeys.takes ? (pref('question_key') ?? answerUsual()) : null);
 
 // “The workspace”. Set the Mac's hint before rendering either page and on
 // each focused editor, including the hidden textarea that xterm creates.
@@ -74,7 +74,7 @@ export const where: Where = { front: false, place: null, question: null, window:
 export function heardWhere(w: Partial<Where> | null | undefined) {
   if (!w || typeof w !== 'object') return false;
   const before = JSON.stringify(where);
-  Object.assign(where, { front: !!w.front, place: w.place ?? null, question: w.question ?? null, window: w.window ?? '' });
+  Object.assign(where, { target: w.target ?? null, front: !!w.front, place: w.place ?? null, question: w.question ?? null, window: w.window ?? '' });
   return JSON.stringify(where) !== before;
 }
 /** The core's words, shown as they are, as a sentence: begun with a capital and ended with a stop. */
@@ -136,36 +136,28 @@ export function watchHeld() {
   addEventListener('blur', soon);
 }
 
-/** The agent a new run uses: the `agent` preference, else the first the core lists. */
+/** The last agent started, or the first available agent on a new installation. */
 export function agent(): AgentHealth | undefined {
-  const pref = records.prefs.get('agent');
-  const id = pref?.id === 'agent' ? pref.value : null;
-  const all = [...records.agents.values()];
-  return all.find((a) => a.id === id) ?? (id ? undefined : all[0]);
+  const prior = [...records.sessions.values()].sort((a,b) => b.id.localeCompare(a.id))[0]?.agent;
+  return records.agents.get(prior ?? '') ?? [...records.agents.values()][0];
 }
 
 /** The name of an agent the person added, also of one they have removed since: their `own_agents` preference keeps
  *  it, so what such an agent ran still says who ran it. */
 export const ownName = (id: string | null | undefined) => pref('own_agents').find((o) => o.id === id)?.name;
-/** “The helper”: ChatGPT and a configured model have names in Settings and past records. */
-export const CHATGPT = 'chatgpt';
-/** The own model's id likewise (core own.rs): the model at an address the person names. */
-export const OWN = 'own';
-/** An agent's name, as the core says it: its row of the agents carries it, so no page keeps a list of its own. ChatGPT,
- *  which is no agent and has no row, by its own name. */
-export const agentName = (id: string | null | undefined) =>
-  (id?.trim().toLowerCase() === 'external' || id?.trim().toLowerCase() === 'unknown' ? 'Unknown agent' : id ? (id === CHATGPT ? 'ChatGPT' : id === OWN ? 'Local model' : (records.agents.get(id)?.name ?? ownName(id) ?? id)) : 'Agent');
+export const agentName = (id: string | null | undefined, target = records.activeTarget) =>
+  (id?.trim().toLowerCase() === 'external' || id?.trim().toLowerCase() === 'unknown' ? 'Unknown agent' : id ? (records.forTarget(target).agents.get(id)?.name ?? ownName(id) ?? id) : 'Agent');
 /** Whether a thought was run by an agent Align52 hears nothing of but its end (the plain tier: the ones
  *  the person added). Such a thought is not done, it has ended: nothing says whether the work was done, so no page
  *  calls it a result, and where its outcome would stand is the one sentence that says so (`endedSays`). */
-export const unheard = (t: Pick<Thought, 'agent' | 'status'>) => {
-  const a = records.agents.get(t.agent ?? '');
+export const unheard = (t: Pick<Thought, 'agent' | 'status'>, target = records.activeTarget) => {
+  const a = records.forTarget(target).agents.get(t.agent ?? '');
   return t.status === 'done' && (a ? !a.events : !!ownName(t.agent));
 };
-export const endedSays = (t: Pick<Thought, 'agent'>) =>
-  `${agentName(t.agent)} ended without reporting an outcome.`;
+export const endedSays = (t: Pick<Thought, 'agent'>, target = records.activeTarget) =>
+  `${agentName(t.agent,target)} ended without reporting an outcome.`;
 /** Whether an agent can be picked to run something: its program is here, and it runs on this system. */
-export const runs = (a: AgentHealth | undefined) => !!a?.installed && a.supported;
+export const runs = (a: AgentHealth | undefined) => !!a?.installed && a.supported && !a.command_fails;
 /** What a project is called: its stored name, else the Scratch project's name. */
 export const projectName = (id: string | null | undefined) =>
   (id && records.projects.get(id)?.name) || [...records.projects.values()].find((p) => p.kind === 'scratch')?.name || 'Scratch';
@@ -180,8 +172,8 @@ export const loadTerms = () =>
   call('speech.terms', {}).then(t => { terms.speech = t; }).then(redraw, () => {});
 
 /** Open questions, oldest first: their ids are time ordered. */
-export const openQuestions = (): Question[] =>
-  [...records.questions.values()].filter((q) => q.state === 'open').sort((a, b) => (a.id < b.id ? -1 : 1));
+export const openQuestions = (target = records.activeTarget): Question[] =>
+  [...records.forTarget(target).questions.values()].filter((q) => q.state === 'open').sort((a, b) => (a.id < b.id ? -1 : 1));
 
 export const resultOf = (t: Thought): TurnResult | undefined =>
   [...records.results.values()].filter((r) => r.thought_id === t.id).sort((a, b) => b.rev - a.rev)[0];

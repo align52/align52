@@ -1,0 +1,154 @@
+// Live host bridge bindings for SandboxStore (Package R6).
+import { listen } from '@tauri-apps/api/event';
+import type { Project } from '../../../core/proto/protocol.ts';
+import { CallError, uuid7 } from '../client.ts';
+import { agentName, call, records, redraw } from '../page.ts';
+import { connectEnvironment } from './environments-live.ts';
+import { envStore } from './environments.ts';
+import {
+  type SandboxDiffResponse,
+  type SandboxSettleResponse,
+  type SandboxSummary,
+  type SandboxesChanged,
+  sandboxDiffTab,
+  sandboxStore,
+} from './sandbox.ts';
+import type { SessionPick } from './session-choice.ts';
+
+let wired = false;
+
+export function wireSandboxEvents() {
+  if (wired) return;
+  wired = true;
+  sandboxStore.onchange = redraw;
+  void listen<SandboxesChanged>('sandboxes_changed', ({ payload }) => {
+    sandboxStore.setSandboxes(payload?.sandboxes ?? []);
+  });
+}
+
+export async function loadSandboxes(): Promise<SandboxSummary[]> {
+  try {
+    const res = await call('host.sandbox_list', {});
+    sandboxStore.setSandboxes(res?.sandboxes ?? []);
+    return sandboxStore.sandboxes;
+  } catch (e) {
+    if (e instanceof CallError && e.code === 'unknown') {
+      sandboxStore.setSandboxes([]);
+      return [];
+    }
+    throw e;
+  }
+}
+
+export async function startSandboxRequest(
+  project: Project,
+  agent: string,
+  pick?: SessionPick,
+  prompt?: string,
+): Promise<{ target: string; tabId: string; attempt: string; sandbox: SandboxSummary }> {
+  const image = project.sandbox_image?.trim();
+  if (!image) throw new Error(`Set a sandbox image for ${project.name} in Settings first.`);
+  const network = project.sandbox_network ?? 'providers';
+  const res = await call('host.sandbox_start', {
+    project_id: project.id,
+    project_name: project.name,
+    repo: project.folder,
+    image,
+    network,
+    agent,
+  });
+  const env = res.environment;
+  const sandbox = res.sandbox;
+  sandboxStore.upsert(sandbox);
+  if (env && !envStore.environments.some((e) => e.id === env.id)) {
+    envStore.setEnvironments([...envStore.environments, env]);
+  }
+  const tabId = uuid7();
+  const launch = {
+    target: env.id,
+    id: tabId,
+    agent,
+    source: records.activeTarget,
+    project: project.id,
+    pick, prompt,
+  };
+  sessionStorage.setItem('align52.environment.launch', JSON.stringify(launch));
+  envStore.registerRemoteTab({
+    target: env.id,
+    id: tabId,
+    project: project.id,
+    agent,
+    title: agent ? agentName(agent) : 'Terminal',
+    connecting: true,
+  });
+  let attempt: string;
+  try {
+    attempt = await connectEnvironment(env.id);
+  } catch (error) {
+    sessionStorage.removeItem('align52.environment.launch');
+    await endSandbox(sandbox.id);
+    throw error;
+  }
+  return { target: env.id, tabId, attempt, sandbox };
+}
+
+const OPEN_DIFF_KEY = 'align52.sandbox.openDiff';
+
+export function consumePendingSandboxDiff(): string | null {
+  try {
+    const id = sessionStorage.getItem(OPEN_DIFF_KEY);
+    if (id) sessionStorage.removeItem(OPEN_DIFF_KEY);
+    return id;
+  } catch {
+    return null;
+  }
+}
+
+export async function endSandbox(
+  sandboxId: string,
+  openDiff?: (projectId: string, tabId: string) => void,
+): Promise<SandboxSummary | null> {
+  // Remember this sandbox across a window reload if ending it switches the page back to this computer.
+  try {
+    sessionStorage.setItem(OPEN_DIFF_KEY, sandboxId);
+  } catch {
+    // Ignore restricted sessionStorage.
+  }
+  try {
+    const res = await call('host.sandbox_end', { sandbox: sandboxId });
+    try {
+      sessionStorage.removeItem(OPEN_DIFF_KEY);
+    } catch {
+      // Ignore restricted sessionStorage.
+    }
+    const remaining = res?.sandbox ?? null;
+    if (remaining) {
+      sandboxStore.upsert(remaining);
+      openDiff?.(remaining.project_id, sandboxDiffTab(remaining.id));
+    } else {
+      sandboxStore.remove(sandboxId);
+    }
+    return remaining;
+  } catch (e) {
+    try {
+      sessionStorage.removeItem(OPEN_DIFF_KEY);
+    } catch {
+      // Ignore restricted sessionStorage.
+    }
+    throw e;
+  }
+}
+
+export async function readSandboxDiff(sandboxId: string, path?: string): Promise<SandboxDiffResponse> {
+  return call('host.sandbox_diff', {
+    sandbox: sandboxId,
+    ...(path ? { path } : {}),
+  });
+}
+
+export async function settleSandbox(sandboxId: string, keep: boolean): Promise<SandboxSettleResponse> {
+  const res = await call('host.sandbox_settle', { sandbox: sandboxId, keep });
+  if (res.sandbox) sandboxStore.upsert(res.sandbox);
+  else sandboxStore.remove(sandboxId);
+  return res;
+}

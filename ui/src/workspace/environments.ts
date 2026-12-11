@@ -1,0 +1,647 @@
+// Window-side environment store and stage-1/stage-2 tuple-keyed helpers.
+// Pure state and reducers live here so Node tests can verify rollout, sign-in, offline and tuple keying directly.
+// Typed secrets never enter this module: EnvironmentPrompt stores only the host's challenge metadata.
+import {
+  LOCAL_TARGET,
+  type DiscoveredEnvironment,
+  type Environment,
+  type EnvironmentBack,
+  type EnvironmentLost,
+  type EnvironmentProgress,
+  type EnvironmentPrompt,
+  type EnvironmentsChanged,
+  type Hop,
+  type RolloutPhase,
+  type TargetId,
+  recordKey,
+} from '../client.ts';
+import type { State } from '../ui.tsx';
+
+export const LOCAL_ENVIRONMENT: Environment = {
+  id: LOCAL_TARGET,
+  name: 'This computer',
+  hops: [],
+  state: 'online',
+  offline: false,
+};
+
+export interface RolloutStepState {
+  auth: boolean;
+  probe: boolean;
+  push: boolean;
+  ready: boolean;
+}
+
+export interface RolloutView {
+  target: TargetId;
+  attempt: string;
+  generation: number;
+  phase: RolloutPhase;
+  /** True only on a target's first connection or when a binary push happens; false on warm reconnects. */
+  showSteps: boolean;
+  done: RolloutStepState;
+  os?: string;
+  arch?: string;
+  sent?: number;
+  total?: number;
+  code?: string;
+}
+
+export interface LostView {
+  code: string;
+  generation: number;
+  reconnecting: boolean;
+}
+
+export interface MissingAgentView {
+  target: TargetId;
+  id: string;
+  project: string;
+  agent: string;
+  pane?: string;
+}
+
+export interface RemoteTabView {
+  target: TargetId;
+  id: string;
+  project: string;
+  agent?: string;
+  title: string;
+  pane?: string;
+  /** True while waiting for the first connection / sign-in / rollout to complete before opening the terminal. */
+  connecting: boolean;
+}
+
+export interface SessionEnvPresentation {
+  target: TargetId;
+  /** Quiet tag text when the session is not on this computer; empty for local sessions. */
+  tag: string;
+  /** Dim the row and disable live actions while the environment is offline. */
+  offline: boolean;
+  /** True when the environment is reconnecting after sleep. */
+  reconnecting: boolean;
+  /** True when a container/remote has no installed agent for this session. */
+  missingAgent: boolean;
+  /** Replacement state line when remote connectivity or missing agent supersedes the live cue. */
+  stateLabel?: string;
+  /** Second column/part for offline rows ("Last seen waiting", etc.), kept separate without "·". */
+  lastSeenLabel?: string;
+  /** Preserved last-seen state tone (e.g. 'asks' keeps the amber mark on an offline waiting session). */
+  lastSeenState?: State;
+}
+
+export interface StorageLike {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+const ROLLED_OUT_KEY = 'align52.rolledOutEnvironments';
+
+export function environmentKind(env: Pick<Environment, 'id' | 'hops' | 'sandbox'>): string {
+  if (env.id === LOCAL_TARGET || !env.hops.length) return 'Local';
+  if (env.sandbox) return 'Sandbox';
+  const last = env.hops[env.hops.length - 1]!;
+  switch (last.kind) {
+    case 'wsl': return 'WSL 2';
+    case 'ssh': return 'SSH';
+    case 'docker': return 'Container';
+    case 'kube': return 'Kubernetes';
+  }
+}
+
+export function hopsSignature(hops: readonly Hop[]): string {
+  return JSON.stringify(hops.map((h) => {
+    switch (h.kind) {
+      case 'wsl': return ['wsl', h.distro];
+      case 'ssh': return ['ssh', h.host];
+      case 'docker': return ['docker', h.runtime, h.container];
+      case 'kube': return ['kube', h.context, h.namespace, h.pod, h.container ?? ''];
+    }
+  }));
+}
+
+function hopShortName(hop: Hop): string {
+  switch (hop.kind) {
+    case 'wsl': return hop.distro;
+    case 'ssh': return nameFromSshDestination(hop.host);
+    case 'docker': return hop.container;
+    case 'kube': return hop.pod;
+  }
+}
+
+export function environmentAddress(env: Pick<Environment, 'id' | 'hops'>, allEnvs: readonly Environment[] = []): string {
+  if (env.id === LOCAL_TARGET || !env.hops.length) return 'localhost';
+  if (env.hops.length === 1) {
+    const hop = env.hops[0]!;
+    switch (hop.kind) {
+      case 'wsl': return `wsl://${hop.distro}`;
+      case 'ssh': return hop.host;
+      case 'docker': return `local / ${hop.container}`;
+      case 'kube': return `${hop.context} / ${hop.pod}`;
+    }
+  }
+  const last = env.hops[env.hops.length - 1]!;
+  const prefix = env.hops.slice(0, -1);
+  const parentSig = hopsSignature(prefix);
+  const parent = allEnvs.find((e) => e.id !== LOCAL_TARGET && hopsSignature(e.hops) === parentSig);
+  const parentLabel = parent?.name ?? prefix.map(hopShortName).join(' / ');
+  switch (last.kind) {
+    case 'docker': return `${parentLabel} / ${last.container}`;
+    case 'kube': return `${parentLabel} / ${last.pod}`;
+    case 'ssh': return `${parentLabel} / ${last.host}`;
+    case 'wsl': return `wsl://${last.distro}`;
+  }
+}
+
+export function environmentStateLabel(env: Pick<Environment, 'id' | 'state' | 'offline' | 'asleep'>): string {
+  if (env.id === LOCAL_TARGET) return 'Connected';
+  if (env.state === 'online') return 'Connected';
+  if (env.state === 'connecting') return 'Connecting';
+  if (env.asleep) return 'Asleep';
+  return 'Offline';
+}
+
+export function discoveredSourceLabel(item: DiscoveredEnvironment): string {
+  switch (item.source) {
+    case 'ssh_config': return 'SSH config';
+    case 'wsl': return 'Installed WSL distribution';
+    case 'container': return item.parent ? `Running on ${item.parent}` : 'Running on this computer';
+  }
+}
+
+export function discoveredAddress(item: DiscoveredEnvironment, allEnvs: readonly Environment[] = []): string {
+  if (item.address) return item.address;
+  const last = item.hops[item.hops.length - 1];
+  if (item.source === 'container' && last?.kind === 'docker') {
+    return `${item.parent || 'local'} / ${last.container}`;
+  }
+  return environmentAddress({ id: '', hops: item.hops }, allEnvs);
+}
+
+/** Matches core/proto/src/target.rs validation for SSH destinations: no control chars, leading dash, or shell syntax. */
+export function validateSshDestination(raw: string): { host: string } | { error: string } {
+  const host = raw.trim();
+  if (!host) return { error: 'Enter an SSH address such as user@host.' };
+  if (host.startsWith('-')) return { error: 'An SSH address cannot start with a dash.' };
+  if (!/^[A-Za-z0-9._\-@:%[\]]+$/.test(host)) {
+    return { error: 'Use only a host name, alias, or user@host address without spaces or shell characters.' };
+  }
+  const at = host.indexOf('@');
+  if (at === 0 || at === host.length - 1) {
+    return { error: 'Include both user and host around @, such as sam@devbox.' };
+  }
+  return { host };
+}
+
+export function nameFromSshDestination(host: string): string {
+  const trimmed = host.trim();
+  const afterAt = trimmed.includes('@') ? trimmed.slice(trimmed.lastIndexOf('@') + 1) : trimmed;
+  if (afterAt.startsWith('[')) {
+    const end = afterAt.indexOf(']');
+    if (end > 1) return afterAt.slice(1, end);
+  }
+  const colon = afterAt.indexOf(':');
+  if (colon > 0 && afterAt.indexOf(':', colon + 1) < 0) return afterAt.slice(0, colon);
+  return afterAt || trimmed;
+}
+
+export function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1_000_000) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / 1_000_000).toFixed(1)} MB`;
+}
+
+export function formatMachine(os?: string, arch?: string): string {
+  const normOs = !os ? '' : os.toLowerCase() === 'linux' ? 'Linux' : os.toLowerCase() === 'darwin' ? 'macOS' : os.toLowerCase() === 'windows' ? 'Windows' : os;
+  return [normOs, arch].filter(Boolean).join(' ');
+}
+
+export function parseHostKeyLabel(prompt: Pick<EnvironmentPrompt, 'label' | 'algorithm' | 'fingerprint'>): { heading: string; fingerprint: string } {
+  if (prompt.fingerprint) {
+    const heading = prompt.algorithm ? `${prompt.algorithm} fingerprint` : (prompt.label.trim() || 'Host key fingerprint');
+    return { heading, fingerprint: prompt.fingerprint.trim() };
+  }
+  const algorithm = /\b(ED25519(?:-SK)?|ECDSA(?:-SK)?|RSA|DSA)\b/i.exec(prompt.label)?.[1]?.toUpperCase();
+  const match = /SHA256:[A-Za-z0-9+/=]+|MD5:(?:[a-fA-F0-9]{2}:)*[a-fA-F0-9]{2}/.exec(prompt.label);
+  if (match) return { heading: algorithm ? `${algorithm} fingerprint` : 'Host key fingerprint', fingerprint: match[0] };
+  return { heading: 'Host key fingerprint', fingerprint: prompt.label.trim() };
+}
+
+export function rolloutErrorMessage(envName: string, code?: string): string {
+  switch (code) {
+    case 'auth':
+    case 'denied': return `Sign-in to ${envName} was refused.`;
+    case 'timeout': return `Connecting to ${envName} timed out.`;
+    case 'checksum': return `The Align52 verification on ${envName} did not match.`;
+    case 'unavailable': return `${envName} is unavailable right now.`;
+    case 'unsupported': return `${envName} cannot run Align52.`;
+    case 'cancelled': return `Connection to ${envName} was cancelled.`;
+    case 'busy': return `${envName} is busy right now.`;
+    case 'invalid': return `The address for ${envName} could not be used.`;
+    default: return code && /^[^\r\n]{2,240}[.!?]$/.test(code) ? code : `Align52 could not connect to ${envName}.`;
+  }
+}
+
+export function lastSeenWords(last: { s: State; words: string } | undefined): string {
+  if (!last) return 'Last seen idle';
+  switch (last.s) {
+    case 'asks': return 'Last seen waiting';
+    case 'working': return 'Last seen working';
+    case 'ready': return 'Last seen ready';
+    case 'failed': return 'Last seen failed';
+    case 'shell': return 'Last seen at shell';
+    default: return 'Last seen idle';
+  }
+}
+
+export function isContainerEnvironment(env: Pick<Environment, 'hops'> | undefined): boolean {
+  if (!env?.hops.length) return false;
+  const last = env.hops[env.hops.length - 1]!;
+  return last.kind === 'docker' || last.kind === 'kube';
+}
+
+export class EnvironmentStore {
+  environments: Environment[] = [];
+  loaded = false;
+  loadError = '';
+  /** Stage-1 window target; defaults to this computer (nil UUID). */
+  activeTarget: TargetId = LOCAL_TARGET;
+  /** Environment currently selected inside the New session menu. */
+  selectedNewSessionTarget: TargetId = LOCAL_TARGET;
+  /** Environments that have completed at least one rollout, so a second connection skips the four rollout steps. */
+  readonly rolledOut = new Set<TargetId>();
+  /** Monotonic generation accepted per target to discard late events. */
+  readonly generations = new Map<TargetId, number>();
+  /** Active or recently finished rollout state per target. */
+  readonly rollouts = new Map<TargetId, RolloutView>();
+  /** Active sign-in prompt per target (metadata only — never holds typed secrets). */
+  readonly prompts = new Map<TargetId, EnvironmentPrompt>();
+  /** Prompt IDs already answered or cancelled so each prompt is consumed at most once. */
+  readonly consumedPrompts = new Set<string>();
+  /** Connectivity loss / sleep-reconnecting state per target. */
+  readonly lost = new Map<TargetId, LostView>();
+  /** Last live session/terminal cue before a target went offline, keyed by `(target, id)`. */
+  readonly lastSeen = new Map<string, { s: State; words: string }>();
+  /** Sessions started on a container/remote without an installed agent, keyed by `(target, id)`. */
+  readonly missingAgents = new Map<string, MissingAgentView>();
+  /** Remote session placeholder tabs (connecting/rollout/sign-in/missing-agent), keyed by `(target, id)`. */
+  readonly remoteTabs = new Map<string, RemoteTabView>();
+  /** Fast stage-1 lookup from tab/terminal ID to its owning target ID. */
+  readonly tabTarget = new Map<string, TargetId>();
+  /** Remembers targets known to be ephemeral sandboxes even right after teardown so UI tags never leak a raw UUID. */
+  readonly sandboxTargets = new Set<TargetId>();
+
+  private readonly storage: StorageLike | null;
+  onchange: () => void = () => {};
+
+  constructor(storage: StorageLike | null = null) {
+    this.storage = storage;
+    this.restoreRolledOut();
+  }
+
+  private restoreRolledOut() {
+    if (!this.storage) return;
+    try {
+      const raw = this.storage.getItem(ROLLED_OUT_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        for (const id of parsed) if (typeof id === 'string' && id) this.rolledOut.add(id);
+      }
+    } catch {
+      // Ignore corrupt local cache.
+    }
+  }
+
+  private persistRolledOut() {
+    if (!this.storage) return;
+    try {
+      this.storage.setItem(ROLLED_OUT_KEY, JSON.stringify([...this.rolledOut]));
+    } catch {
+      // Storage may be unavailable in restricted contexts.
+    }
+  }
+
+  hasRemoteEnvironments(): boolean {
+    return this.environments.length > 0;
+  }
+
+  allEnvironments(): Environment[] {
+    return [LOCAL_ENVIRONMENT, ...this.environments];
+  }
+
+  environmentById(target: TargetId): Environment | undefined {
+    if (!target || target === LOCAL_TARGET) return LOCAL_ENVIRONMENT;
+    return this.environments.find((e) => e.id === target);
+  }
+
+  markRolledOut(target: TargetId) {
+    if (!target || target === LOCAL_TARGET) return;
+    if (!this.rolledOut.has(target)) {
+      this.rolledOut.add(target);
+      this.persistRolledOut();
+    }
+  }
+
+  setEnvironments(list: Environment[]) {
+    this.environments = list.filter((e) => e.id !== LOCAL_TARGET);
+    this.loaded = true;
+    this.loadError = '';
+    // Environments that are already online with advertised machine info have already rolled out.
+    for (const env of this.environments) {
+      if (env.sandbox) this.sandboxTargets.add(env.id);
+      if (env.state === 'online' && env.machine) this.markRolledOut(env.id);
+      // A replacement page snapshot releases the cached rows in onBack.
+    }
+    const ids = new Set(this.environments.map((e) => e.id));
+    if (this.selectedNewSessionTarget !== LOCAL_TARGET && !ids.has(this.selectedNewSessionTarget)) {
+      this.selectedNewSessionTarget = LOCAL_TARGET;
+    }
+    if (this.activeTarget !== LOCAL_TARGET && !ids.has(this.activeTarget)) {
+      this.activeTarget = LOCAL_TARGET;
+    }
+    // Drop transient state for removed environments.
+    for (const id of [...this.rollouts.keys()]) if (!ids.has(id)) this.rollouts.delete(id);
+    for (const id of [...this.prompts.keys()]) if (!ids.has(id)) this.prompts.delete(id);
+    for (const id of [...this.lost.keys()]) if (!ids.has(id)) this.lost.delete(id);
+    this.onchange();
+  }
+
+  onEnvironmentsChanged(payload: EnvironmentsChanged) {
+    this.setEnvironments(payload.environments ?? []);
+  }
+
+  beginConnect(target: TargetId, attempt: string): RolloutView {
+    const generation = this.generations.get(target) ?? 0;
+    const prev = this.rollouts.get(target);
+    if (prev?.attempt === attempt) return prev;
+    const showSteps = !this.rolledOut.has(target);
+    const env = this.environmentById(target);
+    if (env && env.id !== LOCAL_TARGET) {
+      this.environments = this.environments.map((e) => e.id === target ? { ...e, state: 'connecting', offline: false } : e);
+    }
+    const existingLost = this.lost.get(target);
+    if (existingLost) this.lost.set(target, { ...existingLost, reconnecting: true });
+    const view: RolloutView = {
+      target,
+      attempt,
+      generation,
+      phase: 'auth',
+      showSteps,
+      done: { auth: false, probe: false, push: false, ready: false },
+      os: prev?.os ?? env?.machine?.os,
+      arch: prev?.arch ?? env?.machine?.arch,
+    };
+    this.rollouts.set(target, view);
+    this.onchange();
+    return view;
+  }
+
+  onProgress(payload: EnvironmentProgress): boolean {
+    const prevGen = this.generations.get(payload.target) ?? 0;
+    if (payload.generation < prevGen) return false;
+    if (payload.generation > prevGen) {
+      this.generations.set(payload.target, payload.generation);
+      // Newer generation clears any stale prompt from an older attempt.
+      const activePrompt = this.prompts.get(payload.target);
+      if (activePrompt && activePrompt.generation < payload.generation) this.prompts.delete(payload.target);
+    }
+    const existing = this.rollouts.get(payload.target);
+    const sameAttempt = existing && existing.attempt === payload.attempt;
+    const env = this.environmentById(payload.target);
+    const showSteps = payload.phase === 'push'
+      ? true
+      : sameAttempt
+        ? existing.showSteps
+        : !this.rolledOut.has(payload.target);
+
+    const done: RolloutStepState = sameAttempt
+      ? { ...existing.done }
+      : { auth: false, probe: false, push: false, ready: false };
+
+    switch (payload.phase) {
+      case 'probe':
+        done.auth = true;
+        break;
+      case 'push':
+        done.auth = true;
+        done.probe = true;
+        if (payload.total !== undefined && payload.sent !== undefined && payload.sent >= payload.total && payload.total > 0) {
+          done.push = true;
+        }
+        break;
+      case 'start':
+        done.auth = true;
+        done.probe = true;
+        done.push = true;
+        break;
+      case 'ready':
+        done.auth = true;
+        done.probe = true;
+        done.push = true;
+        done.ready = true;
+        this.markRolledOut(payload.target);
+        this.prompts.delete(payload.target);
+        break;
+      case 'failed':
+        this.prompts.delete(payload.target);
+        break;
+    }
+
+    const next: RolloutView = {
+      target: payload.target,
+      attempt: payload.attempt,
+      generation: payload.generation,
+      phase: payload.phase,
+      showSteps,
+      done,
+      os: payload.os ?? (sameAttempt ? existing.os : undefined) ?? env?.machine?.os,
+      arch: payload.arch ?? (sameAttempt ? existing.arch : undefined) ?? env?.machine?.arch,
+      sent: payload.sent ?? (sameAttempt ? existing.sent : undefined),
+      total: payload.total ?? (sameAttempt ? existing.total : undefined),
+      code: payload.code,
+    };
+    this.rollouts.set(payload.target, next);
+
+    if (env && env.id !== LOCAL_TARGET) {
+      const state = payload.phase === 'ready' ? 'online' : payload.phase === 'failed' ? 'offline' : 'connecting';
+      const offline = payload.phase === 'failed';
+      const machine = (next.os || next.arch)
+        ? { build: env.machine?.build ?? '', os: next.os ?? env.machine?.os ?? '', arch: next.arch ?? env.machine?.arch ?? '', home: env.machine?.home, data: env.machine?.data, capabilities: env.machine?.capabilities }
+        : env.machine;
+      this.environments = this.environments.map((e) => e.id === payload.target ? { ...e, state, offline, asleep: offline ? e.asleep : false, machine } : e);
+    }
+
+    this.onchange();
+    return true;
+  }
+
+  onPrompt(payload: EnvironmentPrompt): boolean {
+    const prevGen = this.generations.get(payload.target) ?? 0;
+    if (payload.generation < prevGen) return false;
+    if (payload.generation > prevGen) this.generations.set(payload.target, payload.generation);
+    if (this.consumedPrompts.has(payload.prompt)) return false;
+    const lost = this.lost.get(payload.target);
+    if (lost) this.lost.set(payload.target, { ...lost, reconnecting: true });
+    // Keep only bounded prompt metadata — never any secret or answer value.
+    this.prompts.set(payload.target, {
+      target: payload.target,
+      attempt: payload.attempt,
+      generation: payload.generation,
+      prompt: payload.prompt,
+      kind: payload.kind,
+      label: payload.label,
+      ...(payload.algorithm ? { algorithm: payload.algorithm } : {}),
+      ...(payload.fingerprint ? { fingerprint: payload.fingerprint } : {}),
+    });
+    this.onchange();
+    return true;
+  }
+
+  consumePrompt(target: TargetId, promptId: string): boolean {
+    if (this.consumedPrompts.has(promptId)) return false;
+    this.consumedPrompts.add(promptId);
+    const active = this.prompts.get(target);
+    if (active?.prompt === promptId) this.prompts.delete(target);
+    this.onchange();
+    return true;
+  }
+
+  onLost(payload: EnvironmentLost, snapshotLiveCues?: () => Array<{ target: TargetId; id: string; cue: { s: State; words: string } }>): boolean {
+    const prevGen = this.generations.get(payload.target) ?? 0;
+    if (payload.generation < prevGen) return false;
+    if (payload.generation > prevGen) this.generations.set(payload.target, payload.generation);
+    if (snapshotLiveCues) {
+      for (const item of snapshotLiveCues()) {
+        if (item.target === payload.target) this.lastSeen.set(recordKey(item.target, item.id), item.cue);
+      }
+    }
+    this.prompts.delete(payload.target);
+    const reconnecting = payload.code === 'sleep';
+    this.lost.set(payload.target, { code: payload.code, generation: payload.generation, reconnecting });
+    this.environments = this.environments.map((e) => e.id === payload.target
+      ? { ...e, state: reconnecting ? 'connecting' : 'offline', offline: !reconnecting }
+      : e);
+    this.onchange();
+    return true;
+  }
+
+  onBack(payload: EnvironmentBack): boolean {
+    const prevGen = this.generations.get(payload.target) ?? 0;
+    if (payload.generation < prevGen) return false;
+    this.generations.set(payload.target, payload.generation);
+    this.lost.delete(payload.target);
+    this.prompts.delete(payload.target);
+    this.markRolledOut(payload.target);
+    this.environments = this.environments.map((e) => e.id === payload.target
+      ? { ...e, state: 'online', offline: false, asleep: false }
+      : e);
+    this.onchange();
+    return true;
+  }
+
+  recordLiveCue(target: TargetId, id: string, cue: { s: State; words: string }) {
+    if (target === LOCAL_TARGET) return;
+    if (this.isTargetOffline(target)) return;
+    this.lastSeen.set(recordKey(target, id), cue);
+  }
+
+  isTargetOffline(target: TargetId): boolean {
+    if (!target || target === LOCAL_TARGET) return false;
+    const lost = this.lost.get(target);
+    if (lost) return !lost.reconnecting;
+    const env = this.environmentById(target);
+    return !!env && (env.offline || env.state === 'offline');
+  }
+
+  isTargetReconnecting(target: TargetId): boolean {
+    if (!target || target === LOCAL_TARGET) return false;
+    const lost = this.lost.get(target);
+    return !!lost?.reconnecting;
+  }
+
+  registerRemoteTab(tab: RemoteTabView) {
+    this.remoteTabs.set(recordKey(tab.target, tab.id), tab);
+    this.tabTarget.set(tab.id, tab.target);
+    this.onchange();
+  }
+
+  remoteTabById(id: string): RemoteTabView | undefined {
+    const target = this.tabTarget.get(id);
+    return target ? this.remoteTabs.get(recordKey(target, id)) : undefined;
+  }
+
+  clearRemoteTab(target: TargetId, id: string) {
+    this.remoteTabs.delete(recordKey(target, id));
+    if (this.tabTarget.get(id) === target) this.tabTarget.delete(id);
+    this.missingAgents.delete(recordKey(target, id));
+    this.onchange();
+  }
+
+  setMissingAgent(info: MissingAgentView) {
+    const key = recordKey(info.target, info.id);
+    this.missingAgents.set(key, info);
+    this.tabTarget.set(info.id, info.target);
+    this.onchange();
+  }
+
+  missingAgentFor(target: TargetId, id: string): MissingAgentView | undefined {
+    return this.missingAgents.get(recordKey(target, id));
+  }
+
+  clearMissingAgent(target: TargetId, id: string) {
+    if (this.missingAgents.delete(recordKey(target, id))) this.onchange();
+  }
+
+  sessionPresentation(target: TargetId, id: string, fallbackCue?: { s: State; words: string }): SessionEnvPresentation {
+    if (!target || target === LOCAL_TARGET) {
+      return { target: LOCAL_TARGET, tag: '', offline: false, reconnecting: false, missingAgent: false };
+    }
+    const env = this.environmentById(target);
+    const tag = env ? (env.sandbox ? 'Sandbox' : env.name) : (this.sandboxTargets.has(target) ? 'Sandbox' : '');
+    const missing = this.missingAgentFor(target, id);
+    if (missing) {
+      return {
+        target,
+        tag,
+        offline: false,
+        reconnecting: false,
+        missingAgent: true,
+        stateLabel: 'No agent installed',
+      };
+    }
+    if (this.isTargetReconnecting(target)) {
+      return {
+        target,
+        tag,
+        offline: false,
+        reconnecting: true,
+        missingAgent: false,
+        stateLabel: this.lost.get(target)?.code === 'sleep' ? 'Reconnecting after sleep' : 'Reconnecting',
+      };
+    }
+    if (this.isTargetOffline(target)) {
+      const last = this.lastSeen.get(recordKey(target, id)) ?? fallbackCue;
+      return {
+        target,
+        tag,
+        offline: true,
+        reconnecting: false,
+        missingAgent: false,
+        stateLabel: 'Offline',
+        lastSeenLabel: lastSeenWords(last),
+        lastSeenState: last?.s,
+      };
+    }
+    return { target, tag, offline: false, reconnecting: false, missingAgent: false };
+  }
+
+  /** Clears a rollout view once the session has moved on to its live terminal. */
+  clearRollout(target: TargetId) {
+    if (this.rollouts.delete(target)) this.onchange();
+  }
+}
+
+const browserStorage: StorageLike | null = typeof localStorage !== 'undefined' ? localStorage : null;
+export const envStore = new EnvironmentStore(browserStorage);

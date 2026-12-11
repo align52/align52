@@ -28,6 +28,7 @@ fn run<'a>(resume: Option<&'a str>, args: &'a [String]) -> Run<'a> {
         prompt: "Fix the build",
         words: None,
         model: None,
+        effort: None,
         resume,
         hook: Path::new("/opt/align52/align52"),
         home: Path::new("/data/agents/x"),
@@ -94,6 +95,15 @@ fn put(w: &mut Watch, patch: PrefPatch) -> Result<(), call::Error> {
 fn commands(list: &[(&str, &str)]) -> PrefPatch {
     let list = list.iter().map(|(agent, command)| line(agent, command));
     PrefPatch::AgentCommands(list.collect())
+}
+
+#[test]
+fn a_new_session_uses_the_most_recently_started_agent() {
+    let mut scene = Scene::new("last-agent");
+    scene.launch_as("Start the first session", Some("claude"));
+    scene.launch_as("Start the next session", Some("codex"));
+    let (_, session, _agent) = scene.launch("Use the last agent");
+    assert_eq!(scene.w.model.sessions[&session].agent, "codex");
 }
 
 #[test]
@@ -526,7 +536,7 @@ fn a_run_starts_through_the_persons_program_and_the_agent_gets_its_task() {
         argv[..6],
         ["/usr/bin/env", "ALIGN52_WRAPPED=by env", "fixture-agent", "env:ALIGN52_WRAPPED", "wait", "--hook"]
     );
-    assert!(argv.last().unwrap().eq("fix the build"));
+    assert_eq!(argv.last().unwrap(), "[prompt]");
     let mut screen = Screen::open(&s.core, terminal);
     screen.until("fix the build");
     screen.until("ALIGN52_WRAPPED=by env");
@@ -592,5 +602,140 @@ fn adding_a_second_command_for_an_existing_agent_fails_in_either_order() {
         vec![old.clone(), old.clone()],
     ] {
         assert!(align52_core::agents::check_commands(&list, std::slice::from_ref(&old)).is_err());
+    }
+}
+
+#[test]
+fn a_provider_only_sandbox_refuses_a_previously_saved_custom_address_at_launch() {
+    let data = Folder::new("saved-endpoint");
+    {
+        let core = Core::start(&data.0);
+        put(
+            &mut core.watch(),
+            commands(&[(
+                "fixture",
+                "ANTHROPIC_BASE_URL=https://custom.invalid fixture-agent",
+            )]),
+        )
+        .unwrap();
+    }
+    let path = path_with(&common::agents(&data.0));
+    let core = Core::start_env(
+        &data.0,
+        &[],
+        &[("PATH", &path), ("ALIGN52_SANDBOX_NETWORK", "providers")],
+    );
+    let mut scene = Scene::on(core, data).running("fixture");
+    let task = scene.capture("Use the configured endpoint");
+    scene
+        .w
+        .until("the provider policy decides the launch", |m| {
+            m.status(task) == align52_proto::Status::Failed || !m.terminals.is_empty()
+        });
+    let session = scene.w.model.thought(task).session_id.unwrap();
+    assert_eq!(
+        scene.w.model.session(session).error.as_deref(),
+        Some("The Provider only sandbox network refuses a custom model address.")
+    );
+    assert!(scene.w.model.terminals.is_empty());
+}
+
+#[test]
+fn assignments_reach_the_agent_without_entering_records_or_terminal_output() {
+    let mut scene = Scene::real("command-env", "fixture");
+    let secret = align52_proto::Uuid::new_v4().to_string();
+    let command = format!(r#"APP_ROUTE="{secret} two" fixture-agent present:APP_ROUTE wait"#);
+    put(&mut scene.w, commands(&[("fixture", &command)])).unwrap();
+    let masked = "APP_ROUTE=•••• fixture-agent present:APP_ROUTE wait";
+    scene.w.sync();
+    let view = serde_json::to_string(&scene.w.model.prefs).unwrap();
+    assert!(view.contains(masked));
+    assert!(!view.contains(&secret));
+    put(
+        &mut scene.w,
+        commands(&[("fixture", masked), ("codex", "codex")]),
+    )
+    .unwrap();
+    let db = rusqlite::Connection::open_with_flags(
+        scene.data.0.join("core.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    for query in [
+        "SELECT data FROM prefs WHERE id='agent_commands'",
+        "SELECT program FROM start_commands WHERE agent='fixture'",
+    ] {
+        let saved: String = db.query_row(query, [], |row| row.get(0)).unwrap();
+        assert!(!saved.contains(&secret));
+    }
+    drop(db);
+    let thought = scene.capture("Check the session environment");
+    scene
+        .w
+        .until("the fixture session has a terminal", |model| {
+            model.thoughts[&thought]
+                .session_id
+                .and_then(|id| model.sessions.get(&id))
+                .is_some_and(|s| s.terminal_id.is_some())
+        });
+    let session = scene.w.model.thought(thought).session_id.unwrap();
+    let terminal = scene.w.model.session(session).terminal_id.unwrap();
+    let mut screen = Screen::open(&scene.core, terminal);
+    screen.until("variable present: true");
+    assert!(!screen.text().contains(&secret));
+    for public in [
+        scene.w.model.stored(),
+        serde_json::to_value(&scene.w.model.terminals).unwrap(),
+        serde_json::to_value(&scene.w.model.sessions).unwrap(),
+        serde_json::to_value(&scene.w.model.agents).unwrap(),
+    ] {
+        assert!(!public.to_string().contains(&secret));
+    }
+}
+
+#[test]
+fn leading_environment_values_are_literal_and_the_program_follows_them() {
+    let input = r#"FIRST="a b" SECOND='c d' EMPTY= THIRD=x\ y fixture-agent arg=x"#;
+    let words = judged("fixture", input).unwrap();
+    assert_eq!(
+        words,
+        [
+            "FIRST=a b",
+            "SECOND=c d",
+            "EMPTY=",
+            "THIRD=x y",
+            "fixture-agent",
+            "arg=x"
+        ]
+    );
+    let error = agents::start("Fixture agent", "fixture-agent", &words, |_| None).unwrap_err();
+    assert_eq!(
+        error,
+        "Align52 finds no program named fixture-agent for the command of Fixture agent"
+    );
+    assert!(judged("fixture", "KEY=private").is_err());
+}
+
+#[test]
+fn the_sandbox_network_checks_start_command_addresses_before_launch() {
+    for word in [
+        "SERVER=https://example.test/api",
+        "HOST=127.0.0.1:8000",
+        "HOST=::1",
+        "HOST=server:8080",
+        "HOST=[::1]:8080",
+        "HOST=model.example.test",
+        "HOST=localhost",
+    ] {
+        let command = words(&format!("{word} agent.sh"));
+        assert!(agents::check_sandbox_command(&command, Some("none")).is_err());
+        assert!(agents::check_sandbox_command(&command, Some("full")).is_ok());
+    }
+    let custom = words("fixture --base-url https://example.test");
+    assert!(agents::check_sandbox_command(&custom, Some("providers")).is_err());
+    for network in ["none", "providers", "full"] {
+        assert!(
+            agents::check_sandbox_command(&words("KEY=opaque agent.sh"), Some(network)).is_ok()
+        );
     }
 }

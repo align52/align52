@@ -1,3 +1,4 @@
+import { Key as ActionKey } from '../kit/key.tsx';
 // The window's own chrome on Windows (host/src/chrome.rs). The Mac has the app's commands in the system's menu bar
 // and the window's three buttons over the page's top row; on Windows the top row is the title bar, and holds both:
 // one quiet menu button at its left, which opens the same commands grouped as the Mac's menus are, each with its
@@ -46,7 +47,7 @@ export function menus(run: Run): Item[] {
       does('Increase terminal text size', 'bigger'), does('Decrease terminal text size', 'smaller'), does('Reset terminal text size', 'reset'), '-', does('Settings', 'settings')] },
     { text: 'Window', items: [{ text: 'Minimize', do: () => windowDoes('minimize') }, { text: caption.max ? 'Restore' : 'Maximize', do: () => windowDoes('maximize') }] },
     '-',
-    { text: 'About Align52', do: () => open({ kind: 'settings', at: 'about' }) },
+    { text: 'About Align52', do: () => open({ kind: 'settings', at: 'general' }) },
     // Closing the window leaves Align52 in the notification area, with its tab at the top of the screen; this ends it.
     { text: 'Quit Align52', do: () => windowDoes('quit') },
   ];
@@ -61,17 +62,18 @@ export function openMenu(run: Run, e: Event = new Event('menu')) {
 /** The menu button. Pressing it leaves the keyboard where it is: Edit's commands act on what has it. */
 export function MenuButton({ run }: { run: Run }) {
   return (
-    <button type="button" class="ib" id="menu-button" title={`Menu  ${spell('⌥')}`} aria-label="Menu" aria-haspopup="menu"
-      onPointerDown={(e) => e.preventDefault()} onClick={(e) => openMenu(run, e)}><I n="menu" /></button>
+    <ActionKey rank="quiet" square type="button" class="ib" id="menu-button" title={`Menu  ${spell('⌥')}`} aria-label="Menu" aria-haspopup="menu"
+      onPointerDown={(e) => e.preventDefault()} onClick={(e) => openMenu(run, e)}><I n="menu" /></ActionKey>
   );
 }
 
 /** The caption buttons, as Windows 11 draws its own: hairline glyphs ten pixels across, Close red under the pointer. */
 export function Caps() {
   const cap = (what: Does, label: string, glyph: preact.JSX.Element) => (
-    <button type="button" class={`wb ${what}${caption.over === what ? ' over' : ''}${caption.down === what ? ' down' : ''}`} aria-label={label} onClick={() => windowDoes(what)}>
+    <span class="window-control"><ActionKey rank="quiet" square class={`wb ${what}`} show={caption.down===what ? 'pressed' : caption.over===what ? 'hover' : undefined}
+      aria-label={label} onClick={() => windowDoes(what)}>
       <svg viewBox="0 0 10 10" aria-hidden="true">{glyph}</svg>
-    </button>
+    </ActionKey></span>
   );
   return (
     <span class="wbs" role="group" aria-label="Window">

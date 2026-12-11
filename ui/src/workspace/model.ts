@@ -1,11 +1,18 @@
 // The workspace page: what it holds while it runs, and what the person does in it. Every record
 // is the core's. Each workspace's arrangement is its project's `layouts` record: kept here as a
 // copy that changes at once and is written back a moment later, never as the page's own data.
+import { sessionChoice, type SessionPick } from './session-choice.ts';
 import { discardChanges } from '../changes.tsx';
 import { past } from './past.ts';
-import type { Runs, Session, StartTerminal, Thought } from '../../../core/proto/protocol.ts';
-import { CallError, uuid7 } from '../client.ts';
-import { agentName, call, endedSays, fail, focus, openQuestions, page, records, redraw, runs, sentence, serves, unheard, why } from '../page.ts';
+import type { AgentCommand, Project, Runs, Session, StartTerminal, Thought } from '../../../core/proto/protocol.ts';
+import { CallError, LOCAL_TARGET, type TargetId, recordKey, uuid7 } from '../client.ts';
+import { groupOf } from './project-members.ts';
+import { pageLive, laptopSettingsReady } from './target-pages.ts';
+import { envStore } from './environments.ts';
+import { cancelEnvironment, connectEnvironment, isRemoteTab, tabTargetOf } from './environments-live.ts';
+import { isSandboxDiffTab, sandboxIdFromDiffTab, sandboxStore } from './sandbox.ts';
+import { startSandboxRequest } from './sandbox-live.ts';
+import { agentName, call, endedSays, fail, focus, openQuestions, page, pref, records, redraw, runs, sentence, serves, unheard, why } from '../page.ts';
 import type { State } from '../ui.tsx';
 import { snap } from './appearance.ts';
 import * as L from './layout.ts';
@@ -19,7 +26,8 @@ export const LOOSE = 'loose';
 
 export type Sheet =
   | { kind: 'move'; project: string; id: string }
-  | { kind: 'settings'; at?: 'thoughts' | 'models' | 'projects' | 'voice' | 'agents' | 'appearance' | 'terminal' | 'about' }
+  | { kind: 'settings'; at?: import('./settings.tsx').Section }
+  | { kind: 'remote-folder'; target: string; onPick?: (path: string) => void }
   | { kind: 'speech' }
   | { kind: 'settle'; thought: string }
   | { kind: 'session'; id: string }
@@ -34,7 +42,9 @@ const ONLY = QUERY.get('project');
 const WINDOW = ONLY && L.WINDOW_ID.test(QUERY.get('window') ?? '') ? QUERY.get('window')! : null;
 export const tabWindow = !!WINDOW;
 /** The host's name for this window. */
-export const windowLabel = ONLY ? `ws-${ONLY}${WINDOW ? '_' + WINDOW : ''}` : 'workspace';
+export const projectWindowLabel = (project: string, target = records.activeTarget) =>
+  target === LOCAL_TARGET ? 'ws-' + project : 'ws-rt-' + target + '--' + project;
+export const windowLabel = ONLY ? `${projectWindowLabel(ONLY, QUERY.get('environment') ?? LOCAL_TARGET)}${WINDOW ? '_' + WINDOW : ''}` : 'workspace';
 /** The host's name of a tab window, and the project and window id it names. */
 export const windowKey = (project: string, window: string) => `${project}_${window}`;
 const keyParts = (key: string) => {
@@ -89,9 +99,12 @@ export const open = (d: Sheet | PaneCommand | { kind:'review'; thought:string })
   if (d.kind === 'open-workspace') return void pickFolder();
   if (d.kind === 'find') {
     if (!records.terminals.has(d.id)) return;
+    // A find opened fresh takes the keys at once (terminal-find.tsx); asked for again, it selects its text to replace,
+    // and never selects what was typed in the frame after it opened.
+    const again = ui.find === d.id;
     ui.find = d.id;
     redraw();
-    requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.terminal-find input')?.select());
+    if (again) requestAnimationFrame(() => document.querySelector<HTMLInputElement>('.terminal-find input')?.select());
     return;
   }
   if (d.kind === 'review') {
@@ -123,7 +136,7 @@ export const dismiss = () => {
 
 // ——— Layouts, written through to the core ———
 
-const layoutStore = new LayoutStore({
+const createLayoutStore = () => new LayoutStore({
   put: (id, tree, if_rev) => call('put', { c: 'layouts', id, if_rev, patch: { tree } }),
   isConflict: (err) => err instanceof CallError && err.code === 'conflict',
   isLocal: (project) => project === LOOSE,
@@ -138,18 +151,48 @@ const layoutStore = new LayoutStore({
   onError: fail,
 });
 
+let layoutStore = createLayoutStore();
+export function resetConnectionState() {
+  for (const engine of engines.values()) engine.dispose();
+  engines.clear();
+  lastTerminal.clear();
+  pendingTabs.clear();
+  shownTab = undefined;
+  ui.starting.clear();
+  ui.typing.clear();
+  ui.stopping.clear();
+  ui.full.clear();
+  ui.openErrors.clear();
+  for (const id of countdowns.keys()) cancelEnding(id);
+  agentTabs.clear();
+  layoutStore = createLayoutStore();
+}
+
 /** The project's whole arrangement: its main window's, with its tab windows' in it. */
 function rootLayout(project: string): L.Layout {
   return layoutStore.get(project);
 }
 const views = new WeakMap<L.Layout, L.Layout>();
 /** The arrangement this window shows of a project: the main window's, or a tab window's own (layout.ts `windowView`). */
+const pendingTabs = new Map<string, string>();
+function showPendingTab(project: string, id: string) {
+  pendingTabs.set(project, id);
+  redraw();
+}
 export function layout(project: string): L.Layout {
   const root = rootLayout(project);
-  if (!WINDOW) return root;
-  let v = views.get(root);
-  if (!v) views.set(root, (v = L.windowView(root, WINDOW)));
-  return v;
+  let view = root;
+  if (WINDOW) {
+    view = views.get(root) ?? L.windowView(root, WINDOW);
+    views.set(root, view);
+  }
+  // Rollout and sign-in belong to this window. A core layout echo or a
+  // resize can replace its saved layout while the person is answering.
+  const pending = pendingTabs.get(project);
+  if (!pending) return view;
+  if (envStore.remoteTabById(pending)) return L.open(view, pending);
+  pendingTabs.delete(project);
+  return view;
 }
 /** Which window shows a tab of a project: this one (`here`), the main window (`main`), a tab window by its id, or none. */
 export function placeOf(project: string, tab: string): 'here' | 'main' | string | undefined {
@@ -167,10 +210,10 @@ const previewsOf = (project: string): L.Beside[] =>
 const hasProjectTab = (project: string) => serves('pages.list') && records.projects.get(project)?.kind === 'folder';
 
 const isTerminalTab = (id: string) =>
-  id !== L.PROJECT && !id.startsWith('result:') && !L.isPageTab(id) && !records.previews.has(id);
+  id !== L.PROJECT && !id.startsWith('result:') && !isSandboxDiffTab(id) && !L.isPageTab(id) && !records.previews.has(id);
 
 /** Cached board-page titles per project so tab labels, drag ghosts, and Move sheets stay readable. */
-const pageMeta = new Map<string, { title: string; maker: string; state: 'draft' | 'truth' | 'idea_bin' }>();
+const pageMeta = new Map<string, { title: string; maker: string; state: import('../../../core/proto/protocol.ts').PageState }>();
 const pageMetaKey = (project: string, address: string) => project + '\n' + address;
 export function rememberProjectPages(project: string, pages: readonly import('../../../core/proto/protocol.ts').BoardPage[]) {
   const prefix = project + '\n';
@@ -269,6 +312,8 @@ export const store = (project: string) => layoutStore.commitDraft(project);
 
 /** The project a terminal belongs to, LOOSE for none. */
 export function projectOf(id: string): string {
+  const remote = envStore.remoteTabById(id);
+  if (remote) return remote.project;
   const t = records.terminals.get(id);
   if (t) return t.project_id ?? LOOSE;
   const start = ui.starting.get(id);
@@ -306,10 +351,13 @@ export function reconcile(widening?: boolean) {
   const knownFor = (project: string, root: L.Layout) => {
     const known = new Set([...records.terminals.values()].filter((t) => (t.project_id ?? LOOSE) === project).map((t) => t.id));
     for (const id of ui.starting.keys()) known.add(id);
+    for (const tab of envStore.remoteTabs.values()) if (tab.project === project) known.add(tab.id);
+    for (const missing of envStore.missingAgents.values()) if (missing.project === project) known.add(missing.id);
     for (const p of previewsOf(project)) known.add(p.id);
     if (hasProjectTab(project)) known.add(L.PROJECT);
     for (const tab of [...L.tabs(root), ...L.awayTabs(root)]) {
       if (tab.startsWith('result:') && (records.thoughts.has(tab.slice(7)) || past.thoughts.some(t => t.id === tab.slice(7)))) known.add(tab);
+      if (isSandboxDiffTab(tab)) known.add(tab);
       if (L.isPageTab(tab) && hasProjectTab(project)) known.add(tab);
     }
     return known;
@@ -362,30 +410,32 @@ export function reconcile(widening?: boolean) {
 export type Cue = { s: State; words: string; activity?: string };
 
 /** The session in a terminal: its newest. */
-export function sessionOf(terminal: string): Session | undefined {
+export function sessionOf(terminal: string, target = records.activeTarget): Session | undefined {
   let found: Session | undefined;
-  for (const s of records.sessions.values()) if (s.terminal_id === terminal && (!found || s.id > found.id)) found = s;
+  for (const s of records.forTarget(target).sessions.values()) if (s.terminal_id === terminal && (!found || s.id > found.id)) found = s;
   return found;
 }
-export const thoughtOf = (s: Session | undefined): Thought | undefined => (s?.thought_id ? records.thoughts.get(s.thought_id) : undefined);
-export const questionOf = (s: Session | undefined) => s?.terminal_id && records.terminals.get(s.terminal_id)?.state === 'running'
-  ? openQuestions().find(q => q.session_id === s.id) : undefined;
+export const thoughtOf = (s: Session | undefined, target = records.activeTarget): Thought | undefined => (s?.thought_id ? records.forTarget(target).thoughts.get(s.thought_id) : undefined);
+export const questionOf = (s: Session | undefined, target = records.activeTarget) => s?.terminal_id && records.forTarget(target).terminals.get(s.terminal_id)?.state === 'running'
+  ? openQuestions(target).find(q => q.session_id === s.id) : undefined;
 
 /** The state a tab, a sidebar row and the rail show for a terminal. */
-export function cue(id: string): Cue {
-  const t = records.terminals.get(id);
-  const s = sessionOf(id);
-  const q = questionOf(s);
+export function cue(id: string, target = records.activeTarget): Cue {
+  const t = records.forTarget(target).terminals.get(id);
+  const s = sessionOf(id, target);
+  const q = questionOf(s, target);
+  const here = target === records.activeTarget;
+  if (s?.activity.at(-1) === 'Prompt waiting') return { s: 'asks', words: 'Prompt waiting', activity: q?.prompt };
   if (q) return { s: 'asks', words: q.reply_via === 'terminal' ? 'Asks in its terminal' : q.source === 'permission' ? 'Asks permission' : 'Needs your answer', activity: q.prompt };
-  const th = thoughtOf(s);
+  const th = thoughtOf(s, target);
   if (th?.workdir?.conflict_files?.length) return { s: 'failed', words: 'Merge conflict', activity: th.workdir.conflict_files.join(', ') };
   if (th && !th.read && th.status === 'failed') return { s: 'failed', words: 'Failed', activity: why(th) };
-  if (th && unheard(th)) return { s: 'ended', words: 'Ended', activity: endedSays(th) };
+  if (th && unheard(th,target)) return { s: 'ended', words: 'Ended', activity: endedSays(th,target) };
   if (th?.status === 'done') return { s: 'ready', words: th.workdir?.changes === 'kept' ? 'Changes kept' : 'Result ready' };
-  if (ui.openErrors.has(id)) return { s: 'failed', words: 'Terminal unavailable' };
-  if (ui.starting.has(id) || (!t && !ui.stopping.has(id))) return { s: 'working', words: 'Opening' };
-  if (!t || t.state !== 'running' || ui.stopping.has(id)) {
-    const words = ui.stopping.has(id) ? 'Stopping' : t?.state === 'lost' ? 'Not running' : t?.exit === null ? 'Stopped' : t?.exit === 0 ? 'Exited' : `Exited (${t?.exit})`;
+  if (here && ui.openErrors.has(id)) return { s: 'failed', words: 'Terminal unavailable' };
+  if (here && ui.starting.has(id) || (!t && !ui.stopping.has(id))) return { s: 'working', words: 'Opening' };
+  if (!t || t.state !== 'running' || here && ui.stopping.has(id)) {
+    const words = here && ui.stopping.has(id) ? 'Stopping' : t?.state === 'lost' ? 'Not running' : t?.exit === null ? 'Stopped' : t?.exit === 0 ? 'Exited' : `Exited (${t?.exit})`;
     return { s: 'ended', words };
   }
   const activity = s?.activity.at(-1);
@@ -397,8 +447,17 @@ export function cue(id: string): Cue {
 }
 
 /** A tab's name: its session's thought or name, else the terminal's title. */
-export function label(id: string): string {
+export function label(id: string, targetId = records.activeTarget): string {
+  if (targetId !== records.activeTarget) {
+    const slice = records.forTarget(targetId), s = sessionOf(id, targetId);
+    return s?.name || thoughtOf(s, targetId)?.text.trim().split('\n', 1)[0] ||
+      (s?.agent && slice.agents.get(s.agent)?.name) || slice.terminals.get(id)?.title || 'Terminal';
+  }
   if (id.startsWith('result:')) return 'Result';
+  if (isSandboxDiffTab(id)) {
+    const sb = sandboxStore.byId(sandboxIdFromDiffTab(id));
+    return sb ? `${sb.name} diff` : 'Sandbox diff';
+  }
   if (L.isPageTab(id)) {
     const address = L.pageTabAddress(id);
     return knownPageMeta(projectOf(id), address)?.title ?? address;
@@ -406,6 +465,10 @@ export function label(id: string): string {
   if (id === L.PROJECT) return 'Project';
   const preview = records.previews.get(id);
   if (preview) return preview.title;
+  const target = tabTargetOf(id);
+  if (target !== LOCAL_TARGET && envStore.missingAgentFor(target, id)) return 'Start session';
+  const remoteTab = envStore.remoteTabById(id);
+  if (remoteTab) return remoteTab.title;
   const s = sessionOf(id);
   const name = s && (s.name || thoughtOf(s)?.text.trim().split('\n', 1)[0] || agentName(s.agent));
   return name || records.terminals.get(id)?.title || ui.starting.get(id)?.title || 'Terminal';
@@ -422,19 +485,23 @@ export function current() {
   if (project === 'empty' || project === 'statistics') return undefined;
   const pane = L.selectedPane(layout(project)), at = pane?.active ?? undefined;
   const preview = at !== undefined && records.previews.has(at);
-  if (at?.startsWith('result:') || (at && L.isPageTab(at))) return {project, pane:pane?.id, surface:at};
+  if (at?.startsWith('result:') || (at && (isSandboxDiffTab(at) || L.isPageTab(at)))) return {project, pane:pane?.id, surface:at};
   return { project, pane: pane?.id, projectTab: at === L.PROJECT, id: preview || at === L.PROJECT ? undefined : at, preview: preview ? at : undefined };
 }
 
-export function show(view: string) {
+export function projectHistoryKey(key: string) {
+  return records.activeTarget === LOCAL_TARGET ? key : key + '/' + records.activeTarget;
+}
+
+export function show(view: string, inThisWindow = false) {
   if (ui.only && view !== ui.only) return;
   if (ui.ready && !['empty','statistics',LOOSE].includes(view) && !records.projects.get(view)?.open) return;
-  if (ui.out.has(view)) return void call('host.window', { do: 'front', project: view }).catch(fail);
+  if (!inThisWindow && ui.out.has(view)) return void call('host.window', { do: 'front', project: view }).catch(fail);
   ui.peek = false;
   if (view === 'empty') page.focus = '.empty-window .key';
   if (records.projects.get(view)?.kind === 'folder') {
-    localStorage.setItem('align52.lastProject', view);
-    localStorage.setItem('align52.visited.' + view, String(Date.now()));
+    localStorage.setItem(projectHistoryKey('align52.lastProject'), view);
+    localStorage.setItem(projectHistoryKey('align52.visited.' + view), String(Date.now()));
   }
   ui.view = view;
   if (view !== 'empty' && view !== 'statistics') {
@@ -452,8 +519,8 @@ function terminalTab(project: string) {
   const candidates = [active, active && records.previews.get(active)?.terminal_id, lastTerminal.get(project), ...L.tabs(l)];
   return candidates.find((id): id is string => !!id && isTerminalTab(id) && !!L.paneOf(l, id));
 }
-export function showTerminals(project: string) {
-  if (ui.out.has(project)) return void call('host.window', { do: 'front', project, at: project }).catch(fail);
+export function showTerminals(project: string, inThisWindow = false) {
+  if (!inThisWindow && ui.out.has(project)) return void call('host.window', { do: 'front', project, at: project }).catch(fail);
   const id = running(project).length || project === LOOSE ? terminalTab(project) : L.paneOf(layout(project), L.PROJECT) ? L.PROJECT : undefined;
   if (id) {
     setLayout(project, (l) => L.open(l, id));
@@ -462,7 +529,7 @@ export function showTerminals(project: string) {
     // when its WebKit window is coming back before its next animation frame.
     if (pane && id !== L.PROJECT) page.focus = `.pane[data-pane="${CSS.escape(pane.id)}"] .term:not([hidden]) .xterm-helper-textarea`;
   }
-  show(project);
+  show(project, inThisWindow);
 }
 export function switchProject(project: string) {
   if (!hasProjectTab(project)) return;
@@ -536,8 +603,8 @@ export function focusTerminal(id: string) {
   requestAnimationFrame(() => {
     const e = engines.get(id);
     // “Before ending a running session”. A tab activation can reach this frame
-    // after the person has already moved to Stop, Close or their retry key.
-    if (ui.sheet || document.activeElement?.closest('[data-ending]')) return;
+    // after the person has already moved to Find, Stop, Close or their retry key.
+    if (ui.sheet || document.activeElement?.closest('[data-ending], .terminal-find')) return;
     if (current()?.id === id && e?.element.isConnected) focus(e.term.textarea);
     else if (L.selectedPane(layout(ui.view))?.active === id) focus('.pane.focus .tab[aria-selected=true]');
   });
@@ -560,30 +627,36 @@ export function newTerminal(project: string, opts: { into?: string; axis?: 'x' |
   return id;
 }
 
-const attaching = new Set<string>();
+const attaching = new Map<string, ReturnType<typeof engine>>();
 /** Opens a tab's stream: a terminal this page starts is started by the same call. One the core will not show in one
  *  more place (`conflict`) says so in its pane, in the core's words, and is not asked for again until the person does. */
 export async function attach(id: string, again = false) {
+  if (!pageLive(records.activeTarget)) return;
   const e = engine(id);
-  if (e.attached || attaching.has(id) || ((ui.full.has(id) || ui.openErrors.has(id)) && !again)) return;
-  attaching.add(id);
+  if (e.attached || attaching.get(id) === e || ((ui.full.has(id) || ui.openErrors.has(id)) && !again)) return;
+  attaching.set(id, e);
   const start = ui.starting.get(id);
   try {
     await e.attach(start);
+    if (engines.get(id) !== e) return;
     ui.openErrors.delete(id);
     ui.full.delete(id);
     ui.starting.delete(id);
+    const attachedTarget = tabTargetOf(id);
+    if (attachedTarget !== LOCAL_TARGET && envStore.rollouts.get(attachedTarget)?.phase === 'ready') {
+      envStore.clearRollout(attachedTarget);
+    }
     const typed = ui.typing.get(id);
     if (typed) {
       ui.typing.delete(id);
       e.type(typed + '\r');
     }
   } catch (err) {
-    if (!engines.has(id)) return;
+    if (engines.get(id) !== e) return;
     if (!start && err instanceof CallError && err.code === 'conflict') ui.full.set(id, sentence(err.message));
     else ui.openErrors.set(id, err instanceof Error ? err.message : String(err));
   } finally {
-    attaching.delete(id);
+    if (attaching.get(id) === e) attaching.delete(id);
   }
   redraw();
 }
@@ -610,7 +683,7 @@ export function closeTab(project: string, id: string) {
     if (active) focusTerminal(active);
     return;
   }
-  if (id.startsWith('result:')) {
+  if (id.startsWith('result:') || isSandboxDiffTab(id)) {
     setLayout(project, (l) => L.close(l, id));
     const next = L.selectedPane(layout(project))?.active;
     if (next) focusTerminal(next);
@@ -618,6 +691,19 @@ export function closeTab(project: string, id: string) {
   }
   // Project is never closed: in a tab window, closing it puts it back in the main window.
   if (id === L.PROJECT) return WINDOW ? putBack(project, id) : switchProject(project);
+  if (isRemoteTab(id)) {
+    const target = tabTargetOf(id);
+    const rollout = envStore.rollouts.get(target);
+    envStore.clearRemoteTab(target, id);
+    const stillConnecting = [...envStore.remoteTabs.values()].some((t) => t.target === target && t.connecting);
+    if (!stillConnecting && rollout && rollout.phase !== 'ready' && rollout.phase !== 'failed') {
+      void cancelEnvironment(target, rollout.attempt).catch(() => {});
+    }
+    setLayout(project, (l) => L.close(l, id));
+    const next = L.selectedPane(layout(project))?.active;
+    if (next) focusTerminal(next);
+    return;
+  }
   const shows = records.previews.get(id);
   if (!shows) return void closeTerminal(project, id);
   void call('delete', { c: 'previews', id }).catch(fail);
@@ -822,20 +908,20 @@ export function focusSession(at: string, via = at) {
 
 /** Whether an ended session can be resumed: its project is open, it is not on a local server,
  *  it holds a resume handle, and its agent is installed, supported, and supports resume. */
-export function canResumeSession(s: Session | undefined): boolean {
-  if (!s || s.state !== 'ended' || s.local_server || !s.resume?.trim()) return false;
-  const project = records.projects.get(s.project_id);
+export function canResumeSession(s: Session | undefined, target = records.activeTarget): boolean {
+  if (!s || s.state !== 'ended' || !s.resume?.trim()) return false;
+  const project = records.forTarget(target).projects.get(s.project_id);
   if (project && !project.open) return false;
-  const health = records.agents.get(s.agent) ?? records.agents.get(s.agent.trim().toLowerCase());
+  const health = records.forTarget(target).agents.get(s.agent) ?? records.forTarget(target).agents.get(s.agent.trim().toLowerCase());
   return Boolean(health?.resume) && runs(health);
 }
 
 /** Whether a session's first action is to resume it rather than to show its terminal: it can be resumed and no
  *  running terminal shows it (a shell its agent ended in shows that shell). */
-export function offersResume(s: Session | undefined): boolean {
-  if (!s || !canResumeSession(s)) return false;
-  const t = s.terminal_id ? records.terminals.get(s.terminal_id) : undefined;
-  return !(t?.state === 'running' && !ui.stopping.has(t.id) && sessionOf(t.id)?.id === s.id);
+export function offersResume(s: Session | undefined, target = records.activeTarget): boolean {
+  if (!s || !canResumeSession(s, target)) return false;
+  const t = s.terminal_id ? records.forTarget(target).terminals.get(s.terminal_id) : undefined;
+  return !(t?.state === 'running' && (target !== records.activeTarget || !ui.stopping.has(t.id)) && sessionOf(t.id, target)?.id === s.id);
 }
 
 const resumingSessions = new Set<string>();
@@ -929,10 +1015,240 @@ export async function openWorkspace(folder: string, create = false) {
   }
 }
 
-export async function pickFolder() {
+export async function pickFolder(target: TargetId = envStore.activeTarget) {
   if (ui.sheet) dismiss();
+  if (target !== LOCAL_TARGET) {
+    open({ kind: 'remote-folder', target });
+    return false;
+  }
   const folder = await call('host.pick', { folder: true }).catch(fail);
   return folder ? openWorkspace(folder,false) : false;
+}
+
+export function laptopCommands(): AgentCommand[] {
+  return (records.forTarget(LOCAL_TARGET).prefs.get('agent_commands')?.value ?? []) as AgentCommand[];
+}
+
+export function startAgent(project: string, agent: string, into?: string, pick?: SessionPick, prompt = '') {
+  localStorage.setItem('align52.lastSessionAgent', agent);
+  localStorage.setItem('align52.lastSessionTime', String(Date.now()));
+  const health = records.agents.get(agent);
+  const managed = records.activeTarget !== LOCAL_TARGET || health?.shell_observer === false || health?.own || laptopCommands().some(c => c.agent === agent);
+  const options = pick ?? sessionChoice(health?.choices, pref('session_defaults').find(row => row.agent === agent)).args;
+  if (!prompt && !Object.keys(options).length && (!managed || project === LOOSE)) return newTerminal(project, { into, title: agentName(agent), type: !managed ? agent : health?.program || agent, agent });
+  // The core attaches the adapter when the shell cannot observe this command.
+  show(project);
+  const id = uuid7();
+  const cancel = awaitAgentTab(id, project, into ?? L.selectedPane(layout(project))?.id);
+  return call('thought.capture', {
+    id, source: prompt ? 'sheet' : 'typed', text: prompt, strokes: [], project_id: project, agent, ...options,
+  }).catch(error => { cancel(); fail(error); });
+}
+
+// A primary-target switch reloads the document. Carry only the user's launch
+// choice across that reload. The destination core supplies the project and
+// agent inventory. Nothing may launch on the departing page.
+const launchKey = 'align52.environment.launch';
+type Launch = { target: TargetId; id: string; agent: string; source: TargetId; project: string; prompt?: string; pick?: SessionPick };
+export function resumeEnvironmentLaunch() {
+  const saved = sessionStorage.getItem(launchKey);
+  if (!saved) return;
+  const launch = JSON.parse(saved) as Launch;
+  if (launch.target !== records.activeTarget || !ui.ready) return;
+  sessionStorage.removeItem(launchKey);
+  const start = async (project: string) => {
+    show(project);
+    if (envStore.environmentById(launch.target)?.sandbox) await laptopSettingsReady();
+    let agent = records.agents.get(launch.agent);
+    if (!agent?.checked) {
+      const inventory = await call('agents.detect', { agents: [launch.agent], unchecked: true });
+      agent = inventory.agents.find(item => item.id === launch.agent) ?? records.agents.get(launch.agent);
+    }
+    if (runs(agent)) {
+      envStore.clearRollout(launch.target);
+      let pick = launch.pick;
+      if (launch.source !== launch.target && pick) {
+        const saved = pref('session_defaults').find(row => row.agent === launch.agent);
+        const choice = sessionChoice(agent?.choices, saved, pick);
+        const place = envStore.environmentById(launch.target)?.name ?? 'the selected environment';
+        if (pick.model && choice.model !== pick.model) {
+          throw Error(`${agentName(launch.agent)} has not offered the selected model on ${place}. Choose a model in New session.`);
+        }
+        if (pick.effort && choice.effort !== pick.effort) {
+          throw Error(`${agentName(launch.agent)} has not offered the selected effort on ${place}. Choose an effort in New session.`);
+        }
+        pick = choice.args;
+      }
+      await startAgent(project, launch.agent, undefined, pick, launch.prompt);
+    } else if (launch.target === LOCAL_TARGET) {
+      fail(new Error('The selected agent is unavailable on this computer.'));
+    } else {
+      envStore.registerRemoteTab({ ...launch, project, connecting: false, title: 'Start session' });
+      envStore.setMissingAgent({ ...launch, project });
+      showPendingTab(project, launch.id);
+    }
+  };
+  const membership = groupOf({ target: launch.source, project_id: launch.project, checkout: '' });
+  const member = membership?.members.find(m => m.target === launch.target);
+  const existing = member ? records.projects.get(member.project_id) : launch.source === launch.target && records.projects.get(launch.project);
+  const isSandbox = !!envStore.environmentById(launch.target)?.sandbox;
+  const sandboxFolder = isSandbox ? [...records.projects.values()].find(p => p.open && p.folder === '/work') : undefined;
+  const folder = sandboxFolder || existing || records.projects.get(ui.view);
+  if (folder?.open && folder.kind === 'folder') return void start(folder.id).catch(fail);
+  if (isSandbox) {
+    void call('project.add', { id: uuid7(), folder: '/work' }).then(start).catch(fail);
+    return;
+  }
+  if (launch.target === LOCAL_TARGET) {
+    void call('host.pick', { folder: true }).then(async path => {
+      if (path) await start(await call('project.add', { id: uuid7(), folder: path }));
+    }).catch(fail);
+  } else open({ kind: 'remote-folder', target: launch.target, onPick: path => {
+    void call('project.add', { id: uuid7(), folder: path }).then(start).catch(fail);
+  } });
+}
+
+export async function startSandboxSession(project: Project, agent: string, pick?: SessionPick, prompt?: string) {
+  const { tabId } = await startSandboxRequest(project, agent, pick, prompt);
+  show(project.id);
+  showPendingTab(project.id, tabId);
+}
+
+export function openSandboxDiff(project: string, tabId: string) {
+  const target = records.projects.get(project)?.open ? project : LOOSE;
+  if (ui.sheet) dismiss();
+  setLayout(target, (l) => L.open(l, tabId));
+  show(target);
+}
+
+export async function startRemoteSession(project: Project | undefined, agent: string, target: TargetId, pick?: SessionPick, prompt?: string) {
+  const env = envStore.environmentById(target);
+  if (!env) return;
+  const origin = project?.id ?? LOOSE;
+  const launch: Launch = { target, id: uuid7(), agent, source: records.activeTarget, project: origin, pick, prompt };
+  sessionStorage.setItem(launchKey, JSON.stringify(launch));
+  if (target === LOCAL_TARGET) localStorage.removeItem(restoreTargetKey);
+  envStore.selectedNewSessionTarget = target;
+  if (target === records.activeTarget && !env.offline) return resumeEnvironmentLaunch();
+  show(origin);
+  envStore.registerRemoteTab({ ...launch, project: origin, title: 'Terminal', connecting: true });
+  showPendingTab(origin, launch.id);
+  await connectEnvironment(target);
+}
+
+export async function selectEnvironment(target: TargetId) {
+  if (target === records.activeTarget) return;
+  sessionStorage.removeItem(launchKey);
+  dismiss();
+  if (target === LOCAL_TARGET) localStorage.removeItem(restoreTargetKey);
+  else {
+    const project = records.projects.get(ui.view)?.id ?? LOOSE;
+    show(project);
+    const id = uuid7();
+    envStore.registerRemoteTab({ target, id, project, connecting: true, title: 'Terminal' });
+    showPendingTab(project, id);
+  }
+  await connectEnvironment(target);
+}
+// A primary selection reloads this webview. Carry just the offline sidebar through that
+// navigation, including its last status. Live connections always supply their own snapshot.
+type SidebarHandoff = ReturnType<typeof offlineSidebar>;
+function offlineSidebar() {
+  return records.targets().filter(target => target !== LOCAL_TARGET && !pageLive(target)).map(target => {
+    const slice = records.forTarget(target);
+    const sets: import('../../../core/proto/protocol.ts').Set[] = [
+      { c: 'projects', put: [...slice.projects.values()], del: [] },
+      { c: 'layouts', put: [...slice.layouts.values()].map(l => ({ ...l, tree: L.normalize(l.tree) })), del: [] },
+      { c: 'terminals', put: [...slice.terminals.values()].map(t => ({ ...t, argv: [], cwd: '', offset: 0 })), del: [] },
+      { c: 'sessions', put: [...slice.sessions.values()].map(s => ({ ...s, name: s.terminal_id ? label(s.terminal_id, target) : s.name,
+        resume: null, activity: [], error: null, thought_id: null, cwd: '' })), del: [] },
+    ];
+    const cues = [...slice.terminals.keys()].map(id => {
+      const key = recordKey(target, id);
+      const { s, words } = envStore.lastSeen.get(key) ?? cue(id, target);
+      return { key, s, words };
+    });
+    return { target, generation: slice.generation, rev: slice.rev, sets, cues };
+  });
+}
+// Chromium snapshots history for a reload before pagehide. Save the rows while the outgoing entry is still current.
+addEventListener('beforeunload', () => {
+  const sidebar = offlineSidebar();
+  if (sidebar.length) history.replaceState({ ...history.state, offlineSidebar: sidebar }, '');
+});
+export function restoreOfflineSidebar() {
+  const state = history.state;
+  const sidebar: SidebarHandoff | undefined = state?.offlineSidebar;
+  if (!sidebar) return;
+  const { offlineSidebar: _, ...rest } = state;
+  history.replaceState(rest, '');
+  for (const { target, generation, rev, sets, cues } of sidebar) {
+    if (target === records.activeTarget || !envStore.environmentById(target) || pageLive(target)) continue;
+    for (const { key, s, words } of cues) envStore.lastSeen.set(key, { s, words });
+    records.applyFor(target, generation, { snap: true, rev, sets }, sets);
+  }
+}
+type RowAction = 'open' | 'project' | 'details' | 'close' | 'stop' | 'background' | 'resume' | 'question';
+type RowDestination = { target: string; generation: number; project: string; id: string; action: RowAction };
+const rowKey = 'align52.environment.row';
+function performRow(d: RowDestination) {
+  if (d.target !== records.activeTarget || records.forTarget(d.target).generation !== d.generation) return;
+  if (d.action === 'project') return showTerminals(d.project);
+  if (d.action === 'question') return window.dispatchEvent(new CustomEvent('align52-question', { detail: d.id }));
+  if (projectOf(d.id) !== d.project) return;
+  switch (d.action) {
+    case 'open':
+      if (!records.terminals.has(d.id)) return;
+      if (!envStore.hasRemoteEnvironments()) return focusSession(d.id);
+      setLayout(d.project, l => L.open(l, d.id));
+      show(d.project, true);
+      return focusTerminal(d.id);
+    case 'details': return details(d.id);
+    case 'close': return closeTab(d.project, d.id);
+    case 'stop': return closeTerminal(d.project, d.id, 'stop');
+    case 'background': return keepInBackground(d.project, d.id);
+    case 'resume': {
+      const session = sessionOf(d.id);
+      if (session) void resumeSession(session.id);
+    }
+  }
+}
+export function rowAction(target: string, project: string, id: string, action: RowAction) {
+  if (!pageLive(target)) return;
+  const destination = { target, generation: records.forTarget(target).generation, project, id, action };
+  if (target === records.activeTarget) return performRow(destination);
+  sessionStorage.setItem(rowKey, JSON.stringify(destination));
+  if (target === LOCAL_TARGET) localStorage.removeItem(restoreTargetKey);
+  void call('host.environment_connect', { target }).catch(error => {
+    sessionStorage.removeItem(rowKey);
+    fail(error);
+  });
+}
+export function restoreRow() {
+  const item = sessionStorage.getItem(rowKey);
+  if (item) {
+    sessionStorage.removeItem(rowKey);
+    performRow(JSON.parse(item));
+  }
+}
+export const restoreTargetKey = 'align52.windowTarget.' + windowLabel;
+
+export async function retryRemoteTab(target: TargetId, tabId: string) {
+  const tab = envStore.remoteTabs.get(recordKey(target, tabId));
+  if (!tab) return;
+  envStore.registerRemoteTab({ ...tab, connecting: true });
+  await connectEnvironment(target);
+}
+
+/** Replaces a container-without-agent notice with a plain shell terminal in that environment. */
+export function openRemoteShell(target: TargetId, tabId: string, projectId: string) {
+  envStore.clearMissingAgent(target, tabId);
+  envStore.remoteTabs.delete(recordKey(target, tabId));
+  envStore.tabTarget.set(tabId, target);
+  ui.starting.set(tabId, { project: projectId === LOOSE ? null : projectId, argv: [], title: 'Terminal' });
+  setLayout(projectId, (l) => L.open(l, tabId));
+  focusTerminal(tabId);
+  redraw();
 }
 
 export function textSizeBy(id: string, change: 1 | -1 | 0) {
@@ -989,7 +1305,7 @@ const outOnItsOwn = (project: string) => (WINDOW && project === ONLY ? projectOu
 /** The host's name for the window that is a project's main window. */
 export function homeLabel(project: string) {
   if (!WINDOW && ui.only === project) return windowLabel;
-  return outOnItsOwn(project) ? `ws-${project}` : 'workspace';
+  return outOnItsOwn(project) ? projectWindowLabel(project) : 'workspace';
 }
 
 /** Sends `at` (main.tsx `arrive`) to the window that shows tab `tab` of a project, or, for none, to its main window. */

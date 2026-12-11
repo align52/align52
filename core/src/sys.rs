@@ -54,6 +54,85 @@ mod queue_tests {
     }
 }
 
+/// Addresses actually assigned to this computer when establishing sandbox egress.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+pub(crate) fn interface_addresses() -> std::io::Result<std::collections::BTreeSet<std::net::IpAddr>>
+{
+    let mut addresses = std::collections::BTreeSet::new();
+    {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+        let mut first = std::ptr::null_mut();
+        // getifaddrs owns this linked list until freeifaddrs; the address
+        // family determines the concrete sockaddr layout.
+        unsafe {
+            if libc::getifaddrs(&mut first) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let mut cursor = first;
+            while let Some(entry) = cursor.as_ref() {
+                if let Some(addr) = entry.ifa_addr.as_ref() {
+                    match i32::from(addr.sa_family) {
+                        libc::AF_INET => {
+                            let sin = &*entry.ifa_addr.cast::<libc::sockaddr_in>();
+                            addresses.insert(IpAddr::V4(Ipv4Addr::from(
+                                sin.sin_addr.s_addr.to_ne_bytes(),
+                            )));
+                        }
+                        libc::AF_INET6 => {
+                            let sin = &*entry.ifa_addr.cast::<libc::sockaddr_in6>();
+                            addresses.insert(IpAddr::V6(Ipv6Addr::from(sin.sin6_addr.s6_addr)));
+                        }
+                        _ => (),
+                    }
+                }
+                cursor = entry.ifa_next;
+            }
+            libc::freeifaddrs(first);
+        }
+    }
+    Ok(addresses)
+}
+
+/// Read the Windows interfaces directly, including IPv6, for each sandbox dial.
+#[cfg(windows)]
+#[allow(unsafe_code)]
+pub(crate) fn interface_addresses() -> std::io::Result<std::collections::BTreeSet<std::net::IpAddr>>
+{
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    use windows_sys::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetUnicastIpAddressTable};
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC};
+    let mut addresses = std::collections::BTreeSet::new();
+    let mut table = std::ptr::null_mut();
+    // IP Helper owns the variable-length table until FreeMibTable. The
+    // family discriminator selects the matching sockaddr union member.
+    unsafe {
+        let status = GetUnicastIpAddressTable(AF_UNSPEC, &mut table);
+        if status != 0 {
+            return Err(std::io::Error::from_raw_os_error(status as i32));
+        }
+        let rows =
+            std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize);
+        for row in rows {
+            match row.Address.si_family {
+                AF_INET => {
+                    addresses.insert(IpAddr::V4(Ipv4Addr::from(
+                        row.Address.Ipv4.sin_addr.S_un.S_addr.to_ne_bytes(),
+                    )));
+                }
+                AF_INET6 => {
+                    addresses.insert(IpAddr::V6(Ipv6Addr::from(
+                        row.Address.Ipv6.sin6_addr.u.Byte,
+                    )));
+                }
+                _ => (),
+            }
+        }
+        FreeMibTable(table.cast());
+    }
+    Ok(addresses)
+}
+
 /// “The workspace”: a Finder launch can inherit only 256 descriptors. Raise
 /// this process's soft limit before creating sockets, PTYs or the runtime.
 /// Leave the hard limit and an already larger soft limit alone.
@@ -319,6 +398,46 @@ mod unix {
         pub fn kill(&self) {}
     }
 
+    pub(crate) fn retire_sandbox_watcher(
+        _marker: &Path,
+        data: &Path,
+        id: &str,
+    ) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        let candidates: Vec<i32> = {
+            let found = Command::new("/usr/sbin/lsof")
+                .args(["-nP", "-t", "--"])
+                .arg(_marker)
+                .output()
+                .map_err(|e| e.to_string())?;
+            String::from_utf8_lossy(&found.stdout)
+                .lines()
+                .filter_map(|s| s.parse().ok())
+                .collect()
+        };
+        #[cfg(not(target_os = "macos"))]
+        let candidates = processes();
+        for pid in candidates {
+            if let Some(args) = arguments(pid)
+                && let [_, role, folder, sandbox] = args.as_slice()
+                && matches!(
+                    role.as_str(),
+                    "sandbox-watch" | "sandbox-watch-v3" | "sandbox-watch-v4"
+                )
+                && Path::new(folder) == data
+                && sandbox == id
+            {
+                signal_process(pid as u32, true);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn available_bytes(directory: &Path) -> io::Result<u64> {
+        let volume = rustix::fs::statvfs(directory)?;
+        Ok(volume.f_bavail.saturating_mul(volume.f_frsize))
+    }
+
     /// Only Windows opens a window for a program that has none to write in.
     pub fn no_window(_: &mut Command) {}
 
@@ -326,6 +445,19 @@ mod unix {
     pub fn peer_pid(stream: &Stream) -> Option<u32> {
         let pid = stream.peer_cred().ok()?.pid()?;
         u32::try_from(pid).ok()
+    }
+
+    pub fn same_user(stream: &Stream) -> bool {
+        stream
+            .peer_cred()
+            .is_ok_and(|c| own_uid().ok() == Some(c.uid()))
+    }
+
+    #[allow(unsafe_code)]
+    pub fn session_of(pid: u32) -> Option<u32> {
+        // SAFETY: getsid reads the session ID for a numeric PID.
+        let sid = unsafe { libc::getsid(i32::try_from(pid).ok()?) };
+        u32::try_from(sid).ok().filter(|v| *v > 0)
     }
 
     /// The process group of process `pid`.
@@ -760,7 +892,7 @@ mod unix {
     /// reports the creator of a socket pair, which is this process, through
     /// the same call the peer check uses: both sides of that comparison come
     /// from one source.
-    fn own_uid() -> io::Result<u32> {
+    pub(crate) fn own_uid() -> io::Result<u32> {
         Ok(UnixStream::pair()?.0.peer_cred()?.uid())
     }
 
@@ -1364,6 +1496,63 @@ mod windows {
         fn drop(&mut self) {
             // SAFETY: `Owned` holds a handle it opened and closes it once.
             unsafe { CloseHandle(self.0) };
+        }
+    }
+
+    pub(crate) fn retire_sandbox_watcher(
+        _marker: &Path,
+        data: &Path,
+        id: &str,
+    ) -> Result<(), String> {
+        // Match the exact argv emitted by std::process::Command (quoted data
+        // directory when it contains spaces). Pin the candidate's process
+        // handle before reading its command line again, to exclude PID reuse.
+        let script = r#"
+$ErrorActionPreference = 'Stop'
+$d = $env:A52_WATCH_DATA
+$sandboxId = $env:A52_WATCH_ID
+$pattern = '^(?:"[^"]+"|[^" ]+) sandbox-watch(?:-v[34])? (?:"' + [regex]::Escape($d) + '"|' + [regex]::Escape($d) + ') ' + [regex]::Escape($sandboxId) + '$'
+foreach ($candidate in Get-CimInstance Win32_Process -Filter "CommandLine LIKE '%sandbox-watch%'") {
+    if ($candidate.CommandLine -cmatch $pattern) {
+        $p = Get-Process -Id $candidate.ProcessId -ErrorAction SilentlyContinue
+        if ($null -ne $p) {
+            try {
+                $null = $p.Handle
+                $live = Get-CimInstance Win32_Process -Filter "ProcessId=$($p.Id)"
+                if ($live.CommandLine -cmatch $pattern) { $p.Kill() }
+            } finally { $p.Dispose() }
+        }
+    }
+}
+"#;
+        let mut cmd = Command::new("powershell.exe");
+        no_window(&mut cmd);
+        let status = cmd
+            .args(["-NoProfile", "-NonInteractive", "-Command", script])
+            .env("A52_WATCH_DATA", data)
+            .env("A52_WATCH_ID", id)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map_err(|e| e.to_string())?;
+        status
+            .success()
+            .then_some(())
+            .ok_or_else(|| "The previous sandbox disk watcher could not be retired.".into())
+    }
+
+    pub(crate) fn available_bytes(directory: &Path) -> io::Result<u64> {
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        let path: Vec<_> = directory.as_os_str().encode_wide().chain(Some(0)).collect();
+        let mut available = 0;
+        // SAFETY: the directory is NUL terminated and the output lives through the call.
+        let ok =
+            unsafe { GetDiskFreeSpaceExW(path.as_ptr(), &mut available, null_mut(), null_mut()) };
+        if ok == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(available)
         }
     }
 
@@ -2084,7 +2273,9 @@ pub(crate) fn exchange(from: &std::path::Path, to: &std::path::Path) -> std::io:
     let result = unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) };
     #[cfg(target_os = "linux")]
     let result = unsafe {
-        libc::renameat2(
+        // musl has no renameat2 wrapper. The kernel operation is identical.
+        libc::syscall(
+            libc::SYS_renameat2,
             libc::AT_FDCWD,
             a.as_ptr(),
             libc::AT_FDCWD,

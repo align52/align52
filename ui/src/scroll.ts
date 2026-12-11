@@ -6,7 +6,7 @@ import { options } from 'preact';
 
 // “Depth by rank”: a scrolling area inside a panel ends in a soft edge, never a hard cut: a sheet, Settings, the tabs,
 // a preview, a menu.
-const SCROLLERS = '.tree, .sh-b, .set-pane, .tabs, .pv-do, .pv-b, .md-t, .surface-menu, .agent-list';
+const SCROLLERS = '.tree, .sh-b, .set-pane, .tabs, .pv-do, .pv-b, .md-t, .surface-menu';
 function mark(el: Element) {
   const more = [
     el.scrollTop > 1 && 'up', el.scrollTop + el.clientHeight < el.scrollHeight - 1 && 'down',

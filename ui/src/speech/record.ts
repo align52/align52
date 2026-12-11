@@ -1,3 +1,4 @@
+import { envStore } from '../workspace/environments.ts';
 // Voice, recorded by the page so it is the same on every system (design §8, "What the recorder does"). The person holds
 // the talk key (⌥Space, or the `talk_key` preference) in a reply field, or presses and holds the microphone control; a short click on the control
 // keeps it on until the next click or Return. The microphone is asked for then and never before, heard through an
@@ -10,32 +11,21 @@
 // (local.ts), the page reports the level and the transcript as it grows (`dictation.report`), and when the person has
 // let go, the whole transcript: the core does with it exactly what it does with a service's answer.
 //
-// A dictation is one of two things (the core's targets): a new thought (via the background hold-to-talk shortcut), or
-// words for a reply field, which arrive in the dictation's row and are put at the field's caret for the person to send.
-import type { DictationTarget } from '../../../core/proto/protocol.ts';
 import { uuid7 } from '../client.ts';
-import { holds, isModifier, recorder } from '../keys.ts';
-import { talkKey } from '../page.ts';
-import { call, client, focus, pref, records, redraw } from '../page.ts';
-import { into } from '../way.ts';
+import { call, client, pref, records, redraw } from '../page.ts';
+import { type Destination, type Field, fieldDestination } from './destination.ts';
 import { type Heard, feed, hear, local, model, ready, stop } from './local.ts';
 import { Loud } from './loud.ts';
 import { BYTES, Pcm } from './pcm.ts';
-import { HERE, MICROPHONE } from '../system.ts';
 
-export type Field = HTMLTextAreaElement | HTMLInputElement;
-const FIELDS = '.reply input';
-/** A key held shorter than this starts nothing, as in 1.2. */
-const HOLD = 150;
+
 /** A press of the control shorter than this is a click: it stays on. */
 const CLICK = 350;
 
 export const talk = {
   /** The dictation this page recorded, while its row is there: recording, being written down, heard or failed. */
   id: '',
-  kind: '' as '' | DictationTarget['kind'],
-  /** The field its words are for. */
-  field: null as Field | null,
+  destination: null as Destination | null,
   /** The microphone is being opened: the first time the system asks the person. */
   asking: false,
   /** Kept on by a click, until the next click or Return; else it ends with the hold. */
@@ -51,10 +41,8 @@ export const talk = {
 };
 
 /** Whether voice can be turned into text: by the speech service the person chose, or on this machine. */
-export const voiced = () => !!pref('speech_by') || ready();
-/** Why not, in words. */
-const needs = () =>
-  local.now?.model === 'fetching' ? `Speech on ${HERE} is still downloading (${Math.floor((100 * local.now.have) / local.now.of)}%).` : `Voice needs setting up first: on ${HERE}, or with a speech service.`;
+const remoteSpeech = () => client.bridge.route && envStore.environmentById(client.bridge.route.target)?.providers?.includes('speech_transcription');
+export const voiced = () => !!remoteSpeech() || !!pref('speech_by') || ready();
 /** What the host says when its helper cannot write a dictation down. */
 const WHY: Record<string, string> = {
   model: 'The local speech model is missing or damaged.',
@@ -64,6 +52,8 @@ const WHY: Record<string, string> = {
 
 type Ear = { node: AudioWorkletNode; rate: number; ctx: AudioContext; deaf(): void; close(): void };
 let ear: Ear | null = null;
+let opening: Ear | null = null;
+let releasePending = false;
 /** The attempt under way; one that was given up meanwhile sees another number. */
 let attempt = 0;
 let ending = 0;
@@ -82,7 +72,7 @@ export const audio = () => (ear ? { state: ear.ctx.state, time: ear.ctx.currentT
 /** This page's dictation, as the core has it. */
 export const mine = () => (talk.id ? records.dictations.get(talk.id) : undefined);
 
-async function open(): Promise<Ear> {
+async function open(current: () => boolean): Promise<Ear> {
   // Validate the stand-in or acquire the microphone stream BEFORE creating an AudioContext, so refused permissions or
   // invalid test sources never allocate and fire-and-forget close CoreAudio/WebAudio contexts back to back.
   let stream: MediaStream | null = null;
@@ -102,6 +92,7 @@ async function open(): Promise<Ear> {
   let ctx: AudioContext | null = null;
   let deaf = () => stream?.getTracks().forEach((t) => t.stop());
   try {
+    if (!current()) throw null;
     ctx = new AudioContext();
     let heard: AudioNode;
     if (talk.source === 'tone') {
@@ -138,7 +129,15 @@ async function open(): Promise<Ear> {
     mute.gain.value = 0;
     heard.connect(node).connect(mute).connect(ctx.destination);
     void ctx.resume();
-    return { node, rate: ctx.sampleRate, ctx, deaf, close: () => (deaf(), (node.port.onmessage = null), void ctx!.close()) };
+    let stopped = false, closed = false;
+    const stopInput = () => { if (!stopped) { stopped = true; deaf(); } };
+    return { node, rate: ctx.sampleRate, ctx, deaf:stopInput, close() {
+      if (closed) return;
+      closed = true;
+      stopInput();
+      node.port.onmessage = null;
+      void ctx!.close();
+    } };
   } catch (e) {
     deaf();
     if (ctx) await ctx.close().catch(() => {});
@@ -147,13 +146,16 @@ async function open(): Promise<Ear> {
 }
 
 function shut() {
+  opening?.close();
+  opening = null;
+  releasePending = false;
   ear?.close();
   ear = null;
   clearTimeout(ending);
   ending = 0;
 }
 function reset() {
-  Object.assign(talk, { id: '', kind: '', field: null, asking: false, latched: false, local: false });
+  Object.assign(talk, { id: '', asking: false, latched: false, local: false });
 }
 
 /** A line from the host's helper for the dictation `id`: the transcript as it grows goes into the dictation's row
@@ -174,7 +176,7 @@ function heardHere(id: string, h: Heard) {
     reset();
     hearing = '';
     talk.said = WHY[h.error] ?? WHY.engine!;
-    voiceStatus(talk.said);
+
     // The host removed a model it could not read: Settings offers it again.
     if (h.error === 'model') void model().catch(() => {});
     if (row) void call('dictation.cancel', { id }).catch(() => {});
@@ -182,27 +184,26 @@ function heardHere(id: string, h: Heard) {
   }
 }
 
-/** A capture failure stays in the status menu until the next capture begins. */
-const voiceStatus = (error?: string) => void call('host.voice_status', error ? {error} : {}).catch(() => {});
-
-/** Starts a dictation for `target`, its words for `field`. False when it could not start; `talk.said` says why. */
-export async function begin(target: DictationTarget, field: Field | null): Promise<boolean> {
-  if (talk.id || talk.asking) return false;
-  voiceStatus();
-  const here = !pref('speech_by');
+/** Starts one text dictation at the destination chosen on key-down. */
+export async function begin(destination: Destination): Promise<boolean> {
+  if (talk.asking || (talk.id && !talk.said)) return false;
+  if (talk.id) cancel();
+  talk.destination = destination;
+  const remote = remoteSpeech() ? client.bridge.route : undefined;
+  const here = !remote && !pref('speech_by');
   if (here && !ready()) {
-    talk.said = 'service';
-    voiceStatus(needs());
+    talk.said = 'Speech recognition needs to be set up.';
     redraw();
     return false;
   }
   const mine = ++attempt, id = uuid7();
-  Object.assign(talk, { asking: true, said: '', kind: target.kind, field, local: here });
+  Object.assign(talk, { asking: true, said: '', local: here });
   redraw();
   let mic: Ear | null = null, helper = false;
   try {
-    mic = await open();
-    if (mine !== attempt) throw null;
+    mic = await open(() => mine === attempt && !releasePending);
+    if (mine !== attempt || releasePending) throw null;
+    opening = mic;
     // What is heard before there is somewhere to send it waits, so the first word is not lost.
     const pcm = new Pcm(mic.rate), early: Uint8Array[] = [];
     let sink: ((bytes: Uint8Array) => void) | null = null, room = 0;
@@ -215,7 +216,12 @@ export async function begin(target: DictationTarget, field: Field | null): Promi
       if (room <= 0) end();
     };
     frames = 0;
-    mic.node.port.onmessage = ({ data }: MessageEvent<Float32Array | null>) => (data ? ((frames += data.length), send(pcm.push(data))) : finish());
+    let drained = false;
+    mic.node.port.onmessage = ({ data }: MessageEvent<Float32Array | null>) => {
+      if (mine !== attempt) return;
+      if (data) { frames += data.length; send(pcm.push(data)); }
+      else { drained = true; if (ear) finish(); }
+    };
     if (here) {
       // The helper first: without it there is nothing to begin. It loads its model while the person speaks.
       hearing = id;
@@ -223,12 +229,14 @@ export async function begin(target: DictationTarget, field: Field | null): Promi
       helper = true;
       if (mine !== attempt) throw null;
     }
-    const heard = await client.dictate({ id, target, local: here }, { onclose: shut });
+    if (remote) await call('host.environment_key_use', { target: remote.target, usage: 'speech_transcription' });
+    const heard = await client.dictate({ id, target: {kind:'text'}, local: here }, { onclose: () => { if (talk.id === id) shut(); } });
     // A stream when the core writes it down, none when this machine does.
     if (mine !== attempt || !!heard.stream === here) {
       void call('dictation.cancel', { id }).catch(() => {});
       throw mine === attempt ? new Error(here ? 'A speech service was chosen meanwhile. Try again.' : 'No speech service is set up') : null;
     }
+    opening = null;
     ear = mic;
     Object.assign(talk, { id, asking: false });
     const stream = heard.stream;
@@ -244,18 +252,30 @@ export async function begin(target: DictationTarget, field: Field | null): Promi
       };
     }
     early.splice(0).forEach(send);
+    if (releasePending) {
+      releasePending = false;
+      if (drained) finish();
+      else end();
+    }
     redraw();
     return true;
   } catch (e) {
     mic?.close();
     if (helper) stop(id, true);
     if (mine === attempt) {
+      opening = null;
+      releasePending = false;
       if (hearing === id) hearing = '';
       reset();
+      if (e === null) {
+        talk.destination = null;
+        redraw();
+        return false;
+      }
       talk.said = e instanceof DOMException && e.name === 'NotAllowedError'
-        ? `The microphone was not allowed. Align52 can be allowed in ${MICROPHONE}.`
-        : typeof e === 'string' ? (WHY[e] ?? e) : e instanceof Error ? e.message : String(e);
-      voiceStatus(talk.said);
+        ? 'Align52 needs permission to use the microphone.'
+        : typeof e === 'string' && WHY[e] ? WHY[e]! : mic ? 'Speech recognition could not start.' : 'Align52 could not open the microphone.';
+
       if (e === 'model') void model().catch(() => {});
     }
     redraw();
@@ -270,11 +290,11 @@ function finish() {
   const id = talk.id;
   // The helper's input ends with the last samples: it writes down what is left and is gone.
   if (talk.local) stop(id, false);
-  void call('dictation.finish', { id }).catch((e) => {
+  void call('dictation.finish', { id }).catch(() => {
     if (talk.id !== id) return;
     reset();
-    talk.said = e instanceof Error ? e.message : String(e);
-    voiceStatus(talk.said);
+    talk.said = 'Speech recognition could not finish.';
+
     redraw();
   });
   redraw();
@@ -282,7 +302,14 @@ function finish() {
 
 /** Letting go: the microphone stops now, what the worklet still holds is handed over, and the core takes it from there. */
 export function end() {
-  if (talk.asking) return cancel();
+  if (talk.asking) {
+    if (!releasePending) {
+      releasePending = true;
+      opening?.deaf();
+      opening?.node.port.postMessage(0);
+    }
+    return;
+  }
   if (!ear || ending) return;
   ear.deaf();
   ear.node.port.postMessage(0);
@@ -298,19 +325,9 @@ export function cancel() {
   hearing = '';
   reset();
   talk.said = '';
+  talk.destination = null;
   if (id) void call('dictation.cancel', { id }).catch(() => {});
   redraw();
-}
-
-/** Puts words into the reply field they were spoken for at its caret; nothing is sent. */
-function place(words: string) {
-  const el = talk.field?.isConnected ? talk.field : null;
-  if (!el || !words.trim()) return;
-  const { text, caret } = into(el.value, el.selectionStart ?? el.value.length, el.selectionEnd ?? el.value.length, words);
-  el.value = text;
-  el.setSelectionRange(caret, caret);
-  el.dispatchEvent(new Event('input', { bubbles: true }));
-  focus(el);
 }
 
 /** After every change of the records: words that were heard go into their field and their row is dismissed; a
@@ -320,54 +337,24 @@ export function follow() {
   const row = mine();
   // Gone or failed while the helper still runs (cancelled elsewhere, or the core waited too long): it is ended.
   if ((!row || row.phase === 'failed') && hearing === talk.id) (stop(hearing, true), (hearing = ''));
-  if (!row) return (shut(), reset());
+  if (!row) return (shut(), reset(), void (talk.destination = null));
   if (row.phase === 'failed') {
     shut();
-    if (row.error && row.error !== talk.said) { talk.said = row.error; voiceStatus(row.error); }
+    const error = row.error ?? '';
+    talk.said = /could not be called|connect|unreachable|did not answer/i.test(error) ? 'Align52 could not reach the speech service.'
+      : /nothing was heard/i.test(error) ? 'The microphone did not pick up any words.'
+      : /refused the key|wants a key/i.test(error) ? 'The speech service needs a valid key.'
+      : 'Speech recognition could not transcribe the recording.';
   }
   if (row.phase !== 'heard') return;
-  place(row.text);
+  if (row.text.trim() && talk.destination?.element.isConnected) talk.destination.insert(row.text);
   cancel();
 }
 
 // ——— The gestures ———
 
-const speak = (field: Field | null) => void begin({ kind: 'text' }, field);
-
-/** The reply field speech goes to when it has the keyboard; none inside a terminal. */
-function fieldNow(): Field | null {
-  const at = document.activeElement;
-  if (at instanceof Element && at.closest('.xterm')) return null;
-  return at instanceof Element && at.matches(FIELDS) ? (at as Field) : null;
-}
-
-let wait = 0, held = false, pressed = 0;
-document.addEventListener('keydown', (e) => {
-  const busy = talk.asking || !!talk.id;
-  // Escape cancels at any point; Return ends a recording that a click keeps on.
-  if (e.key === 'Escape' && (busy || talk.said)) cancel();
-  else if (e.key === 'Enter' && ear && talk.latched) end();
-  else if (!recorder.on && holds(e, talkKey()) && fieldNow()) {
-    if (!e.repeat && !wait && !held && !busy) {
-      const field = fieldNow();
-      wait = window.setTimeout(() => {
-        wait = 0;
-        held = true;
-        talk.latched = false;
-        speak(field);
-      }, HOLD);
-    }
-  } else return;
-  e.preventDefault();
-  e.stopImmediatePropagation();
-}, true);
-// Letting go of the key or of any modifier held with it ends it: with Command held, a Mac never says the key came up.
-document.addEventListener('keyup', (e) => {
-  if (e.code !== talkKey().code && !isModifier(e)) return;
-  clearTimeout(wait);
-  wait = 0;
-  if (held) (held = false), end();
-}, true);
+const speak = (field: Field | null) => field && void begin(fieldDestination(field));
+let pressed = 0;
 
 // “Settings” and “Timing”. A hold means record. Before speech is set up,
 // only a completed click asks for setup, so the sheet stays under a held pointer.
@@ -379,6 +366,7 @@ export const control = {
   down(e: PointerEvent, field: Field | null) {
     if (e.button !== 0) return;
     e.preventDefault();
+    if (talk.said) cancel();
     if (talk.asking || talk.id) return void (ear && end());
     const key = e.currentTarget!;
     setupPress.delete(key);

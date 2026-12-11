@@ -1,10 +1,4 @@
-# Many views, package S: what the statistics views need from the service
-
-The two statistics windows of the proposal (across projects, and inside one project) draw from one call, `usage.read`. This package gives that call what the mocked windows draw and the service lacked. It builds no view. The code is `core/src/usage/stats.rs` (joins, waits, lines, the live sessions, the project view, the background reading of plan, record and git), `core/src/usage/limits.rs` (Claude Code's own reading of the week), `core/src/usage.rs` (the call), the tables `usage_waits`, `usage_commits` and `usage_heads` at the end of `core/src/store.rs`, and the types in `core/proto/src/usage.rs`. `docs/build/usage-service.md` still describes the tokens and limits underneath.
-
-## Built
-
-A page check gives the service its figures with `fixture.usage` (only a core built with its test fixtures answers): sessions with their turns (stored as a reading would; a session's `worker` stands as given, where a real session's is set from the service's own worker terminals), limits, waits, record lines, commits (a file may name its part in place of the registry) and live sessions given as they are. Everything else runs as with real files.
+# Statistics service
 
 ## The call, for the view package
 
@@ -58,32 +52,3 @@ A fixture's turns are stored one row per turn; a fixture sub-agent turn goes wit
 - A tie by time (`joined: "time"`) is certain in the sense stated above (one candidate), not a guess among several; a line with several candidates stays untied.
 - Unknown: a write no turn takes (counted in `writes.writes`, not in `by_session` or `by_time`); lines of a file no part holds (`part: null`); a commit's session where it names no agent or several, or where no or several sessions of it were in a turn (`session: null`); lines when the folder is no git checkout or git cannot be asked (`lines_known: "unknown"` with `lines_note`); `since` of a session whose change the service did not see; `tokens` of a live session before its first turn was read.
 - No money figure is added. `agent_cost_usd` stays Claude Code's own estimate where it was.
-
-## Turned
-
-## Waits
-
-- The views are not built (package after this one).
-- The record's own `when` is the system's clock; in a test with the fixture clock held elsewhere, a write and a turn must be made on the same clock (the test reads the line's time back).
-- Codex threads name no parent prompt; their tokens go with their session's turn by time, as estimated. Antigravity and Copilot report no sub-agents.
-- A write by an agent whose session works outside the project's folder (a worker in a copy of the project started outside Align52) is tied to no turn: its session is not the project's, and the line names no session.
-- An entry removed from the plan no longer tells its part; its writes count toward no part (`part: null`) unless the key itself is a part's.
-- The figures against the owner's real data were checked outside the repository; they are in the hand-back, not here.
-
-## Seam
-
-- `core/src/store.rs`: one migration appended after `SCHEMA_USAGE` (`SCHEMA_USAGE_STATS`, `CREATE … IF NOT EXISTS`). A package that also appends a migration must keep both entries in one order at the join.
-- `core/proto/tests/wire.rs`: `Name::ALL.len()` is 126 and devices' calls 86 with `fixture.usage`; a package that adds a call adds to both.
-- `core/proto/tests/project/wire.rs`: only the `usage.read` example changed.
-- `core/src/effects.rs` (`published` calls `usage::stats::observe`), `core/src/live.rs` (`marks` for the live sessions, and `usage::touched` where a mark appears or goes), `core/src/registry.rs` (`Owners`: the registry asked which element holds a file), `core/src/calls.rs` (`fixture.usage`), `docs/core-design.md` (the row of `usage.read`): small hunks, outside the usage files.
-- `core/tests/packages.rs`: one test appended at the end.
-
-## Done when
-
-1. `core/tests/usage_stats.rs` `a_turn_is_named_by_the_part_it_wrote_and_a_wait_by_when_it_began_and_ended` (a write from a session's terminal joins its turn; the sub-agent's tokens go with it; part tokens and coverage); `usage::stats::tests::a_write_joins_the_turn_of_its_session_and_an_unnamed_one_only_when_one_session_ran`.
-2. The same service test: the wait's start and end, `now` waiting since the question, the notice on a wait.
-3. `lines_per_part_come_from_git_through_the_registry_and_a_commit_names_its_session` (registry folder mapping, unmapped file, a person's commit without session); `core/tests/packages.rs` `statistics_name_each_run_by_its_part_and_count_the_lines_git_counts` (a run's part, and the commits' lines equal `git log --numstat`); `usage::stats::tests::git_log_reads_as_commits_with_their_files_and_one_agent`.
-4. `usage::limits::tests::the_providers_reading_of_the_week_passes_through_by_field_name`, on the real answer's shape with an unknown field and the fix prompt left unread.
-5. The first service test: `now` with state, since, the live mark's verb, place, part and name, tokens and the agent's session; the notice on a live mark.
-6. The first and third service tests: `projects` with the project's row and the row in no project.
-7. `samples_match_byte_for_byte` and `protocol.ts` blessed; `a_page_check_gives_the_service_turns_waits_writes_lines_and_live_sessions` for `fixture.usage`.

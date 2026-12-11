@@ -2,7 +2,7 @@
 use crate::{Offset, ProjectId, SessionId, Time};
 use serde::{Deserialize, Serialize};
 
-words! { pub enum PageState { Draft, Truth, IdeaBin } }
+words! { pub enum PageState { Draft, Chosen, Truth, IdeaBin } }
 macro_rules! fields {
     ($name:ident { $($(#[$attr:meta])* $field:ident : $ty:ty),* $(,)? }) => {
         #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -12,6 +12,8 @@ macro_rules! fields {
 }
 
 fields!(PageMaker {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target: Option<String>,
     agent: String,
     session: Option<SessionId>,
 });
@@ -55,6 +57,12 @@ fields!(PagePiece {
     binned: Option<BinInfo>,
 });
 fields!(PageAnchor {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project_id: Option<ProjectId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checkout: Option<String>,
     path: String,
     symbol: Option<String>,
     fingerprint: Option<String>,
@@ -88,7 +96,13 @@ fields!(BoardNote {
 });
 fields!(BoardPage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    run_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    runnable: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     kept_on_board: Option<bool>,
+    // Where the person moved the page's area as a whole: the start of the area's order, shared by
+    // its pages. A card's own place is its rank in its bucket.
     place: Option<PagePlace>,
     generation: Option<String>, followed_file: Option<String>, anchor_watch: Option<Vec<AnchorWatch>>,
     area: Option<String>,
@@ -107,6 +121,12 @@ fields!(BoardPage {
     described_files_changed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     binned: Option<BinInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chosen_note: Option<String>,
+    // Where the card stands in the order of its bucket. It sorts like `time`, newest first, so a page
+    // the person never moved keeps its place by age and a new one arrives in front.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rank: Option<Time>,
 });
 fields!(PageCursor {
     version: String,
@@ -115,6 +135,10 @@ fields!(PageCursor {
 fields!(DevServer {address: String, terminal: Option<crate::TerminalId>});
 fields!(DevPreview {servers: Vec<DevServer>, command: Option<Vec<String>>});
 fields!(PageIndex {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    epoch: Option<u32>,
     preview: Option<DevPreview>,
     version: String,
     areas: Vec<String>,
@@ -149,11 +173,15 @@ fields!(PageContent {
     next: Option<Offset>,
 });
 fields!(UploadPage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project_id: Option<ProjectId>,
     name: String,
     offset: Offset,
     bytes: Vec<u8>,
 });
 fields!(ShowPage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    run_reason: Option<String>,
     fresh_name: Option<bool>,
     source_path: Option<String>,
     files: Vec<String>,
@@ -171,13 +199,12 @@ pub enum PageEdit {
     Show(ShowPage),
     Paper {
         show: Box<ShowPage>,
-        place: PagePlace,
         original: Option<String>,
         version: Option<String>,
     },
-    Place {
-        name: String,
-        place: PagePlace,
+    // The cards of one bucket of one area in the order the person gave them.
+    Order {
+        names: Vec<String>,
     },
     RemoveFromBoard {
         name: String,
@@ -207,6 +234,10 @@ pub enum PageEdit {
     PlaceArea {
         area: String,
         places: std::collections::BTreeMap<String, PagePlace>,
+    },
+    Chosen {
+        name: String,
+        text: String,
     },
     Built {
         name: String,
@@ -251,6 +282,12 @@ pub enum PageEdit {
     },
 }
 fields!(GivePage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    page: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    version: Option<String>,
     project_id: ProjectId,
     session_id: SessionId,
     text: String,
@@ -276,5 +313,10 @@ pub enum CellAction {
 }
 words! { pub enum CellState { Running, Finished, Failed, Stopped, TimedOut, OutputLimit } }
 fields!(CellOutput { run: String, sequence: u32, state: CellState, text: String, message: Option<String>, database: Option<String> });
+
+fields!(PageRunReceipt {
+    generation: String,
+    record: bool
+});
 
 fields!(PageAnchorNotes { project_id: Option<ProjectId>, name: String, version: String });

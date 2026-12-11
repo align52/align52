@@ -165,8 +165,7 @@ agents.prefs = {
     app.send('show');
     await until('!!window.__ws && __ws.ui.ready');
     fs.mkdirSync(app.project, { recursive: true });
-    const project = await ask('__ws.uuid7()');
-    await app.rpc('project.add', { id: project, folder: app.project });
+    const project = await app.rpc('project.add', { id: await ask('__ws.uuid7()'), folder: app.project });
     await app.rpc('put', { c: 'prefs', id: 'agent_commands', patch: [
       { agent: 'claude', command: path.join(app.tmp, 'agents/claude') },
       { agent: 'fixture', command: path.join(app.tmp, 'agents/fixture-agent') }
@@ -177,9 +176,9 @@ agents.prefs = {
     await sleep(1500);
     if (!before) { await policy('workspace'); }
     await ask("__ws.command('new-task')");
-    await until("!!document.activeElement?.closest('#session-menu') && !document.querySelector('#session-menu textarea,#session-menu input')");
+    await until("!!document.activeElement?.matches('#session-sheet textarea')");
     await keys.key(53);
-    await until("!document.querySelector('#session-menu:popover-open')");
+    await until("!document.querySelector('#session-sheet')");
     await ask("__ws.command('new-terminal')");
     await sample('terminal', '.pane.focus .xterm-helper-textarea');
     await ask("__ws.command('find')");

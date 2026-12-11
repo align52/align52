@@ -10,10 +10,9 @@
 //! A first rewrite that fails rolls its transaction back and returns the
 //! folder to its source. A resumed rewrite keeps its journals for retry.
 
-use std::ffi::OsStr;
+use std::collections::HashMap;
 use std::fs::{self, File, TryLockError};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 use rusqlite::Connection;
 
@@ -144,6 +143,7 @@ pub fn run(from: &Path, to: &Path) -> Result<Moved, Refused> {
             Err(TryLockError::Error(e)) => return Err(failed("the folder cannot be locked", &e)),
         }
     }
+    crate::sandbox::check_move(current).map_err(Refused::Failed)?;
     let db = current.join("core.db");
     let mut moved = Moved::default();
     let has_db = db
@@ -243,7 +243,8 @@ pub fn run(from: &Path, to: &Path) -> Result<Moved, Refused> {
     }
     #[cfg(feature = "fixtures")]
     pause_move("after-rewrite");
-    repair(&to.join(crate::isolate::FOLDER), &mut moved);
+    let sandboxes = crate::sandbox::move_records(to, &pairs).map_err(Refused::Failed)?;
+    repair(to, &pairs, &sandboxes, &mut moved);
     clean_generated(to);
     clear().map_err(|e| failed("cannot clear the move journal", &e))?;
     Ok(moved)
@@ -331,10 +332,27 @@ fn rewrite(db: &Path, pairs: &[(PathBuf, PathBuf)]) -> Result<usize, String> {
     Ok(changed.len())
 }
 
-/// Tells git where each copy in `worktrees` now is: `git worktree repair`,
-/// run in the copy, rewrites its project's note of where it lives.
-fn repair(worktrees: &Path, moved: &mut Moved) {
-    let entries = match fs::read_dir(worktrees) {
+/// The data folder records the project separately from the worker-writable tree.
+fn repair(
+    data: &Path,
+    pairs: &[(PathBuf, PathBuf)],
+    sandboxes: &HashMap<PathBuf, PathBuf>,
+    moved: &mut Moved,
+) {
+    let worktrees = data.join(crate::isolate::FOLDER);
+    if !worktrees.exists() {
+        return;
+    }
+    let git = match crate::isolate::Git::new(data, Vec::new()) {
+        Ok(git) => git,
+        Err(e) => {
+            moved
+                .unrepaired
+                .push(format!("Cannot inspect {}: {e}", worktrees.display()));
+            return;
+        }
+    };
+    let entries = match fs::read_dir(&worktrees) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
         Err(e) => {
@@ -344,48 +362,43 @@ fn repair(worktrees: &Path, moved: &mut Moved) {
             return;
         }
     };
-    let git = crate::terminal::find("git");
     for entry in entries {
-        let path = match entry {
-            Ok(entry) => entry.path(),
-            Err(e) => {
-                moved.unrepaired.push(format!(
-                    "Cannot read an entry in {}: {e}",
-                    worktrees.display()
-                ));
-                continue;
+        let fix = || -> Result<bool, String> {
+            let entry = entry.map_err(|e| e.to_string())?;
+            if !entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+                return Ok(false);
             }
+            let path = entry.path().canonicalize().map_err(|e| e.to_string())?;
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or("Invalid worktree name.")?;
+            let db = data.join("core.db");
+            let repo = match sandboxes
+                .get(&path)
+                .or_else(|| sandboxes.get(&crate::terminal::folder(path.clone())))
+            {
+                Some(repo) => Some(repo.clone()),
+                None if db.is_file() => {
+                    crate::store::Store::worker_project(&db, &path).map_err(|e| e.to_string())?
+                }
+                None => None,
+            };
+            let repo = repo
+                .ok_or_else(|| format!("No project record identifies the working copy {name}."))?;
+            git.repair_registration(
+                &repo,
+                &path,
+                &format!("{}{name}", crate::isolate::PREFIX),
+                pairs,
+            )?;
+            Ok(true)
         };
-        if !path.join(".git").is_file() {
-            continue;
+        match fix() {
+            Ok(false) => continue,
+            Ok(true) => moved.repaired += 1,
+            Err(e) => moved.unrepaired.push(e),
         }
         moved.worktrees += 1;
-        let name = path
-            .file_name()
-            .unwrap_or(OsStr::new(""))
-            .to_string_lossy()
-            .into_owned();
-        let Some(git) = &git else {
-            moved
-                .unrepaired
-                .push(format!("{name}: git is not installed"));
-            continue;
-        };
-        let ran = Command::new(git)
-            .args(["worktree", "repair"])
-            .current_dir(&path)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .stdin(Stdio::null())
-            .output();
-        match ran {
-            Ok(out) if out.status.success() => moved.repaired += 1,
-            Ok(out) => {
-                let said = String::from_utf8_lossy(&out.stderr);
-                moved.unrepaired.push(format!("{name}: {}", said.trim()));
-            }
-            Err(e) => moved.unrepaired.push(format!("{name}: {e}")),
-        }
     }
 }

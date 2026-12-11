@@ -11,6 +11,7 @@ mod code;
 mod content;
 mod follow;
 pub(crate) mod notes;
+mod order;
 #[path = "pages_run.rs"]
 pub(crate) mod run;
 pub(crate) mod service;
@@ -61,6 +62,7 @@ pub(crate) fn key(p: &BoardPage) -> String {
 pub(crate) fn state_word(s: PageState) -> &'static str {
     match s {
         PageState::Truth => "truth",
+        PageState::Chosen => "chosen",
         PageState::Draft => "draft",
         PageState::IdeaBin => "idea bin",
     }
@@ -79,7 +81,13 @@ pub(crate) fn summary(index: &PageIndex) -> String {
     } else {
         visible
             .iter()
-            .map(|p| format!("{} ({})", key(p), state_word(p.state)))
+            .map(|p| {
+                let mut line = format!("{} ({})", key(p), state_word(p.state));
+                if let Some(reason) = &p.run_reason {
+                    line.push_str(&format!(" — Run requested: {reason}"));
+                }
+                line
+            })
             .collect::<Vec<_>>()
             .join(", ")
     };
@@ -194,7 +202,7 @@ fn resolve(index: &Index, name: &str) -> Result<(String, Option<String>), Error>
 }
 /// Old notebooks acquire virtual cell names on read. Only materialize the
 /// addressed notebook during an edit so other pages keep their undo history.
-fn resolve_saved(
+pub(super) fn resolve_saved(
     root: &Path,
     index: &mut Index,
     name: &str,
@@ -223,6 +231,8 @@ pub(crate) fn index(root: &Path) -> Result<PageIndex, Error> {
     run::include_saved_cells(root, &mut index, None);
     let bin_disk = bin_disk::summarize(root, &index)?;
     Ok(PageIndex {
+        project: None,
+        epoch: None,
         preview: None,
         areas: areas(&index).into_iter().map(str::to_owned).collect(),
         version: notes::version_digest(raw.as_deref(), notes_raw.as_deref()),
@@ -343,6 +353,7 @@ fn remove_page(index: &mut Index, name: &str) {
 impl Plan {
     pub(crate) fn current_pages(&self) -> Result<PageIndex, Error> {
         notes::convert(self)?;
+        order::convert(self)?;
         anchors::observe(self, &self.root, None, |_| false)?;
         index(&self.root)
     }
@@ -385,7 +396,7 @@ impl Plan {
             ));
         }
     }
-    fn write_page_action(
+    pub(super) fn write_page_action(
         &self,
         before: Option<String>,
         index: &Index,
@@ -421,6 +432,7 @@ impl Plan {
         turn: Option<&mut turns::Active>,
     ) -> Result<String, Error> {
         notes::convert(self)?;
+        order::convert(self)?;
         let edit = match edit {
             PageEdit::SaveNote { .. }
             | PageEdit::Note { .. }
@@ -466,7 +478,6 @@ impl Plan {
             PageEdit::Show(show) => self.show_page(checkout, &mut index, show, input, &maker)?,
             PageEdit::Paper {
                 show,
-                place,
                 original,
                 version,
             } => {
@@ -499,7 +510,8 @@ impl Plan {
                 }
                 let mut show = *show;
                 let mut companions = Vec::new();
-                let mut position = Some(place);
+                // A new sketch takes its place in the order; a sketch drawn again keeps the old one's.
+                let mut kept = None;
                 if let Some(old) = original {
                     let mut page = index.remove(&old).ok_or_else(conflict)?;
                     if version.as_ref() != Some(&page.version)
@@ -509,7 +521,7 @@ impl Plan {
                     {
                         return Err(conflict());
                     }
-                    position = page.place.clone().or(position);
+                    kept = Some((page.place.clone(), page.rank));
                     companions.extend_from_slice(&page.files[1..]);
                     show.fresh_name = Some(false);
                     if destination != old {
@@ -545,7 +557,10 @@ impl Plan {
                 }
                 let result = self.show_page(checkout, &mut index, show, input, &maker)?;
                 let saved = index.get_mut(&result.1).ok_or_else(conflict)?;
-                saved.place = position;
+                if let Some((place, rank)) = kept {
+                    saved.place = place;
+                    saved.rank = rank;
+                }
                 saved.files.extend(companions);
                 result
             }
@@ -635,6 +650,7 @@ impl Plan {
                 tile.selected = Some(leaf);
                 tile.pieces = vec![piece];
                 tile.place = None;
+                tile.rank = None;
                 tile.threads = vec![parent.clone()];
                 tile.anchors.clear();
                 tile.anchor_watch = None;
@@ -643,6 +659,7 @@ impl Plan {
                 tile.generation = None;
                 tile.kept_on_board = Some(true);
                 tile.binned = None;
+                tile.chosen_note = None;
                 tile.version = Uuid::now_v7().to_string();
                 while occupied(&index, &key(&tile)) {
                     tile.name.push_str("-option");
@@ -727,9 +744,14 @@ impl Plan {
                     }
                 }
                 page.binned = None;
+                page.rank = None;
                 page.version = Uuid::now_v7().to_string();
                 if page.state == PageState::Draft && page.maker.session.is_some() {
                     page.kept_on_board = Some(true);
+                }
+                let area = page.area.clone();
+                if let Some(place) = order::area_place(&index, area.as_ref(), &name) {
+                    index.get_mut(&name).unwrap().place = place;
                 }
                 ("restored", name.clone(), name)
             }
@@ -1022,15 +1044,19 @@ impl Plan {
                 self.record_changes(vec![write], rows)?;
                 return Ok(reply.join("\n"));
             }
-            PageEdit::Place { name, place } => {
-                let page = index
-                    .get_mut(&name)
-                    .ok_or_else(|| Error::new(Code::Gone, "The page no longer exists."))?;
-                if page.place.as_ref() == Some(&place) {
-                    return Ok(name);
+            PageEdit::Order { names } => {
+                if !notes::person(&maker) {
+                    return Err(conflict());
                 }
-                page.place = Some(place);
-                ("placed", name.clone(), name)
+                if !order::reorder(&mut index, &names)? {
+                    return Ok(names.join(" "));
+                }
+                let first = &index[&names[0]];
+                let thing = first.area.clone().unwrap_or_else(|| names[0].clone());
+                ("ordered", thing, names.join(" "))
+            }
+            PageEdit::Chosen { name, text } => {
+                return self.choose_page(before, &mut index, name, text, &maker);
             }
             PageEdit::Built { name } => {
                 let (place, piece) = resolve_saved(&self.root, &mut index, &name)?;
@@ -1038,10 +1064,25 @@ impl Plan {
                 let page = index.get_mut(&place).unwrap();
                 if let Some(turn) = &turn {
                     let paths = turn.built(&place, page);
+                    let prior = page.anchors.len();
                     anchors::derive(&self.root, checkout, page, paths);
+                    if let Some(origin) = &self.remote_edit {
+                        for a in &mut page.anchors[prior..] {
+                            a.target = Some(origin.member.target.to_string());
+                            a.project_id = Some(origin.member.project_id);
+                            a.checkout = Some(origin.member.checkout.clone());
+                        }
+                    }
+                }
+                if let Some(r) = &self.remote_edit {
+                    r.infer(page, &maker)?;
+                }
+                if page.state != PageState::Truth {
+                    page.rank = None;
                 }
                 page.state = PageState::Truth;
                 page.binned = None;
+                page.chosen_note = None;
                 page.selected = piece.clone();
                 for p in &mut page.pieces {
                     let included = piece.as_ref().map_or_else(
@@ -1080,18 +1121,73 @@ impl Plan {
                 let (place, piece) = resolve_saved(&self.root, &mut index, &name)?;
                 let name = address(&place, piece.as_deref());
                 let page = index.get_mut(&place).unwrap();
-                anchors::accept(checkout, page, true);
-                page.described_files_changed = false;
+                if self
+                    .remote_edit
+                    .as_ref()
+                    .and_then(|r| r.validation.as_ref())
+                    .is_some_and(|v| v.version != page.version)
+                {
+                    return Err(conflict());
+                }
+                let legacy_checkout = if self.remote_edit.is_some() {
+                    &self.root
+                } else {
+                    checkout
+                };
+                anchors::accept(legacy_checkout, page, true);
+                let scoped = page.anchors.iter().filter(|a| anchors::scoped(a)).count();
+                let measured = self
+                    .remote_edit
+                    .as_ref()
+                    .map_or(0, |r| board::accept_anchors(page, r, true));
+                page.described_files_changed = page
+                    .anchor_watch
+                    .iter()
+                    .flatten()
+                    .any(|w| w.changed == Some(true));
                 page.version = Uuid::now_v7().to_string();
-                let answer = format!("Marked the anchors of {name} as seen.");
+                let answer = if measured < scoped {
+                    format!(
+                        "Checked the available anchors of {name}. A recorded checkout is unavailable."
+                    )
+                } else {
+                    format!("Marked the anchors of {name} as seen.")
+                };
                 ("checked", place, answer)
             }
         };
+        self.set_remote_outcome(&answer);
         let row = record::line(&maker.agent, "Page", action, &place, &place);
-        let id = self.write_page_action(before, &index, row)?;
-        if !note_links.is_empty() {
-            self.notes_follow(&maker.agent, &note_links, &BTreeSet::new())?;
-        }
+        let id = if note_links.is_empty() {
+            self.write_page_action(before, &index, row)?
+        } else {
+            // Publish renamed attachments with the revision and its replay receipt.
+            let mut writes = vec![files::Replacement {
+                path: self.document(INDEX)?,
+                before,
+                after: encode(&index)?,
+            }];
+            let notes_before = files::document(&self.root, notes::NOTES)?;
+            let mut notes = notes::decode(notes_before.as_deref())?;
+            if notes::follow(&mut notes, &note_links) {
+                writes.push(files::Replacement {
+                    path: self.document(notes::NOTES)?,
+                    before: notes_before,
+                    after: notes::encode(&notes)?,
+                });
+                let changed = record::line(
+                    &maker.agent,
+                    "Note",
+                    "moved notes with their pages",
+                    "notes",
+                    "notes",
+                );
+                writes.push(record::replacement(&self.root, &changed)?);
+            }
+            let id = row.id.clone();
+            self.record_changes(writes, vec![row])?;
+            id
+        };
         self.sync_areas_if_changed(&old_areas, &index);
         if let Some(turn) = turn {
             if action == "built" {
@@ -1103,6 +1199,107 @@ impl Plan {
             }
         }
         Ok(if action == "deleted" { id } else { answer })
+    }
+    fn choose_page(
+        &self,
+        before: Option<String>,
+        index: &mut Index,
+        name: String,
+        text: String,
+        maker: &PageMaker,
+    ) -> Result<String, Error> {
+        let text = notes::normalize(&text);
+        if text.is_empty() {
+            return Err(invalid("Write what was chosen."));
+        }
+        let (place, piece) = resolve_saved(&self.root, index, &name)?;
+        let addr = address(&place, piece.as_deref());
+        let page = &index[&place];
+        let binned_piece = piece.as_ref().is_some_and(|leaf| {
+            page.pieces
+                .iter()
+                .any(|p| p.name == *leaf && p.state == PageState::IdeaBin)
+        });
+        if page.state == PageState::IdeaBin || binned_piece {
+            return Err(invalid(format!(
+                "{addr} is in the idea bin. Only a draft can be marked chosen."
+            )));
+        }
+        if page.state == PageState::Truth {
+            return Err(invalid(format!(
+                "{addr} is already built. Only a draft can be marked chosen."
+            )));
+        }
+        let notes_before = files::document(&self.root, notes::NOTES)?;
+        let mut notes = notes::decode(notes_before.as_deref())?;
+        let now = crate::effects::wall();
+        let was_chosen = page.state == PageState::Chosen;
+        let existing = if was_chosen {
+            page.chosen_note.as_deref().and_then(|id| {
+                let note = notes.get(id)?;
+                (note.binned.is_none() && (notes::person(maker) || note.maker.agent != "you"))
+                    .then(|| id.to_owned())
+            })
+        } else {
+            None
+        };
+        if let Some(id) = existing {
+            let note = notes.get_mut(&id).unwrap();
+            note.text = text;
+            note.maker = maker.clone();
+            note.time = now;
+            note.on = Some(addr.clone());
+            note.version = Uuid::now_v7().to_string();
+            let row = record::line(&maker.agent, "Page", "updated choice", &addr, &place);
+            self.write_notes(notes_before, &notes, vec![row])?;
+            return Ok(format!("Updated choice on {addr}. Changed {id}."));
+        }
+        let id = notes::mint_id(index, &notes, &text, None);
+        notes.insert(
+            id.clone(),
+            BoardNote {
+                id: id.clone(),
+                text,
+                maker: maker.clone(),
+                time: now,
+                version: Uuid::now_v7().to_string(),
+                place: None,
+                on: Some(addr.clone()),
+                binned: None,
+            },
+        );
+        let page = index.get_mut(&place).unwrap();
+        page.state = PageState::Chosen;
+        page.rank = None;
+        page.chosen_note = Some(id.clone());
+        for p in &mut page.pieces {
+            if p.state == PageState::Draft {
+                p.state = PageState::Chosen;
+            }
+        }
+        page.version = Uuid::now_v7().to_string();
+        let action = if was_chosen {
+            "updated choice"
+        } else {
+            "chose"
+        };
+        let row = record::line(&maker.agent, "Page", action, &addr, &place);
+        let index_write = files::Replacement {
+            path: self.document(INDEX)?,
+            before,
+            after: encode(index)?,
+        };
+        let notes_write = files::Replacement {
+            path: self.document(notes::NOTES)?,
+            before: notes_before,
+            after: notes::encode(&notes)?,
+        };
+        self.record_changes(vec![index_write, notes_write], vec![row])?;
+        Ok(if was_chosen {
+            format!("Updated choice on {addr}. Noted {id} on {addr}.")
+        } else {
+            format!("Chose {addr}. Noted {id} on {addr}.")
+        })
     }
     fn show_page(
         &self,
@@ -1119,6 +1316,7 @@ impl Plan {
             .ok_or_else(|| invalid("Show needs a readable file."))?;
         let source = String::from_utf8_lossy(&input[0]);
         let form = content::form(first, &source);
+        let runnable = content::runnable(&form, first, &source);
         let followed_file =
             follow::source(&self.root, show.source_path.as_deref(), &form, &input[0]);
         let (inferred, declared) = content::details(&form, &source);
@@ -1179,16 +1377,16 @@ impl Plan {
             let digest = agreement::digest(&bytes);
             let path = self.document(&format!("pages/files/{digest}"))?;
             if !path.exists() {
-                files::atomic(&path, &bytes)?;
+                self.new_asset(&path, &bytes)?;
             }
             files.push(PageFile { name, digest });
         }
         if needs_kit && !files.iter().any(|f| f.name == "kit.css") {
-            let bytes = crate::project_guide::KIT_CSS.as_bytes();
+            let bytes = crate::project_guide::kit_css().as_bytes();
             let digest = agreement::digest(bytes);
             let path = self.document(&format!("pages/files/{digest}"))?;
             if !path.exists() {
-                files::atomic(&path, bytes)?;
+                self.new_asset(&path, bytes)?;
             }
             files.push(PageFile {
                 name: "kit.css".into(),
@@ -1327,6 +1525,12 @@ impl Plan {
                     .split_once(':')
                     .map_or((s.as_str(), None), |(p, s)| (p, Some(s.to_owned())));
                 PageAnchor {
+                    target: self
+                        .remote_edit
+                        .as_ref()
+                        .map(|r| r.member.target.to_string()),
+                    project_id: self.remote_edit.as_ref().map(|r| r.member.project_id),
+                    checkout: self.remote_edit.as_ref().map(|r| r.member.checkout.clone()),
                     path: path.replace('\\', "/"),
                     symbol,
                     fingerprint: None,
@@ -1335,9 +1539,16 @@ impl Plan {
             })
             .collect();
         let mut page = BoardPage {
+            run_reason: show.run_reason,
+            runnable: Some(runnable),
             kept_on_board: None,
             place: index.get(&place).and_then(|page| page.place.clone()),
-            generation: Some(Uuid::now_v7().to_string()),
+            generation: Some(
+                self.remote_edit
+                    .as_ref()
+                    .and_then(|r| r.generation.clone())
+                    .unwrap_or_else(|| Uuid::now_v7().to_string()),
+            ),
             followed_file,
             anchor_watch: None,
             area: area.clone(),
@@ -1355,8 +1566,17 @@ impl Plan {
             anchors,
             described_files_changed: false,
             binned: None,
+            chosen_note: None,
+            // A draft shown again keeps its place in the order the person gave.
+            rank: index
+                .get(&place)
+                .filter(|page| page.state == PageState::Draft)
+                .and_then(|page| page.rank),
         };
         anchors::accept(checkout, &mut page, false);
+        if let Some(r) = &self.remote_edit {
+            board::accept_anchors(&mut page, r, false);
+        }
         let renewed = index.insert(place.clone(), page).is_some();
         let report_aliases = selected.is_none() && !renamed.is_empty();
         let place = selected.map_or_else(|| place.clone(), |s| format!("{place}/{s}"));
@@ -1378,13 +1598,19 @@ impl Plan {
         }
         Ok((action, place, answer))
     }
-    pub(crate) fn end_pages(&self, session: SessionId, agent: &str) -> Result<(), Error> {
+    pub(crate) fn end_pages(
+        &self,
+        session: SessionId,
+        agent: &str,
+        target: Option<&str>,
+    ) -> Result<(), Error> {
         let mut before = files::document(&self.root, INDEX)?;
         let mut index = decode(before.as_deref())?;
         let drafts = index
             .iter()
             .filter(|(_, p)| {
                 p.maker.session == Some(session)
+                    && (p.maker.target.is_none() || p.maker.target.as_deref() == target)
                     && p.state == PageState::Draft
                     && p.kept_on_board != Some(true)
             })
@@ -1400,6 +1626,7 @@ impl Plan {
                 &row.id,
                 BinInfo {
                     by: PageMaker {
+                        target: None,
                         agent: agent.to_owned(),
                         session: Some(session),
                     },
@@ -1421,6 +1648,7 @@ mod tests {
     use super::*;
     fn show(file: &str, area: Option<&str>, name: Option<&str>) -> PageEdit {
         PageEdit::Show(ShowPage {
+            run_reason: None,
             fresh_name: None,
             files: vec![file.into()],
             source_path: None,
@@ -1457,6 +1685,7 @@ mod tests {
                 show("clock.md", Some("interface"), Some("clock")),
                 vec![b"Clock".to_vec()],
                 PageMaker {
+                    target: None,
                     agent: "fixture".into(),
                     session: None,
                 },
@@ -1478,6 +1707,7 @@ mod tests {
                     action,
                     bytes,
                     PageMaker {
+                        target: None,
                         agent: "you".into(),
                         session: None,
                     },
@@ -1601,6 +1831,7 @@ mod tests {
                     action,
                     vec![bytes.into()],
                     PageMaker {
+                        target: None,
                         agent: "you".into(),
                         session: None,
                     },
@@ -1652,6 +1883,7 @@ mod tests {
                     action,
                     vec![bytes.into()],
                     PageMaker {
+                        target: None,
                         agent: "you".into(),
                         session: None,
                     },
@@ -1664,7 +1896,6 @@ mod tests {
             };
             PageEdit::Paper {
                 show: Box::new(show),
-                place: PagePlace { x: 73, y: -41 },
                 original: original.map(str::to_owned),
                 version,
             }
@@ -1697,7 +1928,7 @@ mod tests {
         let pages = index(root).unwrap().pages;
         assert_eq!(pages.len(), 2);
         let rest = pages.iter().find(|p| p.name == "rest").unwrap();
-        assert_eq!(rest.place, Some(PagePlace { x: 73, y: -41 }));
+        assert_eq!(rest.place, None, "a sketch takes its place in the order");
         assert_eq!(rest.state, PageState::Draft);
         assert_eq!(
             text(root, "rest"),
@@ -1713,10 +1944,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         locked(dir.path(), |plan| {
             let person = PageMaker {
+                target: None,
                 agent: "you".into(),
                 session: None,
             };
             let agent = PageMaker {
+                target: None,
                 agent: "codex".into(),
                 session: Some(SessionId::mint()),
             };
@@ -1728,7 +1961,6 @@ mod tests {
             plan.edit_pages(
                 PageEdit::Paper {
                     show: Box::new(note),
-                    place: PagePlace { x: 29, y: -41 },
                     original: None,
                     version: None,
                 },
@@ -1823,6 +2055,7 @@ mod tests {
                     action,
                     bytes,
                     PageMaker {
+                        target: None,
                         agent: "you".into(),
                         session: None,
                     },
@@ -1875,6 +2108,7 @@ mod tests {
             terminal: TerminalId::mint(),
         };
         let maker = PageMaker {
+            target: None,
             agent: "fixture".into(),
             session: Some(writer.session),
         };
@@ -1943,7 +2177,8 @@ mod tests {
         assert_eq!(text(root, place), "# Clear glass");
         assert_eq!(text(root, &format!("{place}/paper")), "## Paper\nFold\n");
         locked(root, |p| {
-            p.writing(Some(writer)).end_pages(writer.session, "fixture")
+            p.writing(Some(writer))
+                .end_pages(writer.session, "fixture", None)
         })
         .unwrap();
         let all = index(root).unwrap();
@@ -1958,11 +2193,12 @@ mod tests {
                 },
                 vec![],
                 PageMaker {
+                    target: None,
                     agent: "you".into(),
                     session: None,
                 },
             )?;
-            plan.end_pages(writer.session, "fixture")?;
+            plan.end_pages(writer.session, "fixture", None)?;
             let restored = index(root)?
                 .pages
                 .into_iter()
@@ -1990,6 +2226,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let maker = PageMaker {
+            target: None,
             agent: "claude".into(),
             session: None,
         };
@@ -1999,6 +2236,7 @@ mod tests {
             locked(root, |plan| {
                 plan.edit_pages(
                     PageEdit::Show(ShowPage {
+                        run_reason: None,
                         files: names,
                         source_path: None,
                         area: None,
@@ -2066,7 +2304,7 @@ mod tests {
                 })
             })
             .unwrap();
-            assert_eq!(css.bytes, crate::project_guide::KIT_CSS.as_bytes());
+            assert_eq!(css.bytes, crate::project_guide::kit_css().as_bytes());
         }
         // Explicit author companion takes precedence.
         let custom = b"body{color:red}";
@@ -2115,14 +2353,17 @@ mod tests {
         let claude_session = SessionId::mint();
         let codex_session = SessionId::mint();
         let claude = PageMaker {
+            target: None,
             agent: "claude".into(),
             session: Some(claude_session),
         };
         let codex = PageMaker {
+            target: None,
             agent: "codex".into(),
             session: Some(codex_session),
         };
         let person = PageMaker {
+            target: None,
             agent: "you".into(),
             session: None,
         };
@@ -2248,10 +2489,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let claude = PageMaker {
+            target: None,
             agent: "claude".into(),
             session: Some(SessionId::mint()),
         };
         let person = PageMaker {
+            target: None,
             agent: "you".into(),
             session: None,
         };
@@ -2284,6 +2527,7 @@ mod tests {
             )?;
             plan.edit_pages(
                 PageEdit::Show(ShowPage {
+                    run_reason: None,
                     fresh_name: None,
                     source_path: None,
                     files: vec!["login.html".into(), "shared.html".into()],
@@ -2414,6 +2658,176 @@ mod tests {
                     && r.reason.as_deref() == Some("Outdated"))
             );
             assert!(index(root)?.bin_disk.is_none());
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn chosen_moves_draft_records_and_updates_note_refuses_truth_and_bin_and_builds_to_truth() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let session = SessionId::mint();
+        let claude = PageMaker {
+            target: None,
+            agent: "claude".into(),
+            session: Some(session),
+        };
+        let codex = PageMaker {
+            target: None,
+            agent: "codex".into(),
+            session: Some(SessionId::mint()),
+        };
+        let person = PageMaker {
+            target: None,
+            agent: "you".into(),
+            session: None,
+        };
+        locked(root, |plan| {
+            plan.edit_pages(
+                show("board.html", Some("app"), Some("board")),
+                vec![
+                    br#"<section data-piece="buckets">Buckets</section><section data-piece="list">List</section>"#
+                        .to_vec(),
+                ],
+                claude.clone(),
+            )?;
+            // An unrelated note on the page stays untouched when chosen runs and updates.
+            plan.edit_pages(
+                PageEdit::Note {
+                    target: "app/board".into(),
+                    text: "Keep keyboard navigation".into(),
+                },
+                vec![],
+                person.clone(),
+            )?;
+
+            // Draft -> Chosen records the sentence as a note by the calling agent on the page.
+            let reply = plan.edit_pages(
+                PageEdit::Chosen {
+                    name: "app/board".into(),
+                    text: "Sort areas into three buckets".into(),
+                },
+                vec![],
+                claude.clone(),
+            )?;
+            assert!(reply.contains("app/board"), "{reply}");
+            let snap = index(root)?;
+            assert_eq!(summary(&snap), "Areas: app.\napp/board (chosen)");
+            let board = snap.pages.iter().find(|p| key(p) == "app/board").unwrap();
+            assert_eq!(board.state, PageState::Chosen);
+            assert!(board.pieces.iter().all(|p| p.state == PageState::Chosen));
+            assert_eq!(board.threads, ["architecture"]);
+            let chosen_id = board.chosen_note.clone().unwrap();
+            let note = snap.notes.iter().find(|n| n.id == chosen_id).unwrap();
+            assert_eq!(note.text, "Sort areas into three buckets");
+            assert_eq!(note.maker, claude);
+            assert_eq!(note.on.as_deref(), Some("app/board"));
+            assert_eq!(snap.notes.len(), 2);
+
+            // Chosen again updates the chosen note's sentence in place without duplicating notes.
+            let reply = plan.edit_pages(
+                PageEdit::Chosen {
+                    name: "app/board".into(),
+                    text: "Sort areas into Waiting on you, Being built and Built".into(),
+                },
+                vec![],
+                codex.clone(),
+            )?;
+            assert!(reply.contains("app/board"), "{reply}");
+            let snap = index(root)?;
+            assert_eq!(snap.notes.len(), 2);
+            let updated = snap.notes.iter().find(|n| n.id == chosen_id).unwrap();
+            assert_eq!(
+                updated.text,
+                "Sort areas into Waiting on you, Being built and Built"
+            );
+            assert_eq!(updated.maker, codex);
+            let other = snap.notes.iter().find(|n| n.id != chosen_id).unwrap();
+            assert_eq!(other.text, "Keep keyboard navigation");
+
+            // Ending the showing session keeps a Chosen page on the board.
+            plan.end_pages(session, "claude", None)?;
+            let snap = index(root)?;
+            let board = snap.pages.iter().find(|p| key(p) == "app/board").unwrap();
+            assert_eq!(board.state, PageState::Chosen);
+
+            // Binning and restoring a Chosen page preserves its Chosen state.
+            let ver = board.version.clone();
+            plan.edit_pages(
+                PageEdit::RemoveFromBoard {
+                    name: "app/board".into(),
+                    version: ver,
+                },
+                vec![],
+                person.clone(),
+            )?;
+            // Chosen is refused on an IdeaBin page with a one-line error.
+            let binned_err = plan
+                .edit_pages(
+                    PageEdit::Chosen {
+                        name: "app/board".into(),
+                        text: "Too late".into(),
+                    },
+                    vec![],
+                    claude.clone(),
+                )
+                .unwrap_err();
+            assert_eq!(binned_err.code, Code::Invalid);
+            assert!(!binned_err.message.contains('\n'));
+            assert!(binned_err.message.contains("idea bin"), "{}", binned_err.message);
+
+            let binned_ver = index(root)?
+                .pages
+                .into_iter()
+                .find(|p| key(p) == "app/board")
+                .unwrap()
+                .version;
+            plan.edit_pages(
+                PageEdit::RestorePage {
+                    name: "app/board".into(),
+                    version: binned_ver,
+                },
+                vec![],
+                person.clone(),
+            )?;
+            assert_eq!(
+                index(root)?
+                    .pages
+                    .into_iter()
+                    .find(|p| key(p) == "app/board")
+                    .unwrap()
+                    .state,
+                PageState::Chosen
+            );
+
+            // Built moves Chosen -> Truth, and Chosen is refused on Truth with a one-line error.
+            plan.edit_pages(
+                PageEdit::Built {
+                    name: "app/board".into(),
+                },
+                vec![],
+                claude.clone(),
+            )?;
+            let snap = index(root)?;
+            let board = snap.pages.iter().find(|p| key(p) == "app/board").unwrap();
+            assert_eq!(board.state, PageState::Truth);
+            assert!(board.pieces.iter().all(|p| p.state == PageState::Truth));
+            assert!(snap.notes.iter().any(|n| n.id == chosen_id));
+
+            let truth_err = plan
+                .edit_pages(
+                    PageEdit::Chosen {
+                        name: "app/board".into(),
+                        text: "After built".into(),
+                    },
+                    vec![],
+                    claude.clone(),
+                )
+                .unwrap_err();
+            assert_eq!(truth_err.code, Code::Invalid);
+            assert!(!truth_err.message.contains('\n'));
+            assert!(truth_err.message.contains("already built"), "{}", truth_err.message);
             Ok(())
         })
         .unwrap();

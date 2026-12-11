@@ -87,6 +87,7 @@ fn a_device_runs_each_interpreter_in_the_shown_project() {
     ] {
         device
             .call::<call::PagesUpload>(&UploadPage {
+                project_id: None,
                 name: file.into(),
                 offset: Offset::ZERO,
                 bytes: source.as_bytes().into(),
@@ -97,6 +98,7 @@ fn a_device_runs_each_interpreter_in_the_shown_project() {
             .call::<call::PagesEdit>(&EditPage {
                 project_id: Some(project_id),
                 edit: PageEdit::Show(ShowPage {
+                    run_reason: None,
                     fresh_name: None,
                     source_path: None,
                     name: Some("laps".into()),

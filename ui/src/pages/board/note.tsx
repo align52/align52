@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { Mark } from '../../kit/index.ts';
 import {
   breakLine, joinBackward, joinForward, lineAt, noteLines, restCap, toggleCheck,
-  type NoteEdit, type NoteLineKind, type NoteTie,
+  type NoteEdit, type NoteLineKind,
 } from './note-text.ts';
 
 const TICK = 'M3.6 7.3l2.2 2.2 4.6-4.9';
@@ -261,9 +261,9 @@ function measureCap(el: HTMLElement) {
 }
 
 /** One note on the board. Its maker's mark sits in the top corner when an agent wrote it. */
-export function BoardNoteCard({id, text, maker, at, selected, writing, dragging, tie, tick}: {
+export function BoardNoteCard({id, text, maker, at, selected, writing, dragging, tick}: {
   id: string; text: string; maker: string; at: {x: number; y: number}; selected: boolean; writing?: ComponentChildren;
-  dragging?: boolean; tie?: NoteTie; tick?: (line: number) => void;
+  dragging?: boolean; tick?: (line: number) => void;
 }) {
   const body = useRef<HTMLDivElement>(null);
   const [cap, setCap] = useState<number>();
@@ -276,8 +276,6 @@ export function BoardNoteCard({id, text, maker, at, selected, writing, dragging,
   return <div class="pb-note" data-fits data-note-id={id} data-maker={maker} data-selected={selected || undefined}
     data-writing={writing ? '' : undefined} data-dragging={dragging || undefined} data-capped={cap !== undefined || undefined}
     style={{left:at.x + 'px', top:at.y + 'px', '--cap':cap === undefined ? undefined : cap + 'px'}}>
-    {tie && <i class="pb-note-tie" aria-hidden="true" style={{left:tie.x - at.x + 'px', top:tie.y - at.y + 'px', width:tie.length + 'px',
-      transform:`rotate(${tie.angle}rad)`}}>{tie.end && <b/>}</i>}
     {agent && <span class="pb-note-mark"><Mark maker={maker} size={16}/></span>}
     {writing ?? <div ref={body} class="pb-note-text">
       <NoteLines text={text} tick={tick}/></div>}

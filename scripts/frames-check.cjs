@@ -1,12 +1,10 @@
 // Package 23. Drive the controls in the built window. The host picker and
 // microphone use the same disposable fixtures as the other surface checks.
 const assert = require('node:assert/strict');
-const os = require('node:os');
 const path = require('node:path');
 const { chromium, webkit } = require('playwright');
 const { serve, open, workspaceReady, settingsRowsReady } = require('./motion-pages.cjs');
 const { fixture } = require('./craft-scenes.cjs');
-const { microphone } = require('./page-microphone.cjs');
 const { durations, observeSheet } = require('./certain.cjs');
 const root = path.resolve(__dirname,'..');
 async function check(browser, url, record) {
@@ -101,24 +99,9 @@ async function check(browser, url, record) {
   records.prefs.push({id:'speech_by',value:{server:'https://service.test',model:'fixture'},rev:3});
   const background = await open(browser,{label:'workspace',records,url,dpr:1});
   try {
-    await background.evaluate(()=>{__fake.emit({do:'capture-down'});__fake.emit({do:'capture-up'});});
-    await background.waitForFunction(()=>__fake.shown.at==='capture:new-task');
-    if (browser.browserType().name() === 'chromium') {
-      await microphone(background, {hz:440,gain:0.5});
-      await background.reload();
-      await workspaceReady(background);
-      await background.evaluate(project => {
-        localStorage.setItem('align52.lastProject', project);
-        __fake.emit({do:'capture-down'});
-      }, id);
-      await background.waitForFunction(() => __speech.live(), null, { timeout: 0 });
-      await background.waitForFunction(() => { const a = __speech.audio?.(); return !!a && a.frames >= a.rate * 0.15; }, null, { timeout: 0 });
-      await background.evaluate(() => __fake.emit({do:'capture-up'}));
-      await background.waitForFunction(() => !__speech.live(), null, { timeout: 0 });
-      await background.waitForFunction(() => __fake.records.thoughts.some(t => t.source === 'voice'), null, { timeout: 0 });
-      assert.equal(await background.evaluate(() => __fake.shown?.at),undefined);
-      assert.equal(await background.evaluate(() => __fake.records.thoughts.find(t => t.source === 'voice').project_id), id);
-    }
+    await background.evaluate(()=>__fake.emit({do:'focus',at:'capture:new-task'}));
+    await background.locator('#session-sheet textarea').waitFor();
+    assert.equal(await background.evaluate(()=>__speech.live()), false);
     assert.deepEqual(background.errors,[]);
   } finally {await background.context().close();}
 }

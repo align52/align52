@@ -289,16 +289,12 @@
       });
       const stackRegion = document.createElement('span');
       stackRegion.style.position = 'absolute'; region(stackRegion,g.stacks); layers.append(stackRegion);
+      // Each figure counts in exact tokens, as the tab writes them.
       const integers = new Intl.NumberFormat('en-US');
-      const tenths = new Intl.NumberFormat('en-US',{maximumFractionDigits:1});
       timeline(stackRegion,1750,p => {
         const t = 1-Math.pow(1-p,3);
         figures.forEach(({total,label,svg,cover}) => {
-          const n = Math.round(total*t);
-          const unit = n>=999500 ? 1e6 : n>=1000 ? 1e3 : 1;
-          const number = unit>1 && n/unit<9.95 ? tenths.format(n/unit) : integers.format(Math.round(n/unit));
-          label.textContent = number+
-            (unit===1e6?' M':unit===1e3?' k':'');
+          label.textContent = integers.format(Math.round(total*t));
           svg.style.display = p===1?'none':''; cover.hidden = p===1;
         });
       });

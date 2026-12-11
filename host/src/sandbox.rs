@@ -1,0 +1,278 @@
+//! Host bridge for ephemeral container sandboxes (`host.sandbox_*`).
+//!
+//! Keeps sandbox creation, startup sweep, diff inspection and Keep/Discard
+//! settlement separate from `host/src/targets/` while registering live sandbox
+//! containers as ephemeral targets so they reuse the existing rollout, mux,
+//! key-grant and terminal pathways unchanged.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use align52_core::sandbox::{self, CreateRequest, ProxyStartOptions};
+use align52_proto::target::{Hop, Runtime, Target};
+use align52_proto::{Code, Error, ProjectId, SandboxNetwork, Uuid};
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, Manager as _};
+
+use crate::Host;
+
+pub struct HostSandboxes {
+    inner: Result<Arc<sandbox::Manager>, String>,
+}
+
+impl HostSandboxes {
+    pub fn new(data: PathBuf, watcher: PathBuf) -> Self {
+        Self { inner: sandbox::Manager::new(data, watcher).map(Arc::new) }
+    }
+
+    fn manager(&self) -> Result<&Arc<sandbox::Manager>, Error> {
+        self.inner.as_ref().map_err(|why| Error::new(Code::Failed, why.clone()))
+    }
+
+    /// Runs the startup sweep on a background thread so window creation never
+    /// blocks on Docker. Any live sandbox that survived app quit is registered
+    /// back into `targets::Manager`; crashed/orphaned resources carrying this
+    /// app's label are cleaned up.
+    pub fn startup_sweep(self: &Arc<Self>, app: &AppHandle) {
+        let Ok(manager) = self.inner.as_ref().map(Arc::clone) else {
+            return;
+        };
+        let app = app.clone();
+        std::thread::spawn(move || {
+            let report = match manager.sweep() {
+                Ok(report) => report,
+                Err(why) => {
+                    eprintln!("align52-app: sandbox startup sweep: {why}");
+                    return;
+                }
+            };
+            for why in &report.errors {
+                eprintln!("align52-app: sandbox startup sweep: {why}");
+            }
+            let host = app.state::<Host>();
+            for id in report.kept_running {
+                let Some(rec) = manager.get(id).filter(|r| r.state == sandbox::SandboxState::Running) else {
+                    continue;
+                };
+                host.targets.register_sandbox(
+                    Target {
+                        id: rec.id,
+                        name: rec.name.clone(),
+                        hops: vec![Hop::Docker { container: rec.container.clone(), runtime: rec.runtime }],
+                    },
+                    rec.image.clone(),
+                    rec.network,
+                    rec.agent.clone(),
+                );
+            }
+            let _ = host.targets.emit_environments(&app);
+            emit_sandboxes(&app, &manager);
+        });
+    }
+
+    pub fn disk_stop(&self, app: &AppHandle, id: Uuid) -> bool {
+        let Ok(manager) = self.manager() else { return false };
+        if !manager.get(id).is_some_and(|r| sandbox::SandboxSummary::from(&r).stop_reason.is_some()) {
+            return false;
+        }
+        self.end_from_remove(app, id).is_ok()
+    }
+
+    /// Ends a sandbox when the person removes its live row in Settings › Environments.
+    pub fn end_from_remove(&self, app: &AppHandle, id: Uuid) -> Result<(), String> {
+        let manager = self.inner.as_ref().map_err(Clone::clone)?;
+        let host = app.state::<Host>();
+        let (existed, labels) = host.targets.detach_sandbox(id);
+        let result = manager.end(id);
+        host.targets.finish_sandbox_detach(app, existed, labels);
+        let _ = host.targets.emit_environments(app);
+        emit_sandboxes(app, manager);
+        result.map(|_| ())
+    }
+
+    pub fn call(self: &Arc<Self>, app: &AppHandle, page: &str, name: &str, args: &Value) -> Result<Value, Error> {
+        if !crate::workspace::is_window(page) {
+            return Err(Error::new(Code::Denied, "Only a workspace window can manage sandboxes."));
+        }
+        let manager = self.manager()?;
+        match name {
+            "host.sandbox_list" => {
+                let project_id = match args.get("project_id") {
+                    Some(Value::Null) | None => None,
+                    Some(v) => Some(
+                        serde_json::from_value::<ProjectId>(v.clone())
+                            .map_err(|_| Error::new(Code::Invalid, "The project identity is invalid."))?,
+                    ),
+                };
+                let sandboxes = manager.list(project_id).map_err(|why| Error::new(Code::Failed, why))?;
+                Ok(json!({ "sandboxes": sandboxes }))
+            }
+            "host.sandbox_start" => self.start(app, page, manager, args),
+            "host.sandbox_end" => {
+                let id = parse_uuid(args, "sandbox")?;
+                let host = app.state::<Host>();
+                let (existed, labels) = host.targets.detach_sandbox(id);
+                let outcome = manager.end(id).map_err(|why| Error::new(Code::Failed, why));
+                host.targets.finish_sandbox_detach(app, existed, labels);
+                let _ = host.targets.emit_environments(app);
+                emit_sandboxes(app, manager);
+                let sandbox = outcome?;
+                Ok(json!({ "sandbox": sandbox }))
+            }
+            "host.sandbox_diff" => {
+                let id = parse_uuid(args, "sandbox")?;
+                let path = args.get("path").and_then(Value::as_str);
+                let diff = manager.diff(id, path).map_err(|why| Error::new(Code::Failed, why))?;
+                Ok(json!(diff))
+            }
+            "host.sandbox_settle" => {
+                let id = parse_uuid(args, "sandbox")?;
+                let keep = args["keep"]
+                    .as_bool()
+                    .ok_or_else(|| Error::new(Code::Invalid, "Specify keep as true or false."))?;
+                let host = app.state::<Host>();
+                host.targets.unregister_sandbox(app, id);
+                let result = manager.settle(id, keep)?;
+                let _ = host.targets.emit_environments(app);
+                emit_sandboxes(app, manager);
+                Ok(json!(result))
+            }
+            _ => Err(Error::new(Code::Unknown, "The sandbox command is unavailable.")),
+        }
+    }
+
+    fn start(
+        &self,
+        app: &AppHandle,
+        page: &str,
+        manager: &Arc<sandbox::Manager>,
+        args: &Value,
+    ) -> Result<Value, Error> {
+        let project_id: ProjectId = serde_json::from_value(args["project_id"].clone())
+            .map_err(|_| Error::new(Code::Invalid, "Choose a project for the sandbox."))?;
+        let repo = args["repo"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| Error::new(Code::Invalid, "The project folder is missing."))?;
+        let project_name =
+            args["project_name"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("Project").to_owned();
+        let image = args["image"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| Error::new(Code::Invalid, "Set a sandbox image in Settings first."))?
+            .to_owned();
+        let network: SandboxNetwork = match args.get("network") {
+            Some(Value::Null) | None => SandboxNetwork::Providers,
+            Some(v) => serde_json::from_value(v.clone())
+                .map_err(|_| Error::new(Code::Invalid, "Choose a valid sandbox network setting."))?,
+        };
+        let runtime: Option<Runtime> = match args.get("runtime") {
+            Some(Value::Null) | None => None,
+            Some(v) => Some(
+                serde_json::from_value(v.clone()).map_err(|_| Error::new(Code::Invalid, "Choose Docker or Podman."))?,
+            ),
+        };
+        let agent =
+            args.get("agent").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+
+        let host = app.state::<Host>();
+        if host.targets.target(page).is_some() {
+            return Err(Error::new(Code::Denied, "Choose a project on this computer to start a sandbox."));
+        }
+        let local = host.link.get().ok_or_else(|| Error::new(Code::Gone, "The local core is still starting."))?;
+        if !local
+            .folders
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(id, path)| *id == project_id && path == std::path::Path::new(repo))
+        {
+            return Err(Error::new(Code::Denied, "Open the sandbox project on this computer first."));
+        }
+        let core =
+            host.core.get().ok_or_else(|| Error::new(Code::Failed, "The local core is still starting."))?.clone();
+        let artifacts_dir = Some(
+            app.path()
+                .resource_dir()
+                .map_err(|_| Error::new(Code::Failed, "The app’s Linux core folder is unavailable."))?
+                .join("remote-linux"),
+        );
+
+        let rec = manager
+            .create(CreateRequest {
+                project_id,
+                project_name,
+                repo: PathBuf::from(repo),
+                image,
+                network,
+                runtime,
+                agent,
+                artifacts_dir,
+                expected_build: core.build.clone(),
+                proxy_options: ProxyStartOptions::default(),
+            })
+            .map_err(|why| Error::new(Code::Failed, why))?;
+
+        let target = Target {
+            id: rec.id,
+            name: rec.name.clone(),
+            hops: vec![Hop::Docker { container: rec.container.clone(), runtime: rec.runtime }],
+        };
+        host.targets.register_sandbox(target, rec.image.clone(), rec.network, rec.agent.clone());
+        let _ = host.targets.emit_environments(app);
+        emit_sandboxes(app, manager);
+
+        let summary = sandbox::SandboxSummary::from(&rec);
+        let environment = json!({
+            "id": rec.id,
+            "name": rec.name,
+            "hops": [{ "kind": "docker", "container": rec.container, "runtime": rec.runtime }],
+            "state": "offline",
+            "offline": true,
+            "sandbox": true,
+            "sandbox_image": rec.image,
+            "sandbox_network": rec.network,
+        });
+        Ok(json!({
+            "environment": environment,
+            "sandbox": summary,
+        }))
+    }
+}
+
+fn parse_uuid(args: &Value, name: &str) -> Result<Uuid, Error> {
+    serde_json::from_value(args[name].clone())
+        .map_err(|_| Error::new(Code::Invalid, format!("The {name} identity is invalid.")))
+}
+
+fn emit_sandboxes(app: &AppHandle, manager: &sandbox::Manager) {
+    let Ok(sandboxes) = manager.list(None) else {
+        return;
+    };
+    let payload = json!({ "sandboxes": sandboxes });
+    for label in app.webview_windows().keys().filter(|l| crate::workspace::is_window(l)) {
+        let _ = app.emit_to(label.as_str(), "sandboxes_changed", &payload);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_uuid_rejects_bad_and_missing_values() {
+        assert_eq!(parse_uuid(&json!({}), "sandbox").unwrap_err().code, Code::Invalid);
+        assert_eq!(parse_uuid(&json!({ "sandbox": "not-a-uuid" }), "sandbox").unwrap_err().code, Code::Invalid);
+        let id = Uuid::new_v4();
+        assert_eq!(parse_uuid(&json!({ "sandbox": id }), "sandbox").unwrap(), id);
+    }
+
+    #[test]
+    fn host_sandboxes_initialises_empty_and_lists() {
+        let dir = tempfile::tempdir().unwrap();
+        let sandboxes = HostSandboxes::new(dir.path().to_path_buf(), dir.path().join("core"));
+        let list = sandboxes.manager().unwrap().list(None).unwrap();
+        assert!(list.is_empty());
+    }
+}

@@ -1,0 +1,913 @@
+use super::*;
+use align52_proto::{
+    mux::{self as wire, Kind},
+    target::Runtime,
+};
+use std::io::{Read, Write};
+
+#[test]
+fn masked_start_commands_belong_to_one_environment_until_it_is_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path();
+    let mut store = store::Store::load(data).unwrap();
+    let id = store.add(data, "Development".into(), vec![Hop::Ssh { host: "dev".into() }]).unwrap();
+    let other = store.add(data, "Staging".into(), vec![Hop::Ssh { host: "staging".into() }]).unwrap();
+    let value = Uuid::new_v4().simple().to_string();
+    store.set_command(data, id, "claude", &format!("MARK={value} claude")).unwrap();
+    let mut store = store::Store::load(data).unwrap();
+    assert_eq!(store.masked_commands(id).unwrap()["claude"], "MARK=•••• claude");
+    assert!(store.command(other, "claude").is_none());
+    store.set_command(data, id, "claude", "MARK=•••• ~/bin/claude").unwrap();
+    assert!(align52_core::agents::split(store.command(id, "claude").unwrap()).unwrap()[0] == format!("MARK={value}"));
+    store.remove(data, id).unwrap();
+    assert!(store::Store::load(data).unwrap().command(id, "claude").is_none());
+    assert!(!std::fs::read_to_string(data.join("environments.json")).unwrap().contains(&value));
+}
+
+#[test]
+fn environments_survive_restart_and_newer_files_survive_a_refused_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store::Store::load(dir.path()).unwrap();
+    let id = store.add(dir.path(), "Dev".into(), vec![Hop::Ssh { host: "dev".into() }]).unwrap();
+    let file = dir.path().join("environments.json");
+    assert_eq!(store::Store::load(dir.path()).unwrap().environments[0].id, id);
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("state"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o077, 0);
+    }
+    store.set_command(dir.path(), id, "claude", "MARK=fixture claude").unwrap();
+    assert!(!store.update(dir.path(), id, "New name".into(), vec![Hop::Ssh { host: "dev".into() }]).unwrap());
+    assert!(store.command(id, "claude").is_some());
+    assert!(store.update(dir.path(), id, "New name".into(), vec![Hop::Ssh { host: "other".into() }]).unwrap());
+    assert!(store.masked_commands(id).unwrap().is_empty());
+    assert!(store::Store::load(dir.path()).unwrap().command(id, "claude").is_none());
+    let saved = store::Store::load(dir.path()).unwrap();
+    assert_eq!(saved.environments[0].id, id);
+    assert_eq!(saved.environments[0].name, "New name");
+    store.remove(dir.path(), id).unwrap();
+    assert!(store::Store::load(dir.path()).unwrap().environments.is_empty());
+    let future = br#"{"v":99,"environments":[]}"#;
+    std::fs::write(&file, future).unwrap();
+    assert!(store::Store::load(dir.path()).is_err());
+    assert_eq!(std::fs::read(file).unwrap(), future);
+}
+#[test]
+fn config_includes_quotes_globs_and_cycles_leave_only_concrete_aliases() {
+    let dir = tempfile::tempdir().unwrap();
+    let ssh = dir.path().join(".ssh");
+    std::fs::create_dir_all(ssh.join("config d")).unwrap();
+    std::fs::write(ssh.join("config"), "Include \"config d/*.conf\"\nHost=two wildcard? !no *.net\n").unwrap();
+    let a = ssh.join("config d/a.conf");
+    let contents = "Host one two\nInclude config\n";
+    std::fs::write(&a, contents).unwrap();
+    assert_eq!(discovery::ssh_hosts(dir.path()).unwrap(), ["one", "two"]);
+    assert_eq!(std::fs::read_to_string(a).unwrap(), contents);
+}
+#[test]
+fn wsl_verbose_utf16_preserves_names_and_explains_version_one() {
+    let data = include_bytes!("fixtures/wsl-list-verbose.bin");
+    let rows = discovery::wsl_listing(data).unwrap();
+    assert!(rows[0].default);
+    discovery::check_distro(&rows, "Ubuntu-20.04").unwrap();
+    assert_eq!(rows[1].name, "Ubuntu-20.04");
+    assert!(discovery::check_distro(&rows, "Ubuntu").unwrap_err().contains("Convert it to WSL 2"));
+    assert!(discovery::check_distro(&rows, "missing").is_err());
+    assert!(discovery::wsl_listing(&data[1..]).is_err());
+    let dir = tempfile::tempdir().unwrap();
+    assert!(!discovery::warn_windows_drive(dir.path(), "/mnt/cache"));
+    assert!(discovery::warn_windows_drive(dir.path(), "/mnt/c/work"));
+    assert!(!discovery::warn_windows_drive(dir.path(), "/mnt/c"));
+}
+#[cfg(windows)]
+#[test]
+#[ignore = "requires a named distribution on a real Windows laptop with WSL 2"]
+fn live_wsl2_discovery_checks_the_selected_distribution() {
+    let name = std::env::var("ALIGN52_PROOF_DISTRO").expect("set ALIGN52_PROOF_DISTRO to the disposable proof target");
+    let rows = discovery::distros().expect("Windows must return its actual WSL distribution list");
+    discovery::check_distro(&rows, &name).unwrap();
+    for row in rows.iter().filter(|row| row.version == 1) {
+        assert_eq!(
+            discovery::check_distro(&rows, &row.name).unwrap_err(),
+            "This distribution uses WSL 1. Convert it to WSL 2 to connect."
+        );
+    }
+}
+#[test]
+fn a_stalled_channel_keeps_its_own_credit_and_close_drains_accepted_bytes() {
+    let (tx, rx) = mpsc::sync_channel(32);
+    let mux = mux::Mux::new(tx, json!({"capabilities":["core"]}));
+    let mut a = mux.open(None).unwrap();
+    let mut b = mux.open(None).unwrap();
+    let id = rx.recv().unwrap().channel;
+    let other = rx.recv().unwrap().channel;
+    let receive = |frame| mux.accept(frame, |_| unreachable!());
+    for _ in 0..4 {
+        a.write_all(b"a").unwrap();
+        receive(wire::Frame { kind: Kind::Data, channel: id, payload: vec![42] }).unwrap();
+        assert_eq!(rx.recv().unwrap().kind, Kind::Data);
+    }
+    assert!(receive(wire::Frame { kind: Kind::Data, channel: id, payload: vec![43] }).is_err());
+    assert!(receive(wire::Frame::empty(other, Kind::Ack)).is_err());
+    b.write_all(b"b").unwrap();
+    assert_eq!(rx.recv().unwrap().channel, other);
+    receive(wire::Frame::empty(id, Kind::Close)).unwrap();
+    let mut bytes = Vec::new();
+    a.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, [42; 4]);
+    assert!(a.write_all(b"x").is_err());
+    assert!(receive(wire::Frame::empty(other + 1, Kind::Close)).is_err());
+    assert!(receive(wire::Control::encode(wire::Message::Hello { build: "reverse".into() }).unwrap()).is_err());
+    mux.stop();
+}
+#[test]
+fn unexpected_key_requests_cannot_select_a_laptop_service() {
+    let (tx, rx) = mpsc::sync_channel(32);
+    let mux = mux::Mux::new(tx, json!({"capabilities":["core"]}));
+    let f = wire::Control::encode(wire::Message::KeyRequest {
+        id: 1,
+        usage: wire::KeyUse::SpeechTranscription,
+        grant: Uuid::new_v4(),
+        input: "ignored".into(),
+    })
+    .unwrap();
+    mux.accept(f, |_| panic!("unadvertised reverse operation")).unwrap();
+    assert!(matches!(
+        wire::Control::decode(&rx.recv().unwrap()).unwrap(),
+        wire::Message::Error { code: wire::ErrorCode::Denied, .. }
+    ));
+}
+#[test]
+fn preview_requires_a_registered_loopback_service_and_forwards_the_browser_bytes() {
+    let (tx, rx) = mpsc::sync_channel(32);
+    let mux = mux::Mux::new(tx, json!({"capabilities":["port"]}));
+    assert!(preview::Tunnel::start(mux.clone(), "http://example.org/").is_err());
+    let peer = mux.clone();
+    let task = std::thread::spawn(move || {
+        for expected in [1, 2] {
+            let f = loop {
+                let f = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+                if f.kind == Kind::PortDial {
+                    break f;
+                }
+            };
+            let wire::Message::PortDial { channel, port } = wire::Control::decode(&f).unwrap() else { panic!() };
+            assert_eq!((channel, port.get()), (expected, 5173));
+            peer.accept(wire::Control::encode(wire::Message::PortOpened { channel }).unwrap(), |_| unreachable!())
+                .unwrap();
+        }
+        let bytes = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_eq!(bytes.payload, b"request");
+        peer.accept(wire::Frame { channel: 2, kind: Kind::Data, payload: b"response".to_vec() }, |_| unreachable!())
+            .unwrap();
+        loop {
+            let frame = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            if frame.channel == 2 && frame.kind == Kind::Close {
+                break;
+            }
+        }
+    });
+    let tunnel = preview::Tunnel::start(mux.clone(), "http://localhost:5173/start").unwrap();
+    let url = tauri::Url::parse(&tunnel.url).unwrap();
+    assert_eq!(url.path(), "/start");
+    assert_eq!(url.host_str(), Some(if cfg!(target_os = "macos") { "preview.localhost" } else { "localhost" }));
+    let proxy = tunnel.proxy.as_ref().unwrap();
+    let port = proxy.port;
+    let connect = || {
+        let s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        s
+    };
+    use base64::Engine;
+    let proof = base64::engine::general_purpose::STANDARD.encode(format!("preview:{}", proxy.password));
+    let authority = &url[url::Position::BeforeHost..url::Position::AfterPort];
+    for (destination, credential) in [(authority, "unrelated"), ("localhost:1", &proof)] {
+        let mut socket = connect();
+        write!(socket, "CONNECT {destination} HTTP/1.1\r\nProxy-Authorization: Basic {credential}\r\n\r\n").unwrap();
+        let mut reply = String::new();
+        socket.read_to_string(&mut reply).unwrap();
+        assert!(!reply.contains("200 Connection Established"));
+    }
+    let mut socket = connect();
+    write!(socket, "CONNECT {authority} HTTP/1.1\r\nProxy-Authorization: Basic {proof}\r\n\r\n").unwrap();
+    let mut accepted = [0; 39];
+    socket.read_exact(&mut accepted).unwrap();
+    assert_eq!(&accepted, b"HTTP/1.1 200 Connection Established\r\n\r\n");
+    socket.write_all(b"request").unwrap();
+    let mut reply = [0; 8];
+    socket.read_exact(&mut reply).unwrap();
+    assert_eq!(&reply, b"response");
+    let address = (std::net::Ipv4Addr::LOCALHOST, url.port().unwrap());
+    assert_eq!(std::net::TcpListener::bind(address).unwrap_err().kind(), io::ErrorKind::AddrInUse);
+    // Observe both ends of this tunnel. Another process can claim a freed port
+    // immediately, so binding or connecting to that number after drop is ambiguous.
+    drop(tunnel);
+    assert_eq!(socket.read(&mut reply).unwrap(), 0);
+    task.join().unwrap();
+    mux.stop();
+}
+#[test]
+#[ignore = "run inside scripts/remote-bench/host.sh"]
+fn real_transports() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = |key| PathBuf::from(std::env::var_os(key).unwrap());
+    let artifacts = path("A52RT_ARTIFACTS");
+    let helper = path("A52RT_HOST_APP");
+    let manifest: Value = serde_json::from_slice(&std::fs::read(artifacts.join("manifest.json")).unwrap()).unwrap();
+    let build = manifest["build"].as_str().unwrap();
+    let core = Core::prepare(folder.path().join("data"), &helper, build.into()).unwrap();
+    let ssh = |host: &str| Hop::Ssh { host: host.to_owned() };
+    let docker = |name: &str| Hop::Docker { runtime: Runtime::Docker, container: std::env::var(name).unwrap() };
+    let original = std::fs::read_to_string(path("A52RT_SSH_CONFIG")).unwrap();
+    let password_file = path("A52RT_PASSWORD_FILE");
+    // Two independent failed uploads. The runner must finish cleaning its stage
+    // and publish no executable in either build directory.
+    let alpine = std::env::var("A52RT_ALPINE").unwrap();
+    assert!(alpine.starts_with("a52rt-"));
+    for interrupt in [false, true] {
+        let bad = if interrupt { "fixture-interrupted" } else { "fixture-invalid-digest" };
+        let images = tempfile::tempdir().unwrap();
+        let mut fixture = manifest.clone();
+        fixture["build"] = json!(bad);
+        for image in fixture["targets"].as_object_mut().unwrap().values_mut() {
+            let file = image["gzip"]["file"].as_str().unwrap();
+            std::fs::copy(artifacts.join(file), images.path().join(file)).unwrap();
+            if !interrupt {
+                image["binary"]["sha256"] = json!("0".repeat(64));
+            }
+        }
+        std::fs::write(images.path().join("manifest.json"), fixture.to_string()).unwrap();
+        let life = Arc::new(rollout::Lifetime::default());
+        let hops = [docker("A52RT_ALPINE")];
+        let error = rollout::Start {
+            dir: images.path(),
+            data: folder.path(),
+            build: bad,
+            hops: &hops,
+            helper: &helper,
+            ssh_config: None,
+        }
+        .run(
+            life.clone(),
+            |phase, sent, total, _| {
+                if interrupt && phase == "push" && sent > 0 && sent < total {
+                    life.cancel();
+                }
+            },
+            |_, _| None,
+        )
+        .err()
+        .unwrap();
+        assert!(error.contains("upload"));
+        life.cancel();
+        let clean=std::process::Command::new("docker").args(["exec",&alpine,"sh","-ec",
+            r#"cd "$HOME/.local/share/align52/bin/$1"; n=0; while [ -n "$(find . -name '.push.*' -print -quit)" ]; do n=$((n+1)); [ "$n" -lt 100 ]; sleep .05; done; test -z "$(find . -type f -print -quit)"; test ! -L align52"#,
+            "fixture",bad]).status().unwrap();
+        assert!(clean.success());
+    }
+    let otp = Uuid::new_v4().simple().to_string();
+    let answer = otp.clone();
+    let broker = askpass::Broker::new(folder.path(), true, move |kind, _| {
+        assert_eq!(kind, "challenge");
+        Some(answer.clone())
+    })
+    .unwrap();
+    let mut challenge = std::process::Command::new(&helper);
+    broker.configure(&mut challenge, &helper);
+    let reply = challenge.arg("Verification code:").output().unwrap();
+    assert!(reply.status.success() && reply.stderr.is_empty() && reply.stdout == format!("{otp}\n").as_bytes());
+    drop(broker);
+    let direct = Uuid::new_v4();
+    let second_laptop = Core::prepare(folder.path().join("second laptop"), &helper, build.into()).unwrap();
+    assert!(core.remote_hello(direct, Role::Page).unwrap() != second_laptop.remote_hello(direct, Role::Page).unwrap());
+    let mut first_connection = None;
+    let mut previous_core = None;
+    let tests = [
+        (vec![ssh("a52rt-ssh")], "password", true, false),
+        (vec![ssh("a52rt-ssh")], "publickey", false, false),
+        (vec![ssh("a52rt-ssh")], "passphrase", false, false),
+        (vec![ssh("a52rt-ssh")], "unknown", false, false),
+        (vec![ssh("a52rt-inside")], "publickey", true, false),
+        (vec![docker("A52RT_DEBIAN")], "", true, true),
+        (vec![docker("A52RT_SSH"), ssh("a52rt-nested")], "", false, false),
+        (vec![docker("A52RT_SSH")], "", true, false),
+        (vec![ssh("a52rt-jump"), ssh("a52rt-inside")], "publickey", false, false),
+    ];
+    for (i, (hops, auth, cold, drop_host)) in tests.into_iter().enumerate() {
+        let config = folder.path().join(format!("config-{i}"));
+        let options = if auth == "passphrase" {
+            format!(
+                "PreferredAuthentications publickey\n IdentityFile \"{}\"",
+                path("A52RT_SSH_CONFIG").with_file_name("encrypted").display()
+            )
+        } else if auth == "unknown" {
+            let known = folder.path().join("first-hosts");
+            std::fs::write(&known, b"").unwrap();
+            format!("PreferredAuthentications publickey\n UserKnownHostsFile \"{}\"", known.display())
+        } else {
+            format!("PreferredAuthentications {auth}")
+        };
+        std::fs::write(&config, format!("Host *\n {options}\n{original}")).unwrap();
+        let life = Arc::new(rollout::Lifetime::default());
+        let progress = Mutex::new(Vec::new());
+        let prompts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let p = prompts.clone();
+        let file = password_file.clone();
+        let signed_in = folder.path().join("laptop data");
+        std::fs::create_dir_all(&signed_in).unwrap();
+        let started = rollout::Start {
+            dir: &artifacts,
+            data: &signed_in,
+            build,
+            hops: &hops,
+            helper: &helper,
+            ssh_config: Some(&config),
+        }
+        .run(
+            life.clone(),
+            |phase, sent, total, _| progress.lock().unwrap().push((phase.to_owned(), sent, total)),
+            move |kind, label| {
+                if auth == "unknown" {
+                    assert_eq!(kind, "host_key");
+                    assert!(label.contains("SHA256:"));
+                    p.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    return Some("yes".into());
+                }
+                assert_eq!(kind, if auth == "passphrase" { "passphrase" } else { "password" });
+                p.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Some(std::fs::read_to_string(&file).unwrap().trim().into())
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            prompts.load(std::sync::atomic::Ordering::SeqCst),
+            usize::from(matches!(auth, "password" | "unknown" | "passphrase"))
+        );
+        assert_eq!(progress.lock().unwrap().iter().any(|(phase, s, t)| phase == "push" && *s > 0 && s == t), cold);
+        let mux = started.mux;
+        let m = mux.clone();
+        let mut input = started.input;
+        let pump = std::thread::spawn(move || {
+            while let Ok(Some(f)) = wire::Frame::read(&mut input) {
+                if m.accept(f, |_| unreachable!()).is_err() {
+                    break;
+                }
+            }
+            m.stop();
+        });
+        if i == 0 {
+            let error =
+                mux.open(std::num::NonZeroU16::new(22)).err().expect("sshd belongs to root, the runner to bench");
+            assert_eq!(error.to_string(), "Another user owns the environment preview socket.");
+        }
+        if i == 7 {
+            // The same server socket is owned by this container-root route.
+            let mut socket = mux.open(std::num::NonZeroU16::new(22)).unwrap();
+            let mut banner = [0; 8];
+            socket.read_exact(&mut banner).unwrap();
+            assert_eq!(&banner, b"SSH-2.0-");
+            socket.close();
+        }
+        let id = if i < 4 { direct } else { Uuid::new_v4() };
+        let laptop = if i == 1 { &second_laptop } else { &core };
+        let (mut host_channel, link, _) = host_channel(laptop, id, &mux).unwrap();
+        let subscribed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let snapshot = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let observed = subscribed.clone();
+        let heard = snapshot.clone();
+        let stop = host_channel.clone();
+        link.remote_subscribe(move |r| {
+            observed.store(
+                matches!(r, Outcome::Ok(_)) && heard.load(std::sync::atomic::Ordering::SeqCst),
+                std::sync::atomic::Ordering::SeqCst,
+            );
+            stop.close();
+        });
+        link.read(&mut host_channel, &mut Decoder::new(), &|_| {}, &|_| {}, &|e| {
+            if matches!(e, core::Heard::Snapshot) {
+                snapshot.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        })
+        .unwrap();
+        assert!(subscribed.load(std::sync::atomic::Ordering::SeqCst));
+        let (mut channel, _, hello) = authenticated(laptop, id, &mux, Role::Page).unwrap();
+        assert_eq!(hello.build, build);
+        if i < 4 {
+            if let Some(previous) = previous_core.replace(hello.core) {
+                assert_eq!(previous, hello.core);
+            }
+        }
+        if i == 0 {
+            first_connection = Some((life, pump, mux));
+            continue;
+        }
+        if let Some((first_life, first_pump, first_mux)) = first_connection.take() {
+            let mut first = stream::Transfer::new(&core, id, &first_mux).unwrap();
+            let mut second = stream::Transfer::new(&second_laptop, id, &mux).unwrap();
+            let a = first.call("core.status", json!({})).unwrap();
+            let b = second.call("core.status", json!({})).unwrap();
+            assert_eq!(a["terminals"], b["terminals"]);
+            drop(first);
+            first_life.cancel();
+            first_pump.join().unwrap();
+        }
+        if drop_host {
+            assert!(std::process::Command::new("docker")
+                .args(["stop", "-t", "1", &std::env::var("A52RT_DEBIAN").unwrap()])
+                .status()
+                .unwrap()
+                .success());
+            assert_eq!(channel.read(&mut [0]).unwrap(), 0);
+        }
+        life.cancel();
+        pump.join().unwrap();
+    }
+    // A changed pinned key must fail even if the user's config allows changes.
+    let known = folder.path().join("changed-hosts");
+    let before = std::fs::read_to_string(path("A52RT_SSH_CONFIG").with_file_name("known_hosts")).unwrap();
+    let other = before.lines().find(|line| line.starts_with("jump ")).unwrap();
+    std::fs::write(&known, format!("ssh {}\n", other.split_once(' ').unwrap().1)).unwrap();
+    let config = folder.path().join("changed-config");
+    std::fs::write(
+        &config,
+        format!("Host *\n StrictHostKeyChecking no\n UserKnownHostsFile \"{}\"\n{original}", known.display()),
+    )
+    .unwrap();
+    let hops = [ssh("a52rt-ssh")];
+    let life = Arc::new(rollout::Lifetime::default());
+    let prompted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let p = prompted.clone();
+    let result = rollout::Start {
+        dir: &artifacts,
+        data: folder.path(),
+        build,
+        hops: &hops,
+        helper: &helper,
+        ssh_config: Some(&config),
+    }
+    .run(
+        life.clone(),
+        |_, _, _, _| {},
+        move |_, _| {
+            p.store(true, std::sync::atomic::Ordering::SeqCst);
+            None
+        },
+    );
+    assert!(result.is_err());
+    assert!(!prompted.load(std::sync::atomic::Ordering::SeqCst));
+    life.cancel();
+}
+
+#[test]
+fn discovery_replies_are_request_scoped_and_board_owners_cannot_be_forgotten() {
+    let (tx, rx) = mpsc::sync_channel(32);
+    let mux = mux::Mux::new(tx, json!({"capabilities":["containers"]}));
+    let m = mux.clone();
+    let task = std::thread::spawn(move || m.containers(Runtime::Podman).unwrap());
+    let wire::Message::Containers { id, runtime: Runtime::Podman } =
+        wire::Control::decode(&rx.recv_timeout(Duration::from_secs(2)).unwrap()).unwrap()
+    else {
+        panic!()
+    };
+    let containers = vec![wire::Container { id: "12".into(), name: "web".into(), image: "alpine".into() }];
+    mux.accept(wire::Control::encode(wire::Message::ContainerList { id, containers }).unwrap(), |_| unreachable!())
+        .unwrap();
+    assert_eq!(task.join().unwrap()["containers"][0]["name"], "web");
+    mux.stop();
+    let dir = tempfile::tempdir().unwrap();
+    let owner = Uuid::new_v4();
+    std::fs::write(
+        dir.path().join("project-environments.json"),
+        json!({"v":1,"projects":[{"owner":owner}]}).to_string(),
+    )
+    .unwrap();
+    assert!(store::can_remove(dir.path(), owner).is_err());
+    store::can_remove(dir.path(), Uuid::new_v4()).unwrap();
+}
+
+#[test]
+fn ssh_challenges_keep_host_key_identity_and_reject_changed_keys() {
+    assert_eq!(askpass::kind("Enter passphrase for key '/fixture':", "", true), Some("passphrase"));
+    for v in ["OpenSSH_8.2p1", "OpenSSH_8.3p1", "", "Unknown 9.0"] {
+        assert_eq!(
+            askpass::kind("Enter passphrase for key '/fixture':", "", askpass::prefixed_challenges(v.as_bytes())),
+            Some("passphrase")
+        );
+    }
+    for hint in ["confirm", "none"] {
+        assert_eq!(askpass::kind("Enter passphrase for key '/fixture':", hint, false), None);
+    }
+    for v in ["OpenSSH_8.4p1, LibreSSL", "OpenSSH_for_Windows_9.5p1"] {
+        assert!(askpass::prefixed_challenges(v.as_bytes()));
+    }
+    for label in [
+        "(sam@dev) Enter passphrase for key '/fixture':",
+        "(sam@dev) Password:",
+        " Enter passphrase for key '/fixture':",
+        "Enter passphrase for key '/fixture': again",
+        "Enter passphrase for key '':",
+        "Enter passphrase for key 'one' 'two':",
+    ] {
+        assert_eq!(askpass::kind(label, "", true), Some("challenge"));
+    }
+    assert_eq!(askpass::kind("One-time code:", "", true), Some("challenge"));
+    assert_eq!(
+        askpass::kind(
+            "The authenticity of host 'dev' is unknown. Its fingerprint is SHA256:fixture. Continue connecting?",
+            "",
+            true
+        ),
+        Some("host_key")
+    );
+    assert_eq!(askpass::kind("WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!", "confirm", true), None);
+}
+
+#[test]
+fn the_local_vault_and_endpoint_are_selected_before_remote_input_arrives() {
+    use align52_core::{remote_provider::Transcription, secrets::Vault};
+    use std::io::{BufRead, BufReader};
+    struct Fixture(String, String);
+    impl Vault for Fixture {
+        fn set(&self, _: &str, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+        fn remove(&self, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+        fn get(&self, name: &str) -> Result<Option<String>, String> {
+            assert_eq!(name, self.0);
+            Ok(Some(self.1.clone()))
+        }
+    }
+    {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let address = base;
+        let key = Uuid::new_v4().to_string();
+        let vault = Fixture(address.clone(), key.clone());
+        let service = Transcription(align52_proto::SpeechBy { server: address, model: "fixture".into() });
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert!(reader.read_line(&mut headers).unwrap() > 0 && headers.len() < 8192);
+            }
+            let path = "/v1/audio/transcriptions";
+            assert!(headers.starts_with(&format!("POST {path} ")));
+            assert!(headers.lines().any(|l| l.eq_ignore_ascii_case(&format!("Authorization: Bearer {key}"))));
+            let size = headers
+                .lines()
+                .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:")?.trim().parse::<usize>().ok())
+                .unwrap();
+            assert!(size < 8192);
+            let mut data = vec![0; size];
+            reader.read_exact(&mut data).unwrap();
+            assert_eq!(data.windows(4).filter(|s| *s == b"RIFF").count(), 1);
+            let reply = json!({"text":"heard"}).to_string();
+            write!(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{reply}", reply.len())
+                .unwrap();
+        });
+        let audio = b"RIFF\x32\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\0\x7d\0\0\x02\0\x10\0data\x0e\0\0\0fixture input ";
+        let result = service.call(audio, &vault);
+        assert!(result.as_deref() == Some("heard"));
+        server.join().unwrap();
+    }
+}
+
+#[test]
+fn lost_links_retry_at_bounded_intervals() {
+    assert_eq!(
+        std::iter::successors(Some(1), |s| Some(backoff(*s))).take(8).collect::<Vec<_>>(),
+        [1, 2, 4, 8, 16, 30, 30, 30]
+    );
+}
+
+#[test]
+fn shortcuts_and_tray_items_keep_the_target_even_when_terminal_ids_collide() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager = Manager::new(dir.path().into());
+    let saved = Uuid::new_v4();
+    let offline = Uuid::new_v4();
+    let question = QuestionId::mint();
+    let status = crate::tray::Status {
+        prompts: vec![crate::tray::Prompt::new("term".into(), "Tool", "Project", "Ready?")],
+        level: None,
+    };
+    // Keep a receiver for the channel's open and close frames.
+    let (out, frames) = mpsc::sync_channel(32);
+    let mux = mux::Mux::new(out, json!({}));
+    let link = Link::remote(mux.open(None).unwrap());
+    for id in [saved, offline] {
+        let mut a = Active::new(Uuid::new_v4(), 1, "workspace", mpsc::sync_channel(1).0);
+        a.online = id == saved;
+        a.question = Some(question);
+        a.link = Some(link.clone());
+        a.status = status.clone();
+        manager.inner.lock().unwrap().active.insert(id, a);
+    }
+    let all = manager.status(status);
+    assert_eq!(
+        all.prompts.iter().map(|p| p.terminal.clone()).collect::<Vec<_>>(),
+        ["term".to_owned(), format!("{saved}/term")]
+    );
+    let (target, q, connection) = manager.question().unwrap();
+    assert!(target == saved && q == question && Arc::ptr_eq(&connection, &link));
+    manager.stop();
+    mux.stop();
+    drop(frames);
+}
+
+#[test]
+fn remote_folders_share_one_raise_per_environment_and_keep_the_keyboard() {
+    let target = Uuid::new_v4();
+    let mut pages = HashMap::from([("workspace".into(), target), ("ws-other".into(), target)]);
+    assert_eq!(folder_page(&pages, target, "ws-project").as_deref(), Some("workspace"));
+    pages.insert("ws-project".into(), target);
+    assert_eq!(folder_page(&pages, target, "ws-project").as_deref(), Some("ws-project"));
+    assert_eq!(folder_page(&pages, Uuid::new_v4(), "ws-project"), None);
+    let now = Instant::now();
+    let mut a = FolderRequests::default();
+    let mut b = FolderRequests::default();
+    assert!(a.begin(now));
+    assert!(b.begin(now));
+    assert!(!a.begin(now + Duration::from_secs(20)));
+    a.finish(now + Duration::from_secs(20));
+    assert!(!a.begin(now + Duration::from_millis(24999)));
+    assert!(a.begin(now + Duration::from_secs(25)));
+}
+
+#[test]
+fn remote_subscription_rejects_an_extra_preview_before_publishing_it() {
+    let (out, _rx) = mpsc::sync_channel(4);
+    let mux = mux::Mux::new(out, json!({}));
+    let link = Link::remote(mux.open(None).unwrap());
+    let mut bytes = Vec::new();
+    let terminal = align52_proto::TerminalId::mint();
+    for _ in 0..=core::REMOTE_ROWS {
+        let c = serde_json::from_value(json!({"t":"change","rev":1,"sets":[{"c":"previews","put":[{
+            "id":PreviewId::mint(),"rev":1,"terminal_id":terminal,"project_id":align52_proto::ProjectId::mint(),
+            "target":"http://localhost:3000","title":"Fixture","by":"person","kind":"web"
+        }]}]}))
+        .unwrap();
+        align52_proto::encode_control(&c, &mut bytes).unwrap();
+    }
+    let published = std::cell::Cell::new(0);
+    let result = link.read(&mut bytes.as_slice(), &mut Decoder::new(), &|_| {}, &|_| {}, &|heard| {
+        if let core::Heard::Previews(put, _) = heard {
+            published.set(published.get() + put.len());
+        }
+    });
+    assert_eq!(result, Err("invalid_frame"));
+    assert_eq!(published.get(), core::REMOTE_ROWS);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "scripts/remote-bench/webkit-policy.sh builds the detached WebKit reader"]
+fn detached_webkit_uses_the_authenticated_preview_and_only_its_origin() {
+    use std::process::{Command, Stdio};
+    let other = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let forbidden = format!("http://{}/fixture", other.local_addr().unwrap());
+    let (tx, rx) = mpsc::sync_channel(32);
+    let mux = mux::Mux::new(tx, json!({"capabilities":["port"]}));
+    let peer = mux.clone();
+    let serve = std::thread::spawn(move || {
+        let mut requests = HashMap::<u32, Vec<u8>>::new();
+        while let Ok(f) = rx.recv_timeout(Duration::from_secs(20)) {
+            match f.kind {
+                Kind::PortDial => {
+                    let wire::Message::PortDial { channel, .. } = wire::Control::decode(&f).unwrap() else {
+                        unreachable!()
+                    };
+                    peer.accept(
+                        wire::Control::encode(wire::Message::PortOpened { channel }).unwrap(),
+                        |_| unreachable!(),
+                    )
+                    .unwrap();
+                }
+                Kind::Data => {
+                    let req = requests.entry(f.channel).or_default();
+                    req.extend(f.payload);
+                    if !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                        continue;
+                    }
+                    if req.starts_with(b"GET /socket ") {
+                        use base64::Engine;
+                        let headers = std::str::from_utf8(req).unwrap();
+                        let header = |name: &str| {
+                            headers
+                                .lines()
+                                .filter_map(|s| s.split_once(':'))
+                                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                                .map(|(_, v)| v.trim())
+                                .unwrap()
+                        };
+                        assert!(header("Upgrade").eq_ignore_ascii_case("websocket"));
+                        assert!(!headers.to_ascii_lowercase().contains("proxy-authorization"));
+                        let mut digest = Command::new("/usr/bin/openssl")
+                            .args(["dgst", "-sha1", "-binary"])
+                            .stdin(Stdio::piped())
+                            .stdout(Stdio::piped())
+                            .spawn()
+                            .unwrap();
+                        write!(
+                            digest.stdin.take().unwrap(),
+                            "{}258EAFA5-E914-47DA-95CA-C5AB0DC85B11",
+                            header("Sec-WebSocket-Key")
+                        )
+                        .unwrap();
+                        let digest = digest.wait_with_output().unwrap();
+                        assert!(digest.status.success());
+                        let accept = base64::engine::general_purpose::STANDARD.encode(digest.stdout);
+                        let mut payload = format!("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {accept}\r\n\r\n").into_bytes();
+                        payload.extend_from_slice(b"\x81\x02ok");
+                        peer.accept(wire::Frame { kind: Kind::Data, channel: f.channel, payload }, |_| unreachable!())
+                            .unwrap();
+                        break;
+                    }
+                    let (kind, body) = if req.starts_with(b"GET /asset ") {
+                        ("text/plain", "fixture asset".to_owned())
+                    } else {
+                        ("text/html", format!("<body data-other='{forbidden}'>fixture</body>"))
+                    };
+                    let payload = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).into_bytes();
+                    peer.accept(wire::Frame { kind: Kind::Data, channel: f.channel, payload }, |_| unreachable!())
+                        .unwrap();
+                    peer.accept(wire::Frame::empty(f.channel, Kind::Close), |_| unreachable!()).unwrap();
+                }
+                _ => {}
+            }
+        }
+    });
+    let tunnel = preview::Tunnel::start(mux.clone(), "http://127.0.0.1:5173/").unwrap();
+    let proxy = tunnel.proxy.as_ref().unwrap();
+    let files = tempfile::tempdir().unwrap();
+    let mut child =
+        Command::new(std::env::var_os("A52RT_WEBKIT_READER").unwrap()).stdin(Stdio::piped()).spawn().unwrap();
+    serde_json::to_writer(child.stdin.take().unwrap(), &json!({
+        "url":tunnel.url, "port":proxy.port, "password":proxy.password,
+        "rules":crate::frames::preview_rules(&proxy.url), "store":tauri::Url::from_directory_path(files.path()).unwrap().as_str(),
+    })).unwrap();
+    let status = child.wait().unwrap();
+    drop(tunnel);
+    mux.stop();
+    serve.join().unwrap();
+    assert!(status.success(), "Detached WebKit exited with {status}.");
+    other.set_nonblocking(true).unwrap();
+    assert_eq!(other.accept().unwrap_err().kind(), io::ErrorKind::WouldBlock);
+}
+
+#[test]
+#[ignore = "run against the disposable SSH endpoint with scripts/remote-bench/windows-ssh.py"]
+fn one_ssh_endpoint_accepts_a_cold_and_a_warm_host() {
+    let path = |name| PathBuf::from(std::env::var_os(name).unwrap());
+    let images = path("A52RT_ARTIFACTS");
+    let dir = tempfile::tempdir_in(images.parent().unwrap()).unwrap();
+    let helper = path("A52RT_HOST_APP");
+    let config = path("A52RT_SSH_CONFIG");
+    let secret = path("A52RT_PASSWORD_FILE");
+    let manifest: Value = serde_json::from_slice(&std::fs::read(images.join("manifest.json")).unwrap()).unwrap();
+    let build = manifest["build"].as_str().unwrap();
+    let core = Core::prepare(dir.path().join("laptop"), &helper, build.into()).unwrap();
+    let hops = [Hop::Ssh { host: "a52rt-ssh".into() }];
+    let target = Uuid::new_v4();
+    let mut previous = None;
+    for cold in [true, false] {
+        let life = Arc::new(rollout::Lifetime::default());
+        let key_config = std::env::var_os("A52RT_KEY_CONFIG").filter(|_| !cold).map(PathBuf::from);
+        let password_login = key_config.is_none();
+        let ssh_config = key_config.as_ref().unwrap_or(&config);
+        let prompts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = prompts.clone();
+        let pushed = Mutex::new((0, false));
+        let file = secret.clone();
+        let launch = rollout::Start {
+            dir: &images,
+            data: dir.path(),
+            build,
+            hops: &hops,
+            helper: &helper,
+            ssh_config: Some(ssh_config),
+        }
+        .run(
+            life.clone(),
+            |phase, sent, total, _| {
+                if phase == "push" {
+                    *pushed.lock().unwrap() = (sent, sent > 0 && sent == total);
+                }
+            },
+            move |kind, _| {
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                assert_eq!(kind, "password");
+                Some(std::fs::read_to_string(&file).unwrap().trim().into())
+            },
+        )
+        .unwrap();
+        #[cfg(windows)]
+        {
+            // The console observation must run in a separate process because
+            // AttachConsole changes the console of its caller.
+            use std::os::windows::process::CommandExt;
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+                .args(["--exact", "targets::tests::inspect_the_live_ssh_console", "--ignored"])
+                .env("A52RT_SSH_PID", life.child_id().to_string())
+                .output()
+                .unwrap();
+            let report = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && report.contains("1 passed; 0 failed;"), "{report}");
+        }
+        let mux = launch.mux;
+        let reader = mux.clone();
+        let mut input = launch.input;
+        let pump = std::thread::spawn(move || {
+            while let Ok(Some(frame)) = wire::Frame::read(&mut input) {
+                if reader.accept(frame, |_| Err(io::Error::other("Unexpected reverse request."))).is_err() {
+                    break;
+                }
+            }
+            reader.stop();
+        });
+        let result = authenticated(&core, target, &mux, Role::Page);
+        life.cancel();
+        pump.join().unwrap();
+        let (_, _, welcome) = result.unwrap();
+        assert_eq!(welcome.build, build);
+        let (bytes, complete) = *pushed.lock().unwrap();
+        assert_eq!(complete, cold);
+        assert_eq!(bytes > 0, cold);
+        assert_eq!(prompts.load(std::sync::atomic::Ordering::SeqCst), usize::from(password_login));
+        println!("{} authenticated, {bytes} bytes pushed.", if password_login { "Password" } else { "Key" });
+        if let Some(first) = previous.replace(welcome.core) {
+            assert_eq!(first, welcome.core);
+        }
+    }
+    if let Some(changed) = std::env::var_os("A52RT_CHANGED_CONFIG") {
+        let changed = PathBuf::from(changed);
+        let prompted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = prompted.clone();
+        let refused = rollout::Start {
+            dir: &images,
+            data: dir.path(),
+            build,
+            hops: &hops,
+            helper: &helper,
+            ssh_config: Some(&changed),
+        }
+        .run(
+            Arc::new(rollout::Lifetime::default()),
+            |phase, _, _, _| assert!(matches!(phase, "auth" | "probe")),
+            move |_, _| {
+                seen.store(true, std::sync::atomic::Ordering::SeqCst);
+                None
+            },
+        );
+        assert!(!prompted.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(refused.err().as_deref(), Some("The probe failed while connecting or starting the target shell."));
+        println!("Changed host key refused before upload.");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "the Windows transport test supplies its running SSH process"]
+fn inspect_the_live_ssh_console() {
+    use windows_sys::Win32::Foundation::ERROR_INVALID_HANDLE;
+    use windows_sys::Win32::System::Console::{AttachConsole, FreeConsole, GetConsoleWindow};
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+    let pid = std::env::var("A52RT_SSH_PID").unwrap().parse::<u32>().unwrap();
+    // SAFETY: this dedicated helper releases only its own console. The live
+    // SSH child stays owned by the parent until this observation completes.
+    unsafe {
+        FreeConsole();
+        if AttachConsole(pid) == 0 {
+            assert_eq!(io::Error::last_os_error().raw_os_error(), Some(ERROR_INVALID_HANDLE as i32));
+        } else {
+            let window = GetConsoleWindow();
+            assert!(window.is_null() || IsWindowVisible(window) == 0);
+            FreeConsole();
+        }
+    }
+}
+
+#[test]
+fn a_stalled_board_channel_retires_when_its_write_deadline_expires() {
+    let (tx, rx) = std::sync::mpsc::sync_channel(16);
+    let mux = mux::Mux::new(tx, json!({}));
+    let channel = mux.open(None).unwrap();
+    rx.recv().unwrap();
+    let deadline = std::time::Instant::now();
+    for _ in 0..align52_proto::mux::WINDOW {
+        channel.write_before(b"record", deadline).unwrap();
+        rx.recv().unwrap();
+    }
+    assert!(channel.write_before(b"record", deadline).is_err());
+    assert_eq!(rx.recv().unwrap().kind, align52_proto::mux::Kind::Close);
+}
+
+#[cfg(unix)]
+#[path = "../../../scripts/remote-bench/real_machine.rs"]
+mod real_machine;

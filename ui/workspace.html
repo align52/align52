@@ -2,6 +2,10 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="color-scheme" content="dark"><title>Align52</title>
+<script>
+  const initialTheme = new URLSearchParams(location.search).get('theme');
+  if (['black', 'slate', 'umber'].includes(initialTheme)) document.documentElement.dataset.theme = initialTheme;
+</script>
 </head>
 <body class="native-host workspace-navigation">
 <script type="module" src="./src/workspace/main.tsx"></script>

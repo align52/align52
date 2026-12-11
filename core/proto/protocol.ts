@@ -21,10 +21,10 @@ export const MAX_TEXT = 65536;
 export const MAX_LINE = 8192;
 export const MAX_POINTS = 2048;
 /** The value of each preference while none is stored: deleting one restores it. */
-export const PREF_DEFAULTS: { [K in PrefKey]: Extract<Pref, { id: K }>["value"] } = {"agent":null,"agent_board_permissions":true,"agent_commands":[],"agent_full_permissions":false,"agent_options":[],"capture_key":null,"chatgpt":null,"hold":5,"keep_days":0,"keys":[],"model_choices":null,"motion_ambient":"breathing","no_key":null,"own_agents":[],"own_model":null,"question_key":null,"session_rows":"two_lines","setup_hidden":false,"speech_by":null,"speech_languages":[],"talk_key":null,"terminal_bold_bright":true,"terminal_contrast":true,"terminal_font":"","terminal_line_height":100,"terminal_size":14,"text_size":"default","update_checks":true,"yes_key":null};
+export const PREF_DEFAULTS: { [K in PrefKey]: Extract<Pref, { id: K }>["value"] } = {"agent_board_permissions":true,"agent_commands":[],"agent_full_permissions":false,"agent_options":[],"capture_key":null,"hold":5,"keep_days":0,"keys":[],"motion_ambient":"breathing","own_agents":[],"question_key":null,"session_defaults":[],"session_rows":"two_lines","setup_hidden":false,"speech_by":null,"speech_languages":[],"talk_key":null,"terminal_bold_bright":true,"terminal_contrast":true,"terminal_font":"","terminal_line_height":100,"terminal_size":14,"text_size":"default","theme":"graphite","update_checks":true};
 export type HostUpdateCalls = { 'host.update': { args: HostUpdateArgs; result: HostUpdate }; 'host.restart': { args: Record<string, never>; result: null } };
 /** The keys of Align52's own window (core/proto/src/keys.rs): each command's key as the Mac has it, what it does after "for", whether the menu has it, and its key and words on each system. */
-export const APP_KEYS: ({ id: string; key: string; name: string; menu: boolean } & { mac: Shortcut; windows: Shortcut; says: { mac: string; windows: string } })[] = [{"id":"new-task","key":"⌘N","mac":{"alt":false,"code":"KeyN","control":false,"meta":true,"shift":false},"menu":true,"name":"New session","says":{"mac":"⌘N","windows":"Ctrl+N"},"windows":{"alt":false,"code":"KeyN","control":true,"meta":false,"shift":false}},{"id":"new-terminal","key":"⌘T","mac":{"alt":false,"code":"KeyT","control":false,"meta":true,"shift":false},"menu":true,"name":"New terminal","says":{"mac":"⌘T","windows":"Ctrl+Shift+T"},"windows":{"alt":false,"code":"KeyT","control":true,"meta":false,"shift":true}},{"id":"open-workspace","key":"⌘O","mac":{"alt":false,"code":"KeyO","control":false,"meta":true,"shift":false},"menu":true,"name":"New project","says":{"mac":"⌘O","windows":"Ctrl+Shift+O"},"windows":{"alt":false,"code":"KeyO","control":true,"meta":false,"shift":true}},{"id":"pop-out","key":"⇧⌘N","mac":{"alt":false,"code":"KeyN","control":false,"meta":true,"shift":true},"menu":true,"name":"Open project in new window","says":{"mac":"⇧⌘N","windows":"Ctrl+Shift+M"},"windows":{"alt":false,"code":"KeyM","control":true,"meta":false,"shift":true}},{"id":"pop-tab","key":"⇧⌘T","mac":{"alt":false,"code":"KeyT","control":false,"meta":true,"shift":true},"menu":true,"name":"Move tab to new window","says":{"mac":"⇧⌘T","windows":"Ctrl+Shift+L"},"windows":{"alt":false,"code":"KeyL","control":true,"meta":false,"shift":true}},{"id":"close-tab","key":"⌘W","mac":{"alt":false,"code":"KeyW","control":false,"meta":true,"shift":false},"menu":true,"name":"Close tab","says":{"mac":"⌘W","windows":"Ctrl+Shift+W"},"windows":{"alt":false,"code":"KeyW","control":true,"meta":false,"shift":true}},{"id":"find","key":"⌘F","mac":{"alt":false,"code":"KeyF","control":false,"meta":true,"shift":false},"menu":true,"name":"Find in terminal","says":{"mac":"⌘F","windows":"Ctrl+Shift+F"},"windows":{"alt":false,"code":"KeyF","control":true,"meta":false,"shift":true}},{"id":"sidebar","key":"⌃⌘S","mac":{"alt":false,"code":"KeyS","control":true,"meta":true,"shift":false},"menu":true,"name":"Show or hide sidebar","says":{"mac":"⌃⌘S","windows":"Ctrl+Shift+S"},"windows":{"alt":false,"code":"KeyS","control":true,"meta":false,"shift":true}},{"id":"split-right","key":"⌘D","mac":{"alt":false,"code":"KeyD","control":false,"meta":true,"shift":false},"menu":true,"name":"Split right","says":{"mac":"⌘D","windows":"Ctrl+Shift+D"},"windows":{"alt":false,"code":"KeyD","control":true,"meta":false,"shift":true}},{"id":"split-down","key":"⇧⌘D","mac":{"alt":false,"code":"KeyD","control":false,"meta":true,"shift":true},"menu":true,"name":"Split down","says":{"mac":"⇧⌘D","windows":"Ctrl+Shift+E"},"windows":{"alt":false,"code":"KeyE","control":true,"meta":false,"shift":true}},{"id":"project-tab","key":"⌘U","mac":{"alt":false,"code":"KeyU","control":false,"meta":true,"shift":false},"menu":true,"name":"Switch between Project and terminal","says":{"mac":"⌘U","windows":"Ctrl+Shift+U"},"windows":{"alt":false,"code":"KeyU","control":true,"meta":false,"shift":true}},{"id":"open-beside","key":"⇧⌘U","mac":{"alt":false,"code":"KeyU","control":false,"meta":true,"shift":true},"menu":true,"name":"Open the plan beside the terminal","says":{"mac":"⇧⌘U","windows":"Ctrl+Shift+Y"},"windows":{"alt":false,"code":"KeyY","control":true,"meta":false,"shift":true}},{"id":"preview","key":"⌘P","mac":{"alt":false,"code":"KeyP","control":false,"meta":true,"shift":false},"menu":true,"name":"Switch between terminal and preview","says":{"mac":"⌘P","windows":"Ctrl+Shift+P"},"windows":{"alt":false,"code":"KeyP","control":true,"meta":false,"shift":true}},{"id":"reload-preview","key":"⌘R","mac":{"alt":false,"code":"KeyR","control":false,"meta":true,"shift":false},"menu":true,"name":"Reload preview","says":{"mac":"⌘R","windows":"Ctrl+Shift+R"},"windows":{"alt":false,"code":"KeyR","control":true,"meta":false,"shift":true}},{"id":"bigger","key":"⌘=","mac":{"alt":false,"code":"Equal","control":false,"meta":true,"shift":false},"menu":true,"name":"Increase terminal text size","says":{"mac":"⌘=","windows":"Ctrl+="},"windows":{"alt":false,"code":"Equal","control":true,"meta":false,"shift":false}},{"id":"smaller","key":"⌘-","mac":{"alt":false,"code":"Minus","control":false,"meta":true,"shift":false},"menu":true,"name":"Decrease terminal text size","says":{"mac":"⌘-","windows":"Ctrl+-"},"windows":{"alt":false,"code":"Minus","control":true,"meta":false,"shift":false}},{"id":"reset","key":"⌘0","mac":{"alt":false,"code":"Digit0","control":false,"meta":true,"shift":false},"menu":true,"name":"Reset terminal text size","says":{"mac":"⌘0","windows":"Ctrl+0"},"windows":{"alt":false,"code":"Digit0","control":true,"meta":false,"shift":false}},{"id":"settings","key":"⌘,","mac":{"alt":false,"code":"Comma","control":false,"meta":true,"shift":false},"menu":true,"name":"Settings","says":{"mac":"⌘,","windows":"Ctrl+,"},"windows":{"alt":false,"code":"Comma","control":true,"meta":false,"shift":false}},{"id":"session","key":"⌘I","mac":{"alt":false,"code":"KeyI","control":false,"meta":true,"shift":false},"menu":true,"name":"Session details","says":{"mac":"⌘I","windows":"Ctrl+Shift+I"},"windows":{"alt":false,"code":"KeyI","control":true,"meta":false,"shift":true}},{"id":"section-thoughts","key":"⌘1","mac":{"alt":false,"code":"Digit1","control":false,"meta":true,"shift":false},"menu":false,"name":"Tasks in Settings","says":{"mac":"⌘1","windows":"Ctrl+1"},"windows":{"alt":false,"code":"Digit1","control":true,"meta":false,"shift":false}},{"id":"section-agents","key":"⌘2","mac":{"alt":false,"code":"Digit2","control":false,"meta":true,"shift":false},"menu":false,"name":"Agents in Settings","says":{"mac":"⌘2","windows":"Ctrl+2"},"windows":{"alt":false,"code":"Digit2","control":true,"meta":false,"shift":false}},{"id":"section-models","key":"⌘3","mac":{"alt":false,"code":"Digit3","control":false,"meta":true,"shift":false},"menu":false,"name":"Models in Settings","says":{"mac":"⌘3","windows":"Ctrl+3"},"windows":{"alt":false,"code":"Digit3","control":true,"meta":false,"shift":false}},{"id":"section-projects","key":"⌘4","mac":{"alt":false,"code":"Digit4","control":false,"meta":true,"shift":false},"menu":false,"name":"Projects in Settings","says":{"mac":"⌘4","windows":"Ctrl+4"},"windows":{"alt":false,"code":"Digit4","control":true,"meta":false,"shift":false}},{"id":"section-voice","key":"⌘5","mac":{"alt":false,"code":"Digit5","control":false,"meta":true,"shift":false},"menu":false,"name":"Voice in Settings","says":{"mac":"⌘5","windows":"Ctrl+5"},"windows":{"alt":false,"code":"Digit5","control":true,"meta":false,"shift":false}},{"id":"section-appearance","key":"⌘6","mac":{"alt":false,"code":"Digit6","control":false,"meta":true,"shift":false},"menu":false,"name":"Appearance in Settings","says":{"mac":"⌘6","windows":"Ctrl+6"},"windows":{"alt":false,"code":"Digit6","control":true,"meta":false,"shift":false}},{"id":"section-terminal","key":"⌘7","mac":{"alt":false,"code":"Digit7","control":false,"meta":true,"shift":false},"menu":false,"name":"Terminal in Settings","says":{"mac":"⌘7","windows":"Ctrl+7"},"windows":{"alt":false,"code":"Digit7","control":true,"meta":false,"shift":false}},{"id":"section-about","key":"⌘8","mac":{"alt":false,"code":"Digit8","control":false,"meta":true,"shift":false},"menu":false,"name":"About in Settings","says":{"mac":"⌘8","windows":"Ctrl+8"},"windows":{"alt":false,"code":"Digit8","control":true,"meta":false,"shift":false}},{"id":"undo","key":"⌘Z","mac":{"alt":false,"code":"KeyZ","control":false,"meta":true,"shift":false},"menu":false,"name":"Undo","says":{"mac":"⌘Z","windows":"Ctrl+Z"},"windows":{"alt":false,"code":"KeyZ","control":true,"meta":false,"shift":false}},{"id":"copy","key":"⌘C","mac":{"alt":false,"code":"KeyC","control":false,"meta":true,"shift":false},"menu":false,"name":"Copy","says":{"mac":"⌘C","windows":"Ctrl+Shift+C"},"windows":{"alt":false,"code":"KeyC","control":true,"meta":false,"shift":true}},{"id":"paste","key":"⌘V","mac":{"alt":false,"code":"KeyV","control":false,"meta":true,"shift":false},"menu":false,"name":"Paste","says":{"mac":"⌘V","windows":"Ctrl+Shift+V"},"windows":{"alt":false,"code":"KeyV","control":true,"meta":false,"shift":true}},{"id":"stop","key":"⌘⌫","mac":{"alt":false,"code":"Backspace","control":false,"meta":true,"shift":false},"menu":false,"name":"Stop session","says":{"mac":"⌘⌫","windows":"Ctrl+Backspace"},"windows":{"alt":false,"code":"Backspace","control":true,"meta":false,"shift":false}},{"id":"end","key":"⌘↓","mac":{"alt":false,"code":"ArrowDown","control":false,"meta":true,"shift":false},"menu":false,"name":"Go to end of terminal","says":{"mac":"⌘↓","windows":"Ctrl+End"},"windows":{"alt":false,"code":"End","control":true,"meta":false,"shift":false}}];
+export const APP_KEYS: ({ id: string; key: string; name: string; menu: boolean } & { mac: Shortcut; windows: Shortcut; says: { mac: string; windows: string } })[] = [{"id":"new-task","key":"⌘N","mac":{"alt":false,"code":"KeyN","control":false,"meta":true,"shift":false},"menu":true,"name":"New session","says":{"mac":"⌘N","windows":"Ctrl+N"},"windows":{"alt":false,"code":"KeyN","control":true,"meta":false,"shift":false}},{"id":"new-terminal","key":"⌘T","mac":{"alt":false,"code":"KeyT","control":false,"meta":true,"shift":false},"menu":true,"name":"New terminal","says":{"mac":"⌘T","windows":"Ctrl+Shift+T"},"windows":{"alt":false,"code":"KeyT","control":true,"meta":false,"shift":true}},{"id":"open-workspace","key":"⌘O","mac":{"alt":false,"code":"KeyO","control":false,"meta":true,"shift":false},"menu":true,"name":"New project","says":{"mac":"⌘O","windows":"Ctrl+Shift+O"},"windows":{"alt":false,"code":"KeyO","control":true,"meta":false,"shift":true}},{"id":"pop-out","key":"⇧⌘N","mac":{"alt":false,"code":"KeyN","control":false,"meta":true,"shift":true},"menu":true,"name":"Open project in new window","says":{"mac":"⇧⌘N","windows":"Ctrl+Shift+M"},"windows":{"alt":false,"code":"KeyM","control":true,"meta":false,"shift":true}},{"id":"pop-tab","key":"⇧⌘T","mac":{"alt":false,"code":"KeyT","control":false,"meta":true,"shift":true},"menu":true,"name":"Move tab to new window","says":{"mac":"⇧⌘T","windows":"Ctrl+Shift+L"},"windows":{"alt":false,"code":"KeyL","control":true,"meta":false,"shift":true}},{"id":"close-tab","key":"⌘W","mac":{"alt":false,"code":"KeyW","control":false,"meta":true,"shift":false},"menu":true,"name":"Close tab","says":{"mac":"⌘W","windows":"Ctrl+Shift+W"},"windows":{"alt":false,"code":"KeyW","control":true,"meta":false,"shift":true}},{"id":"find","key":"⌘F","mac":{"alt":false,"code":"KeyF","control":false,"meta":true,"shift":false},"menu":true,"name":"Find in terminal","says":{"mac":"⌘F","windows":"Ctrl+Shift+F"},"windows":{"alt":false,"code":"KeyF","control":true,"meta":false,"shift":true}},{"id":"sidebar","key":"⌃⌘S","mac":{"alt":false,"code":"KeyS","control":true,"meta":true,"shift":false},"menu":true,"name":"Show or hide sidebar","says":{"mac":"⌃⌘S","windows":"Ctrl+Shift+S"},"windows":{"alt":false,"code":"KeyS","control":true,"meta":false,"shift":true}},{"id":"split-right","key":"⌘D","mac":{"alt":false,"code":"KeyD","control":false,"meta":true,"shift":false},"menu":true,"name":"Split right","says":{"mac":"⌘D","windows":"Ctrl+Shift+D"},"windows":{"alt":false,"code":"KeyD","control":true,"meta":false,"shift":true}},{"id":"split-down","key":"⇧⌘D","mac":{"alt":false,"code":"KeyD","control":false,"meta":true,"shift":true},"menu":true,"name":"Split down","says":{"mac":"⇧⌘D","windows":"Ctrl+Shift+E"},"windows":{"alt":false,"code":"KeyE","control":true,"meta":false,"shift":true}},{"id":"project-tab","key":"⌘U","mac":{"alt":false,"code":"KeyU","control":false,"meta":true,"shift":false},"menu":true,"name":"Switch between Project and terminal","says":{"mac":"⌘U","windows":"Ctrl+Shift+U"},"windows":{"alt":false,"code":"KeyU","control":true,"meta":false,"shift":true}},{"id":"open-beside","key":"⇧⌘U","mac":{"alt":false,"code":"KeyU","control":false,"meta":true,"shift":true},"menu":true,"name":"Open the plan beside the terminal","says":{"mac":"⇧⌘U","windows":"Ctrl+Shift+Y"},"windows":{"alt":false,"code":"KeyY","control":true,"meta":false,"shift":true}},{"id":"preview","key":"⌘P","mac":{"alt":false,"code":"KeyP","control":false,"meta":true,"shift":false},"menu":true,"name":"Switch between terminal and preview","says":{"mac":"⌘P","windows":"Ctrl+Shift+P"},"windows":{"alt":false,"code":"KeyP","control":true,"meta":false,"shift":true}},{"id":"reload-preview","key":"⌘R","mac":{"alt":false,"code":"KeyR","control":false,"meta":true,"shift":false},"menu":true,"name":"Reload preview","says":{"mac":"⌘R","windows":"Ctrl+Shift+R"},"windows":{"alt":false,"code":"KeyR","control":true,"meta":false,"shift":true}},{"id":"bigger","key":"⌘=","mac":{"alt":false,"code":"Equal","control":false,"meta":true,"shift":false},"menu":true,"name":"Increase terminal text size","says":{"mac":"⌘=","windows":"Ctrl+="},"windows":{"alt":false,"code":"Equal","control":true,"meta":false,"shift":false}},{"id":"smaller","key":"⌘-","mac":{"alt":false,"code":"Minus","control":false,"meta":true,"shift":false},"menu":true,"name":"Decrease terminal text size","says":{"mac":"⌘-","windows":"Ctrl+-"},"windows":{"alt":false,"code":"Minus","control":true,"meta":false,"shift":false}},{"id":"reset","key":"⌘0","mac":{"alt":false,"code":"Digit0","control":false,"meta":true,"shift":false},"menu":true,"name":"Reset terminal text size","says":{"mac":"⌘0","windows":"Ctrl+0"},"windows":{"alt":false,"code":"Digit0","control":true,"meta":false,"shift":false}},{"id":"settings","key":"⌘,","mac":{"alt":false,"code":"Comma","control":false,"meta":true,"shift":false},"menu":true,"name":"Settings","says":{"mac":"⌘,","windows":"Ctrl+,"},"windows":{"alt":false,"code":"Comma","control":true,"meta":false,"shift":false}},{"id":"session","key":"⌘I","mac":{"alt":false,"code":"KeyI","control":false,"meta":true,"shift":false},"menu":true,"name":"Session details","says":{"mac":"⌘I","windows":"Ctrl+Shift+I"},"windows":{"alt":false,"code":"KeyI","control":true,"meta":false,"shift":true}},{"id":"section-general","key":"⌘1","mac":{"alt":false,"code":"Digit1","control":false,"meta":true,"shift":false},"menu":false,"name":"General in Settings","says":{"mac":"⌘1","windows":"Ctrl+1"},"windows":{"alt":false,"code":"Digit1","control":true,"meta":false,"shift":false}},{"id":"section-agents","key":"⌘2","mac":{"alt":false,"code":"Digit2","control":false,"meta":true,"shift":false},"menu":false,"name":"Agents in Settings","says":{"mac":"⌘2","windows":"Ctrl+2"},"windows":{"alt":false,"code":"Digit2","control":true,"meta":false,"shift":false}},{"id":"section-projects","key":"⌘3","mac":{"alt":false,"code":"Digit3","control":false,"meta":true,"shift":false},"menu":false,"name":"Projects in Settings","says":{"mac":"⌘3","windows":"Ctrl+3"},"windows":{"alt":false,"code":"Digit3","control":true,"meta":false,"shift":false}},{"id":"section-environments","key":"⌘4","mac":{"alt":false,"code":"Digit4","control":false,"meta":true,"shift":false},"menu":false,"name":"Environments in Settings","says":{"mac":"⌘4","windows":"Ctrl+4"},"windows":{"alt":false,"code":"Digit4","control":true,"meta":false,"shift":false}},{"id":"section-appearance","key":"⌘5","mac":{"alt":false,"code":"Digit5","control":false,"meta":true,"shift":false},"menu":false,"name":"Appearance in Settings","says":{"mac":"⌘5","windows":"Ctrl+5"},"windows":{"alt":false,"code":"Digit5","control":true,"meta":false,"shift":false}},{"id":"section-voice","key":"⌘6","mac":{"alt":false,"code":"Digit6","control":false,"meta":true,"shift":false},"menu":false,"name":"Voice in Settings","says":{"mac":"⌘6","windows":"Ctrl+6"},"windows":{"alt":false,"code":"Digit6","control":true,"meta":false,"shift":false}},{"id":"undo","key":"⌘Z","mac":{"alt":false,"code":"KeyZ","control":false,"meta":true,"shift":false},"menu":false,"name":"Undo","says":{"mac":"⌘Z","windows":"Ctrl+Z"},"windows":{"alt":false,"code":"KeyZ","control":true,"meta":false,"shift":false}},{"id":"copy","key":"⌘C","mac":{"alt":false,"code":"KeyC","control":false,"meta":true,"shift":false},"menu":false,"name":"Copy","says":{"mac":"⌘C","windows":"Ctrl+Shift+C"},"windows":{"alt":false,"code":"KeyC","control":true,"meta":false,"shift":true}},{"id":"paste","key":"⌘V","mac":{"alt":false,"code":"KeyV","control":false,"meta":true,"shift":false},"menu":false,"name":"Paste","says":{"mac":"⌘V","windows":"Ctrl+Shift+V"},"windows":{"alt":false,"code":"KeyV","control":true,"meta":false,"shift":true}},{"id":"stop","key":"⌘⌫","mac":{"alt":false,"code":"Backspace","control":false,"meta":true,"shift":false},"menu":false,"name":"Stop session","says":{"mac":"⌘⌫","windows":"Ctrl+Backspace"},"windows":{"alt":false,"code":"Backspace","control":true,"meta":false,"shift":false}},{"id":"end","key":"⌘↓","mac":{"alt":false,"code":"ArrowDown","control":false,"meta":true,"shift":false},"menu":false,"name":"Go to end of terminal","says":{"mac":"⌘↓","windows":"Ctrl+End"},"windows":{"alt":false,"code":"End","control":true,"meta":false,"shift":false}}];
 /** The keys a text field keeps, which the key held to talk may not be. */
 export const FIELD_KEYS: ({ name: string } & { mac: Shortcut; windows: Shortcut; says: { mac: string; windows: string } })[] = [{"mac":{"alt":false,"code":"KeyA","control":false,"meta":true,"shift":false},"name":"Select all","says":{"mac":"⌘A","windows":"Ctrl+A"},"windows":{"alt":false,"code":"KeyA","control":true,"meta":false,"shift":false}},{"mac":{"alt":false,"code":"KeyX","control":false,"meta":true,"shift":false},"name":"Cut","says":{"mac":"⌘X","windows":"Ctrl+X"},"windows":{"alt":false,"code":"KeyX","control":true,"meta":false,"shift":false}},{"mac":{"alt":false,"code":"KeyC","control":false,"meta":true,"shift":false},"name":"Copy","says":{"mac":"⌘C","windows":"Ctrl+C"},"windows":{"alt":false,"code":"KeyC","control":true,"meta":false,"shift":false}},{"mac":{"alt":false,"code":"KeyV","control":false,"meta":true,"shift":false},"name":"Paste","says":{"mac":"⌘V","windows":"Ctrl+V"},"windows":{"alt":false,"code":"KeyV","control":true,"meta":false,"shift":false}},{"mac":{"alt":false,"code":"KeyZ","control":false,"meta":true,"shift":false},"name":"Undo","says":{"mac":"⌘Z","windows":"Ctrl+Z"},"windows":{"alt":false,"code":"KeyZ","control":true,"meta":false,"shift":false}},{"mac":{"alt":false,"code":"KeyZ","control":false,"meta":true,"shift":true},"name":"Redo","says":{"mac":"⇧⌘Z","windows":"Ctrl+Y"},"windows":{"alt":false,"code":"KeyY","control":true,"meta":false,"shift":false}},{"mac":{"alt":false,"code":"ArrowLeft","control":false,"meta":true,"shift":false},"name":"the start of a line","says":{"mac":"⌘←","windows":"Ctrl+←"},"windows":{"alt":false,"code":"ArrowLeft","control":true,"meta":false,"shift":false}},{"mac":{"alt":false,"code":"ArrowRight","control":false,"meta":true,"shift":false},"name":"the end of a line","says":{"mac":"⌘→","windows":"Ctrl+→"},"windows":{"alt":false,"code":"ArrowRight","control":true,"meta":false,"shift":false}},{"mac":{"alt":true,"code":"ArrowLeft","control":false,"meta":false,"shift":false},"name":"the word before","says":{"mac":"⌥←","windows":"Ctrl+Shift+←"},"windows":{"alt":false,"code":"ArrowLeft","control":true,"meta":false,"shift":true}},{"mac":{"alt":true,"code":"ArrowRight","control":false,"meta":false,"shift":false},"name":"the word after","says":{"mac":"⌥→","windows":"Ctrl+Shift+→"},"windows":{"alt":false,"code":"ArrowRight","control":true,"meta":false,"shift":true}},{"mac":{"alt":true,"code":"Backspace","control":false,"meta":false,"shift":false},"name":"deleting a word","says":{"mac":"⌥⌫","windows":"Ctrl+Backspace"},"windows":{"alt":false,"code":"Backspace","control":true,"meta":false,"shift":false}},{"mac":{"alt":false,"code":"ArrowUp","control":false,"meta":true,"shift":false},"name":"the start of the text","says":{"mac":"⌘↑","windows":"Ctrl+Home"},"windows":{"alt":false,"code":"Home","control":true,"meta":false,"shift":false}},{"mac":{"alt":false,"code":"ArrowDown","control":false,"meta":true,"shift":false},"name":"the end of the text","says":{"mac":"⌘↓","windows":"Ctrl+End"},"windows":{"alt":false,"code":"End","control":true,"meta":false,"shift":false}}];
 /** The few keys Windows has its own way, both in a Mac's signs. */
@@ -76,6 +76,13 @@ cwd: string,
  * The shim checked its shell's actual PATH, including user shell initialization.
  */
 project_command_on_path?: boolean, };
+
+/**
+ * Models and reasoning effort levels read live from an installed agent.
+ * A model's own `efforts` win over the agent-wide `efforts`; when both are
+ * empty, no effort is offered.
+ */
+export type AgentChoices = { models: Array<ModelChoice>, efforts: Array<string>, default_model: string | null, default_effort: string | null, read: Time, };
 
 /**
  * How the person starts one of the core's agents (design §7): what they
@@ -200,7 +207,12 @@ permissions: ReplyVia | null,
 /**
  * Where the questions it asks the person are answered; none: none are heard.
  */
-questions: ReplyVia | null, };
+questions: ReplyVia | null,
+/**
+ * Models and effort levels read live from the installed agent; none when
+ * nothing could be read.
+ */
+choices?: AgentChoices, };
 
 /**
  * An agent's limits.
@@ -248,6 +260,10 @@ allows: string, };
  * they are now, in the order the core lists its agents.
  */
 export type Agents = { agents: Array<AgentHealth>, };
+
+export type AnchorCheck = { project: string, project_id: ProjectId, epoch: number, checkout: string, anchors: Array<string>, };
+
+export type AnchorSample = { anchor: string, file: string | null, symbol: string | null, };
 
 export type AnchorWatch = { changed?: boolean | null, file?: string | null, located: boolean, acknowledgments: number, notified?: string | null, };
 
@@ -313,11 +329,33 @@ export type BinFile = { version: number, digest: string, bytes: number, shared: 
 
 export type BinInfo = { by: PageMaker, reason?: string | null, at: Time, automatic?: boolean | null, };
 
+export type Bind = { link: string, };
+
+export type BoardActor = { "role": "session", session: SessionId, terminal: TerminalId, agent: string, } | { "role": "device" };
+
+export type BoardApply = { origin_target: string, validation?: BoardValidation, project: string, epoch: number, request: string, member_project_id: ProjectId, actor: BoardActor, approval?: Array<number>, samples?: Array<AnchorSample>, checkout?: string, upload_group: string | null, name: string, args: unknown, };
+
+export type BoardAsset = { path: string, digest: string, bytes: Offset, };
+
+export type BoardForward = { project: string, epoch: number, request: string, member_project_id: ProjectId, actor: BoardActor, approval?: Array<number>, samples?: Array<AnchorSample>, checkout?: string, upload_group: string | null, name: string, args: unknown, };
+
+export type BoardGive = { project: string, epoch: number, give: GivePage, };
+
 export type BoardLevel = "off" | "mention" | "remind";
 
 export type BoardNote = { id: string, text: string, maker: PageMaker, time: Time, version: string, place?: PagePlace | null, on?: string | null, binned?: BinInfo | null, };
 
-export type BoardPage = { kept_on_board?: boolean | null, place?: PagePlace | null, generation?: string | null, followed_file?: string | null, anchor_watch?: Array<AnchorWatch> | null, area?: string | null, name: string, title: string, form: string, files: Array<PageFile>, maker: PageMaker, time: Time, version: string, state: PageState, selected?: string | null, pieces: Array<PagePiece>, threads: Array<string>, anchors: Array<PageAnchor>, described_files_changed: boolean, binned?: BinInfo | null, };
+export type BoardPage = { run_reason?: string | null, runnable?: boolean | null, kept_on_board?: boolean | null, place?: PagePlace | null, generation?: string | null, followed_file?: string | null, anchor_watch?: Array<AnchorWatch> | null, area?: string | null, name: string, title: string, form: string, files: Array<PageFile>, maker: PageMaker, time: Time, version: string, state: PageState, selected?: string | null, pieces: Array<PagePiece>, threads: Array<string>, anchors: Array<PageAnchor>, described_files_changed: boolean, binned?: BinInfo | null, chosen_note?: string | null, rank?: Time | null, };
+
+export type BoardPending = { settle: boolean, project_id: ProjectId, project: string, epoch: number, discard: string | null, };
+
+export type BoardReceipt = { "state": "applied", result: unknown, } | { "state": "queued", request: string, };
+
+export type BoardResult = unknown;
+
+export type BoardTransfer = { project: string, transfer: string, from: string, to: string, epoch: number, } & ({ "step": "freeze" } | { "step": "level" } | { "step": "set_level", level: BoardLevel, } | { "step": "manifest", after: string | null, } | { "step": "read", file: BoardAsset, offset: Offset, } | { "step": "write", file: BoardAsset, offset: Offset, bytes: Array<number>, } | { "step": "verify", digest: string, } | { "step": "install", digest: string, } | { "step": "publish" } | { "step": "release" });
+
+export type BoardValidation = { version: string, readings: Array<CheckoutReading>, };
 
 /**
  * A call id, unique among the caller's pending calls.
@@ -345,7 +383,7 @@ export type Capture = { id: ThoughtId, text: string, strokes: Array<Array<[numbe
 card_id?: CardId | null, session_id?: SessionId | null,
 /**
  * The agent a new run of the thought uses, by the id `agents.detect`
- * lists; without one, the `agent` preference, else the first agent
+ * lists; without one, the last session’s agent, else the first agent
  * this core has. The agent named runs the thought or nobody does: one
  * its row of the `agents` collection says is not installed, or not
  * signed in, is refused as `failed` with that for a message, and one
@@ -354,13 +392,14 @@ card_id?: CardId | null, session_id?: SessionId | null,
  */
 agent?: string | null,
 /**
- * “Agents on a local model”: the selected server for this run. Absent on ordinary runs.
- */
-local_server?: string | null,
-/**
  * The model a new run asks its agent for; without one, the agent's own default.
  */
 model?: string | null,
+/**
+ * The reasoning effort a new run asks its agent for; without one, the
+ * agent's own default.
+ */
+effort?: string | null,
 /**
  * The session the person was in when they captured, which the router
  * sends the thought on to unless its text names another project. Not
@@ -542,20 +581,7 @@ export type ChangedFile = { path: string, change: FileChange, insertions: number
 
 export type Changes = "none" | "pending" | "kept" | "discarded";
 
-/**
- * Where the sign-in with ChatGPT stands, and the model placing asks for.
- */
-export type ChatGpt = { state: SignIn,
-/**
- * While signed in: the model placing asks for, as the account's list
- * names it, and the name the list shows for it.
- */
-model: string | null, name: string | null,
-/**
- * Why the last sign-in did not finish, in OpenAI's or the system's own
- * words (`failed`).
- */
-error: string | null, };
+export type CheckoutReading = { member: Member, samples: Array<AnchorSample>, };
 
 export type Close = { s: StreamId, why?: CloseWhy | null, };
 
@@ -568,7 +594,7 @@ export type CloseProject = { id: ProjectId, stop: boolean, };
 
 export type CloseWhy = "done" | "overflow" | "gone" | "denied";
 
-export type Code = "unknown" | "invalid" | "denied" | "conflict" | "gone" | "kept_copy_remains" | "not_built" | "kept_checkout_changed" | "kept_other_branch" | "copy_in_use" | "failed";
+export type Code = "unknown" | "invalid" | "denied" | "conflict" | "gone" | "kept_copy_remains" | "not_built" | "kept_checkout_changed" | "kept_other_branch" | "copy_in_use" | "busy" | "failed";
 
 export type Collection = "thoughts" | "projects" | "sessions" | "terminals" | "questions" | "results" | "layouts" | "prefs" | "devices" | "previews" | "looks" | "cards" | "glance" | "agents" | "dictations";
 
@@ -888,7 +914,11 @@ pause: boolean,
  * launcher starts them in terminals. Without it the fixture launcher
  * only records what it is asked, as `refuse` and `unrecordable` say.
  */
-agent?: string | null, };
+agent?: string | null,
+/**
+ * An agent whose historical events a stand-in launcher is replaying.
+ */
+record_as?: string | null, };
 
 /**
  * `fixture.stream`: a stream of known bytes with no terminal behind it, for
@@ -958,6 +988,10 @@ session: string | null, time: Time,
  */
 place: string, };
 
+export type FolderEntry = { name: string, path: string, };
+
+export type FolderPage = { path: string, entries: Array<FolderEntry>, next?: string | null, };
+
 /**
  * One project `projects.find` found.
  */
@@ -975,7 +1009,7 @@ folder: string,
  */
 why: string, };
 
-export type GivePage = { project_id: ProjectId, session_id: SessionId, text: string, bracketed: boolean, };
+export type GivePage = { target?: string | null, page?: string | null, version?: string | null, project_id: ProjectId, session_id: SessionId, text: string, bracketed: boolean, };
 
 /**
  * What a host shows with no page running. Memory only.
@@ -1003,6 +1037,8 @@ retiring: boolean,
  * When the usage figures (`usage.read`) last changed; zero before.
  */
 usage: Time, };
+
+export type Grant = { link: string, grant: string, usage: KeyUse, };
 
 /**
  * `route.guess`: where a task being written would go by the core's ranking
@@ -1110,10 +1146,20 @@ export type Isolate = "busy" | "always" | "never";
  */
 export type Joined = "session" | "time";
 
+export type KeyStream = { link: string, input: string, credit: number, };
+
+export type KeyUse = "speech_transcription";
+
 /**
  * How a figure is known.
  */
 export type Known = "measured" | "estimated" | "unknown";
+
+/**
+ * The ordinary command and a presence bit suffice on a remote environment.
+ * Only an explicitly selected agent in a registered sandbox can receive a prefix.
+ */
+export type LaunchCommand = { agent: string, command: string, omitted: boolean, };
 
 /**
  * A project's workspace layout; the tree is the UI's and opaque to the core.
@@ -1151,11 +1197,7 @@ export type LimitState = { "state": "used", percent: number, resets: Time | null
  */
 export type LinesFrom = "commits";
 
-/**
- * `own_model.list`: the models the server at `address` lists. No key is
- * sent with it, ever: the address may be half typed.
- */
-export type ListModels = { address: string, };
+export type ListFolders = { path?: string | null, cursor?: string | null, };
 
 export type ListPages = { project_id?: ProjectId | null, since?: string | null, cursor?: PageCursor | null, };
 
@@ -1270,24 +1312,20 @@ from?: Offset | null,
  */
 exit?: number | null, };
 
+export type Member = { target: string, project_id: ProjectId, checkout: string, };
+
 export type Mode = "ask" | "nudge" | "note";
 
-export type ModelChoices = { agents_model: string | null,
 /**
- * Eligible agents are enabled initially. These ids were switched off.
+ * One model offered by an agent, with its own effort levels when they vary
+ * by model.
  */
-disabled_agents: Array<string>, };
-
+export type ModelChoice = { id: string, label: string, efforts: Array<string>,
 /**
- * “Settings › Models”: the existing sign-in and local-server calls own
- * their connection details. Only the person's choices below are writable.
+ * True when the agent places this model under a secondary "More models"
+ * section (such as Claude Code's `overflow` catalog section).
  */
-export type ModelSettings = { chatgpt: ChatGpt | null, local: OwnModel | null, choices: ModelChoices, };
-
-/**
- * The names of the models a server lists, as it names them.
- */
-export type Models = { models: Array<string>, };
+more?: boolean, };
 
 export type MotionAmbient = "off" | "still" | "breathing";
 
@@ -1337,6 +1375,8 @@ projects: number, };
  * A byte position in a stream since it opened.
  */
 export type Offset = number;
+
+export type OpenFolder = { path: string, };
 
 /**
  * `preview.open`: shows a file, or a web address of this machine, beside
@@ -1434,23 +1474,7 @@ command: string,
  */
 removed?: boolean, };
 
-/**
- * The model placing asks at an address of the person's choosing, in the
- * form OpenAI's chat completions have (Ollama, LM Studio, llama.cpp, vLLM
- * and most hosted services speak it).
- */
-export type OwnModel = {
-/**
- * The server's address up to its `/chat/completions` and `/models`,
- * for example `http://127.0.0.1:11434/v1`.
- */
-address: string,
-/**
- * The model's name as that server lists it.
- */
-model: string, };
-
-export type PageAnchor = { path: string, symbol?: string | null, fingerprint?: string | null, seen?: Time | null, };
+export type PageAnchor = { target?: string | null, project_id?: ProjectId | null, checkout?: string | null, path: string, symbol?: string | null, fingerprint?: string | null, seen?: Time | null, };
 
 export type PageAnchorNotes = { project_id?: ProjectId | null, name: string, version: string, };
 
@@ -1460,7 +1484,7 @@ export type PageContent = { name: string, title: string, state: PageState, form:
 
 export type PageCursor = { version: string, after: string, };
 
-export type PageEdit = { "kind": "show" } & ShowPage | { "kind": "paper", show: ShowPage, place: PagePlace, original: string | null, version: string | null, } | { "kind": "place", name: string, place: PagePlace, } | { "kind": "remove_from_board", name: string, version: string, } | { "kind": "restore_page", name: string, version: string, } | { "kind": "delete_forever", name: string, version: string, } | { "kind": "rename_area", area: string, name: string, versions: { [key in string]?: string }, } | { "kind": "bin_area", area: string, versions: { [key in string]?: string }, } | { "kind": "restore_piece", name: string, version: string, } | { "kind": "place_area", area: string, places: { [key in string]?: PagePlace }, } | { "kind": "built", name: string, } | { "kind": "still_true", name: string, } | { "kind": "bin", names: Array<string>, reason: string | null, } | { "kind": "empty_bin", versions: { [key in string]?: string }, } | { "kind": "save_note", id: string | null, version: string | null, text: string, place: PagePlace | null, on: string | null, } | { "kind": "note", target: string, text: string, } | { "kind": "place_note", id: string, place: PagePlace, on: string | null, } | { "kind": "bin_note", id: string, version: string, } | { "kind": "restore_note", id: string, version: string, } | { "kind": "delete_note", id: string, version: string, };
+export type PageEdit = { "kind": "show" } & ShowPage | { "kind": "paper", show: ShowPage, original: string | null, version: string | null, } | { "kind": "order", names: Array<string>, } | { "kind": "remove_from_board", name: string, version: string, } | { "kind": "restore_page", name: string, version: string, } | { "kind": "delete_forever", name: string, version: string, } | { "kind": "rename_area", area: string, name: string, versions: { [key in string]?: string }, } | { "kind": "bin_area", area: string, versions: { [key in string]?: string }, } | { "kind": "restore_piece", name: string, version: string, } | { "kind": "place_area", area: string, places: { [key in string]?: PagePlace }, } | { "kind": "chosen", name: string, text: string, } | { "kind": "built", name: string, } | { "kind": "still_true", name: string, } | { "kind": "bin", names: Array<string>, reason: string | null, } | { "kind": "empty_bin", versions: { [key in string]?: string }, } | { "kind": "save_note", id: string | null, version: string | null, text: string, place: PagePlace | null, on: string | null, } | { "kind": "note", target: string, text: string, } | { "kind": "place_note", id: string, place: PagePlace, on: string | null, } | { "kind": "bin_note", id: string, version: string, } | { "kind": "restore_note", id: string, version: string, } | { "kind": "delete_note", id: string, version: string, };
 
 export type PageFile = { name: string, digest: string, };
 
@@ -1471,15 +1495,17 @@ export type PageHook = { "kind": "page_begin" } | { "kind": "page_shell_begin", 
 
 export type PageHookAnswer = { context: string | null, };
 
-export type PageIndex = { preview?: DevPreview | null, version: string, areas: Array<string>, pages: Array<BoardPage>, notes: Array<BoardNote>, next?: PageCursor | null, bin_disk?: BinDisk | null, };
+export type PageIndex = { project?: string | null, epoch?: number | null, preview?: DevPreview | null, version: string, areas: Array<string>, pages: Array<BoardPage>, notes: Array<BoardNote>, next?: PageCursor | null, bin_disk?: BinDisk | null, };
 
-export type PageMaker = { agent: string, session?: SessionId | null, };
+export type PageMaker = { target?: string | null, agent: string, session?: SessionId | null, };
 
 export type PagePiece = { name: string, state: PageState, source?: PieceSource | null, binned?: BinInfo | null, };
 
 export type PagePlace = { x: number, y: number, };
 
-export type PageState = "draft" | "truth" | "idea_bin";
+export type PageRunReceipt = { generation: string, record: boolean, };
+
+export type PageState = "draft" | "chosen" | "truth" | "idea_bin";
 
 /**
  * What placing a thought with an agent costs the person (design §8):
@@ -1488,6 +1514,8 @@ export type PageState = "draft" | "truth" | "idea_bin";
  * use, as with a key, or where Align52 cannot know (`billed`).
  */
 export type Pays = "plan" | "billed";
+
+export type PendingEdit = { request: string, conflict: string | null, };
 
 /**
  * Written only by the state machine.
@@ -1540,14 +1568,14 @@ export type PlanUsage = { run?: RunUsage, agent: string, plan: string, unit: str
 /**
  * A preference row: `{id, value, rev}`, where the key fixes the value's type.
  */
-export type Pref = { rev: Rev, } & ({ "id": "hold", "value": number } | { "id": "agent", "value": string | null } | { "id": "motion_ambient", "value": MotionAmbient } | { "id": "terminal_font", "value": string } | { "id": "terminal_size", "value": number } | { "id": "terminal_line_height", "value": number } | { "id": "speech_by", "value": SpeechBy | null } | { "id": "speech_languages", "value": Array<string> } | { "id": "keys", "value": Array<string> } | { "id": "capture_key", "value": Shortcut | null } | { "id": "talk_key", "value": Shortcut | null } | { "id": "question_key", "value": Shortcut | null } | { "id": "yes_key", "value": Shortcut | null } | { "id": "no_key", "value": Shortcut | null } | { "id": "keep_days", "value": number } | { "id": "terminal_bold_bright", "value": boolean } | { "id": "terminal_contrast", "value": boolean } | { "id": "text_size", "value": TextSize } | { "id": "session_rows", "value": SessionRows } | { "id": "agent_full_permissions", "value": boolean } | { "id": "agent_board_permissions", "value": boolean } | { "id": "agent_options", "value": Array<string> } | { "id": "own_agents", "value": Array<OwnAgent> } | { "id": "agent_commands", "value": Array<AgentCommand> } | { "id": "setup_hidden", "value": boolean } | { "id": "update_checks", "value": boolean } | { "id": "chatgpt", "value": ChatGpt | null } | { "id": "own_model", "value": OwnModel | null } | { "id": "model_choices", "value": ModelChoices | null });
+export type Pref = { rev: Rev, } & ({ "id": "hold", "value": number } | { "id": "motion_ambient", "value": MotionAmbient } | { "id": "terminal_font", "value": string } | { "id": "terminal_size", "value": number } | { "id": "terminal_line_height", "value": number } | { "id": "speech_by", "value": SpeechBy | null } | { "id": "speech_languages", "value": Array<string> } | { "id": "keys", "value": Array<string> } | { "id": "capture_key", "value": Shortcut | null } | { "id": "talk_key", "value": Shortcut | null } | { "id": "question_key", "value": Shortcut | null } | { "id": "keep_days", "value": number } | { "id": "terminal_bold_bright", "value": boolean } | { "id": "terminal_contrast", "value": boolean } | { "id": "theme", "value": WindowTheme } | { "id": "text_size", "value": TextSize } | { "id": "session_rows", "value": SessionRows } | { "id": "session_defaults", "value": Array<SessionDefault> } | { "id": "agent_full_permissions", "value": boolean } | { "id": "agent_board_permissions", "value": boolean } | { "id": "agent_options", "value": Array<string> } | { "id": "own_agents", "value": Array<OwnAgent> } | { "id": "agent_commands", "value": Array<AgentCommand> } | { "id": "setup_hidden", "value": boolean } | { "id": "update_checks", "value": boolean });
 
-export type PrefKey = "hold" | "agent" | "motion_ambient" | "terminal_font" | "terminal_size" | "terminal_line_height" | "speech_by" | "speech_languages" | "keys" | "capture_key" | "talk_key" | "keep_days" | "terminal_bold_bright" | "terminal_contrast" | "text_size" | "session_rows" | "agent_full_permissions" | "agent_board_permissions" | "agent_options" | "own_agents" | "setup_hidden" | "update_checks" | "question_key" | "yes_key" | "no_key" | "agent_commands" | "chatgpt" | "own_model" | "model_choices";
+export type PrefKey = "hold" | "motion_ambient" | "terminal_font" | "terminal_size" | "terminal_line_height" | "speech_by" | "speech_languages" | "keys" | "capture_key" | "talk_key" | "keep_days" | "terminal_bold_bright" | "terminal_contrast" | "theme" | "text_size" | "session_rows" | "session_defaults" | "agent_full_permissions" | "agent_board_permissions" | "agent_options" | "own_agents" | "setup_hidden" | "update_checks" | "question_key" | "agent_commands";
 
 /**
  * A preference write: `{id, patch}`, where the key fixes the value's type.
  */
-export type PrefPatch = { "id": "hold", "patch": number } | { "id": "agent", "patch": string | null } | { "id": "motion_ambient", "patch": MotionAmbient } | { "id": "terminal_font", "patch": string } | { "id": "terminal_size", "patch": number } | { "id": "terminal_line_height", "patch": number } | { "id": "speech_by", "patch": SpeechBy | null } | { "id": "speech_languages", "patch": Array<string> } | { "id": "capture_key", "patch": Shortcut | null } | { "id": "talk_key", "patch": Shortcut | null } | { "id": "question_key", "patch": Shortcut | null } | { "id": "yes_key", "patch": Shortcut | null } | { "id": "no_key", "patch": Shortcut | null } | { "id": "keep_days", "patch": number } | { "id": "terminal_bold_bright", "patch": boolean } | { "id": "terminal_contrast", "patch": boolean } | { "id": "text_size", "patch": TextSize } | { "id": "session_rows", "patch": SessionRows } | { "id": "agent_full_permissions", "patch": boolean } | { "id": "agent_board_permissions", "patch": boolean } | { "id": "agent_options", "patch": Array<string> } | { "id": "own_agents", "patch": Array<OwnAgent> } | { "id": "setup_hidden", "patch": boolean } | { "id": "update_checks", "patch": boolean } | { "id": "agent_commands", "patch": Array<AgentCommand> };
+export type PrefPatch = { "id": "hold", "patch": number } | { "id": "motion_ambient", "patch": MotionAmbient } | { "id": "terminal_font", "patch": string } | { "id": "terminal_size", "patch": number } | { "id": "terminal_line_height", "patch": number } | { "id": "speech_by", "patch": SpeechBy | null } | { "id": "speech_languages", "patch": Array<string> } | { "id": "capture_key", "patch": Shortcut | null } | { "id": "talk_key", "patch": Shortcut | null } | { "id": "question_key", "patch": Shortcut | null } | { "id": "keep_days", "patch": number } | { "id": "terminal_bold_bright", "patch": boolean } | { "id": "terminal_contrast", "patch": boolean } | { "id": "theme", "patch": WindowTheme } | { "id": "text_size", "patch": TextSize } | { "id": "session_rows", "patch": SessionRows } | { "id": "session_defaults", "patch": Array<SessionDefault> } | { "id": "agent_full_permissions", "patch": boolean } | { "id": "agent_board_permissions", "patch": boolean } | { "id": "agent_options", "patch": Array<string> } | { "id": "own_agents", "patch": Array<OwnAgent> } | { "id": "setup_hidden", "patch": boolean } | { "id": "update_checks", "patch": boolean } | { "id": "agent_commands", "patch": Array<AgentCommand> };
 
 /**
  * Something shown beside a terminal (design §9, "Previews"): a file, or a
@@ -1614,7 +1642,9 @@ export type Project = { id: ProjectId, rev: Rev, name: string,
 /**
  * Canonical and unique among projects.
  */
-folder: string, kind: ProjectKind, color: string, aliases: Array<string>, git: boolean, isolate: Isolate, open: boolean, available: boolean, };
+folder: string, kind: ProjectKind, color: string, aliases: Array<string>, git: boolean, isolate: Isolate, sandbox_image?: string, sandbox_network?: SandboxNetwork, open: boolean, available: boolean, };
+
+export type ProjectBind = { project_id: ProjectId, owner_project_id: ProjectId, member_target: string, project: string, owner: string, epoch: number, members: Array<Member>, };
 
 /**
  * A UUID v7 in text, minted by whoever creates the record.
@@ -1623,17 +1653,20 @@ export type ProjectId = string;
 
 export type ProjectKind = "folder" | "scratch";
 
+/**
+ * No `set` reads the values. A write returns the values the core kept.
+ */
 export type ProjectOptions = { project_id: ProjectId, set?: ProjectSettings | null, };
 
 /**
  * The editable fields of a project; a missing one is left as it is.
  */
-export type ProjectPatch = { name?: string | null, color?: string | null, aliases?: Array<string> | null, isolate?: Isolate | null, };
+export type ProjectPatch = { name?: string | null, color?: string | null, aliases?: Array<string> | null, isolate?: Isolate | null, sandbox_image?: string | null, sandbox_network?: SandboxNetwork | null, };
 
 /**
  * “Package 28. Record”. A stable place and its name at the time of the action.
  */
-export type ProjectRecord = {
+export type ProjectRecord = { target?: string,
 /**
  * “Record”. Inverse data for an atomic write, absent on legacy or informational rows.
  */
@@ -1894,9 +1927,9 @@ refresh: boolean,
  */
 project: ProjectId | null,
 /**
- * The first and last day `projects` and `project` count, `YYYY-MM-DD` in
- * `zone`, inclusive, up to 31 days or a complete retained calendar month; the seven days ending
- * today when absent.
+ * The first and last day `days`, `projects`, `project` and (when `day` is
+ * absent) `sessions` count, `YYYY-MM-DD` in `zone`, inclusive, within the
+ * retained months; the seven days ending today when absent.
  */
 from: string | null, to: string | null, };
 
@@ -1923,6 +1956,10 @@ export type Refuse = { why: RefuseWhy, };
 export type RefuseWhy = "auth" | "revoked";
 
 export type Register = { name: string, };
+
+export type RemoteCapture = { capture: Capture, commands: Array<LaunchCommand>, };
+
+export type RemoteTerminal = { terminal: OpenTerminal, commands: Array<LaunchCommand>, };
 
 export type Reply = { id: CallId, } & ({ "ok": unknown } | { "err": Error });
 
@@ -2115,6 +2152,11 @@ what: Array<string>,
 session: SessionId | null, };
 
 /**
+ * Outbound network policy for a project's sandbox containers.
+ */
+export type SandboxNetwork = "none" | "providers" | "full";
+
+/**
  * 32 random bytes as 64 hex digits: a device key or a session token.
  */
 export type Secret = string;
@@ -2136,7 +2178,7 @@ thought_id: ThoughtId | null, turn: number,
 /**
  * The agent's own handle for resuming.
  */
-resume: string | null, name: string | null, named_at: Time | null, local_server?: string | null, model: string | null, cwd: string, exit: number | null, error: string | null,
+resume: string | null, name: string | null, named_at: Time | null, model: string | null, cwd: string, exit: number | null, error: string | null,
 /**
  * Ended because the core stopped or restarted rather than the agent
  * exiting or the person closing its terminal.
@@ -2146,6 +2188,11 @@ lost?: boolean,
  * The last 40 activity lines, oldest first; kept in memory only.
  */
 activity: Array<string>, };
+
+/**
+ * Overrides for new sessions; omitted fields follow the installed agent.
+ */
+export type SessionDefault = { agent: string, model?: string, effort?: string, };
 
 /**
  * `session.event`: what the session's agent reports, in the core's one vocabulary.
@@ -2196,19 +2243,6 @@ export type Set = { "c": "thoughts" } & Rows<Thought, ThoughtId> | { "c": "proje
 export type SetKey = { server: string, key: string, };
 
 /**
- * `own_model.set`: the model at `address` that places tasks, with the key
- * it takes where it takes one. An empty `key` leaves the one stored for
- * that address as it is; a new address has none until one is given. No call
- * returns a key.
- */
-export type SetOwnModel = { address: string, model: string, key?: string | null, };
-
-/**
- * No `set` reads the values. A write returns the values the core kept.
- */
-export type SettingsValues<T> = { set?: T | null, };
-
-/**
  * “Keeping work”. A person can discard a pending copy or reverse a kept result
  * once its session has ended. The attempt makes a repeat answer from its record.
  */
@@ -2240,23 +2274,14 @@ alt: boolean, shift: boolean,
  */
 meta: boolean, code: string, };
 
-export type ShowPage = { fresh_name?: boolean | null, source_path?: string | null, files: Array<string>, area?: string | null, name?: string | null, title?: string | null, threads: Array<string>, anchors: Array<string>, pieces: Array<string>, };
-
-/**
- * `waiting`: for the person, in their browser. `no_plan`: signed in,
- * but the use of the person's ChatGPT plan was not allowed, so nothing
- * was kept. `no_model`: signed in, but the account is not offered the
- * model placing asks for, so the sign-in was ended. `signed_out`:
- * OpenAI refused to renew the sign-in.
- */
-export type SignIn = "waiting" | "signed_in" | "failed" | "no_plan" | "no_model" | "signed_out";
+export type ShowPage = { run_reason?: string | null, fresh_name?: boolean | null, source_path?: string | null, files: Array<string>, area?: string | null, name?: string | null, title?: string | null, threads: Array<string>, anchors: Array<string>, pieces: Array<string>, };
 
 /**
  * A terminal size: `[cols, rows]`.
  */
 export type Size = [number, number];
 
-export type Source = "typed" | "voice" | "terminal" | "generated";
+export type Source = "typed" | "voice" | "terminal" | "generated" | "sheet";
 
 /**
  * What the `speech_by` preference names: a server that speaks the
@@ -2409,7 +2434,7 @@ route: Routing | null,
  * How its place came about, written when it is placed or kept for
  * later; none until then, and in a row older than the field.
  */
-placed: Placed | null, agent: string | null, local_server?: string | null, model: string | null, workdir: Workdir | null, hold_until: Time | null, read: boolean, created: Time, updated: Time, };
+placed: Placed | null, agent: string | null, model: string | null, effort?: string, workdir: Workdir | null, hold_until: Time | null, read: boolean, created: Time, updated: Time, };
 
 /**
  * A UUID v7 in text, minted by whoever creates the record.
@@ -2474,7 +2499,7 @@ part: string | null, joined: Joined, };
 
 export type UpdateFailureOperation = "check" | "download" | "install";
 
-export type UploadPage = { name: string, offset: Offset, bytes: Array<number>, };
+export type UploadPage = { project_id?: ProjectId | null, name: string, offset: Offset, bytes: Array<number>, };
 
 export type UsageArea = { name: string | null, by_agent: Record<string, number>, added: number, removed: number, commits: number, };
 
@@ -2489,7 +2514,12 @@ day: string, agent: string, model: string | null, project: ProjectId | null, tok
 /**
  * The part of `tokens` sub-agents used.
  */
-sub_agents: Tokens, known: Known, };
+sub_agents: Tokens, known: Known,
+/**
+ * API value at list prices in US dollars; absent where the model has no
+ * price.
+ */
+value_usd?: number, };
 
 /**
  * Range totals used by the Statistics dashboard. Hours are indexed from local midnight
@@ -2508,7 +2538,12 @@ name: string, state: LimitState,
 /**
  * When the provider said it.
  */
-read: Time, source: LimitSource, };
+read: Time, source: LimitSource,
+/**
+ * Percentage points of the window's used share that this device's own use
+ * does not explain; absent until two readings exist in the window.
+ */
+elsewhere?: number, };
 
 /**
  * Lines added and removed, measured, by part and, where certain, by session.
@@ -2551,14 +2586,18 @@ agent_session: string | null, project: ProjectId, terminal: TerminalId | null, s
  */
 since: Time | null,
 /**
- * Its tokens with its sub-agents as of its last turn read; absent
- * before one was read.
+ * Its tokens with its sub-agents so far in this session.
  */
-tokens: number | null,
+tokens: Tokens,
 /**
  * When that turn ended.
  */
 tokens_at: Time | null,
+/**
+ * Today's working spans of this session from its turns; `end` is absent
+ * for the open turn.
+ */
+spans: Array<UsageSpan>,
 /**
  * It runs as a worker in a pane of Align52's.
  */
@@ -2618,7 +2657,12 @@ sub_agents: Tokens,
  * What the agent itself estimated the session cost, in US dollars:
  * its own estimate, never a bill. Absent where the agent records none.
  */
-agent_cost_usd: number | null, known: Known,
+agent_cost_usd: number | null,
+/**
+ * API value at list prices in US dollars; absent where any counted model
+ * has no price.
+ */
+value_usd?: number, known: Known,
 /**
  * Why its figures can be short.
  */
@@ -2688,6 +2732,15 @@ sub_agents: Known,
 short: boolean, };
 
 /**
+ * One working span of a live session today.
+ */
+export type UsageSpan = { start: Time,
+/**
+ * Absent for the open turn.
+ */
+end: Time | null, };
+
+/**
  * Where one session's tokens went over the period: its own thread and
  * each sub-agent.
  */
@@ -2744,11 +2797,13 @@ read: Time | null,
  */
 reading: boolean, sources: Array<UsageSource>, limits: Array<AgentLimits>,
 /**
- * Daily totals, oldest first. The default read includes the last 30 days.
+ * Daily totals, oldest first. Honours `from`..=`to` when given; the
+ * default read includes the last 30 days.
  */
 days: Array<UsageDay>,
 /**
- * The sessions with turns on the day asked for; of the project asked
+ * The sessions with turns on `day` when given, in `from`..=`to` when a
+ * range is given without `day`, or today otherwise; of the project asked
  * for only, where one is.
  */
 sessions: Array<UsageSession>,
@@ -2800,6 +2855,8 @@ v: number, core: CoreId, build: string, as: Identity,
 calls: Array<string>, };
 
 export type When = "now" | "idle";
+
+export type WindowTheme = "graphite" | "black" | "slate" | "umber";
 
 /**
  * The worktree a thought runs in when its project isolates (design §7,
@@ -2881,11 +2938,6 @@ export type Calls = {
   "placings.count": { args: Empty; result: number; access: "device" };
   "placings.clear": { args: Empty; result: null; access: "device" };
   "agents.detect": { args: DetectAgents; result: Agents; access: "device" };
-  "chatgpt.sign_in": { args: Empty; result: string; access: "device" };
-  "chatgpt.sign_out": { args: Empty; result: null; access: "device" };
-  "own_model.set": { args: SetOwnModel; result: null; access: "device" };
-  "own_model.remove": { args: Empty; result: null; access: "device" };
-  "own_model.list": { args: ListModels; result: Models; access: "device" };
   "terminal.open": { args: OpenTerminal; result: Opened; access: "device" };
   "terminal.resize": { args: ResizeTerminal; result: null; access: "device" };
   "terminal.stop": { args: Ref<TerminalId>; result: null; access: "device" };
@@ -2899,22 +2951,38 @@ export type Calls = {
   "pages.anchor_notes": { args: PageAnchorNotes; result: Array<string>; access: "either" };
   "pages.content": { args: FetchPage; result: PageContent; access: "either" };
   "pages.give": { args: GivePage; result: null; access: "device" };
+  "device.page_run": { args: PageRunReceipt; result: boolean; access: "device" };
   "pages.cell": { args: PageCell; result: CellOutput | null; access: "device" };
   "session.page_hook": { args: PageHook; result: PageHookAnswer; access: "session" };
   "pages.record": { args: ReadRecord; result: RecordPage; access: "device" };
   "session.usage": { args: PlanUsage; result: null; access: "session" };
   "session.turn_usage": { args: TurnUsage; result: null; access: "session" };
-  "settings.models": { args: SettingsValues<ModelChoices>; result: ModelSettings; access: "device" };
-  "models.agents": { args: Empty; result: Array<string>; access: "device" };
   "settings.project": { args: ProjectOptions; result: ProjectSettings; access: "device" };
   "pages.take_back": { args: TakeBackWrite; result: WriteReceipt; access: "device" };
   "agents.usage": { args: Empty; result: Array<PlanUsage>; access: "device" };
   "usage.read": { args: ReadUsage; result: UsageView; access: "device" };
+  "project.origin": { args: Ref<ProjectId>; result: string | null; access: "device" };
   "project.startup": { args: StartupProject; result: ProjectId | null; access: "device" };
   "look.add": { args: AddLook; result: LookId; access: "device" };
   "projects.offer": { args: Empty; result: Offer; access: "device" };
   "projects.look": { args: Empty; result: Looked; access: "device" };
   "projects.find": { args: Find; result: Finds; access: "device" };
+  "fs.list": { args: ListFolders; result: FolderPage; access: "device" };
+  "remote.project_bind": { args: ProjectBind; result: null; access: "device" };
+  "remote.board_apply": { args: BoardApply; result: BoardResult; access: "device" };
+  "remote.board_anchor": { args: AnchorCheck; result: Array<AnchorSample>; access: "device" };
+  "remote.board_transfer": { args: BoardTransfer; result: BoardResult; access: "device" };
+  "remote.board_pending": { args: BoardPending; result: Array<PendingEdit>; access: "device" };
+  "remote.board_give": { args: BoardGive; result: null; access: "device" };
+  "host.board_forward": { args: BoardForward; result: BoardReceipt; access: "ability" };
+  "remote.agent_capture": { args: RemoteCapture; result: null; access: "device" };
+  "remote.capture": { args: RemoteCapture; result: null; access: "device" };
+  "remote.terminal": { args: RemoteTerminal; result: Opened; access: "device" };
+  "remote.bind": { args: Bind; result: null; access: "device" };
+  "remote.key_grant": { args: Grant; result: null; access: "device" };
+  "remote.key_input": { args: KeyStream; result: Opened; access: "device" };
+  "remote.key_output": { args: KeyStream; result: Opened; access: "device" };
+  "remote.open": { args: OpenFolder; result: null; access: "anyone" };
   "file.read": { args: ReadFile; result: FileRead; access: "device" };
   "preview.open": { args: OpenPreview; result: PreviewId; access: "either" };
   "input": { args: Input; result: null; access: "device" };

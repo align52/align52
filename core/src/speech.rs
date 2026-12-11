@@ -76,6 +76,7 @@ struct Live {
     audio: Option<Rc<RefCell<Audio>>>,
     stream: Option<Handle>,
     deadline: Option<AbortHandle>,
+    broker: Option<AbortHandle>,
     /// Ends the call to the speech service.
     stop: Option<mpsc::Sender<Signal>>,
 }
@@ -281,6 +282,9 @@ fn carry(core: &mut Core, effect: Heard) {
                         false => CloseWhy::Gone,
                     });
                 }
+                if !finished && let Some(task) = live.broker.take() {
+                    task.abort();
+                }
                 if let Some(stop) = live.stop.take() {
                     let _ = stop.send(Signal::Stop);
                 }
@@ -354,8 +358,12 @@ fn refused(name: &str, e: state::Error) -> Result<(), Error> {
 /// to, the reply carries the stream its samples go on.
 pub fn start(cx: &mut Cx, args: StartDictation) -> Result<Listening, Error> {
     let StartDictation { id, target, local } = args;
-    let service = service(cx.core)?;
-    if service.is_none() && !local {
+    let stream = if secrets::remote() {
+        !local
+    } else {
+        service(cx.core)?.is_some()
+    };
+    if !stream && !local {
         let why = "No speech service is set up";
         return Err(Error::new(Code::Failed, why));
     }
@@ -366,13 +374,13 @@ pub fn start(cx: &mut Cx, args: StartDictation) -> Result<Listening, Error> {
             "a dictation with this id exists",
         ));
     }
-    let stream = service.is_some();
     let audio = stream.then(Rc::<RefCell<Audio>>::default);
     let live = Live {
         recorder: Rc::downgrade(cx.link),
         audio: audio.clone(),
         stream: None,
         deadline: None,
+        broker: None,
         stop: None,
     };
     cx.core.speech.live.insert(id, live);
@@ -637,8 +645,47 @@ fn transcribe(core: &mut Core, id: DictationId) {
     };
     let audio = live.audio.take();
     let pcm = audio.map(|audio| std::mem::take(&mut audio.borrow_mut().pcm));
-    let (Ok(Some(service)), Some(pcm)) = (service, pcm) else {
+    let Some(pcm) = pcm else {
         // The consent went while the person spoke.
+        let transcript = Err("No speech service is set up".to_owned());
+        let _ = apply(core, Spoken::Transcribed { id, transcript });
+        return;
+    };
+    #[cfg(unix)]
+    if secrets::remote() {
+        let who = live
+            .recorder
+            .upgrade()
+            .and_then(|l| l.peer())
+            .map(|p| p.who)
+            .unwrap_or(crate::calls::Caller::Anonymous);
+        let mut audio = wav((pcm.len() & !1) as u32);
+        audio.extend_from_slice(&pcm[..pcm.len() & !1]);
+        let request = crate::remote::key(
+            core,
+            who,
+            align52_proto::mux::KeyUse::SpeechTranscription,
+            audio,
+        );
+        let me = core.me.clone();
+        let task = tokio::task::spawn_local(async move {
+            let transcript = match request {
+                Ok(r) => r.await,
+                Err(e) => Err(e),
+            }
+            .map_err(|e| e.message);
+            if let Some(core) = me.upgrade() {
+                let mut core = core.borrow_mut();
+                let _ = apply(&mut core, Spoken::Transcribed { id, transcript });
+                core.events.notify_one();
+            }
+        });
+        if let Some(live) = core.speech.live.get_mut(&id) {
+            live.broker = Some(task.abort_handle());
+        }
+        return;
+    }
+    let Ok(Some(service)) = service else {
         let transcript = Err("No speech service is set up".to_owned());
         let _ = apply(core, Spoken::Transcribed { id, transcript });
         return;
@@ -676,7 +723,7 @@ fn transcribe(core: &mut Core, id: DictationId) {
 }
 
 /// The header of a WAV file of `len` bytes of the dictations' audio.
-fn wav(len: u32) -> Vec<u8> {
+pub(crate) fn wav(len: u32) -> Vec<u8> {
     let mut header = Vec::with_capacity(44);
     header.extend_from_slice(b"RIFF");
     header.extend_from_slice(&(36 + len).to_le_bytes());
@@ -919,13 +966,6 @@ pub fn remove_key(cx: &mut Cx, args: Server) -> Option<Control> {
             cx.id,
             Err(Error::new(Code::Invalid, why)),
         ));
-    }
-    // The key stays while the own model is at that address.
-    let own = effects::read(cx.core, |tx| Ok(crate::own::keepers(tx, &name)?.own));
-    if own.unwrap_or(false) {
-        let why = "your own model uses the key at that address: remove the own model first";
-        let invalid = Error::new(Code::Invalid, why);
-        return Some(call::KeyRemove::reply(cx.id, Err(invalid)));
     }
     let server = name.clone();
     keyed::<call::KeyRemove>(cx, server, false, move |vault| vault.remove(&name))

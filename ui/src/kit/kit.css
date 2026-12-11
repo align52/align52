@@ -47,39 +47,17 @@
 .kit-name[data-plain] { overflow: hidden; }
 .kit-name[data-plain] > :last-child { overflow: hidden; text-overflow: ellipsis; }
 .kit-address-prefix { color:var(--fg3); }
-button.kit-name { flex: none; height: var(--ctl-h); padding: 0 var(--sp2); border-radius: var(--r1); background: var(--entry-key); -webkit-user-select: none; user-select: none; }
 button.kit-name svg { width: 14px; height: 14px; flex: none; margin-left: var(--sp2); fill: none; stroke: var(--fg3); stroke-width: var(--i-w); stroke-linecap: var(--i-cap); stroke-linejoin: var(--i-join); }
-button.kit-name:is(:hover, [data-show=hover]) { background: var(--fill-hover); }
-button.kit-name:is(:hover, [data-show=hover]) svg { stroke: var(--fg); }
-button.kit-name:is(:active, [data-show=pressed]) { background: var(--sel); }
-button.kit-name:is(:focus-visible, [data-show=focus]) { outline: 2px solid var(--accent); outline-offset: var(--optical-inset); }
 button.kit-name[data-copied] svg { stroke: var(--craft-passed); }
 
 /* ── The key ─────────────────────────────────────────────────────────────────────────────────────────────────── */
-.kit-key { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp2); flex: none; height: var(--kit-key-h); padding: 0 var(--craft-pad); border-radius: var(--craft-radius-key); font: var(--f-key); white-space: nowrap; color: var(--fg); -webkit-user-select: none; user-select: none; }
-.kit-key kbd { color: var(--fg3); }
-.kit-key:is(:focus-visible, [data-show=focus]) { outline: 2px solid var(--accent); outline-offset: var(--optical-inset); }
-.kit-key[data-rank=primary] { color: var(--ink); font: var(--f-title); background: var(--sheen-main); box-shadow: var(--depth-main); }
-.kit-key[data-rank=primary] kbd { color: color-mix(in srgb, var(--ink) 62%, transparent); }
-.kit-key[data-rank=primary]:is(:hover, [data-show=hover]) { background: var(--sheen-main-hover); }
-.kit-key[data-rank=primary]:is(:active, [data-show=pressed]) { background: var(--sheen-main-down); box-shadow: var(--depth-main-down); transform: scale(var(--press-scale)); }
-.kit-key[data-rank=ordinary] { background: var(--craft-key); box-shadow: var(--depth-key); }
-.kit-key[data-rank=ordinary]:is(:hover, [data-show=hover]) { background: var(--craft-key-hover); box-shadow: var(--depth-key-hover); }
-.kit-key[data-rank=ordinary]:is(:active, [data-show=pressed]) { background: var(--craft-key); box-shadow: var(--depth-key-down); transform: scale(var(--press-scale)); }
-.kit-key[data-rank=quiet] { color: var(--fg2); }
-.kit-key[data-rank=quiet]:is(:hover, [data-show=hover]) { color: var(--fg); background: var(--hover); }
-.kit-key[data-rank=quiet]:is(:active, [data-show=pressed]) { color: var(--fg); background: var(--sel); }
-.kit-key[data-tone=gone] { color: var(--fail); }
-.kit-key:disabled { color: var(--hint); background: none; box-shadow: none; transform: none; }
-.kit-key:disabled kbd { color: inherit; }
-.kit-key:is([data-rank=primary], [data-rank=ordinary]):disabled { background: var(--fill); }
-@media (prefers-reduced-motion: no-preference) { .kit-key { transition: transform var(--t-switch) var(--ease); } }
+
 
 /* ── Rows between hairlines ──────────────────────────────────────────────────────────────────────────────────── */
 .kit-rows { container-type: inline-size; list-style: none; margin: 0; padding: 0; }
 @container (max-width: 340px) { .kit-row-note { display: none; } }
 .kit-row-surface + .kit-row-surface { border-top: var(--hairline) solid var(--line2); }
-:where(.set-pane, .list, .set-pane section, .set-pane .ag-d, .set-pane .project-settings, .set-pane .model-options, .surface-menu, .session-menu, .sx, .kit-rows[data-variant=tone], .kit-tone-rows) > :where(.kit-row-surface:nth-child(even of .kit-row-surface)) { background:var(--field-fill); }
+:where(.set-pane, .list, .set-pane section, .set-pane .ag-d, .set-pane .project-settings, .surface-menu, .sx, .kit-rows[data-variant=tone], .kit-tone-rows) > :where(.kit-row-surface:nth-child(even of .kit-row-surface)) { background:var(--field-fill); }
 .kit-rows[data-variant=raster] .kit-row > * { grid-template-columns:var(--craft-glyph) minmax(0,1fr) minmax(0,1fr) auto; }
 .kit-rows + .kit-rows { margin-top:var(--sp4); }
 .kit-raster { display:block; height:calc(4 * var(--kit-cell)); flex:none; background:var(--line2); mask:url("./raster-band.svg") left center / 100% 100% no-repeat; pointer-events:none; }
@@ -94,7 +72,7 @@ button.kit-name[data-copied] svg { stroke: var(--craft-passed); }
 .kit-row > button:is(:focus-visible, [data-show=focus]) { outline: 2px solid var(--accent); outline-offset: calc(var(--optical-inset) * -1); }
 
 /* ── The field ───────────────────────────────────────────────────────────────────────────────────────────────── */
-.kit-field { display: block; width: 100%; min-width: 0; height: var(--kit-key-h); padding: var(--craft-key-pad) var(--craft-pad); font: var(--f-text); color: var(--fg); background: var(--field-fill); border-radius: var(--craft-radius-key); box-shadow: inset 0 0 0 var(--hairline) var(--field-edge); caret-color: var(--accent); cursor: text; resize: none; }
+.kit-field { display: block; width: 100%; min-width: 0; height: var(--kit-key-h); padding: var(--craft-key-pad) var(--craft-pad); font: var(--f-text); color: var(--fg); background: var(--field-fill); border-radius: var(--craft-radius-key); box-shadow: inset 0 -1px var(--field-bottom); caret-color: var(--accent); cursor: text; resize: none; }
 .kit-field::placeholder { color: var(--fg3); opacity: 1; }
 .kit-field[data-lines] { height: auto; min-height: calc(3 * var(--key-h) + 2 * var(--craft-key-pad)); field-sizing: content; overflow: hidden; }
 .kit-field:is(:focus, [data-show=focus]) { background: var(--field-edge); box-shadow: inset 0 0 0 var(--hairline) var(--field-focus); }
@@ -107,16 +85,16 @@ button.kit-name[data-copied] svg { stroke: var(--craft-passed); }
 .kit-field-ground > .kit-raster { flex: 1 1 0; opacity: .5; }
 
 /* ── The tile ────────────────────────────────────────────────────────────────────────────────────────────────── */
-.kit-tile { position:relative; display:grid; width:var(--kit-tile-w); border-radius:var(--craft-radius); background:var(--craft-fill); box-shadow:var(--depth-surface); user-select:none; }
-.kit-tile-face { position:relative; overflow:hidden; margin:var(--craft-well-inset) var(--craft-well-inset) 0; border-radius:var(--craft-radius-in); background:var(--craft-well); }
+.kit-tile { position:relative; display:grid; width:var(--kit-tile-w); border-radius:var(--r-card); user-select:none; border:var(--edge-w) solid transparent; background:linear-gradient(var(--pane),var(--pane)) padding-box,var(--action-surface-edge) border-box; box-shadow:var(--surface-shadow); }
+.kit-tile-face { position:relative; overflow:hidden; margin:calc(var(--inset-card) - var(--edge-w)) calc(var(--inset-card) - var(--edge-w)) 0; border-radius:var(--r-card-picture); background:var(--craft-well); }
 .kit-tile-face::after { content:""; position:absolute; inset:0; border-radius:inherit; pointer-events:none; box-shadow:var(--craft-well-ring); }
-.kit-tile[data-state=draft] { background:var(--raised); box-shadow:var(--ring-plane); }
+.kit-tile:is(:hover,[data-show=hover]):not([data-selected]) { --action-surface-edge:var(--surface-edge-hover); background:linear-gradient(var(--key-face),var(--pane) 30%) padding-box,var(--action-surface-edge) border-box; }
 .kit-tile[data-state=draft]:not([data-selected]) .kit-tile-title { color:var(--fg2); }
 .kit-state:not([data-state=bin]) svg { color:var(--patina); }
 .kit-changed { align-items:center; gap:var(--sp1); font:var(--f-num); }
 .kit-tile:is(:focus-visible, [data-show=focus]) { box-shadow: var(--craft-focus); outline: none; }
 /* Selected: the still glow the board already has (craft.css), and the title in the one accent. */
-.kit-tile[data-selected] { box-shadow: var(--craft-selection); }
+.kit-tile[data-selected] { --action-surface-edge:var(--selection-edge); box-shadow:var(--selection-glow); }
 
 .kit-tile[data-selected] .kit-tile-title { color: var(--craft-active); }
 .kit-thumb { position: relative; height: var(--kit-thumb-h); overflow: hidden; box-shadow: 0 var(--hairline) 0 var(--line); }
@@ -146,7 +124,6 @@ button.kit-name[data-copied] svg { stroke: var(--craft-passed); }
 .kit-head > .kit-head-names { grid-column:2 / -1; grid-row:2; display:flex; align-items:center; min-width:0; }
 .kit-head > .kit-head-facts { grid-column:2 / -1; grid-row:3; display:flex; align-items:center; flex-wrap:wrap; gap:var(--sp1) var(--sp3); padding-top:var(--optical-inset); min-width:0; font:var(--f-small); color:var(--fg2); }
 .kit-head-facts time { font-variant-numeric:tabular-nums; }
-.kit-head-names .kit-name { height:var(--ctl-h); padding:0 var(--sp1) 0 0; background:transparent; min-width:0; max-width:100%; overflow:hidden; }
 .kit-head-names .kit-name > span { min-width:0; overflow:hidden; text-overflow:ellipsis; }
 .kit-head-names .kit-name > .kit-name-slash { flex:none; }
 .kit-head-names .kit-name:is(:hover, [data-show=hover]) { background:transparent; }
@@ -154,7 +131,7 @@ button.kit-name[data-copied] svg { stroke: var(--craft-passed); }
 .kit-head-names .kit-name:is(:active, [data-show=pressed]) { background:var(--sel); }
 @container (max-width:420px) {
   .kit-head.kit-pane-head { padding:var(--sp3); column-gap:var(--sp2); }
-  .kit-head > .kit-pane-actions .kit-key { padding-inline:var(--sp2); }
+
 }
 .kit-frame { display:flex; flex-direction:column; width:100%; height:100%; min-width:0; min-height:0; overflow:hidden; background:var(--raised); }
 .kit-frame-page { flex:1; min-width:0; min-height:0; overflow:auto; position:relative; margin:0 var(--craft-well-inset) var(--craft-well-inset); background:var(--craft-well); border-radius:var(--craft-radius-in); box-shadow:var(--craft-well-ring); }
@@ -174,28 +151,9 @@ button.kit-name[data-copied] svg { stroke: var(--craft-passed); }
 .kit-tab-head .kit-head-facts time { font-variant-numeric:tabular-nums; }
 .kit-crumb { display:flex; align-items:center; flex-wrap:nowrap; gap:var(--optical-inset); min-width:0; max-width:100%; overflow:hidden; }
 .kit-crumb-sep { width:12px; height:12px; flex:none; fill:none; stroke:var(--fg3); stroke-width:var(--i-w); stroke-linecap:round; stroke-linejoin:round; opacity:.65; }
-.kit-crumb-down { width:11px; height:11px; flex:none; margin-left:var(--optical-inset); fill:none; stroke:var(--fg3); stroke-width:var(--i-w); stroke-linecap:round; stroke-linejoin:round; }
 .kit-crumb-area,.kit-crumb-piece { font:var(--f-code); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; }
 .kit-crumb-area { color:var(--fg2); }
 .kit-crumb-piece { color:var(--fg2); font:var(--f-small); }
-.kit-crumb-link,.kit-crumb-copy,.kit-crumb-section { display:inline-flex; align-items:center; height:var(--ctl-h); padding:0 var(--optical-inset); border-radius:var(--r1); min-width:0; white-space:nowrap; background:transparent; -webkit-user-select:none; user-select:none; }
-.kit-crumb-link:first-child,.kit-crumb-copy:first-child { padding-left:0; }
-.kit-crumb-link { font:var(--f-code); color:var(--fg2); }
-.kit-crumb-copy { font:var(--f-code); color:var(--fg); gap:var(--sp1); }
-.kit-crumb-copy > svg { width:13px; height:13px; flex:none; fill:none; stroke:var(--fg3); stroke-width:var(--i-w); stroke-linecap:var(--i-cap); stroke-linejoin:var(--i-join); }
-.kit-crumb-copy[data-copied] > svg { stroke:var(--craft-passed); }
-.kit-crumb-section { font:var(--f-small); color:var(--fg2); }
-.kit-crumb-link > span,.kit-crumb-copy > span,.kit-crumb-section > span { min-width:0; overflow:hidden; text-overflow:ellipsis; }
-.kit-crumb-link:hover,.kit-crumb-section:hover { color:var(--fg); }
-.kit-crumb-copy:hover > svg,.kit-crumb-section:hover > svg { stroke:var(--fg); }
-.kit-crumb-link:focus-visible,.kit-crumb-copy:focus-visible,.kit-crumb-section:focus-visible { outline:2px solid var(--accent); outline-offset:var(--optical-inset); }
-.kit-section-menu:popover-open { position:fixed; inset:auto; z-index:var(--layer-menu); margin:0; padding:var(--sp1); min-width:180px; max-width:min(360px, calc(100vw - var(--sp4))); max-height:min(320px, 50vh); overflow:auto; border-radius:var(--craft-radius-in); background:var(--craft-fill); box-shadow:var(--tray-depth); display:flex; flex-direction:column; }
-.kit-section-item { display:flex; align-items:center; width:100%; min-height:var(--ctl-h); padding:var(--sp1) var(--sp2); border-radius:var(--r1); font:var(--f-small); color:var(--fg2); text-align:left; }
-.kit-section-item + .kit-section-item { border-top:var(--hairline) solid var(--line); border-top-left-radius:0; border-top-right-radius:0; }
-.kit-section-item > span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.kit-section-item[data-active] { color:var(--fg); font-weight:500; }
-.kit-section-item:hover { background:var(--hover); color:var(--fg); }
-.kit-section-item:focus-visible { outline:2px solid var(--accent); outline-offset:calc(-1 * var(--optical-inset)); }
 
 /* ── Threads ─────────────────────────────────────────────────────────────────────────────────────────────────── */
 .kit-threads { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; color: var(--draw-tie); }
@@ -204,32 +162,16 @@ button.kit-name[data-copied] svg { stroke: var(--craft-passed); }
 .kit-thread[data-kind=draft] path { stroke-dasharray: var(--sp2) var(--sp1); stroke-opacity: .7; }
 
 /* ── The tool rail and the idea bin's count ──────────────────────────────────────────────────────────────────── */
-.kit-rail { display: grid; gap: var(--optical-inset); width: max-content; padding: var(--sp1); border-radius: var(--craft-radius); background: var(--craft-fill); box-shadow: var(--tray-depth); }
-.kit-rail button { position: relative; display: grid; place-items: center; width: calc(var(--sp6) + var(--optical-inset)); height: calc(var(--sp6) + var(--optical-inset)); border-radius: var(--craft-radius-in); color: var(--fg2); }
+.kit-rail { display:grid; gap:var(--pad-track); width:max-content; padding:calc(var(--pad-tray) - var(--edge-w)); border-radius:var(--r-tray); border:var(--edge-w) solid transparent; background:linear-gradient(var(--pane),var(--pane)) padding-box,var(--action-surface-edge) border-box; box-shadow:var(--surface-shadow); }
+.kit-rail button { position:relative; width:34px; height:34px; border-radius:var(--r-tool); }
 .kit-rail button > svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: var(--i-w); stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
-.kit-rail button[aria-pressed=true] { background: var(--sel); color: var(--fg); box-shadow:var(--tray-key-light); }
-.kit-rail button:is(:hover, :focus-visible, [data-show=hover]) { color: var(--fg); background: var(--craft-key-hover); box-shadow: var(--tray-key-light), var(--ring-key); outline: none; }
-.kit-rail button[aria-label=Draw] { --rail-accent:var(--sketch-violet); }
-.kit-rail button[aria-pressed=true]::after {
-  content:""; position:absolute; inset:0; border:var(--hairline) solid transparent; border-radius:inherit; pointer-events:none;
-  background:linear-gradient(160deg,var(--lit-white),var(--rail-accent,var(--lit-ice))) border-box;
-  mask:linear-gradient(black 0 0) padding-box exclude,linear-gradient(black 0 0); opacity:.7;
-}
-.kit-rail-hint { position: absolute; left: calc(100% + var(--sp1) + var(--craft-well-inset)); top: 50%; transform: translateY(-50%); display: flex; align-items: baseline; gap: var(--sp2); white-space: nowrap; padding: var(--craft-key-pad) var(--entry-row-pad); border-radius: var(--craft-radius-in); background: var(--tray-hint-fill); box-shadow: var(--tray-hint-depth); font: var(--f-small); color: var(--fg); pointer-events: none; visibility: hidden; }
+.kit-rail-hint { position: absolute; left: calc(100% + var(--sp1) + var(--craft-well-inset)); top: 50%; transform: translateY(-50%); display: flex; align-items: baseline; gap: var(--sp2); white-space: nowrap; padding: var(--craft-key-pad) var(--entry-row-pad); border-radius:var(--r-hint); border:var(--edge-w) solid transparent; background:linear-gradient(var(--pane),var(--pane)) padding-box,var(--action-surface-edge) border-box; box-shadow:var(--surface-shadow); font: var(--f-small); color: var(--fg); pointer-events: none; visibility: hidden; }
 .kit-rail-hint strong { font: var(--f-small); font-weight: 500; }
 .kit-rail-hint kbd { font: inherit; color: var(--fg3); padding: 0; background: none; }
 .kit-rail button:is(:hover, :focus-visible, [data-show=hover]) > .kit-rail-hint { visibility: visible; }
 /* The idea bin's count. In a header line it is a quiet count: words, with a wash under the pointer. */
-.kit-bin { display: inline-flex; align-items: center; gap: var(--sp2); flex: none; height: var(--kit-key-h); padding: 0 var(--sp2); border-radius: var(--craft-radius-key); font: var(--f-small); color: var(--fg2); white-space: nowrap; -webkit-user-select: none; user-select: none; }
-.kit-bin b { font: var(--f-num); font-variant-numeric: tabular-nums; color: var(--fg); }
-.kit-bin:is(:hover, [data-show=hover]) { color: var(--fg); background: var(--hover); }
-.kit-bin:is(:active, [data-show=pressed], [aria-pressed=true]) { color: var(--fg); background: var(--sel); }
-.kit-bin:is(:focus-visible, [data-show=focus]) { outline: 2px solid var(--accent); outline-offset: var(--optical-inset); }
-.kit-bin-new { display: inline-flex; align-items: center; gap: 3px; margin-left: var(--optical-inset); font: var(--f-num); font-variant-numeric: tabular-nums; color: var(--arrived); }
+.kit-bin-new { display: inline-flex; align-items: center; gap: var(--tight-gap); margin-left: var(--optical-inset); font: var(--f-num); font-variant-numeric: tabular-nums; color: var(--arrived); }
 /* Its second form floats over a board on a ground of its own, in the rail's manner. */
-.kit-bin[data-form=floating] { height: var(--kit-key-h); padding: 0 var(--craft-pad); border-radius: var(--craft-radius-in); background: var(--craft-fill); box-shadow: var(--tray-depth); }
-.kit-bin[data-form=floating]:is(:hover, [data-show=hover]) { background: var(--craft-key-hover); }
-.kit-bin[data-form=floating]:is(:active, [data-show=pressed]) { background: var(--craft-key); }
 /* Where the rail stands on a board: at the upper left. */
 .kit-corner { position: absolute; z-index: var(--layer-menu); }
 .kit-corner[data-at=rail] { left: var(--sp3); top: var(--sp3); }
@@ -261,9 +203,9 @@ textarea.kit-note-paper { user-select:text; box-shadow:none; border-radius:0; }
 .kit-tile[role=group] .kit-edit-name:focus { outline:var(--hairline) solid var(--accent); }
 
 .kit-view-switch,.kit-server,.kit-selection,.kit-token,.kit-compose footer { display:flex; align-items:center; gap:var(--craft-label-gap); }
-.kit-view-switch { gap:var(--optical-inset); }
-.kit-selection { width:max-content; flex-wrap:wrap; padding:var(--sp1); gap:var(--optical-inset); background:var(--craft-fill); box-shadow:var(--tray-depth); border-radius:var(--craft-radius); }
-.kit-compose { box-sizing:border-box; width:min(600px,calc(100vw - 2 * var(--sp4))); border:0; padding:0; color:var(--fg); background:var(--craft-fill); border-radius:var(--dialog-radius); box-shadow:var(--dialog-depth); margin:auto; }
+.kit-view-switch { gap:var(--pad-track); }
+.kit-selection { width:max-content; flex-wrap:wrap; padding:var(--sp1); gap:var(--optical-inset); border:var(--edge-w) solid transparent; background:linear-gradient(var(--pane),var(--pane)) padding-box,var(--action-surface-edge) border-box; box-shadow:var(--surface-shadow); border-radius:var(--r-tray); }
+.kit-compose { box-sizing:border-box; width:min(600px,calc(100vw - 2 * var(--sp4))); border:0; padding:0; color:var(--fg); border:var(--edge-w) solid transparent; background:linear-gradient(var(--pane),var(--pane)) padding-box,var(--action-surface-edge) border-box; border-radius:var(--r-sheet); box-shadow:var(--sheet-shadow); margin:auto; }
 .kit-compose::backdrop { background:var(--dialog-scrim); }
 .kit-compose header,.kit-destination,.kit-compose footer { padding:var(--sp3); }
 .kit-token { width:fit-content; max-width:100%; flex-wrap:wrap; padding:var(--sp1) var(--sp3) var(--sp1) var(--sp1); background:var(--craft-well); box-shadow:var(--craft-well-ring),var(--craft-tile-ring); border-radius:var(--craft-radius-in); }
@@ -299,7 +241,7 @@ textarea.kit-note-paper { user-select:text; box-shadow:none; border-radius:0; }
 .kit-bin-reason { grid-column:3 / 5; grid-row:3; display:flex; align-items:center; gap:var(--craft-label-gap); margin-top:var(--sp1); font:var(--f-small); color:var(--fg2); white-space:nowrap; overflow:hidden; min-width:0; }
 .kit-bin-reason > span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .kit-bin-reason[data-plain] { color:var(--hint); }
-.kit-bin-files { margin:var(--craft-pad) 0 var(--optical-inset) calc(56px + 12px + 2 * var(--sp2)); padding-left:var(--sp3); border-left:var(--hairline) solid var(--line2); border-bottom-left-radius:var(--r-tree); }
+.kit-bin-files { margin:var(--craft-pad) 0 var(--optical-inset) calc(var(--bin-label-width) + var(--sp3) + 2 * var(--sp2)); padding-left:var(--sp3); border-left:var(--hairline) solid var(--line2); border-bottom-left-radius:var(--r-tree); }
 .kit-bin-files > div { display:grid; grid-template-columns:24px minmax(0,1fr) max-content; column-gap:var(--sp2); height:22px; align-items:center; font:var(--f-num); font-variant-numeric:tabular-nums; color:var(--fg); }
 .kit-bin-files > div > span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .kit-bin-files > div > span:first-child,.kit-bin-files > div > span:last-child { color:var(--fg2); }
@@ -317,8 +259,8 @@ textarea.kit-note-paper { user-select:text; box-shadow:none; border-radius:0; }
 .kit-preview-pane>header { padding:var(--sp2); min-height:var(--sp7); }
 .kit-preview-pane>.page-live-surface { margin:0 var(--craft-well-inset) var(--craft-well-inset); overflow:hidden; border-radius:var(--craft-radius-in); }
 
-.kit-key > svg { width:14px; height:14px; flex:none; }
-.kit-tile[data-personal]:has(.kit-note-paper) { display:flex; flex-direction:column-reverse; background:var(--craft-fill); }
+
+.kit-tile[data-personal]:has(.kit-note-paper) { display:flex; flex-direction:column-reverse; }
 .kit-tile[data-personal]:has(.kit-note-paper) .kit-tile-face { margin:0; background:none; }
 .kit-tile[data-personal]:has(.kit-note-paper) .kit-tile-face::after { display:none; }
 .kit-tile[data-personal]:has(.kit-note-paper) .kit-tile-words { padding-bottom:0; }
@@ -339,7 +281,7 @@ textarea.kit-note-paper { user-select:text; box-shadow:none; border-radius:0; }
 .kit-sketch-edits,.kit-sketch-label { position:absolute; bottom:var(--sp3); left:var(--sp3); display:flex; align-items:center; gap:var(--sp1); padding:var(--sp1); background:var(--craft-fill); border-radius:var(--craft-radius-in); box-shadow:var(--tray-depth); }
 .kit-sketch-label { bottom:var(--sp7); }
 
-.kit-destination .surface-chip { max-width:100%; min-height:var(--ctl-l); border-radius:var(--craft-radius-key); background:var(--craft-key); box-shadow:var(--depth-key); }
+.kit-destination-entry > .kit-mark { flex-shrink:0; }
 .kit-destination-entry small { flex-shrink:0; font:var(--f-cap); color:var(--fg2); white-space:nowrap; }
 .kit-destination-entry > span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 

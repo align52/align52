@@ -87,6 +87,7 @@ fn run<'a>(prompt: &'a str, model: Option<&'a str>, resume: Option<&'a str>) -> 
         prompt,
         words: None,
         model,
+        effort: None,
         resume,
         hook: Path::new("/opt/align52/align52"),
         home: Path::new("/data/agents/opencode"),
@@ -349,7 +350,7 @@ fn it_runs_with_a_server_of_its_own_and_its_plugin_named_by_a_variable() {
         Path::new("/data/agents/opencode"),
     );
     assert!(agent.attach(exe, home).is_empty());
-    assert!(agent.probe(exe, Path::new("/y")).is_none());
+    assert!(agent.probe(exe, Path::new("/y"), None).is_none());
     // The plugin is one file in Align52's folder, the part OpenCode's
     // terminal interface loads, and runs this program's hook.
     let space = Path::new("/Applications/Align52/it's \"align52\"");
@@ -446,13 +447,7 @@ fn it_is_signed_in_when_it_lists_an_account() {
 #[test]
 fn its_hook_waits_on_the_core_and_prints_the_answer_for_the_plugin() {
     let mut s = Scene::new("oc");
-    s.w.ok::<call::Put>(&align52_proto::Put {
-        target: align52_proto::PutTarget::Prefs(align52_proto::PrefPatch::Agent(Some(
-            "opencode".into(),
-        ))),
-        if_rev: None,
-    });
-    let (_, session, mut agent) = s.launch("tidy up");
+    let (_, session, mut agent) = s.launch_as("tidy up", Some("opencode"));
     let log = s.log();
     let launched = log.launched.iter().find(|l| l.session == session);
     let token = launched.unwrap().token.clone();

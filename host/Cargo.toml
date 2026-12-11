@@ -1,6 +1,6 @@
 [package]
 name = "align52-host"
-version = "4.0.2"
+version = "4.1.0"
 edition = "2021"
 publish = false
 
@@ -22,6 +22,7 @@ tauri-plugin-global-shortcut = "2"
 tauri-plugin-updater = "2"
 # The frame types and codec the core speaks; the core's own client blocks and owns
 # its socket, which does not fit a pass-through, so the transport is written here.
+align52-core = { path = "../core" }
 align52-proto = { path = "../core/proto" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -30,6 +31,13 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # The mark in the notification area on Windows is read from the pictures in icons/tray (src/tray.rs). In the tree
 # already through Tauri.
 png = "0.18"
+sha2 = "0.11"
+ring = "0.17"
+glob = "0.3"
+socket2 = "0.6"
+base64 = "0.22"
+url = "2"
+tempfile = "3"
 
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
 # A child without a Tauri runtime, IPC handler or application protocols.
@@ -41,6 +49,8 @@ libc = "0.2"
 
 # The folder panel and the pasteboard are AppKit's (src/native.rs).
 [target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
+core-foundation = "0.10"
 objc2 = "0.6"
 objc2-foundation = "0.3"
 objc2-app-kit = "0.3"
@@ -53,7 +63,6 @@ libc = "0.2"
 # clipboard and the power state (src/windows.rs); the window's caption buttons, its colours and
 # dark menus (src/chrome.rs) and taskbar colours (src/tray.rs).
 [target.'cfg(windows)'.dependencies]
-sha2 = "0.11"
 # The web view's own settings, for the browser's keys it must not act on (src/chrome.rs), and what it is held to
 # for a preview's frame (src/windows.rs).
 webview2-com = "0.39"
@@ -61,7 +70,7 @@ windows-core = "0.62"
 # The system's folder dialog and a file to write a page's picture to (src/windows.rs): interfaces, which
 # windows-sys does not have. In the tree already through Tauri.
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_DataExchange", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_Power", "Win32_System_Registry", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_DataExchange", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_Power", "Win32_System_Registry", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_UI_Accessibility", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

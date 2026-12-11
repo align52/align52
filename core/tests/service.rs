@@ -112,7 +112,18 @@ fn the_handshake_picks_the_highest_shared_version() {
         // A core built with its test fixtures answers every call in the
         // table but those it makes itself.
         let answered = Name::ALL.iter().filter(|n| {
-            n.access() != Access::Ability
+            !matches!(
+                n.as_str(),
+                "remote.capture"
+                    | "remote.agent_capture"
+                    | "remote.terminal"
+                    | "remote.bind"
+                    | "remote.key_grant"
+                    | "remote.key_input"
+                    | "remote.key_output"
+                    | "remote.open"
+            ) && n.as_str() != "fs.list"
+                && n.access() != Access::Ability
                 && !matches!(
                     n.as_str(),
                     "thought.start"
@@ -384,8 +395,14 @@ fn a_client_that_floods_calls_and_never_reads_is_dropped() {
 fn the_core_exits_after_the_idle_delay_and_stays_while_a_client_is_connected() {
     let data = Folder::new("tt");
     let delay = Duration::from_millis(300);
-    let mut core = Core::start_with(&data, &["--idle-ms", "300"]);
+    // Hold the admission lock through hello, just as client::admit does
+    // when it starts a core. A scheduler pause before hello must be safe.
+    let admission = std::fs::File::create(data.0.join("start.lock")).unwrap();
+    admission.lock().unwrap();
+    let mut core = Core::start_with(&data, &["--locked", "--idle-ms", "300"]);
+    std::thread::sleep(delay * 2);
     let mut c = core.anonymous();
+    drop(admission);
     // Elapsed time is what is being tested here, not a way to wait for an event.
     std::thread::sleep(delay * 3);
     assert!(core.running(), "the core left while a client was connected");
@@ -517,12 +534,20 @@ fn silent_connections_cannot_keep_a_client_out() {
 #[test]
 fn a_core_with_only_silent_connections_still_exits_when_idle() {
     let data = Folder::new("tt");
-    let mut core = Core::start_with(&data, &["--idle-ms", "300", "--hello-ms", "600000"]);
+    // Pin startup through the client's hello, just as client::admit does.
+    // The idle deadline can otherwise expire before this test is scheduled.
+    let admission = std::fs::File::create(data.0.join("start.lock")).unwrap();
+    admission.lock().unwrap();
+    let mut core = Core::start_with(
+        &data,
+        &["--locked", "--idle-ms", "300", "--hello-ms", "600000"],
+    );
     let mut c = core.anonymous();
     let silent: Vec<_> = (0..3)
         .map(|_| client::connect(&core.data).unwrap())
         .collect();
     status(&mut c);
+    drop(admission);
     drop(c);
     assert!(core.exit().success());
     drop(silent);

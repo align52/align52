@@ -228,7 +228,6 @@ fn follow_ups_are_bound_in_the_order_they_were_delivered_whatever_their_ids() {
 fn settling_keeps_or_discards_pending_changes_through_the_launcher() {
     let mut s = Scene::new("qe");
     let pending = |s: &Scene, text: &str| Thought {
-        local_server: None,
         card_id: None,
         id: ThoughtId::mint(),
         rev: Rev::ZERO,
@@ -247,6 +246,7 @@ fn settling_keeps_or_discards_pending_changes_through_the_launcher() {
         placed: None,
         agent: Some("claude".into()),
         model: None,
+        effort: None,
         workdir: Some(Workdir {
             conflict_files: None,
             path: "/worktrees/one".into(),

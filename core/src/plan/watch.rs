@@ -64,7 +64,8 @@ impl Plans {
 }
 pub(crate) fn existing(core: &mut Core, p: &Project) {
     let root = Path::new(&p.folder);
-    if p.open
+    if !core.boards.blocked(p.id)
+        && p.open
         && p.kind == ProjectKind::Folder
         && root.join(DIR).is_dir()
         && open(core, p.id, root).is_ok()
@@ -81,6 +82,9 @@ pub(crate) fn start(core: &mut Core) {
     }
 }
 pub(super) fn open(core: &mut Core, id: ProjectId, root: &Path) -> Result<(), Error> {
+    if core.boards.blocked(id) {
+        return Err(board::away());
+    }
     if core.plans.entries.contains_key(&id) {
         return Ok(());
     }
@@ -170,6 +174,11 @@ pub(super) fn open(core: &mut Core, id: ProjectId, root: &Path) -> Result<(), Er
             let mut core = service.borrow_mut();
             let settings = crate::effects::read(&mut core, |tx| tx.plan_settings(id));
             let mut servers = core.terminals.servers(id);
+            let logical = core
+                .boards
+                .saved
+                .get(&id)
+                .map(|s| (s.bind.board.project.to_string(), s.bind.board.epoch));
             let weak = core.me.clone();
             let Some(entry) = core
                 .plans
@@ -194,6 +203,10 @@ pub(super) fn open(core: &mut Core, id: ProjectId, root: &Path) -> Result<(), Er
             }
             let index = result.and_then(|scan| {
                 let mut index = scan.index;
+                if let Some((project, epoch)) = logical {
+                    index.project = Some(project);
+                    index.epoch = Some(epoch);
+                }
                 let settings = settings?;
                 if entry.fixed.as_ref().map(|p| &p.address) != settings.preview_address.as_ref() {
                     entry.fixed = settings
@@ -223,6 +236,10 @@ pub(super) fn open(core: &mut Core, id: ProjectId, root: &Path) -> Result<(), Er
                 #[cfg(unix)]
                 entry.watcher.update(&scan.paths, 96);
                 Ok(index)
+            });
+            let index = index.and_then(|mut i| {
+                board::local_view(&mut core, id, &mut i)?;
+                Ok(i)
             });
             pages::service::answer(&mut core, id, scan_id, index);
         }
@@ -268,11 +285,12 @@ fn watch_paths(
         paths.insert(parent.into());
     }
     for page in &index.pages {
-        for name in page
-            .followed_file
-            .iter()
-            .chain(page.anchors.iter().map(|a| &a.path))
-        {
+        for name in page.followed_file.iter().chain(
+            page.anchors
+                .iter()
+                .filter(|a| !pages::anchors::scoped(a))
+                .map(|a| &a.path),
+        ) {
             if let Ok(path) = files::path(root, name) {
                 watches::file(&mut paths, &path);
             }

@@ -240,7 +240,7 @@ async function motion(browser,url) {
       await center('#stats picture');
       for (const kind of ['stacks','lane']) {
         const covers = page.locator('[data-fill="'+kind+'"]');
-        assert.equal(await covers.count(),kind==='stacks'?1:5);
+        assert.equal(await covers.count(),kind==='stacks'?1:6,'one cover for the stacks and one for each of the six running sessions');
         // Each cover's following marker has its own responsive chart bounds.
         for (const cover of await covers.all()) {
           await cover.evaluate(el=>el.nextElementSibling.scrollIntoView({block:'center',behavior:'instant'}));

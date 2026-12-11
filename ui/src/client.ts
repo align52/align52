@@ -4,13 +4,21 @@
 import type {
   AgentHealth, Calls, Card, Change, Close, CloseWhy, Code, Collection, Control, Credit, Device, Dictation, Diff, FileRead, Glance, HostUpdateCalls, Layout, Listening, Mark, Opened,
   Look, Pref, Preview,
-  Project, Question, Session, SessionId, Set as RowSet, Shortcut, Terminal, Thought, TurnResult, Welcome,
+  Project, Question, SandboxNetwork, Session, SessionId, Set as RowSet, Shortcut, Terminal, Thought, TurnResult, Welcome,
 } from '../../core/proto/protocol.ts';
-import { MAX_DATA, VERSION } from '../../core/proto/protocol.ts';
+import type { SandboxDiffResponse, SandboxSettleResponse, SandboxSummary } from './workspace/sandbox.ts';
+import { MAX_DATA, MAX_FRAME, VERSION } from '../../core/proto/protocol.ts';
 
 /** What the host gives each page (design §12). */
 export interface Bridge {
+  readonly remote?: boolean;
+  invalidFrame?(): void;
+  readonly route?: { target: TargetId; generation: number };
   send(frame: string | Uint8Array): void;
+  sendTo?(target: TargetId, generation: number, frame: string | Uint8Array): void;
+  onTargetFrame?: (target: TargetId, generation: number, frame: string | Uint8Array) => void;
+  openTarget?(target: TargetId, generation: number): Promise<void>;
+  onDisconnect?: (target: TargetId, generation: number) => void;
   host(frame: string): void;
   onframe: (frame: string | Uint8Array) => void;
 }
@@ -18,15 +26,135 @@ export interface Bridge {
 /** Keyboard focus and the place of a terminal prompt. */
 export type Where = {
   front: boolean;
+  target?: TargetId | null;
   place: 'strip' | 'line' | 'icon' | null;
   question: string | null;
   /** The workspace window in front (its label): the one that has or last had the keyboard. */
   window?: string;
 };
 
+/** The nil UUID reserved for this computer. */
+export const LOCAL_TARGET = '00000000-0000-0000-0000-000000000000';
+export type TargetId = string;
+export type BoardMemberRef = { target: TargetId; project_id: string };
+export type ProjectBoard = { project: string; owner: TargetId; epoch: number; members: (BoardMemberRef & { checkout: string })[] };
+export type Runtime = 'docker' | 'podman';
+export type Hop =
+  | { kind: 'wsl'; distro: string }
+  | { kind: 'ssh'; host: string }
+  | { kind: 'docker'; container: string; runtime: Runtime }
+  | { kind: 'kube'; context: string; namespace: string; pod: string; container?: string | null };
+
+export interface EnvironmentMachine {
+  build: string;
+  os: string;
+  arch: string;
+  home?: string;
+  data?: string;
+  capabilities?: string[];
+}
+
+export type EnvironmentState = 'offline' | 'connecting' | 'online';
+
+export interface Environment {
+  generation?: number;
+  providers?: Array<'speech_transcription'>;
+  id: TargetId;
+  name: string;
+  hops: Hop[];
+  state: EnvironmentState;
+  offline: boolean;
+  /** True when a WSL 2 distribution is stopped/asleep rather than unreachable. */
+  asleep?: boolean;
+  /** True for an ephemeral sandbox environment. */
+  sandbox?: boolean;
+  /** Container image running this sandbox, when `sandbox` is true. */
+  sandbox_image?: string;
+  /** Outbound network policy enforced for this sandbox, when `sandbox` is true. */
+  sandbox_network?: SandboxNetwork;
+  machine?: EnvironmentMachine | null;
+}
+
+export type DiscoverySource = 'ssh_config' | 'wsl' | 'container';
+
+export interface DiscoveredEnvironment {
+  name: string;
+  hops: Hop[];
+  source: DiscoverySource;
+  /** Parent environment name when discovered inside a remote host; absent for this computer. */
+  parent?: string | null;
+  image?: string | null;
+  address?: string | null;
+}
+
+export interface RemoteFolderEntry {
+  name: string;
+  path: string;
+}
+
+export interface RemoteContainer {
+  id: string;
+  name: string;
+  image: string;
+}
+
+export type RolloutPhase = 'auth' | 'probe' | 'push' | 'start' | 'ready' | 'failed';
+
+export interface EnvironmentProgress {
+  target: TargetId;
+  attempt: string;
+  generation: number;
+  phase: RolloutPhase;
+  sent?: number;
+  total?: number;
+  code?: string;
+  os?: string;
+  arch?: string;
+}
+
+export type PromptKind = 'password' | 'passphrase' | 'challenge' | 'host_key';
+
+export interface EnvironmentPrompt {
+  target: TargetId;
+  attempt: string;
+  generation: number;
+  prompt: string;
+  kind: PromptKind;
+  label: string;
+  algorithm?: string;
+  fingerprint?: string;
+}
+
+export interface EnvironmentLost {
+  target: TargetId;
+  generation: number;
+  code: string;
+}
+
+export interface EnvironmentBack {
+  target: TargetId;
+  generation: number;
+}
+
+export interface EnvironmentsChanged {
+  environments: Environment[];
+}
+
+/** A record addressed by `(target, id)` so stage 2 can hold every environment side by side. */
+export type RecordRef = { target: TargetId; id: string };
+export type Scoped<T> = T & { sourceTarget?: TargetId } & ('target' extends keyof T ? object : { target?: TargetId });
+
+export const recordKey = (target: TargetId, id: string): string => `${target}\0${id}`;
+export const parseRecordKey = (key: string): RecordRef => {
+  const at = key.indexOf('\0');
+  return at < 0 ? { target: LOCAL_TARGET, id: key } : { target: key.slice(0, at), id: key.slice(at + 1) };
+};
+/** Target owning a view record; an absent target on a legacy local record means the nil UUID. */
+export const targetOf = (row: { sourceTarget?: TargetId; target?: unknown } | undefined, fallback: TargetId = LOCAL_TARGET): TargetId =>
+  row?.sourceTarget || (typeof row?.target === 'string' && row.target) || fallback;
+
 /** The host's abilities this slice has. */
 export type HostCalls = HostUpdateCalls & {
-  'host.voice_status': { args: { error?: string }; result: null };
   /** The workspace window, in front, showing a session's or terminal's tab when `at` names one. */
   'host.show': { args: { surface: 'workspace'; at?: SessionId }; result: null };
   'host.pick': { args: { folder: true; at?: string }; result: string | null };
@@ -45,6 +173,7 @@ export type HostCalls = HostUpdateCalls & {
   'host.window': {
     args:
       | { do: 'minimize' | 'maximize' | 'close' | 'quit' | 'out' }
+      | { do: 'fit-session'; height: number }
       | { do: 'title'; text: string }
       | { do: 'menu'; id: string }
       | { do: 'under'; x: number; y: number }
@@ -59,7 +188,7 @@ export type HostCalls = HostUpdateCalls & {
   /** Has the system open a web address, or a path inside a folder the person opened (a file of text in the default
    *  text editor; anything else, and with `reveal`, shown in Finder). The host refuses everything else. `probe`:
    *  nothing is opened, and the reply is what would be, or null. A path is taken from `cwd` unless it is whole. */
-  'host.open': { args: { target: string; cwd?: string; reveal?: boolean; probe?: boolean }; result: string | null };
+  'host.open': { args: { target: string; terminal?: string; cwd?: string; reveal?: boolean; probe?: boolean }; result: string | null };
   /** Whether the Mac is in Low Power Mode; the host says when that changes (the `ui` event `power`). */
   'host.power': { args: Record<string, never>; result: boolean };
   /** A Mac: what each key prints in the keyboard layout in use, by its place (`KeyboardEvent.code`), lower case;
@@ -72,13 +201,42 @@ export type HostCalls = HostUpdateCalls & {
    *  now, or null when none is. */
   // `takes`: whether this copy takes global keys at all (a review build takes none, and names none).
   'host.capture_key': { args: { key?: Shortcut | null }; result: { key: Shortcut | null; takes?: boolean } };
-  'host.answer_key': { args: { which?: 'question' | 'yes' | 'no'; key?: Shortcut | null }; result: { question: Shortcut | null; yes: Shortcut | null; no: Shortcut | null; takes?: boolean } };
+  'host.answer_key': { args: { which?: 'question'; key?: Shortcut | null }; result: { question: Shortcut | null; takes?: boolean } };
   'host.talk_key': { args: { key?: Shortcut | null }; result: { key: Shortcut | null } };
   /** What a preview's frame is given (host/src/frames.rs): `base`, the address of this machine a file's whole path
    *  is added to for a frame to load it; and with `listens`, a local web address, whether anything answers there
    *  now. Refused, in a sentence, by a host that cannot hold a frame to this machine. */
-  'host.frame': { args: { listens?: string }; result: { base: string; listens?: boolean } };
+  'host.frame': { args: { listens?: string; preview?: string }; result: { base: string; listens?: boolean; url?: string; posix?: boolean } };
   'host.login': { args: { on?: boolean; open?: boolean }; result: HostLogin };
+  /** Stage-1 remote environment host calls. */
+  'host.environment_projects': { args: Record<string, never>; result: ProjectMembership };
+  'host.environment_project_decide': { args: { members: [ProjectMember, ProjectMember]; link: boolean }; result: ProjectMembership };
+  'host.environments_list': { args: Record<string, never>; result: { environments: Environment[] } };
+  'host.environments_discover': { args: Record<string, never>; result: { discovered: DiscoveredEnvironment[] } };
+  'host.environment_project_link': { args: { first: BoardMemberRef; member: BoardMemberRef }; result: ProjectBoard };
+  'host.environment_project_boards': { args: Record<string, never>; result: { projects: ProjectBoard[]; transfers?: { movement: { project: string; to: TargetId } }[] } };
+  'host.environment_board_transfer': { args: { project: string; owner: TargetId }; result: ProjectBoard };
+  'host.environment_board_pending': { args: BoardMemberRef & { discard?: string }; result: { request: string; conflict: string | null }[] };
+  'host.environment_board_sessions': { args: BoardMemberRef; result: { target: TargetId; id: string; agent: string; name?: string; state: string }[] };
+  'host.environment_add': { args: { name: string; hops: Hop[] }; result: { environment: Environment } };
+  'host.environment_remove': { args: { target: TargetId }; result: Record<string, never> };
+  'host.environment_commands': { args: { target: TargetId }; result: { commands: Record<string, string> } };
+  'host.environment_command_set': { args: { target: TargetId; agent: string; command: string }; result: { commands: Record<string, string> } };
+  'host.environment_connect': { args: { target: TargetId; background?: boolean }; result: { attempt: string } };
+  'host.environment_cancel': { args: { target: TargetId; attempt: string }; result: Record<string, never> };
+  'host.environment_key_use': { args: { target: TargetId; usage: 'speech_transcription' }; result: Record<string, never> };
+  'host.environment_answer': { args: { target: TargetId; attempt: string; prompt: string; answer: string | null }; result: Record<string, never> };
+  'host.environment_folders': { args: { target: TargetId; path?: string; cursor?: string }; result: { path: string; entries: RemoteFolderEntry[]; next?: string; warning?: string } };
+  'host.environment_containers': { args: { target: TargetId; runtime: Runtime }; result: { containers: RemoteContainer[] } };
+  /** Package R6 ephemeral container sandbox host calls. */
+  'host.sandbox_list': { args: { project_id?: string }; result: { sandboxes: SandboxSummary[] } };
+  'host.sandbox_start': {
+    args: { project_id: string; project_name: string; repo: string; image: string; network?: SandboxNetwork; runtime?: Runtime; agent?: string };
+    result: { environment: Environment; sandbox: SandboxSummary };
+  };
+  'host.sandbox_end': { args: { sandbox: TargetId }; result: { sandbox: SandboxSummary | null } };
+  'host.sandbox_diff': { args: { sandbox: TargetId; path?: string }; result: SandboxDiffResponse };
+  'host.sandbox_settle': { args: { sandbox: TargetId; keep: boolean }; result: SandboxSettleResponse };
 };
 /** Whether Align52 opens when the computer starts, as the system says (host/src/login.rs); or why this copy cannot. */
 export type HostLogin = { state: 'off' | 'on' | 'approve' } | { state: 'unavailable'; why: 'review' | 'check' | 'unsigned' | 'uninstalled' | 'unsupported' };
@@ -113,48 +271,205 @@ export class CallError extends Error {
   override toString(): string { return this.message; }
 }
 
-/** Every collection a page can hold, each row by its id; `glance` is one row. */
+/** Every collection a target slice can hold, each row by its id within that target. */
+export interface TargetRecords {
+  thoughts: Map<string, Scoped<Thought>>;
+  projects: Map<string, Scoped<Project>>;
+  sessions: Map<string, Scoped<Session>>;
+  terminals: Map<string, Scoped<Terminal>>;
+  questions: Map<string, Scoped<Question>>;
+  results: Map<string, Scoped<TurnResult>>;
+  layouts: Map<string, Scoped<Layout>>;
+  prefs: Map<string, Scoped<Pref>>;
+  devices: Map<string, Scoped<Device>>;
+  previews: Map<string, Scoped<Preview>>;
+  cards: Map<string, Scoped<Card>>;
+  looks: Map<string, Scoped<Look>>;
+  agents: Map<string, Scoped<AgentHealth>>;
+  dictations: Map<string, Scoped<Dictation>>;
+  glance: Glance | null;
+  rev: number;
+  generation: number;
+}
 
+export type ProjectMember = { target: TargetId; project_id: string; checkout: string };
+export type ProjectMembership = {
+  v: 1;
+  projects: Array<{ project: string; owner: TargetId; owner_project_id: string; epoch: number; members: ProjectMember[] }>;
+  separate: Array<[ProjectMember, ProjectMember]>;
+};
+
+export type MapCollection = Exclude<keyof TargetRecords, 'glance' | 'rev' | 'generation'>;
+
+const MAP_COLLECTIONS: readonly MapCollection[] = [
+  'thoughts', 'projects', 'sessions', 'terminals', 'questions', 'results',
+  'layouts', 'prefs', 'devices', 'previews', 'cards', 'looks', 'agents', 'dictations',
+];
+
+const REMOTE_ROWS = 1024;
+const MAX_FILE = 16 << 20; // core/proto/src/args.rs
+
+/** Check the whole change before replacing a target's last complete snapshot. */
+function checkRemoteRows(slice: TargetRecords, sets: RowSet[], snapshot: boolean) {
+  const changed = new Map<MapCollection, Set<string>>();
+  for (const set of sets) {
+    if (set.c === 'glance') continue;
+    let ids = changed.get(set.c);
+    if (!ids) {
+      ids = new Set(snapshot ? [] : slice[set.c].keys());
+      changed.set(set.c, ids);
+    }
+    const removed = new Set(set.del ?? []);
+    for (const id of removed) ids.delete(id);
+    for (const { id } of set.put ?? []) {
+      if (!removed.has(id)) ids.add(id);
+      if (ids.size > REMOTE_ROWS) throw new Error('The environment sent too many records.');
+    }
+  }
+}
+
+function createTargetRecords(): TargetRecords {
+  return {
+    thoughts: new Map(),
+    projects: new Map(),
+    sessions: new Map(),
+    terminals: new Map(),
+    questions: new Map(),
+    results: new Map(),
+    layouts: new Map(),
+    prefs: new Map(),
+    devices: new Map(),
+    previews: new Map(),
+    cards: new Map(),
+    looks: new Map(),
+    agents: new Map(),
+    dictations: new Map(),
+    glance: null,
+    rev: 0,
+    generation: 0,
+  };
+}
+
+/** Every collection a page can hold, partitioned by target so `(target, id)` addresses every record
+ *  independently across environments (stage 2 ready) while stage 1 exposes the active target directly. */
 export class Records {
-  thoughts = new Map<string, Thought>();
-  projects = new Map<string, Project>();
-  sessions = new Map<string, Session>();
-  terminals = new Map<string, Terminal>();
-  questions = new Map<string, Question>();
-  results = new Map<string, TurnResult>();
-  layouts = new Map<string, Layout>();
-  prefs = new Map<string, Pref>();
-  devices = new Map<string, Device>();
-  /** What is shown beside a terminal (design §9, "Previews"). */
-  previews = new Map<string, Preview>();
-  /** What Align52 knows of the person's projects (docs/projects-design.md): one row per folder, and where it looks. */
-  cards = new Map<string, Card>();
-  looks = new Map<string, Look>();
-  /** In the order the core lists its agents. */
-  agents = new Map<string, AgentHealth>();
-  /** Speech under way or failed; none is kept across a restart of the core. */
-  dictations = new Map<string, Dictation>();
-  glance: Glance | null = null;
-  rev = 0;
+  private readonly slices = new Map<TargetId, TargetRecords>([[LOCAL_TARGET, createTargetRecords()]]);
+  private current: TargetId = LOCAL_TARGET;
   /** Called once per transaction applied, with the snapshot first. */
-  onchange: () => void = () => {};
+  onchange: (target?: TargetId) => void = () => {};
 
-  apply(change: Change, sets: RowSet[]): void {
+  get activeTarget(): TargetId { return this.current; }
+
+  forTarget(target: TargetId = this.current): TargetRecords {
+    let slice = this.slices.get(target);
+    if (!slice) {
+      slice = createTargetRecords();
+      this.slices.set(target, slice);
+    }
+    return slice;
+  }
+
+  /** Switches the stage-1 active target slice exposed on the top-level collection accessors. */
+  switchTarget(target: TargetId): void {
+    this.forTarget(target);
+    this.current = target;
+    this.onchange();
+  }
+
+  publish(target: TargetId, slice: TargetRecords) {
+    this.slices.set(target, slice);
+    this.onchange(target);
+  }
+
+  /** Known target IDs that currently hold a slice. */
+  targets(): TargetId[] {
+    return [...this.slices.keys()];
+  }
+
+  /** Look up any record by `(target, id)`. */
+  getRecord<C extends MapCollection>(c: C, target: TargetId, id: string): TargetRecords[C] extends Map<string, infer V> ? V | undefined : never {
+    const map = this.slices.get(target)?.[c];
+    return map?.get(id) as TargetRecords[C] extends Map<string, infer V> ? V | undefined : never;
+  }
+
+  /** Enumerate every `(target, id, row)` entry across all targets for a collection. */
+  allRecords<C extends MapCollection>(c: C): Array<{ target: TargetId; id: string; row: TargetRecords[C] extends Map<string, infer V> ? V : never }> {
+    const out: Array<{ target: TargetId; id: string; row: TargetRecords[C] extends Map<string, infer V> ? V : never }> = [];
+    for (const [target, slice] of this.slices) {
+      for (const [id, row] of slice[c]) {
+        out.push({ target, id, row: row as TargetRecords[C] extends Map<string, infer V> ? V : never });
+      }
+    }
+    return out;
+  }
+
+  /** Removes a forgotten remote target's cached records without touching any other target. */
+  dropTarget(target: TargetId): void {
+    if (target === LOCAL_TARGET) return;
+    if (!this.slices.delete(target)) return;
+    if (this.current === target) this.current = LOCAL_TARGET;
+    this.onchange();
+  }
+
+  get thoughts(): Map<string, Scoped<Thought>> { return this.forTarget().thoughts; }
+  get projects(): Map<string, Scoped<Project>> { return this.forTarget().projects; }
+  get sessions(): Map<string, Scoped<Session>> { return this.forTarget().sessions; }
+  get terminals(): Map<string, Scoped<Terminal>> { return this.forTarget().terminals; }
+  get questions(): Map<string, Scoped<Question>> { return this.forTarget().questions; }
+  get results(): Map<string, Scoped<TurnResult>> { return this.forTarget().results; }
+  get layouts(): Map<string, Scoped<Layout>> { return this.forTarget().layouts; }
+  get prefs(): Map<string, Scoped<Pref>> { return this.forTarget().prefs; }
+  get devices(): Map<string, Scoped<Device>> { return this.forTarget().devices; }
+  /** What is shown beside a terminal (design §9, "Previews"). */
+  get previews(): Map<string, Scoped<Preview>> { return this.forTarget().previews; }
+  /** What Align52 knows of the person's projects (docs/projects-design.md): one row per folder, and where it looks. */
+  get cards(): Map<string, Scoped<Card>> { return this.forTarget().cards; }
+  get looks(): Map<string, Scoped<Look>> { return this.forTarget().looks; }
+  /** In the order the core lists its agents. */
+  get agents(): Map<string, Scoped<AgentHealth>> { return this.forTarget().agents; }
+  /** Speech under way or failed; none is kept across a restart of the core. */
+  get dictations(): Map<string, Scoped<Dictation>> { return this.forTarget().dictations; }
+  get glance(): Glance | null { return this.forTarget().glance; }
+  set glance(v: Glance | null) { this.forTarget().glance = v; }
+  get rev(): number { return this.forTarget().rev; }
+  set rev(v: number) { this.forTarget().rev = v; }
+
+  /** Apply a transaction scoped to `(target, generation)`. Late generations are discarded, snapshots replace only
+   *  `target`'s collections atomically, and every stored row is stamped with its authenticated source `target`. */
+  applyFor(target: TargetId, generation: number, change: Change, sets: RowSet[], preserveRowTarget = false): boolean {
+    const slice = this.forTarget(target);
+    if (generation < slice.generation) return false;
+    if (generation > slice.generation && !change.snap) return false;
+    if (generation === slice.generation && !change.snap && change.rev <= slice.rev) return false;
+    if (!preserveRowTarget && target !== LOCAL_TARGET) checkRemoteRows(slice, sets, !!change.snap);
+    slice.generation = generation;
     if (change.snap) {
-      for (const map of [this.thoughts, this.projects, this.sessions, this.terminals, this.questions, this.results,
-        this.layouts, this.prefs, this.devices, this.previews, this.cards, this.looks, this.agents, this.dictations]) map.clear();
+      for (const name of MAP_COLLECTIONS) slice[name].clear();
+      slice.glance = null;
     }
     for (const set of sets) {
       if (set.c === 'glance') {
-        this.glance = set.put.at(-1) ?? this.glance;
+        slice.glance = set.put.at(-1) ?? slice.glance;
         continue;
       }
-      const map = this[set.c] as Map<string, { id: string }>;
-      for (const row of (set.put ?? []) as { id: string }[]) map.set(row.id, row);
+      // Preview.target is a path or URL. Dictation.target describes the
+      // microphone destination. Both are protocol data, including locally.
+      const payloadTarget = set.c === 'previews' || set.c === 'dictations';
+      const map = slice[set.c] as Map<string, { id: string; target?: unknown; sourceTarget?: TargetId }>;
+      for (const row of (set.put ?? []) as Array<{ id: string; target?: TargetId }>) {
+        const source = preserveRowTarget && !payloadTarget && row.target ? row.target : target;
+        map.set(row.id, payloadTarget ? { ...row, sourceTarget: source } : { ...row, target: source, sourceTarget: source });
+      }
       for (const id of set.del ?? []) map.delete(id);
     }
-    this.rev = change.rev;
-    this.onchange();
+    slice.rev = change.rev;
+    this.onchange(target);
+    return true;
+  }
+
+  apply(change: Change, sets: RowSet[]): void {
+    const slice = this.forTarget(this.current);
+    this.applyFor(this.current, slice.generation, change, sets, true);
   }
 }
 
@@ -222,7 +537,13 @@ export class Stream {
 /** What a page asks of the host before the core has answered: the host answers these itself, and the window needs
  *  them at once (shown once the page has drawn, and its own buttons and menu; and whether it is in front, for what
  *  moves only then). Every other call waits for the welcome. */
-const UNWAITED: ReadonlySet<Name> = new Set<Name>(['host.ready', 'host.window', 'host.where']);
+const UNWAITED: ReadonlySet<Name> = new Set<Name>([
+  'host.ready', 'host.window', 'host.where',
+  'host.environments_list', 'host.environments_discover', 'host.environment_add', 'host.environment_remove',
+  'host.environment_commands', 'host.environment_command_set', 'host.environment_connect', 'host.environment_cancel', 'host.environment_answer',
+  'host.environment_folders', 'host.environment_containers', 'host.environment_project_link', 'host.environment_project_boards',
+  'host.environment_board_transfer', 'host.environment_board_sessions',
+]);
 
 export class Client {
   /** The core's answer to the host's hello on this connection. */
@@ -234,6 +555,8 @@ export class Client {
   private readonly streams = new Map<number, Stream>();
   /** Frames of a transaction marked `more`, applied whole with its last. */
   private partial: RowSet[] = [];
+  private partialBytes = 0;
+  private invalid = false;
   private records: Records | null = null;
   /** The calls the core answers, as its welcome lists them. A core of an earlier build lists fewer: the one an update
    *  keeps using while its terminals run on (host core.rs). */
@@ -241,7 +564,11 @@ export class Client {
 
   readonly bridge: Bridge;
 
-  constructor(bridge: Bridge) {
+  private ended = false;
+  private receivedSnapshot = false;
+  private readonly secondary: boolean;
+  constructor(bridge: Bridge, secondary = false) {
+    this.secondary = secondary;
     this.bridge = bridge;
     this.welcome = new Promise((ok, no) => (this.greeted = { ok, no }));
     bridge.onframe = (frame) => this.receive(frame);
@@ -260,7 +587,18 @@ export class Client {
   /** Subscribes `records` to `collections`: the snapshot, then every change in order. */
   sub(collections: Collection[], records: Records): Promise<number> {
     this.records = records;
-    return this.call('sub', { collections }).then((r) => r.rev);
+    return this.call('sub', { collections }).then(r => {
+      if (this.secondary && !this.receivedSnapshot) throw Error('The environment sent no complete snapshot.');
+      return r.rev;
+    });
+  }
+
+  /** Publish the fully subscribed slice, then deliver future changes to the same store. */
+  publishTo(target: TargetId, records: Records) {
+    if (!this.records || this.ended) return;
+    const slice = this.records.forTarget(target);
+    this.records = records;
+    records.publish(target, slice);
   }
 
   /** Makes a call that opens a stream, granting the core `credit` bytes, kept topped up by
@@ -283,7 +621,19 @@ export class Client {
   read(args: Args<'file.read'>, on: Partial<Pick<Stream, 'ondata' | 'onclose'>>): Promise<{ file: FileRead; stream: Stream | null }> {
     return this.request('file.read', args, (v) => {
       const file = v as FileRead;
-      return { file, stream: file.stream ? this.stream(file.stream, args.credit, on) : null };
+      if (!file.stream) return { file, stream: null };
+      const stream = this.stream(file.stream, args.credit, on);
+      if (this.bridge.remote) {
+        let received = 0;
+        stream.ondata = (bytes) => {
+          received += bytes.length;
+          if (received > MAX_FILE) {
+            stream.close();
+            this.closeStream({ s: stream.s, why: 'overflow' });
+          } else if (bytes.length) on.ondata?.call(stream, bytes);
+        };
+      }
+      return { file, stream };
     });
   }
 
@@ -304,12 +654,14 @@ export class Client {
 
   /** A call whose reply `map` turns into its result as it arrives, before any later frame. */
   private async request<T>(name: Name, args: unknown, map: (ok: unknown) => T): Promise<T> {
-    if (!UNWAITED.has(name)) {
+    if (this.ended && !name.startsWith('host.')) throw new Error('The environment page is disconnected.');
+    if (!UNWAITED.has(name) && !name.startsWith('host.environment') && !name.startsWith('host.sandbox_')) {
       const welcome = await this.welcome;
       // Core design §3 freezes these two calls even when no protocol version is shared.
       if (welcome.v === 0 && !name.startsWith('host.') && name !== 'core.status' && name !== 'core.retire')
         throw new Error('The workspace is waiting for the core update.');
     }
+    if (this.ended && !name.startsWith('host.')) throw new Error('The environment page is disconnected.');
     const id = (this.next = (this.next + 1) >>> 0);
     const frame = JSON.stringify({ t: 'call', id, name, args });
     const reply = new Promise<T>((ok, no) => this.waiting.set(id, { name, ok: (v: unknown) => ok(map(v)), no }));
@@ -324,9 +676,12 @@ export class Client {
   }
 
   private receive(frame: string | Uint8Array): void {
+    if (this.invalid) return;
+    if (this.ended && (typeof frame !== 'string' || JSON.parse(frame).t !== 'reply')) return;
     if (typeof frame !== 'string') {
       const s = new DataView(frame.buffer, frame.byteOffset, 4).getUint32(0, true);
-      this.streams.get(s)?.ondata(frame.subarray(4));
+      const stream = this.streams.get(s);
+      if (stream && (!this.bridge.remote || !stream.closed)) stream.ondata(frame.subarray(4));
       return;
     }
     const c = JSON.parse(frame) as Control;
@@ -344,14 +699,31 @@ export class Client {
         const waiter = this.waiting.get(c.id);
         this.waiting.delete(c.id);
         if ('err' in c) waiter?.no(CallError.reply(waiter.name, c.err));
-        else waiter?.ok(c.ok);
+        else if (waiter?.name === 'pages.edit' && c.ok && typeof c.ok === 'object' && 'state' in c.ok && c.ok.state === 'queued') {
+          waiter.no(new CallError('gone', 'The board’s machine is away. Your board edit is queued.'));
+        } else waiter?.ok(c.ok);
         return;
       }
       case 'change':
-        this.partial.push(...c.sets);
+        if (this.bridge.remote) {
+          this.partialBytes += new TextEncoder().encode(frame).length + 5;
+          if (this.partialBytes > 4 * MAX_FRAME) {
+            this.partial = [];
+            this.invalid = true;
+            this.bridge.invalidFrame?.();
+            return;
+          }
+        }
+        for (const set of c.sets) this.partial.push(set);
         if (c.more) return;
-        this.records?.apply(c, this.partial);
+        if (c.snap) this.receivedSnapshot = true;
+        if (this.records && this.bridge.route) {
+          const { target, generation } = this.bridge.route;
+          if (!this.secondary && this.records.activeTarget !== target) this.records.switchTarget(target);
+          this.records.applyFor(target, generation, c, this.partial);
+        } else this.records?.apply(c, this.partial);
         this.partial = [];
+        this.partialBytes = 0;
         return;
       case 'credit':
         return this.credit(c);
@@ -365,6 +737,23 @@ export class Client {
         this.control({ t: 'reply', id: c.id, err: { code: 'unknown', message: `this page has no ${c.name}` } });
         return;
     }
+  }
+
+  disconnect(): void {
+    this.ended = true;
+    const error = new CallError('gone', 'The environment page is disconnected.');
+    this.greeted?.no(error);
+    for (const [id, waiter] of this.waiting) {
+      if (waiter.name.startsWith('host.')) continue;
+      this.waiting.delete(id);
+      waiter.no(error);
+    }
+    this.partial = [];
+    for (const stream of this.streams.values()) {
+      stream.closed = true;
+      stream.onclose('gone');
+    }
+    this.streams.clear();
   }
 
   private credit(c: Credit): void {
@@ -392,4 +781,48 @@ export function uuid7(): string {
   b[8] = 0x80 | (b[8]! & 0x3f);
   const h = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+/** One authenticated socket owns its call table, split transactions and streams until it ends. */
+export class TargetLinks {
+  private links = new Map<TargetId, { generation: number; client: Client }>();
+  private retired = new Map<TargetId, number>();
+  readonly bridge: Bridge;
+
+  constructor(bridge: Bridge) {
+    this.bridge = bridge;
+    bridge.onTargetFrame = (target, generation, frame) => {
+      const link = this.links.get(target);
+      if (link?.generation === generation) link.client.bridge.onframe(frame);
+    };
+  }
+
+  get(target: TargetId) { return this.links.get(target)?.client; }
+
+  attach(target: TargetId, generation: number): Client | undefined {
+    const current = this.links.get(target);
+    if (current?.generation === generation) return current.client;
+    if (generation <= (this.retired.get(target) ?? -1) || current && generation < current.generation) return;
+    if (current) this.lost(target, current.generation);
+    const bridge: Bridge = {
+      route: { target, generation },
+      remote: target !== LOCAL_TARGET,
+      invalidFrame: () => this.bridge.invalidFrame?.(),
+      send: frame => this.bridge.sendTo!(target, generation, frame),
+      host: () => { throw Error('Host actions belong to the primary page.'); },
+      onframe: () => {},
+    };
+    const client = new Client(bridge, true);
+    this.links.set(target, { generation, client });
+    return client;
+  }
+
+  lost(target: TargetId, generation: number) {
+    this.retired.set(target, Math.max(this.retired.get(target) ?? -1, generation));
+    const current = this.links.get(target);
+    if (current && current.generation <= generation) {
+      this.links.delete(target);
+      current.client.disconnect();
+    }
+  }
 }

@@ -168,7 +168,7 @@ function Mark-Film([string]$words,[switch]$WorkspaceFrame,[string]$Phase='rest')
 function Status {
     Send 'state'
     $s=ConvertFrom-Json (Until '"event":"state"' 5)
-    if (($s.windows -join ',') -ne 'workspace') {throw "Unexpected windows: $($s.windows)"}
+    if ('workspace' -notin $s.windows -or @($s.windows | Where-Object { $_ -notin 'workspace','new-session' }).Count) {throw "Unexpected windows: $($s.windows)"}
     $s.status
 }
 function Await-Status([scriptblock]$test) {
@@ -263,7 +263,15 @@ try {
     $null=Js "__ws.call('put',{c:'prefs',id:'talk_key',patch:{control:true,alt:true,shift:true,meta:false,code:'KeyV'}})"
     $port=[FixtureTray]::SpeechOnce()
     $null=Js "__ws.call('put',{c:'prefs',id:'speech_by',patch:{model:'fixture',server:'http://127.0.0.1:$port'}})"
-    $null=Js "(__speech.talk.source='tone',true)"
+    Send 'where behind'
+    Send 'capture'
+    $tone=$false
+    for($i=0;$i -lt 12 -and -not $tone;$i++){
+        $tone=Js "Boolean(window.__speech && (__speech.talk.source='tone'))" 2 'new-session'
+    }
+    if(-not $tone){throw 'The fixture could not install its synthetic input in New session'}
+    Send 'where system'
+    Show-Peer
     if ([FixtureTray]::GetForegroundWindow() -ne $peer.Handle){throw 'The talk key requires the foreground fixture'}
     try {
         [FixtureTray]::Talk($true)
@@ -276,21 +284,22 @@ try {
     $s=Await-Status {param($row) $row.description -eq 'Align52' -and $null -eq $row.level}
     $sent=$false
     for ($i=0;$i -lt 50 -and -not $sent;$i++) {
-        $sent=Js "[...__ws.records.thoughts.values()].some(t=>t.source==='voice' && t.text==='Record a cue')"
+        $sent=Js "document.querySelector('#session-sheet textarea')?.value === 'Record a cue'" 5 'new-session'
         if (-not $sent){Start-Sleep -Milliseconds 150}
     }
-    if(-not $sent){throw 'The synthetic recording did not send the spoken task'}
-    Mark-Film 'Record a cue sent. Align52 at rest' -WorkspaceFrame -Phase sent
+    if(-not $sent){throw 'The synthetic words did not arrive in the New session prompt'}
+    Mark-Film 'Record a cue in New session' -WorkspaceFrame -Phase sent
     Save-StatusIcon 'sent'
-    Write-Host 'Sent: Record a cue; resting tray icon'
     $null=Js "__ws.call('put',{c:'prefs',id:'speech_by',patch:{model:'fixture',server:'http://127.0.0.1:1'}})"
-    Send 'capture-down'
+    Send 'talk-down'
     $null=Await-Status {param($row) $row.level -gt 0}
-    Send 'capture-up'
-    $s=Await-Status {param($row) $row.description -eq 'Align52' -and $row.error}
-    $menu=Only-Menu $s.error
-    [void][FixtureTray]::PostMessage($menu,0x100,0x1b,0)
-    Write-Host 'The tray returned to rest. Only the fixture workspace existed throughout.'
+    Send 'talk-up'
+    $errorShown=$false
+    for($i=0;$i -lt 50 -and -not $errorShown;$i++){
+        $errorShown=Js "document.querySelector('.speech-failure span')?.textContent === 'Align52 could not reach the speech service.'" 5 'new-session'
+        if(-not $errorShown){Start-Sleep -Milliseconds 150}
+    }
+    if(-not $errorShown){throw 'New session did not show the speech service failure'}
 } finally {
     if($Evidence -and $film){
         [void](New-Item -Force -ItemType File "$Evidence\stop")

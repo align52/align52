@@ -160,6 +160,11 @@ fn answer(mut conn: TcpStream, log: &Mutex<Vec<Seen>>) {
             std::thread::sleep(Duration::from_secs(3));
             ("200 OK", heard)
         }
+        "unanswered" => {
+            // Never answer. The client closes this socket when its own deadline expires.
+            let _ = conn.read(&mut [0]);
+            return;
+        }
         // The connection ends with no answer.
         "cut" => return,
         _ => ("500 Internal Server Error", "{}".to_owned()),
@@ -592,9 +597,7 @@ fn the_newer_model_is_given_every_language_and_a_key_goes_only_to_its_server() {
 
 #[test]
 fn every_failure_of_the_speech_service_says_what_the_interface_shows() {
-    // A second of this core's limits lasts 20 ms: the call's 90 s are 1.8 s,
-    // which the slow answer of the service, after 3 s, misses.
-    let (mut s, service) = stage("speech-failures", &["--second-ms", "20"]);
+    let (mut s, service) = stage("speech-failures", &[]);
     set_key(&mut s.w, &service.url(), KEY).unwrap();
     let cases = [
         ("refuse", "The speech service refused the key"),
@@ -620,7 +623,6 @@ fn every_failure_of_the_speech_service_says_what_the_interface_shows() {
             "huge",
             "The speech service could not be called (the answer is too large)",
         ),
-        ("slow", "The speech service did not answer within 90 s"),
     ];
     for (model, shown) in cases {
         consent(&mut s.w, &service.url(), model);
@@ -661,6 +663,18 @@ fn every_failure_of_the_speech_service_says_what_the_interface_shows() {
     let wants = "The speech service wants a key, and none is stored for it";
     assert_eq!(row.error.as_deref(), Some(wants));
     assert_eq!(service.seen().pop().unwrap().header("authorization"), None);
+}
+
+#[test]
+fn the_speech_deadline_ends_an_unanswered_request() {
+    let (mut s, service) = stage("speech-deadline", &["--second-ms", "20"]);
+    consent(&mut s.w, &service.url(), "unanswered");
+    let mut r = recorded(&s, thought_target(), &tone(300, 8000));
+    r.finish().unwrap();
+    assert_eq!(
+        failed(&mut s.w, r.id).error.as_deref(),
+        Some("The speech service did not answer within 90 s")
+    );
 }
 
 #[test]
@@ -1083,11 +1097,22 @@ fn a_recorder_that_leaves_interrupts_a_recording_but_not_what_the_core_has_whole
 
 #[test]
 fn a_recording_is_bounded_by_the_credit_of_its_stream() {
+    // Send a full five minutes twice. The watchdog bounds a stalled exchange,
+    // independently of the time the whole transfer takes on an emulated guest.
+    let chunk = tone(1000, 8000);
+    let fill = |s: &Scene, target| {
+        let mut r = Recorder::start(&s.core, target, false).unwrap();
+        for _ in 0..300 {
+            r.hear(&chunk);
+            s.core.progress();
+        }
+        r
+    };
     let (mut s, service) = stage("speech-bounds", &[]);
     consent(&mut s.w, &service.url(), "ok");
     // Five minutes are taken whole, and transcribed whole.
     let (t, target) = thought();
-    let mut r = recorded(&s, target, &tone(300_000, 8000));
+    let mut r = fill(&s, target);
     let stream = r.s.unwrap();
     // Every credit the core will ever grant has arrived with the reply.
     r.c.call::<call::CoreStatus>(&Empty {}).unwrap().unwrap();
@@ -1101,7 +1126,7 @@ fn a_recording_is_bounded_by_the_credit_of_its_stream() {
 
     // A byte beyond the credit ends the connection, as on every stream,
     // and with it the recording.
-    let mut r = recorded(&s, thought_target(), &tone(300_000, 8000));
+    let mut r = fill(&s, thought_target());
     let id = r.id;
     let mut frame = Vec::new();
     encode_data(r.s.unwrap(), &[0], &mut frame).unwrap();

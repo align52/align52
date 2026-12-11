@@ -1,3 +1,4 @@
+import type { SessionPick } from '../../workspace/session-choice.ts';
 // Giving any selected tile, piece, sketch or note to an open session, a resumed creator session, a new session, or the clipboard.
 // Supported agents in 4.0: Claude Code, Antigravity (agy), Codex, OpenCode and Pi.
 import type { AgentHealth, PageMaker, Session, Terminal, Thought } from '../../../../core/proto/protocol.ts';
@@ -138,7 +139,7 @@ export interface SessionPromptBridge {
   /** Resume an ended session in `projectId` carrying `text`. */
   resumeSession(projectId: string, sessionId: string, text: string): Promise<'pasted' | 'queued'>;
   /** Start a new session for `agent` in `projectId` and paste `text` once the session reaches its first prompt. */
-  startSessionWithPaste(projectId: string, agent: SupportedAgentId, text: string): Promise<'pasted' | 'queued'>;
+  startSessionWithPaste(projectId: string, agent: SupportedAgentId, text: string, pick?: SessionPick): Promise<'pasted' | 'queued'>;
   /** Copy plain text to the system clipboard (host.clipboard or navigator.clipboard). */
   writeClipboard(text: string): Promise<void>;
 }
@@ -188,9 +189,10 @@ export async function giveToNewSession(
   agent: SupportedAgentId,
   name: string,
   sentence = '',
+  pick?: SessionPick,
 ): Promise<{ text: string; status: 'pasted' | 'queued' }> {
   const text = formatGiveText(name, sentence);
-  const status = await bridge.startSessionWithPaste(projectId, agent, text);
+  const status = await bridge.startSessionWithPaste(projectId, agent, text, pick);
   return { text, status };
 }
 
@@ -203,7 +205,7 @@ export interface GiveDestination {
   action: string;
   creator?: boolean;
   resumes?: boolean;
-  send: (name: string, sentence?: string) => Promise<{ text: string; status: 'pasted' | 'queued' }>;
+  send: (name: string, sentence?: string, pick?: SessionPick) => Promise<{ text: string; status: 'pasted' | 'queued' }>;
 }
 
 /** Build the ordered destinations for Send to agent: the creator session first when eligible, then the remaining
@@ -246,7 +248,7 @@ export function giveDestinations(
         group: 'New session',
         state: 'New session',
         action: `Start ${a.name} and send`,
-        send: (name, sentence = '') => giveToNewSession(bridge, project, a.id, name, sentence),
+        send: (name, sentence = '', pick) => giveToNewSession(bridge, project, a.id, name, sentence, pick),
       })),
   ];
 }

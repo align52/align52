@@ -1,15 +1,8 @@
-# Craft: the shared foundation
+# Shared window components
 
-The owner approved a new manner for the window's components (2 December 2026: “insanely good”, “Freigabe erteilt”):
-one surface per thing, a head row, a well for the material, facts in columns, sentences never cut, and work shown in the
-sign and the word, never as a frame. This package builds the foundation every other package of the round builds on,
-in `ui/src/craft/`, and its first real use, the proof on a part's canvas. It replaces the last round's breathing ring
-and tint over a live place, and the ring and four ports of a selected board. The service is not touched.
+The components in `ui/src/craft/` draw the surface, heading, content and facts for each row. Agent marks and text carry the activity state.
 
-The sources were the approved reference (sections 1, variant B, 2 and 4) and the study of every component beside its
-sketch, both outside the repository. Where a measure below differs from them, “Differences from the sketch” says why.
-
-## What other packages use, and must not build a second time
+## Components
 
 Everything below comes from `ui/src/craft/index.tsx` (components) and `ui/src/craft/craft.css` (classes and tokens).
 A package that needs a surface, a head, a well, a cut string, a sign of work, a clock or a crossing light uses these.
@@ -136,52 +129,3 @@ of `[data-work=light]`). Its self-test passes the five rules `craft.css` writes 
 class, a descendant of a sign's part, a sign part's pseudo-element, the light's own element, a look-alike value, a
 look-alike attribute, a rule that also reaches another element, the last round's breathing place and working sign, a
 crest's `::after` and a light's `::after`. `docs/ui-handbook.md` §6.5 and §7 and `docs/ui-rules.md` say the same.
-
-## Differences from the sketch, and why
-
-- The fact columns' text is 13 px on 18 (`--f-text`), not 12.5 px, and the label 12 px in weight 400, not 500: the
-  type check holds every page to the app's roles, and these are the nearest.
-- The key is 12 px on 18 inside 5 px padding (28 px high, as the sketch's): `--f-key` has an 18 px line.
-- Claude's sign lights twelve rays, not eight: the app shows Claude's own mark, which has twelve.
-- The shimmer moves with transform only (a crest window and its copy of the words moving against each other), where
-  the sketch moved a background: the motion rule allows transform and opacity.
-- The light crosses a canvas board's drawn surface under its name band; on a proof that is the surface itself.
-- At the far zoom level the selected part card's own edge turns ice (see above), which the sketch has no level for.
-- The proof's board no longer shows who asked for the last run beside its outcome; the Record says it (“Asked by”).
-
-## Proven by
-
-- `scripts/craft-check.cjs` (new, `workspace` lane, both engines): every component on a page of its own
-  (`scripts/fixtures/craft-check.tsx`) in the reference's measures; the proof in its six states with each word in its
-  tint and the same size in every state; nothing that is a sentence cut; the long command cut at the letter on one line
-  and whole under pointer and keyboard where it starts, moving nothing; every motion of work on the one clock, two
-  Claude signs in step and each mark turning in its own parts; the single crossing; waiting still in amber; no box of a
-  proof or a working surface changing size or place on any frame through eight starts and ends of work; the clocks'
-  timer stopping with no clock on screen and right again when one comes back; reduced motion and still effects still.
-- `scripts/proof-check.cjs` (rewritten): the new structure, “Not run yet”, the marked command, running with dots,
-  shimmer, clock and light, passed, failed, a run whose terminal is stopped reading “Stopped”, a changed command, the
-  outcome's single crossing, every frame measured, and the Record's “Stopped”.
-- `scripts/arrivals-check.cjs` (rewritten where it asserted the breathing): two live boards show the agent's sign,
-  shimmering words and clock and their lights cross in step, nothing else moves, all still at once when the mark ends;
-  the Core card's light, the List's and the Rules' sign and verb with the row keeping its height, nothing moving at the
-  far level or under reduced motion; a card that takes a picture crossed once by its light.
-- `scripts/outline-check.cjs`: an arrival from the List reads as form A (name ice, one crossing as the camera arrives,
-  no ring); with reduced motion the name is ice at once.
-- `scripts/motion-check.cjs`: the rule above; the motion fixture's working sign is the new one.
-- `scripts/statistics-check.cjs`, `same-page-check.cjs`, `part-canvas-check.cjs`: their selectors for the light and
-  the proof's key.
-
-## Outside the foundation's own files
-
-`ui/src/ui.tsx` (a working `Glyph`, `Ring` and `Mark` draw the work sign), `ui/src/signs/` (the breathing working sign
-removed), `workspace/challenges.tsx`, `packages.tsx`, `build-table.tsx` (`<Glyph working>` in place of `<Working>`),
-`live-work.tsx/.css`, `arrivals.ts/.css`, `part-list.tsx`, `project-rules.tsx`, `statistics.tsx/.css`, `board.tsx`,
-`board.css`, `board-view.ts`, `connections.css`, `part-canvas.tsx`, `part-sections.tsx`, `proof-run.ts`, and the
-checks named above.
-
-## Left for the packages that build on this
-
-- (Done by the canvas package: the sign and the words of work stand on the board's own name row, the group's heading
-  stays clear.)
-- A part's card still shows the agents working in the part as still marks and words; the study's card puts the work
-  sign and words in its head.

@@ -5,7 +5,6 @@
 // the process agree at every byte; the page only asks for a size (terminal.resize).
 import type { Mark, StartTerminal } from '../../../core/proto/protocol.ts';
 import { FitAddon } from '@xterm/addon-fit';
-import { SearchAddon } from '@xterm/addon-search';
 import { type ILink, Terminal } from '@xterm/xterm';
 import type { Stream } from '../client.ts';
 import { call, client, fail, records, redraw } from '../page.ts';
@@ -63,7 +62,6 @@ export class Engine {
   readonly element = document.createElement('div');
   readonly term: Terminal;
   readonly fit = new FitAddon();
-  readonly search = new SearchAddon();
   private stream: Stream | null = null;
   private opening = false;
   private ended = false;
@@ -102,7 +100,6 @@ export class Engine {
     this.element.append(viewport);
     this.term = new Terminal({ ...terminalOptions(look, size), scrollback: 10000, allowTransparency: true, allowProposedApi: true });
     this.term.loadAddon(this.fit);
-    this.term.loadAddon(this.search);
     this.term.open(viewport);
     // xterm paints its selection. Let the browser drag the selected cells
     // without xterm starting a fresh selection on that same mouse press.
@@ -378,6 +375,7 @@ export class Engine {
   }
 
   dispose() {
+    pending.delete(this);
     this.detach();
     clearTimeout(this.scrollTimer);
     this.term.dispose();

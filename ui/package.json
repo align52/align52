@@ -1,13 +1,13 @@
 {
   "name": "align52-ui",
-  "version": "4.0.2",
+  "version": "4.1.0",
   "private": true,
   "type": "module",
   "scripts": {
     "build": "vite build",
     "check": "tsc -p . && npm test",
     "tauri": "tauri",
-    "test": "node --test src/keys.test.ts src/client.test.ts src/workspace/layout.test.ts src/workspace/layout-sync.test.ts src/workspace/update-plan.test.ts src/way.test.ts src/marks.test.ts src/system.test.ts src/speech/pcm.test.ts src/speech/loud.test.ts src/workspace/links.test.ts src/workspace/markdown.test.ts src/frame.test.ts src/draw/draw.test.ts src/workspace/statistics-read.test.ts src/craft/wedge.test.ts src/kit/kit.test.ts src/pages/forms/code/forms.test.ts src/pages/forms/run/run.test.mjs src/pages/forms/text/forms.test.mjs src/pages/person/person.test.ts src/pages/person/workspace-bridge.test.mjs src/pages/board/board.test.mjs src/pages/board/note.test.ts"
+    "test": "node --test src/workspace/theme.test.ts src/keys.test.ts src/client.test.ts src/workspace/environments.test.ts src/workspace/sandbox.test.ts src/workspace/layout.test.ts src/workspace/layout-sync.test.ts src/workspace/update-plan.test.ts src/way.test.ts src/marks.test.ts src/system.test.ts src/speech/landing.test.ts src/speech/pcm.test.ts src/speech/loud.test.ts src/workspace/links.test.ts src/workspace/find-lines.test.ts src/workspace/markdown.test.ts src/frame.test.ts src/draw/draw.test.ts src/workspace/session-choice.test.ts src/workspace/statistics-read.test.ts src/workspace/statistics-usage.test.ts src/craft/wedge.test.ts src/kit/kit.test.ts src/pages/forms/code/forms.test.ts src/pages/forms/run/run.test.mjs src/pages/forms/text/forms.test.mjs src/pages/person/person.test.ts src/pages/person/workspace-bridge.test.mjs src/pages/board/board.test.mjs src/pages/board/note.test.ts"
   },
   "dependencies": {
     "@babel/parser": "7.29.9",

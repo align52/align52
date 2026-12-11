@@ -12,7 +12,7 @@
 # beep are off, and they are put back when it ends (a round that was cut short is put right by the next).
 param(
     [string]$Out = '',
-    [string]$Root = $(if ($env:ALIGN52_WIN_ROOT) { $env:ALIGN52_WIN_ROOT } else { 'C:\align52' }),
+    [string]$Root = $(if ($env:ALIGN52_WIN_ROOT) { $env:ALIGN52_WIN_ROOT } else { 'C:\test-work' }),
     [string]$Target = $(if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'aarch64' } else { 'x86_64' }),
     [string]$Only = '',
     # The checkout whose build is tried; this script's own unless it is run from somewhere else.
@@ -491,7 +491,7 @@ $rows['4'] = 'Starts the app with its debug channel on a data folder of its own 
         Say 'INFO' 4 'the shortcut was not pressed: Notepad could not be put in front of the app, so a press would prove nothing'
     } else {
         [Align52.Desk]::Chord([byte[]](0x12, 0x10, 0x20))
-        $caret = Soon "String(!!document.activeElement?.closest('#session-menu:popover-open'))" 'true' 10
+        $caret = Soon "String(!!document.activeElement?.matches('#session-sheet textarea'))" 'true' 10
         Check 4 'the global capture key opens New session in the workspace' ($caret -eq 'true') $caret
     }
     Send 'key workspace Escape'
@@ -524,7 +524,7 @@ $rows['5'] = 'In the same app: makes a folder a workspace, opens a terminal, and
     Check 5 'the first prompt is drawn once, on one line' (@($first | Where-Object { $_ -match '^[A-Z]:\\.*>' }).Count -ge 1 -and -not ($screen -match '(?m)^.{1,2}$\n^.{1,2}$\n^.{1,2}$')) (($first -join ' | '))
     # A sheet over the terminal, as a person meets it: the pane keeps its size and so does the terminal.
     $null = Js "(__ws.command('new-task'), 1)"
-    $open = Soon "String(!!document.querySelector('#session-menu:popover-open'))" 'true' 5
+    $open = Soon "String(!!document.querySelector('#session-sheet[open]'))" 'true' 5
     Start-Sleep -Milliseconds 700
     $under = Js $sizes
     Send 'key workspace Escape'
@@ -716,7 +716,7 @@ $rows['11'] = 'In the same app: reads every key hint and tooltip in the workspac
     Start-Sleep -Milliseconds 700
     $read['New session'] = Js $hints
     Send 'key workspace Escape'
-    foreach ($section in 'thoughts', 'agents', 'projects', 'voice', 'appearance', 'terminal', 'about') {
+    foreach ($section in 'thoughts', 'agents', 'projects', 'environments', 'voice', 'appearance', 'terminal', 'about') {
         $null = Js "(__ws.open({ kind: 'settings', at: '$section' }), 1)"
         Start-Sleep -Milliseconds 900
         $read["Settings, $section"] = Js $hints
@@ -883,9 +883,9 @@ $rows['14'] = 'Runs a fixture task from the global key and opens its waiting ter
     $notepad = Other-Program "Align52-flow-$PID"
     if (-not $notepad) { Say 'FAIL' 14 'not run: Notepad could not be put in front of the app, so no other program was in front'; End-Own 'row14-app.txt'; return }
     [Align52.Desk]::Chord([byte[]](0x12,0x10,0x20))
-    $caret = Soon "String(!!document.activeElement?.closest('#session-menu:popover-open'))" 'true' 10
+    $caret = Soon "String(!!document.activeElement?.matches('#session-sheet textarea'))" 'true' 10
     Check 14 'the global key opens New session' ($caret -eq 'true') $caret
-    $null = Js "(document.querySelector('#session-menu button[value=fixture]')?.click(), 1)"
+    $null = Js "((async () => { const s = document.querySelector('#session-sheet'), frame = () => new Promise(r => requestAnimationFrame(r)); s.querySelector('button[aria-label=Agent]').click(); await frame(); [...document.querySelectorAll('.surface-menu[aria-label=Agent] [role=menuitemradio]')].find(b => b.title === 'Fixture agent')?.click(); await frame(); [...s.querySelectorAll('footer button')].at(-1).click(); })(), 1)"
     $terminal = Soon "(__ws.current()?.project === '$project' && document.activeElement?.closest('.xterm') ? __ws.current()?.id : '')" '-' 20
     Check 14 'the task starts in its project terminal' ([bool]$terminal) $terminal
     $null = Front $notepad.Handle
@@ -973,7 +973,7 @@ if ($desktop -eq [IntPtr]::Zero) { throw 'The desktop is locked. Unlock it first
 $null = [Align52.Desk]::CloseDesktop($desktop)
 $null = [Align52.Desk]::SetProcessDPIAware()
 try {
-New-Item -ItemType Directory -Force $Out, "$tmp\data", "$tmp\project" | Out-Null
+New-Item -ItemType Directory -Force $Out, "$tmp\data", "$tmp\project", "$tmp\home" | Out-Null
 # No test run may change the checkout meanwhile: it is held here, unless the job that built the app holds it for
 # this round. Another job's end is waited for, five minutes at most.
 $lock = $null
@@ -997,7 +997,7 @@ try {
         try {
             if ($row -eq '4') {
                 # Rows 4, 5, 8, 10, 11 and 12 share one app, driven through its debug channel.
-                Start-App $exe @{ ALIGN52_DATA = "$tmp\data"; ALIGN52_PICK = "$tmp\project" } 600
+                Start-App $exe @{ ALIGN52_DATA = "$tmp\data"; ALIGN52_PICK = "$tmp\project"; HOME = "$tmp\home"; USERPROFILE = "$tmp\home" } 600
                 $ready = Until '"event":"ready"' 45
                 $page = Soon 'typeof __ws' 'object'
                 Send 'state'

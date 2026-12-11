@@ -313,6 +313,8 @@ fn session_hello(role: &str, abilities: Vec<String>) -> Result<(PathBuf, Hello),
         )
     };
     let token = token.into_string().map_err(|_| not_token())?;
+    #[cfg(unix)]
+    let token = crate::terminal_owner::proof::resolve(token).map_err(|_| not_token())?;
     let token: Secret = serde_json::from_value(Value::String(token)).map_err(|_| not_token())?;
     let data = Path::new(&socket)
         .parent()

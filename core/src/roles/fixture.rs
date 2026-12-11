@@ -57,7 +57,7 @@ pub const REAL: &str = "ALIGN52_FIXTURE_AGENT";
 /// Set by a test: a shim takes pipes for a terminal a person types in.
 pub const TTY: &str = "ALIGN52_FIXTURE_TTY";
 
-const STEPS: [&str; 24] = [
+const STEPS: &[&str] = &[
     "print",
     "event",
     "ask",
@@ -72,13 +72,17 @@ const STEPS: [&str; 24] = [
     "keep",
     "script",
     "env",
+    "present",
     "emit",
     "raw",
+    "startup-gate",
     "pin",
     "join",
     "read",
     "point",
     "plan-hook",
+    "board-project",
+    "board-hook",
     "report",
     "project-cli",
     "usage",
@@ -113,6 +117,7 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
     }
     let mut hook = None;
     let mut steps = Vec::new();
+    let resumed = args.iter().any(|a| a == "--resume");
     let mut given = args.into_iter();
     while let Some(arg) = given.next() {
         match arg.as_str() {
@@ -126,6 +131,9 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
         && STEPS.contains(&details.split(':').next().unwrap_or_default())
     {
         steps.push(details.to_owned());
+    }
+    if resumed && let Some(hook) = &hook {
+        hooked(hook, &said("ready", "", 0));
     }
     let mut input = io::stdin().lock();
     let scripted = !steps.is_empty();
@@ -183,6 +191,7 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
         match verb {
             "print" => println!("{rest}"),
             // A variable of its environment, as its run was given it.
+            "present" => println!("variable present: {}", std::env::var_os(rest).is_some()),
             "env" => println!("{rest}={}", std::env::var(rest).unwrap_or_default()),
             "write" => {
                 let (path, text) = rest.split_once(':').unwrap_or((rest, ""));
@@ -193,6 +202,43 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
                     Ok(()) => println!("wrote:{}", path.display()),
                     Err(e) => println!("not written:{e}"),
                 }
+            }
+            "board-project" => {
+                let mut client = super::session("fixture-agent", vec![])
+                    .unwrap_or_else(|_| panic!("missing fixture session"));
+                let project_id = serde_json::from_value(serde_json::json!(rest)).unwrap();
+                let args = align52_proto::ListPages {
+                    project_id: Some(project_id),
+                    since: None,
+                    cursor: None,
+                };
+                match client
+                    .call::<align52_proto::call::PagesList>(&args)
+                    .unwrap()
+                {
+                    Err(e) if e.code == align52_proto::Code::Denied => {
+                        println!("Another project was refused.")
+                    }
+                    _ => panic!("The session should not read another project."),
+                }
+            }
+            "board-hook" => {
+                let mut client = super::session("fixture-agent", vec![])
+                    .unwrap_or_else(|_| panic!("missing fixture session"));
+                let hook = match rest {
+                    "begin" => align52_proto::PageHook::PageBegin,
+                    "end" => align52_proto::PageHook::PageEnd { quiet: false },
+                    "writes" => align52_proto::PageHook::PageWrites {
+                        cwd: None,
+                        paths: vec!["inferred.rs".into()],
+                    },
+                    _ => panic!("unknown fixture hook"),
+                };
+                let response = client
+                    .call::<align52_proto::call::SessionPageHook>(&hook)
+                    .unwrap()
+                    .unwrap();
+                println!("Board hook: {}", response.context.unwrap_or_default());
             }
             "usage" => {
                 let mut client = super::session("fixture-agent", vec![])
@@ -272,6 +318,73 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
                     .replace("\\r", "\r")
                     .replace("\\n", "\n");
                 print!("{text}");
+            }
+            #[cfg(unix)]
+            "startup-gate" => {
+                let Some(exe) = &hook else {
+                    return ExitCode::FAILURE;
+                };
+                let dir = Path::new(rest);
+                let tty = Command::new("tty")
+                    .stdin(Stdio::inherit())
+                    .output()
+                    .unwrap();
+                let tty = String::from_utf8(tty.stdout).unwrap();
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(
+                    std::fs::metadata(tty.trim()).unwrap().permissions().mode() & 0o777,
+                    0o600
+                );
+                let raw = Command::new("stty")
+                    .args(["raw", "-echo", "min", "0", "time", "0"])
+                    .status();
+                if !raw.is_ok_and(|s| s.success()) {
+                    return ExitCode::FAILURE;
+                }
+                print!(
+                    "\x1b[2J\x1b[HDo you trust the files in this folder?\r\n> 1. Yes\r\n  2. No"
+                );
+                io::stdout().flush().unwrap();
+                for (gate, observation) in [
+                    ("send-ready", "before-ready"),
+                    ("close-menu", "before-close"),
+                ] {
+                    let until = std::time::Instant::now() + Duration::from_secs(30);
+                    while !dir.join(gate).exists() {
+                        if std::time::Instant::now() >= until {
+                            return ExitCode::FAILURE;
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    let mut received = Vec::new();
+                    io::Read::read_to_end(&mut input, &mut received).unwrap();
+                    if observation == "before-ready" {
+                        hooked(exe, &said("ready", "", asked));
+                    }
+                    std::fs::write(dir.join(observation), received).unwrap();
+                }
+                print!("\x1b[2J\x1b[Hfixture ready");
+                io::stdout().flush().unwrap();
+                let until = std::time::Instant::now() + Duration::from_secs(30);
+                let mut received = Vec::new();
+                let mut acknowledged = false;
+                loop {
+                    io::Read::read_to_end(&mut input, &mut received).unwrap();
+                    if !acknowledged && received.contains(&b'\r') {
+                        println!("fixture received the line");
+                        io::stdout().flush().unwrap();
+                        acknowledged = true;
+                    }
+                    if acknowledged && dir.join("delivered").exists() {
+                        break;
+                    }
+                    if std::time::Instant::now() >= until {
+                        return ExitCode::FAILURE;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                std::fs::write(dir.join("after-ready"), received).unwrap();
+                return ExitCode::SUCCESS;
             }
             "raw" => {
                 let raw = Command::new("stty").args(["raw", "-echo"]).status();

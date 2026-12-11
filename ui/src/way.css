@@ -1,9 +1,9 @@
 /* The reply microphone, voice level meter, and session history briefs/answers. */
 
 /* The microphone: quiet; dimmer without a speech service. */
-.mic{display:inline-flex;align-items:center;gap:var(--sp1);flex:none;height:var(--row-h);padding:0 var(--sp2);border-radius:var(--r1);color:var(--fg2);touch-action:none}
+.mic{touch-action:none}
 .mic[data-off] .i{opacity:.55}
-.reply .mic{height:var(--ctl-h);padding:0 var(--sp1);margin-right:calc(-1 * var(--optical-inset));color:var(--fg3)}
+.reply .mic{margin-right:calc(-1 * var(--optical-inset));color:var(--fg3)}
 
 /* The mark as loud as the voice (ui.tsx Level): the light behind the mark swells and brightens with the level;
    eased between the core's ten reports a second, and only opacity and scale, which the compositor carries. */

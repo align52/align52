@@ -8,19 +8,19 @@ const motionGeometry = {
         82,
         192,
         264,
-        235.5
+        237
       ],
       [
         420,
         118,
         264,
-        235.5
+        237
       ],
       [
         756,
         220,
         264,
-        235.5
+        237
       ]
     ]
   },
@@ -32,19 +32,19 @@ const motionGeometry = {
         80,
         129,
         264,
-        235.5
+        237
       ],
       [
         22,
         405,
         264,
-        235.5
+        237
       ],
       [
         80,
         681,
         264,
-        235.5
+        237
       ]
     ]
   },
@@ -55,7 +55,7 @@ const motionGeometry = {
       0,
       0,
       530,
-      94
+      98
     ]
   },
   "page-narrow": {
@@ -65,26 +65,26 @@ const motionGeometry = {
       0,
       0,
       366,
-      112
+      116
     ]
   },
   "send": {
     "width": 600,
-    "height": 341,
+    "height": 337,
     "field": [
-      0,
-      78,
-      600,
+      1,
+      79,
+      598,
       136
     ]
   },
   "send-narrow": {
     "width": 334,
-    "height": 375,
+    "height": 371,
     "field": [
-      0,
-      78,
-      334,
+      1,
+      79,
+      332,
       136
     ]
   },
@@ -92,12 +92,12 @@ const motionGeometry = {
     "width": 544,
     "height": 352,
     "drawing": [
-      6,
-      52,
-      532,
-      294
+      7,
+      53,
+      530,
+      292
     ],
-    "viewBox": "-17.14285714285714 1.4210854715202004e-14 434.2857142857143 239.99999999999997",
+    "viewBox": "-17.808219178082197 -1.4210854715202004e-14 435.6164383561644 240.00000000000003",
     "marks": [
       "<path d=\"M101 42 Q173 39 262 43 L260 198 Q174 202 103 196 Z M116 66 L246 66 M120 150 L238 150\" fill=\"none\" stroke=\"#b4d7e8\" stroke-width=\"2.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" data-mark=\"0\"></path>",
       "<text x=\"121\" y=\"114\" fill=\"#e0edee\" stroke-linecap=\"round\" stroke-linejoin=\"round\" font-size=\"28\" data-mark=\"1\">00:46.9</text>",
@@ -110,12 +110,12 @@ const motionGeometry = {
     "width": 350,
     "height": 418,
     "drawing": [
-      6,
-      88,
-      338,
-      324
+      7,
+      89,
+      336,
+      322
     ],
-    "viewBox": "-34 -71.71597633136096 400 383.4319526627219",
+    "viewBox": "-34 -71.66666666666669 400 383.33333333333337",
     "marks": [
       "<path d=\"M101 42 Q173 39 262 43 L260 198 Q174 202 103 196 Z M116 66 L246 66 M120 150 L238 150\" fill=\"none\" stroke=\"#b4d7e8\" stroke-width=\"2.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" data-mark=\"0\"></path>",
       "<text x=\"121\" y=\"114\" fill=\"#e0edee\" stroke-linecap=\"round\" stroke-linejoin=\"round\" font-size=\"28\" data-mark=\"1\">00:46.9</text>",
@@ -126,99 +126,105 @@ const motionGeometry = {
   },
   "stats": {
     "width": 1360,
-    "height": 1088,
+    "height": 1395,
     "stacks": [
-      45.906,
-      472,
-      1268.188,
-      196
+      48,
+      1123,
+      1264,
+      200
     ],
     "lanes": [
       [
-        290.172,
-        824,
-        1023.922,
-        56
+        324,
+        570.5,
+        592,
+        12
       ],
       [
-        290.172,
-        881,
-        1023.922,
-        56
+        324,
+        614.5,
+        592,
+        12
       ],
       [
-        290.172,
-        938,
-        1023.922,
-        32
+        324,
+        658.5,
+        592,
+        12
       ],
       [
-        290.172,
-        971,
-        1023.922,
-        32
+        324,
+        702.5,
+        592,
+        12
       ],
       [
-        290.172,
-        1004,
-        1023.922,
-        32
+        324,
+        746.5,
+        592,
+        12
+      ],
+      [
+        324,
+        790.5,
+        592,
+        12
       ]
     ],
-    "now": 1265.328,
+    "now": 916,
     "figures": [
       {
         "box": [
-          245.671875,
-          439,
-          46.359375,
+          272.765625,
+          1088,
+          72.734375,
           14
         ],
-        "total": 2398529539,
+        "total": 280332294,
         "font": "400 11px ui-monospace, \"SF Mono\", Menlo, \"Cascadia Mono\", Consolas, monospace",
         "color": "rgb(245, 245, 247)"
       },
       {
         "box": [
-          352,
-          439,
-          46.359375,
+          430.46875,
+          1088,
+          72.734375,
           14
         ],
-        "total": 1470019406,
+        "total": 107387949,
         "font": "400 11px ui-monospace, \"SF Mono\", Menlo, \"Cascadia Mono\", Consolas, monospace",
         "color": "rgb(245, 245, 247)"
       },
       {
         "box": [
-          483.390625,
-          439,
-          33.125,
+          613.234375,
+          1088,
+          66.125,
           14
         ],
-        "total": 761779427,
+        "total": 45264298,
         "font": "400 11px ui-monospace, \"SF Mono\", Menlo, \"Cascadia Mono\", Consolas, monospace",
         "color": "rgb(245, 245, 247)"
       },
       {
         "box": [
-          600.875,
-          439,
-          33.125,
+          738.953125,
+          1088,
+          66.125,
           14
         ],
-        "total": 400534795,
+        "total": 36209526,
         "font": "400 11px ui-monospace, \"SF Mono\", Menlo, \"Cascadia Mono\", Consolas, monospace",
         "color": "rgb(245, 245, 247)"
       },
       {
         "box": [
-          668.59375,
-          439,
-          33.125,
+          914.4375,
+          1088,
+          59.515625,
           14
         ],
-        "total": 250399608,
+        "total": 2998247,
         "font": "400 11px ui-monospace, \"SF Mono\", Menlo, \"Cascadia Mono\", Consolas, monospace",
         "color": "rgb(245, 245, 247)"
       }
@@ -226,99 +232,105 @@ const motionGeometry = {
   },
   "stats-narrow": {
     "width": 366,
-    "height": 1052.40625,
+    "height": 1703.21875,
     "stacks": [
-      28,
-      542,
-      310,
-      90.406
+      24,
+      1441.219,
+      318,
+      200
     ],
     "lanes": [
       [
-        136,
-        788.406,
-        202,
-        56
+        133,
+        991.719,
+        81,
+        12
       ],
       [
-        136,
-        845.406,
-        202,
-        56
+        133,
+        1035.719,
+        81,
+        12
       ],
       [
-        136,
-        902.406,
-        202,
-        32
+        133,
+        1079.719,
+        81,
+        12
       ],
       [
-        136,
-        935.406,
-        202,
-        32
+        133,
+        1123.719,
+        81,
+        12
       ],
       [
-        136,
-        968.406,
-        202,
-        32
+        133,
+        1167.719,
+        81,
+        12
+      ],
+      [
+        133,
+        1211.719,
+        81,
+        12
       ]
     ],
-    "now": 328.375,
+    "now": 214,
     "figures": [
       {
         "box": [
-          108.765625,
-          491,
-          46.359375,
+          269.265625,
+          1330.21875,
+          72.734375,
           14
         ],
-        "total": 2398529539,
+        "total": 280332294,
         "font": "400 11px ui-monospace, \"SF Mono\", Menlo, \"Cascadia Mono\", Consolas, monospace",
         "color": "rgb(245, 245, 247)"
       },
       {
         "box": [
-          215.09375,
-          491,
-          46.359375,
+          269.265625,
+          1350.21875,
+          72.734375,
           14
         ],
-        "total": 1470019406,
+        "total": 107387949,
         "font": "400 11px ui-monospace, \"SF Mono\", Menlo, \"Cascadia Mono\", Consolas, monospace",
         "color": "rgb(245, 245, 247)"
       },
       {
         "box": [
-          97.03125,
-          511,
-          33.125,
+          275.875,
+          1370.21875,
+          66.125,
           14
         ],
-        "total": 761779427,
+        "total": 45264298,
         "font": "400 11px ui-monospace, \"SF Mono\", Menlo, \"Cascadia Mono\", Consolas, monospace",
         "color": "rgb(245, 245, 247)"
       },
       {
         "box": [
-          214.515625,
-          511,
-          33.125,
+          275.875,
+          1390.21875,
+          66.125,
           14
         ],
-        "total": 400534795,
+        "total": 36209526,
         "font": "400 11px ui-monospace, \"SF Mono\", Menlo, \"Cascadia Mono\", Consolas, monospace",
         "color": "rgb(245, 245, 247)"
       },
       {
         "box": [
-          282.234375,
-          511,
-          33.125,
+          282.484375,
+          1410.21875,
+          59.515625,
           14
         ],
-        "total": 250399608,
+        "total": 2998247,
         "font": "400 11px ui-monospace, \"SF Mono\", Menlo, \"Cascadia Mono\", Consolas, monospace",
         "color": "rgb(245, 245, 247)"
       }

@@ -63,20 +63,15 @@ pub const RULES: Rules = Rules {
 
 const QUESTION: &str = "ask_question";
 
-/// `--settings`: the title script, and for a run the core starts, the
-/// folder the person chose as trusted for this run. One flag holds both:
-/// of two, Antigravity reads the last alone.
-fn settings(exe: &Path, trusted: Option<&Path>) -> String {
+/// Run-scoped settings for the title hook and follow-up delivery.
+fn settings(exe: &Path) -> String {
     let command = format!("{} hook agy", quoted(exe));
     // “How agents use the surface”: Enter normally queues a pasted edit for
     // the next turn. Antigravity can read it after the current step instead.
-    let mut settings = json!({
+    let settings = json!({
         "title": { "type": "command", "command": command },
         "queuedMessages": "send-immediately",
     });
-    if let Some(folder) = trusted {
-        settings["trustedWorkspaces"] = json!([folder.to_string_lossy()]);
-    }
     settings.to_string()
 }
 
@@ -255,14 +250,35 @@ impl Agent for Antigravity {
         let mut argv = vec![self.program().to_owned()];
         // Also for a resume: it continues a conversation on the person's
         // usual model, not on the one the conversation had.
-        if let Some(model) = run.model {
-            argv.extend(["--model".into(), model.into()]);
+        if run.resume.is_some() {
+            if let Some(model) = run.model {
+                argv.extend(["--model".into(), model.into()]);
+            }
+        } else {
+            match (run.model, run.effort) {
+                (Some(model), Some(effort)) => {
+                    let full = if model
+                        .strip_suffix(effort)
+                        .is_some_and(|prefix| prefix.ends_with('-'))
+                    {
+                        model.to_owned()
+                    } else {
+                        format!("{model}-{effort}")
+                    };
+                    argv.extend(["--model".into(), full]);
+                }
+                (Some(model), None) => argv.extend(["--model".into(), model.into()]),
+                (None, Some(effort)) => argv.extend(["--effort".into(), effort.into()]),
+                (None, None) => {}
+            }
         }
-        argv.extend(["--settings".into(), settings(run.hook, Some(run.cwd))]);
+        argv.extend(["--settings".into(), settings(run.hook)]);
         if let Some(handle) = run.resume {
             argv.extend(Self::resume_args(handle));
         }
-        argv.extend(["--prompt-interactive".into(), run.told(self)]);
+        if !run.prompt.is_empty() {
+            argv.push(format!("--prompt-interactive={}", run.told(self)));
+        }
         argv
     }
 
@@ -276,7 +292,7 @@ impl Agent for Antigravity {
     }
 
     fn attach(&self, exe: &Path, _: &Path) -> Vec<OsString> {
-        vec!["--settings".into(), settings(exe, None).into()]
+        vec!["--settings".into(), settings(exe).into()]
     }
 
     /// The person's words after a rule, as Codex is told them.
@@ -291,13 +307,24 @@ impl Agent for Antigravity {
     }
 
     /// Its folder-trust dialog, shown before anything else in a folder it
-    /// does not trust. A run the core starts is told its folder is trusted,
-    /// so only an agent typed by hand shows it.
+    /// does not trust. The person answers in its terminal.
     fn prompts(&self) -> &'static [Prompt] {
         &[
             Prompt {
                 shows: "Do you trust the contents of this project?",
                 asks: "Antigravity is asking whether to trust this folder",
+            },
+            Prompt {
+                shows: "Choose your color scheme",
+                asks: "Antigravity is asking you to choose its terminal theme",
+            },
+            Prompt {
+                shows: "Terms of Service & Data Use",
+                asks: "Antigravity is asking you to review its terms and data use",
+            },
+            Prompt {
+                shows: "No authentication methods available",
+                asks: "Antigravity needs a sign-in method",
             },
             // Signed out, it stops here before anything else and no state
             // follows: a run started while detection could not tell.

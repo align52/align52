@@ -8,7 +8,6 @@
 pub mod agents;
 
 mod calls;
-mod chatgpt;
 pub mod client;
 mod command;
 mod conn;
@@ -22,18 +21,21 @@ mod usage;
 
 mod board_permissions;
 mod config_text;
-pub mod helper;
-pub mod local_model;
 mod move_gate;
-pub mod own;
 mod plan;
 pub mod plan_runs;
 pub mod project_guide;
+#[cfg(unix)]
+pub mod proxy;
 mod questions;
 mod records;
 pub mod relocate;
+#[cfg(unix)]
+pub mod remote;
+pub mod remote_provider;
 pub mod roles;
 pub mod route;
+pub mod sandbox;
 pub mod secrets;
 pub mod serve;
 mod shim;
@@ -42,6 +44,7 @@ pub mod state;
 pub mod store;
 pub mod stream;
 mod sys;
+pub use sys::Tree as ProcessTree;
 mod terminal;
 #[cfg(unix)]
 pub mod terminal_owner;

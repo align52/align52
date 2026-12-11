@@ -5,7 +5,7 @@ const { serve, open, scene } = require('./motion-pages.cjs');
 
 const failures = [];
 const expect = (ok, what) => (console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`), ok || failures.push(what));
-const NEWER = ['pages.list', 'settings.project', 'settings.models','models.agents','route.guess', 'route.preview', 'placings.count', 'placings.clear', 'chatgpt.sign_in', 'chatgpt.sign_out', 'own_model.set', 'own_model.remove', 'own_model.list'];
+const NEWER = ['pages.list', 'settings.project', 'route.guess', 'route.preview', 'placings.count', 'placings.clear'];
 
 /** Opens the workspace on the normal scene, on a core of 2.0.0 (`earlier`) or of this build. */
 async function at(browser, url, earlier) {
@@ -22,11 +22,10 @@ async function run(browser, url, earlier) {
   const page = await at(browser, url, earlier);
   await settings(page, 'projects');
   expect((await asked(page)).includes('settings.project') === !earlier, `${of}: per-project options follow the core's capabilities`);
-  await settings(page, 'models');
-  expect((await asked(page)).includes('settings.models') === !earlier, `${of}: models match the core's capabilities`);
+  expect(!(await asked(page)).includes('settings.models'), `${of}: no model settings requested`);
   // Settings › Agents: Claude Code's inline start command field appears only where the core names its program.
   await settings(page, 'agents');
-  const start = (await page.locator('.line.ag[data-agent="claude"] input.ag-cmd').count()) > 0;
+  const start = (await page.locator('.agent-entry[data-agent="claude"] input.ag-cmd').count()) > 0;
   expect(earlier ? !start : start, `${of}: Claude Code's row ${start ? 'has' : 'has no'} start command field`);
   const all = await asked(page), shown = await said(page);
   if (earlier) expect(!all.length, `2.0.0: nothing it does not answer was asked of it (${all.join(', ') || 'none'})`);

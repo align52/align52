@@ -2,12 +2,11 @@
 const {open} = require('./motion-pages.cjs');
 const {fixture} = require('./craft-scenes.cjs');
 const extra = {
-  about:['release-notes','licence','checking','downloading','installing','restart-failed'],
+  general:['recording','refused','login-approval','windows-failure','release-notes','licence','checking','downloading','installing','restart-failed'],
   agents:['details','loading','command-failure'],
-  models:['editing','loading','model-menu','sign-in-pending'],
-  projects:['menu','editing','thousand'],
-  terminal:['editing'],
-  thoughts:['recording','refused','login-approval','windows-failure'],
+  environments:[],
+  projects:['details','editing','thousand'],
+  appearance:['editing'],
   voice:['language-menu','downloading','service','service-edit']
 };
 
@@ -22,11 +21,10 @@ async function special(browser, url, screen, state) {
   if (state==='loading' && section==='agents') records.agents=[];
   if (state==='restart-failed') records.update={state:'restart_failed',operation:'restart',version:'2.2.0',details:'fixture',why:'The update was installed, but Align52 could not restart.'};
   if (state==='checking') records.update={state:'looking'};
-  if (state==='installing' || section==='about' && state==='downloading')
+  if (state==='installing' || section==='general' && state==='downloading')
     records.update={state,version:'2.1.326',percent:42};
   if (state==='login-approval') records.login={state:'approve'};
   if (state==='windows-failure') records.faults={'host.login':'Offline'};
-  if (state==='sign-in-pending') records.prefs = records.prefs.filter(p=>p.id!=='chatgpt').concat({id:'chatgpt',rev:4,value:{state:'waiting'}});
   if (state==='downloading' && section==='voice') records.speech={supported:true,model:'fetching',have:410000000,of:1000000000,error:null};
   if (state==='service') records.prefs.push({id:'speech_by',rev:3,value:{server:'https://speech.example',model:'Dictation'}});
   if (state==='thousand') {
@@ -41,14 +39,12 @@ async function special(browser, url, screen, state) {
     await page.evaluate(at=>__ws.open({kind:'settings',at}),section);
     await page.locator('.set-pane').waitFor();
     const pane=page.locator('.set-pane'), button=name=>pane.getByRole('button',{name,exact:true});
-    if(state==='details' || state==='command-failure') await button('Claude Code details').click();
-    if(state==='editing' && section==='models') await button('Change').click();
-    if(state==='model-menu') await button('Agent model').click();
-    if(state==='menu') await button('Project').click();
+    if(section==='agents' && (state==='details' || state==='command-failure')) await button('Claude Code details').click();
+    if(section==='projects' && !await pane.locator('.project-summary[aria-expanded=true]').count()) await pane.locator('.project-summary').first().click();
     if(state==='editing' && section==='projects') await pane.getByRole('textbox').first().fill('京都, Répétition 🎼');
-    if(state==='editing' && section==='terminal') await pane.locator('input[list]').fill('Iosevka');
+    if(state==='editing' && section==='appearance') await pane.getByLabel('Font',{exact:true}).fill('Iosevka');
     if(state==='thousand') {
-      if(section==='projects') {await button('Project').click();await page.evaluate(()=>__fake.push({t:'change',rev:700,sets:[{c:'projects',put:__fake.records.projectChoices}]}));await page.getByRole('menuitemradio').last().waitFor({state:'attached'});await page.keyboard.press('End');}
+      if(section==='projects') {await page.evaluate(()=>__fake.push({t:'change',rev:700,sets:[{c:'projects',put:__fake.records.projectChoices}]}));await pane.locator('.project-summary').last().focus();}
       else await pane.getByRole('textbox').last().focus();
     }
     if(state==='loading') await page.waitForTimeout(1200);
@@ -60,7 +56,7 @@ async function special(browser, url, screen, state) {
       const notes=pane.getByRole('button',{name:/Release notes for/});
       if(await notes.count()) await notes.click(); else await pane.getByText(/Version .* is ready/).hover();
     }
-    if(state==='licence') await button('The licence').first().click();
+    if(state==='licence') {await button('Read licences').click();await button('Read Hack licence').click();}
     if(state==='language-menu') await button('Languages you speak').click();
     if(state==='service-edit') await pane.getByRole('radio',{name:'At a speech service'}).click();
     return page;
@@ -77,7 +73,7 @@ async function usage(browser,url,screen,state) {
     await page.evaluate(()=>__ws.open({kind:'settings',at:'agents'}));
     if (state!=='empty') {
       await page.getByRole('button',{name:'Claude Code details',exact:true}).click();
-      const target=state==='failing' ? page.getByRole('button',{name:'Read usage again'}).first() : page.locator('.ag-d .usage-detail').first();
+      const target=state==='failing' ? page.getByRole('button',{name:'Read usage again'}).first() : page.locator('.agent-details .usage-detail').first();
       await target.scrollIntoViewIfNeeded();
       if (state==='longest') await target.hover();
     }

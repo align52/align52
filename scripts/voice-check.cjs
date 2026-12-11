@@ -32,12 +32,12 @@ async function main() {
     await page.keyboard.type('Yes, but');
     await page.keyboard.down('Alt');
     await page.keyboard.down('Space');
-    await page.waitForTimeout(1500);
-    await hold(page, page.evaluate((field) => window.__hears() && !!document.querySelector(field + ' .lvl'), field), 'holding ⌥Space in a reply field does not record for it');
+    await page.waitForFunction(() => (__speech.audio()?.frames ?? 0) > (__speech.audio()?.rate ?? 0)/3);
+    await hold(page, page.evaluate((field) => window.__hears() && __speech.talk.destination?.element === document.querySelector(field + ' input') && !!document.querySelector('.listening-mark:popover-open'), field), 'holding ⌥Space in a reply field does not record for it');
     await page.keyboard.up('Space');
     await page.keyboard.up('Alt');
     await hold(page, state(page).then((s) => !s.hears), 'the microphone still hears after the key is let go');
-    await page.waitForTimeout(1500);
+    await page.waitForFunction(() => !__speech.talk.id);
     await hold(page, page.evaluate((field) => document.querySelector(field + ' input').value === 'Yes, but retry it three times' && !window.__fake.calls.includes('question.answer') && !window.__fake.calls.includes('thought.capture'), field),
       'words spoken into a reply do not arrive in its field, or something was sent');
     await hold(page, state(page).then((s) => !s.hears && !s.live && s.rows === 0), 'a microphone or a row is left after words for a field');

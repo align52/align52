@@ -55,35 +55,10 @@ Each window: kind (five-hour, weekly, model, spend, other), the provider's name,
 - `glance.usage` is the time the figures last changed: the notice a view reads again on.
 - The statistics views' figures beyond tokens and limits (the parts each turn wrote to, waits on the person, lines per part, live sessions, shares per project, Claude Code's own reading of the week, the view of one project, `fixture.usage`) are in `docs/build/many-views-statistics-service.md`.
 
-## Traps
+## Counting repeated records
 
-- Claude Code writes a message once per content block and sometimes again later with zero usage (364 of 3,321 repeats in one week here): the last record per message loses a real figure; the largest per message id is kept, also across readings (`usage_seen`).
-- Sub-agents dominate Claude Code's counts (1.35 of 1.76 billion tokens in the week compared).
-- Codex's running total leaves out the response that compacts a thread (110 responses, 27.7 million tokens in the week); a sum of `last_token_usage` counts a repeated `token_count` twice (163 that week). Its per-response records count each response once.
-- In 20 Codex `token_count`s here `total_tokens` exceeds input plus output with no reasoning; the counters keep both apart and `total` is Codex's own.
-- A Codex thread's file copies its parent's `session_meta` second; the first names the thread.
-- Copilot writes one `session.shutdown` per run; a later run's totals start again from zero.
-- A turn runs past midnight; turns are kept in quarter hours.
-- An Antigravity transcript can miss a generation; the conversation database has it.
+Claude Code can repeat a message for each content block and later report zero usage. The collector keeps the largest count for each message ID across reads. Sub-agent messages contribute their own usage.
 
-## Versions seen
+Codex per-response records include compaction. A repeated token count must count once. The service keeps the provider’s total separately from input and output because the fields can differ. The first session metadata record identifies a thread when the file also contains its parent’s metadata.
 
-Claude Code 2.1.260 to 2.1.333 (most 2.1.317 and 2.1.332), Codex 0.169.0 to 0.172.0 (`token_usage_record` from 0.172.0), Antigravity 1.5.21 (its fixtures 1.5.11), Copilot 1.0.19 to 1.0.83, in the last 30 days' files here.
-
-## Checked against this machine's files
-
-`node scripts/usage-real-check.cjs` (not a CI check) starts a service built with the test fixtures on a throwaway data folder with the person's home, waits for its 30-day pass and compares the last seven whole days per agent with an independent count (ccusage 20.0.51, tokens only). It prints numbers, agent names and dates, never a message. The person's own totals are theirs and are not recorded here; what the comparison showed on 2 December 2026:
-
-| Agent | Difference between Align52 and the independent count |
-|---|---|
-| Claude Code | +0.007 % |
-| Codex | +0.062 % |
-| Antigravity | −0.899 % |
-| Copilot | no session in the last 30 days, so not checked on real data |
-
-- Claude Code: every day but one is equal; on that day an independent sum (largest per message id) equals Align52's figure and the other tool keeps slightly fewer.
-- Codex: an independent sum of the per-response records equals the other tool within a rounding; the rest is the amount by which Codex's own `total_tokens` exceeds input plus output.
-- Antigravity: an independent sum of the transcripts equals Align52's figure exactly. The other tool reads Antigravity's conversation databases instead; a few conversations hold generations the transcripts miss, and each Antigravity session says so in its note.
-- The 30-day pass takes a few seconds and a seven-day pass about one second on a release build with a warm file cache.
-
-`node scripts/usage-real-check.cjs --live-limits` reads Claude Code's limits once through a normal build, without a model request. It was run on 2 December 2026 on a subscription without a five-hour window: the answer read as the weekly window, one model's weekly window, no five-hour window and no spend beyond the plan, each once. The reader follows that answer's real shape (`core/src/usage/limits.rs`, with a test of a whole answer).
+Antigravity transcripts can omit a generation that appears in the conversation database. The session note records that limitation.

@@ -48,18 +48,19 @@ async function photograph() {
       ['preview',530,420,'.kit-preview-pane'], ['preview',366,330,'.kit-preview-pane'],
       ['note',300,170,'.kit-tile'], ['send',640,540,'dialog'], ['send',366,510,'dialog'],
       ['sketch',592,400,'dialog'], ['sketch',398,466,'dialog'],
-      ['stats',1360,1000,'.stat-page'], ['stats',366,1000,'.stat-page'],
+      ['stats',1360,1000,'.st-tab'], ['stats',366,1000,'.st-tab'],
     ];
     const geometry = {};
     for (const [scene,width,height,selector] of sizes) {
       await page.setViewportSize({width,height});
-      await page.goto('https://tidepool.test/?scene='+scene);
+      // The statistics show the week, as the chapter's heading says.
+      await page.goto('https://tidepool.test/?scene='+scene+(scene==='stats' ? '&case=week' : ''));
       const element = page.locator(selector).first();
       await element.waitFor();
       if (scene==='stats') await page.evaluate(narrow => {
-        // Excerpt complete panels. Preserve each chart's native responsive layout.
-        document.querySelector('.stat-breakdowns').remove();
-        if (narrow) document.querySelectorAll('.stat-headlines > :nth-child(-n+2)').forEach(panel=>panel.remove());
+        // Excerpt complete panels. Preserve each panel's native responsive layout.
+        const gone = narrow ? ['Limits','Usage','Projects'] : ['Usage','Projects'];
+        gone.forEach(name=>document.querySelector('.st-pn[aria-label="'+name+'"]').remove());
       },width<600);
       if (scene==='send') await page.getByRole('textbox').fill('Keep the last split visible between sets.');
       await page.evaluate(async () => {

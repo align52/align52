@@ -85,6 +85,34 @@ pub fn connect_or_start(exe: &Path, data: &Path) -> io::Result<Stream> {
     enter(serve_command(exe, data), data).map(|(stream, _)| stream)
 }
 
+/// Start a remote service through the same admission locks. The public mode
+/// flag selects laptop credential handling in the service and its terminals.
+#[cfg(unix)]
+pub(crate) fn remote_stream(data: &Path) -> io::Result<Stream> {
+    let mut serve = serve_command(&std::env::current_exe()?, data);
+    serve.env_clear();
+    for key in [
+        "HOME", "USER", "LOGNAME", "SHELL", "PATH", "LANG", "LC_ALL", "TERM",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            serve.env(key, value);
+        }
+    }
+    // This is the target-side proxy's own environment. The laptop transport
+    // sends no environment. Preserve image/WSL variables and shell config
+    // locations, keeping the disposable sandbox's narrower allowlist.
+    #[cfg(target_os = "linux")]
+    if std::env::var("ALIGN52_SANDBOX").as_deref() != Ok("1") {
+        serve.envs(std::env::vars_os().filter(|(key, _)| {
+            key.to_str()
+                .is_some_and(|k| !k.starts_with("ALIGN52_") && !k.starts_with("SSH_"))
+        }));
+    }
+    serve.envs(crate::sandbox::container::workspace_environment());
+    serve.env("ALIGN52_REMOTE_SERVICE", "1");
+    enter(serve, data).map(|(stream, _)| stream)
+}
+
 /// Connects to the core serving `data` and says hello, starting `serve` (a
 /// [`serve_command`]) first when no core runs; a refusal is the inner `Err`.
 /// However many clients do this at once, one core starts and every client
@@ -216,13 +244,19 @@ impl Client {
 
     /// Makes a call and waits for its reply.
     pub fn call<C: Call>(&mut self, args: &C::Args) -> io::Result<Result<C::Result, Error>> {
+        self.call_outcome::<C>(args).map(C::result)
+    }
+    pub(crate) fn call_outcome<C: Call>(
+        &mut self,
+        args: &C::Args,
+    ) -> io::Result<align52_proto::Outcome> {
         let id = CallId(self.next);
         self.next = self.next.wrapping_add(1);
         self.send(&C::request(id, args))?;
         loop {
             match self.take()? {
                 Frame::Control(Control::Reply(reply)) if reply.id == id => {
-                    return Ok(C::result(reply.outcome));
+                    return Ok(reply.outcome);
                 }
                 other => self.hold(other),
             }

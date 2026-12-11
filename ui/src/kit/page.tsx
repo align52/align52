@@ -8,6 +8,8 @@ import { nextFrame } from '../frame.ts';
 import { duration } from '../motion/timing.ts';
 import { middle } from '../way.ts';
 import { Mark } from './mark.tsx';
+import { Key } from './key.tsx';
+import { I } from '../ui.tsx';
 import { Name } from './name.tsx';
 import { ChangedSign, StateSign, type PageState } from './state.tsx';
 
@@ -112,12 +114,6 @@ export function fitBreadcrumb(
 const Chevron = () => (
   <svg class="kit-crumb-sep" viewBox="0 0 16 16" aria-hidden="true">
     <path d="M6 3.75L10.25 8 6 12.25" />
-  </svg>
-);
-
-const DownChevron = () => (
-  <svg class="kit-crumb-down" viewBox="0 0 16 16" aria-hidden="true">
-    <path d="M4.25 6.25L8 10l3.75-3.75" />
   </svg>
 );
 
@@ -257,16 +253,16 @@ export function PageTabHead({
           {split.area && (
             <>
               {onArea ? (
-                <button type="button" class="kit-crumb-link" aria-label={`Show ${split.area} on board`} onClick={() => onArea(split.area!)}>
+                <Key rank="quiet" type="button" class="kit-crumb-link" aria-label={`Show ${split.area} on board`} onClick={() => onArea(split.area!)}>
                   <span>{shown.area}</span>
-                </button>
+                </Key>
               ) : (
                 <span class="kit-crumb-area">{shown.area}</span>
               )}
               <Chevron />
             </>
           )}
-          <button
+          <Key rank="quiet"
             type="button"
             class="kit-crumb-copy"
             data-copied={copied ? '' : undefined}
@@ -274,17 +270,13 @@ export function PageTabHead({
             onClick={() => void copy()}
           >
             <span class="kit-crumb-page">{shown.page}</span>
-            <svg viewBox="0 0 16 16" aria-hidden="true">
-              {copied
-                ? <path d="M3.25 8.25l3 3 6.5-6.5" />
-                : <><rect x="5.75" y="5.75" width="7.5" height="7.5" rx="1.75" /><path d="M10.25 3.25v-.5h-7.5v7.5h.5" /></>}
-            </svg>
-          </button>
+            <I n={copied ? "check" : "copy"}/>
+          </Key>
           {rawPiece && (
             <>
               <Chevron />
               {hasSectionMenu ? (
-                <button
+                <Key rank="quiet"
                   ref={triggerRef}
                   type="button"
                   class="kit-crumb-section"
@@ -294,8 +286,8 @@ export function PageTabHead({
                   onClick={toggleMenu}
                 >
                   <span>{shown.piece}</span>
-                  <DownChevron />
-                </button>
+                  <I n="chev-down" />
+                </Key>
               ) : (
                 <span class="kit-crumb-piece">{shown.piece}</span>
               )}
@@ -318,7 +310,8 @@ export function PageTabHead({
               <button
                 key={section.piece}
                 type="button"
-                role="menuitem"
+                role="menuitemradio"
+                aria-checked={active}
                 class="kit-section-item"
                 data-active={active ? '' : undefined}
                 onClick={() => {

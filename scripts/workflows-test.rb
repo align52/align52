@@ -175,7 +175,7 @@ class WorkflowTest < Minitest::Test
   def test_one_required_check_covers_the_plan_before_publication
     pipeline = jobs('verify-and-publish')
     workers = Scope::ALL
-    assert_equal ['checks'], pipeline.keys - workers - %w[changes deploy mac-line]
+    assert_equal ['checks'], pipeline.keys - workers - %w[changes deploy mac-line linux_resources]
     pipeline.each_value do |job|
       refute_match(/, behavior and documentation$| build and notch geometry$/, job.fetch('name'))
     end
@@ -229,6 +229,9 @@ class WorkflowTest < Minitest::Test
     %w[win_core mac_core].each { |job| assert_equal pipeline.fetch('core')['steps'], pipeline.fetch(job)['steps'] }
     # Each short early job has its own successor, leaving Board and Smoke their own slots.
     assert_includes pipeline.fetch('host')['needs'], 'site'
+    assert_includes pipeline.fetch('host')['needs'], 'linux_resources'
+    assert_equal jobs('release').fetch('linux')['uses'], pipeline.fetch('linux_resources')['uses']
+    assert_equal 'ubuntu-latest', jobs('remote-linux').fetch('linux')['runs-on']
     assert_equal 'changes', pipeline.fetch('mac_core')['needs']
     assert_includes pipeline.fetch('workspace_pages')['needs'], 'mac_core'
     assert_includes pipeline.fetch('mac_install')['needs'], 'interface'
@@ -255,7 +258,7 @@ class WorkflowTest < Minitest::Test
 
   def test_a_full_run_fits_five_macs
     pipeline = jobs('verify-and-publish')
-    macs = pipeline.keys.select { |job| pipeline.fetch(job)['runs-on'].start_with?('macos-') }
+    macs = pipeline.keys.select { |job| pipeline.fetch(job)['runs-on'].to_s.start_with?('macos-') }
     ancestors = lambda do |job|
       parents = Array(pipeline.fetch(job)['needs'])
       parents | parents.flat_map { |parent| ancestors.call(parent) }

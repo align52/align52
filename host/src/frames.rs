@@ -47,6 +47,40 @@ pub const RULES: &str = r#"[
 {"trigger":{"url-filter":"^[a-z]+://\\[::1\\](:[0-9]+)?[/?#]"},"action":{"type":"ignore-previous-rules"}}
 ]"#;
 
+pub fn preview_loads(origin: &tauri::Url, address: &str) -> bool {
+    let Ok(mut url) = tauri::Url::parse(address) else { return false };
+    match url.scheme() {
+        "ws" => {
+            let _ = url.set_scheme("http");
+        }
+        "wss" => {
+            let _ = url.set_scheme("https");
+        }
+        _ => {}
+    }
+    matches!(url.scheme(), "http" | "https")
+        && url.origin() == origin.origin()
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+
+/// A remote preview occupies its own private view, so this list also covers
+/// nested documents and workers which have an opaque or inherited origin.
+#[cfg(any(target_os = "macos", test))]
+pub fn preview_rules(url: &tauri::Url) -> String {
+    let host = url.host_str().unwrap_or("").replace('.', r"\.").replace('[', r"\[").replace(']', r"\]");
+    let port = url.port().expect("ephemeral preview port");
+    let secure = if url.scheme() == "https" { "s" } else { "" };
+    let rule = |scheme| serde_json::json!({"trigger":{"url-filter":format!("^{scheme}{secure}://{host}:{port}/")},"action":{"type":"ignore-previous-rules"}});
+    serde_json::json!([
+        {"trigger":{"url-filter":".*"},"action":{"type":"block"}},
+        rule("http"), rule("ws"),
+        {"trigger":{"url-filter":"^data:"},"action":{"type":"ignore-previous-rules"}},
+        {"trigger":{"url-filter":"^blob:"},"action":{"type":"ignore-previous-rules"}}
+    ])
+    .to_string()
+}
+
 /// What WebView2's browser is started with (Windows). Its first three words are what Tauri would have given it;
 /// the rule after them is the wall under everything else here: the browser resolves no name and no address but
 /// this machine's own three, so nothing it is asked to load, by any means, leaves the machine. It is what stops a
@@ -143,7 +177,7 @@ pub fn listens(address: &str) -> bool {
 const MAX_FILE: u64 = 16 << 20;
 
 /// What a file is served as. Only what a frame draws or a page loads has a type; anything else is bytes.
-fn kind(path: &Path) -> &'static str {
+pub(crate) fn kind(path: &Path) -> &'static str {
     match path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase().as_str() {
         "html" | "htm" => "text/html; charset=utf-8",
         "css" => "text/css; charset=utf-8",
@@ -163,6 +197,10 @@ fn kind(path: &Path) -> &'static str {
 
 /// The path a request names: what follows the token, with its escapes undone. None for anything else.
 fn asked(head: &str, token: &str) -> Option<PathBuf> {
+    asked_posix(head, token).map(|p| PathBuf::from(drive(&p)))
+}
+
+pub(crate) fn asked_posix(head: &str, token: &str) -> Option<String> {
     let mut words = head.lines().next()?.split(' ');
     let (method, target) = (words.next()?, words.next()?);
     let rest = target.strip_prefix('/')?.strip_prefix(token)?;
@@ -182,7 +220,7 @@ fn asked(head: &str, token: &str) -> Option<PathBuf> {
         }
     }
     let path = String::from_utf8(bytes).ok()?;
-    (!path.contains('\0')).then(|| PathBuf::from(drive(&path)))
+    (!path.contains('\0')).then_some(path)
 }
 
 /// A whole path as an address has it, as this system reads one. On Windows a path begins with a drive, and the
@@ -266,7 +304,10 @@ fn serve(mut stream: TcpStream, token: &str, host: &str, mut roots: Vec<PathBuf>
         return;
     }
     let (status, kind, body) = answer(&request, token, host, &roots);
-    if mode == Some("pdf") && !body.starts_with(b"%PDF-") {
+    reply(&mut stream, status, kind, &body, mode == Some("pdf"));
+}
+pub(crate) fn reply(stream: &mut TcpStream, status: &str, kind: &str, body: &[u8], pdf: bool) {
+    if pdf && !body.starts_with(b"%PDF-") {
         let _ =
             stream.write_all(b"HTTP/1.1 415 Unsupported Media Type\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         return;
@@ -277,7 +318,7 @@ fn serve(mut stream: TcpStream, token: &str, host: &str, mut roots: Vec<PathBuf>
          Content-Security-Policy: default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; base-uri 'self'; form-action 'self'\r\n\r\n",
         body.len()
     );
-    let _ = stream.write_all(head.as_bytes()).and_then(|_| stream.write_all(&body));
+    let _ = stream.write_all(head.as_bytes()).and_then(|_| stream.write_all(body));
 }
 
 /// Where frames load files from: `http://127.0.0.1:<port>/<token>`, to which a file's whole path is added. The server
@@ -309,6 +350,22 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use std::fs;
+
+    #[test]
+    fn a_remote_view_loads_only_its_registered_web_and_socket_origin() {
+        let own = tauri::Url::parse("http://127.0.0.1:5182/report").unwrap();
+        for scheme in ["http", "ws"] {
+            assert!(preview_loads(&own, &format!("{scheme}://127.0.0.1:5182/asset")));
+            assert!(!preview_loads(&own, &format!("{scheme}://127.0.0.1:5183/asset")));
+        }
+        for other in ["https://127.0.0.1:5182/", "http://localhost:5182/", "http://127.0.0.2:5182/"] {
+            assert!(!preview_loads(&own, other));
+            assert!(loads(other));
+        }
+        let rules: serde_json::Value = serde_json::from_str(&preview_rules(&own)).unwrap();
+        assert_eq!(rules[0]["action"]["type"], "block");
+        assert_eq!(rules[2]["trigger"]["url-filter"], r"^ws://127\.0\.0\.1:5182/");
+    }
 
     #[test]
     fn the_style_for_frames_stays_out_of_the_apps_page_and_under_a_pages_own() {

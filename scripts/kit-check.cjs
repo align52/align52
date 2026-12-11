@@ -83,12 +83,12 @@ async function main() {
       const tile = document.querySelector('[data-shot=tile] [data-case="'+label+'"] .kit-tile');
       const face = tile.querySelector('.kit-tile-face'), css = getComputedStyle(face);
       return {shadow:getComputedStyle(tile).boxShadow, corner:css.borderRadius, tone:getComputedStyle(tile.querySelector('.kit-thumb')).opacity,
-        inset:css.marginLeft, mark:!!tile.querySelector('.kit-mark'), maker:tile.querySelector('.kit-tile-by').textContent};
+        inset:parseFloat(css.marginLeft)+parseFloat(getComputedStyle(tile).borderLeftWidth), mark:!!tile.querySelector('.kit-mark'), maker:tile.querySelector('.kit-tile-by').textContent};
     }));
-    assert.equal(faces[0].inset,'6px');
-    assert.equal(faces[0].corner,'8px');
+    assert.equal(faces[0].inset,6);
+    assert.equal(faces[0].corner,'6px');
     assert.notEqual(faces[0].shadow,'none');
-    assert.notEqual(faces[0].shadow,faces[1].shadow);
+    assert.equal(faces[0].shadow,faces[1].shadow);
     assert.deepEqual(faces.map(f=>Number(f.tone)),[1,.5,.56,1]);
     assert.deepEqual(faces.map(face => face.mark),[true,true,true,false]);
     assert.equal(faces[3].maker,'You');
@@ -97,7 +97,7 @@ async function main() {
     const picked = await page.evaluate(() => {
       const t = document.querySelector('[data-shot=tile] .kit-tile[data-selected]'), s = getComputedStyle(t);
       const probe = document.body.appendChild(document.createElement('div'));
-      probe.style.boxShadow = 'var(--craft-selection)';
+      probe.style.boxShadow = 'var(--selection-glow)';
       const token = getComputedStyle(probe).boxShadow;
       probe.remove();
       return { shadow: s.boxShadow, token, outline: s.outlineStyle, moving: t.getAnimations({ subtree: true }).length, pressed: t.getAttribute('aria-pressed') };
@@ -146,18 +146,22 @@ async function main() {
     // Compare the painted field with its weave hidden, keeping the hint or value in place.
     for (const state of ['empty', 'typed', 'full']) {
       const field = page.locator(`[data-case="dither ground, ${state}"] .kit-dither-field`);
-      const before = await field.screenshot();
       const weave = field.locator('.kit-raster');
+      const width = await weave.evaluate(el => el.getBoundingClientRect().width);
+      assert.equal(width === 0, state === 'full', state + ' field weave width');
+      // When the text fills the ground there are no raster pixels to compare.
+      if (width === 0) continue;
+      const before = await field.screenshot({caret:'hide'});
       await weave.evaluate(el => { el.style.visibility = 'hidden'; });
-      assert.equal(before.equals(await field.screenshot()), state === 'full', state + ' field weave');
+      assert.ok(!before.equals(await field.screenshot({caret:'hide'})), state + ' field paints its weave');
       await weave.evaluate(el => { el.style.removeProperty('visibility'); });
     }
 
-    for (const [rank, token] of [['primary','--depth-main'],['ordinary','--depth-key'],['quiet',null]]) {
+    for (const [rank, token] of [['primary','var(--commit-shadow),var(--commit-glow)'],['ordinary','var(--key-shadow)'],['quiet',null]]) {
       const keys = page.locator('[data-shot=key] .kit-key[data-rank="'+rank+'"]');
       const states = await keys.evaluateAll((buttons,token)=>{
         const probe=document.body.appendChild(document.createElement('span'));
-        probe.style.boxShadow=token ? 'var('+token+')' : 'none';
+        probe.style.boxShadow=token || 'none';
         const expected=getComputedStyle(probe).boxShadow;
         probe.remove();
         return buttons.map(b=>{ const style=getComputedStyle(b);return {shadow:style.boxShadow,expected,
@@ -165,7 +169,7 @@ async function main() {
       },token);
       assert.equal(states.length,5);
       assert.equal(states[0].shadow,states[0].expected,rank+' rest depth');
-      assert.equal(states[0].image.includes('gradient'),rank==='primary');
+      assert.equal(states[0].image.includes('gradient'),rank!=='quiet');
       assert.equal(states[1].transform,'none',rank+' stays still under the pointer');
       assert.equal(states[3].focus,'solid');
       assert.equal(states[4].shadow,'none');
@@ -195,7 +199,7 @@ async function main() {
     await rail.locator('button').nth(1).click();
     assert.equal(await rail.locator('button[aria-pressed=true]').getAttribute('aria-label'), 'Draw');
     // The idea bin's count: quiet in a header line by default, floating only where asked.
-    assert.deepEqual(await page.locator('[data-shot=rail] [data-case=count] .kit-bin').evaluate((b) => [b.getAttribute('aria-label'), b.dataset.form, getComputedStyle(b).boxShadow !== 'none', b.offsetHeight]), ['Idea bin, 22 pages', 'line', false, 28]);
+    assert.deepEqual(await page.locator('[data-shot=rail] [data-case=count] .kit-bin').evaluate((b) => [b.getAttribute('aria-label'), b.dataset.form, getComputedStyle(b).boxShadow !== 'none', b.offsetHeight]), ['Idea bin, 22 items', 'line', false, 28]);
     assert.deepEqual(await page.locator('[data-shot=rail] [data-case=floating] .kit-bin').evaluate((b) => [b.dataset.form, getComputedStyle(b).boxShadow !== 'none']), ['floating', true]);
     // A tile under the pointer differs from rest in its fill and hairline, and in nothing that has a size or a place.
     const pointed = await page.evaluate(() => { const of = (label) => { const t = document.querySelector(`[data-shot=tile] [data-case="${label}"] .kit-tile`), f = t.querySelector('.kit-tile-face'), r = t.getBoundingClientRect(); return { fill: getComputedStyle(f).backgroundColor, edge: getComputedStyle(f, '::after').borderColor, w: r.width, h: r.height, transform: getComputedStyle(t).transform }; }; return [of('truth'), of('under the pointer')]; });
@@ -251,7 +255,7 @@ async function main() {
 
     // The name: pressed, it is on the clipboard and says so for --t-linger; its width never changes.
     await page.evaluate(() => { window.__copied = []; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (t) => (window.__copied.push(t), Promise.resolve()) } }); });
-    const nameKey = page.locator('[data-shot=name] [data-case=rest] .kit-name');
+    const nameKey = page.locator('[data-shot=name] [data-case=rest] button.kit-name');
     const width = await nameKey.evaluate((b) => b.offsetWidth);
     await nameKey.click();
     await page.evaluate(() => Promise.resolve().then(() => Promise.resolve()));

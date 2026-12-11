@@ -1,3 +1,4 @@
+import { stillPolicy } from '../pages/still-policy.ts';
 const htmlTags = new Set(
   'address article aside b blockquote br button caption code col colgroup dd details div dl dt em fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hr i img input label legend li main mark nav ol option p pre section select small span strong style sub summary sup table tbody td textarea tfoot th thead time tr u ul'.split(
     ' ',
@@ -50,7 +51,7 @@ export function sealedHTML(source: string) {
   }
   template.content.childNodes.forEach((n) => copy(n, shell));
   return (
-    "<!doctype html><meta charset=\"utf-8\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'\"><style>:root{color-scheme:dark}body{font-family:system-ui}</style>" +
+    `<!doctype html><meta charset="utf-8">${stillPolicy}<style>:root{color-scheme:dark}body{font-family:system-ui}</style>` +
     shell.innerHTML
   );
 }

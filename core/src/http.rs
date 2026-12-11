@@ -35,24 +35,6 @@ pub enum Body<'a> {
         &'a [(&'a str, &'a str)],
         (&'a Path, &'a str, &'a str, &'a str),
     ),
-    /// Text fields, URL-encoded, as a sign-in's token endpoint takes them.
-    Fields(&'a [(&'a str, &'a str)]),
-    /// A JSON text with no control character, as `serde_json` writes one
-    /// for the request.
-    Json(&'a str),
-}
-
-/// `text` as a part of an address or a URL-encoded form: every byte but
-/// letters, digits and `-._~` as `%` and two hex digits.
-pub fn escaped(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for b in text.bytes() {
-        match b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
-            true => out.push(char::from(b)),
-            false => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
 }
 
 /// An answer, whatever its status.
@@ -157,17 +139,6 @@ fn configuration(post: &Request) -> Option<String> {
                 ));
             }
         }
-        // `data-raw`: an `@` at its start names no file.
-        Body::Fields(fields) => {
-            let pairs: Vec<_> = (fields.iter())
-                .map(|(name, value)| format!("{}={}", escaped(name), escaped(value)))
-                .collect();
-            lines.push(format!("data-raw = {}", quoted(&pairs.join("&"))?));
-        }
-        Body::Json(json) => {
-            lines.push("header = \"Content-Type: application/json\"".to_owned());
-            lines.push(format!("data-raw = {}", quoted(json)?));
-        }
     }
     Some(lines.join("\n") + "\n")
 }
@@ -175,6 +146,11 @@ fn configuration(post: &Request) -> Option<String> {
 /// Makes the call and returns the server's answer. `wait` is what a
 /// [`command::Signal::Stop`] is sent on to end it.
 pub fn send(post: &Request, wait: Wait) -> Result<Answer, Failed> {
+    send_bounded(post, MAX_ANSWER, wait)
+}
+
+/// Like [`send`], accepting up to `max_answer` response bytes.
+pub fn send_bounded(post: &Request, max_answer: usize, wait: Wait) -> Result<Answer, Failed> {
     // curl takes a time of 0 for no limit at all.
     if post.limit < Duration::from_millis(1) {
         return Err(Failed::Slow);
@@ -189,7 +165,7 @@ pub fn send(post: &Request, wait: Wait) -> Result<Answer, Failed> {
     }
     // curl's own limit ends the call; this one only ends a curl that hangs.
     let limit = post.limit + Duration::from_secs(5);
-    let most = MAX_ANSWER + 16;
+    let most = max_answer.saturating_add(16);
     let ran = command::run(curl, configuration.into_bytes(), limit, most, wait);
     let ran = ran.map_err(|e| match e {
         command::Failed::Missing => Failed::Missing,

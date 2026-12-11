@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ProjectRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub target: Option<String>,
     /// “Record”. Inverse data for an atomic write, absent on legacy or informational rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
@@ -102,24 +105,6 @@ pub struct PlanUsage {
     pub resets: Option<Time>,
 }
 
-/// “Settings › Models”: the existing sign-in and local-server calls own
-/// their connection details. Only the person's choices below are writable.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct ModelSettings {
-    pub chatgpt: Option<ChatGpt>,
-    pub local: Option<OwnModel>,
-    pub choices: ModelChoices,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct ModelChoices {
-    pub agents_model: Option<String>,
-    /// Eligible agents are enabled initially. These ids were switched off.
-    pub disabled_agents: Vec<String>,
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -156,11 +141,6 @@ impl ProjectSettings {
 }
 
 /// No `set` reads the values. A write returns the values the core kept.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable))]
-pub struct SettingsValues<T> {
-    pub set: Option<T>,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable))]

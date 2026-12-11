@@ -7,16 +7,71 @@
 /* The port is a layer of its own at 100 %, so marks animating elsewhere in the window (a working agent's sign in a tab)
    never make the zoomed plane in it a composited layer through overlap; the plane is painted into the port at its zoom. */
 .pb-port { flex:1; position:relative; overflow:clip; isolation:isolate; will-change:opacity; touch-action:none; overscroll-behavior:contain; background-size:var(--grid-size,var(--sp5)) var(--grid-size,var(--sp5)); }
-.pb-tile,.pb-region,.pb-cell,.pb-selection { position:absolute; }
+.pb-tile,.pb-region,.pb-selection { position:absolute; }
 .pb-region { border-radius:var(--craft-radius); background:var(--flow-fill); box-shadow:var(--ring-plane); }
 .pb-region[data-selected] { box-shadow:var(--craft-selection); }
 .pb-region h2 { display:flex; align-items:baseline; gap:var(--sp2); width:max-content; margin:var(--sp2) var(--sp3); font:var(--f-label); color:var(--fg2); transform:scale(var(--connection-scale)); transform-origin:top left; }
 .pb-region[data-selected] h2 button { color:var(--craft-active); }
 .pb-region small { font:var(--f-num); }
-[data-overview] .pb-region h2 { flex-direction:column; gap:0; }
-.pb-cell { overflow:hidden; transform:translate(-50%,-50%); border-radius:var(--craft-radius-in); box-shadow:var(--depth-plane); }
-.pb-mini-ink { height:100%; background:var(--page-ink,var(--draw-line)); }
-.pb-cell[data-state=draft] .pb-mini-ink { background:repeating-conic-gradient(var(--page-ink,var(--draw-line)) 0 25%,transparent 0 50%) 0 0 / var(--sp5) var(--sp5); }
+/* The board's order. Buckets are set apart by space and their heading alone, never a rule; a lone bucket has none. */
+.pb-bucket { position:absolute; display:flex; align-items:baseline; gap:var(--sp2); height:24px; margin:0; font:var(--f-label); line-height:24px;
+  color:var(--fg2); white-space:nowrap; pointer-events:none; }
+.pb-bucket[data-bucket=wait] { color:var(--fg); }
+.pb-bucket small { font:var(--f-num); color:var(--hint); }
+.pb-topic { position:absolute; height:14px; font:var(--f-num); color:var(--fg2); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; pointer-events:none; }
+/* Built's older pages: small stills in one row and the key that unfolds them in place. */
+.pb-fold { display:contents; }
+.pb-mini { position:absolute; width:120px; }
+.pb-mini-face { position:relative; overflow:hidden; height:75px; border-radius:var(--craft-radius-in); background:var(--craft-well); box-shadow:var(--ring-plane); }
+.pb-mini-thumb { width:calc(var(--kit-tile-w) - 2 * var(--craft-well-inset)); transform:scale(.47619); transform-origin:0 0; box-shadow:none; }
+.pb-mini-title { display:grid; grid-template-columns:12px minmax(0,1fr); gap:var(--compact-gap); align-items:center; margin-top:var(--compact-gap); font:var(--f-cap); color:var(--fg2); }
+.pb-mini-title > span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.pb-mini-title .kit-mark { width:12px; height:12px; }
+.pb-fold-key { position:absolute; }
+.pb-fold-key .kit-key { flex-direction:row-reverse; }
+.pb-fold-key .i,.pb-notes-key .i { transform:rotate(90deg); }
+:is(.pb-fold-key,.pb-notes-key)[data-open] .i,.pb-notes-key[aria-expanded=true] .i { transform:rotate(-90deg); }
+/* A card's notes: the newest as a line under its title; more behind their count, opened in place in the card. */
+.pb-card-note-mark { display:flex; justify-content:center; align-self:start; height:18px; align-items:center; }
+.pb-card-note-mark .kit-mark { width:12px; height:12px; }
+.pb-card-note { grid-column:2 / -1; display:flex; align-items:center; gap:var(--sp2); min-width:0; min-height:18px; font:var(--f-small); color:var(--fg); cursor:default; }
+.pb-card-note-text { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.pb-card-note[data-open] { display:block; padding-bottom:var(--sp2); }
+.pb-card-note[data-open] .pb-card-note-text { white-space:pre-line; overflow:visible; overflow-wrap:anywhere; text-wrap:pretty; }
+.pb-card-note[data-open] .pb-notes-key { float:right; margin:0 0 var(--optical-inset) var(--sp2); }
+.pb-card-note[data-selected] .pb-card-note-text { color:var(--craft-active); }
+
+/* A card shown on another page names it in one line under its title; a click there goes to that page. */
+.pb-link-mark { display:flex; justify-content:center; align-items:center; height:16px; }
+.pb-link-mark svg { width:12px; height:12px; fill:none; stroke:var(--fg3); stroke-width:1.25; stroke-linecap:round; stroke-linejoin:round; }
+.pb-link { grid-column:2 / -1; display:block; min-width:0; padding:0; border:0; background:none; font:var(--f-small); color:var(--fg2);
+  text-align:start; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; cursor:pointer; }
+.pb-link > span { color:var(--hint); }
+.pb-link > u { text-decoration:underline; text-decoration-color:rgb(var(--light-rgb)/.22); text-underline-offset:3px; }
+.pb-link:hover > u { color:var(--fg); text-decoration-color:rgb(var(--light-rgb)/.4); }
+/* Hovered or selected, a card lights the cards it is linked with, wherever they stand, and the rest step back a little. */
+.pb-tile[data-lit] > .kit-tile { box-shadow:0 0 0 1px color-mix(in srgb,var(--lit-ice) 80%,transparent),
+  0 0 0 4px color-mix(in srgb,var(--lit-ice) 12%,transparent),0 0 32px -6px color-mix(in srgb,var(--lit-ice) 38%,transparent); }
+.pb-mini[data-lit] .pb-mini-face { box-shadow:0 0 0 1px color-mix(in srgb,var(--lit-ice) 80%,transparent),
+  0 0 0 3px color-mix(in srgb,var(--lit-ice) 12%,transparent),0 0 24px -4px color-mix(in srgb,var(--lit-ice) 40%,transparent); }
+.pb-mini[data-lit] .pb-mini-title { color:var(--fg); }
+:is(.pb-tile,.pb-mini)[data-dim] { opacity:.55; }
+/* A dragged card lifts over the gap its bucket opens where it would land; the others slide aside, and only then. */
+.pb-slot { position:absolute; border-radius:var(--craft-radius); background:rgb(var(--light-rgb)/.025); box-shadow:inset 0 0 0 1px rgb(var(--light-rgb)/.08); pointer-events:none; }
+.pb-tile[data-lifted] { z-index:var(--layer-row); }
+.pb-tile[data-lifted] > .kit-tile { box-shadow:0 0 0 1px rgb(var(--light-rgb)/.2),0 30px 60px -18px rgb(var(--shade-rgb)/.95),0 12px 24px -10px rgb(var(--shade-rgb)/.8); }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-effects=still],[data-effects=off]) [data-ordering] :is(.pb-tile:not([data-lifted]),.pb-slot,.pb-bucket,.pb-topic,.pb-mini,.pb-fold-key) {
+    transition:left var(--t-settle-short) var(--ease-out),top var(--t-settle-short) var(--ease-out); }
+  :root:not([data-effects=still],[data-effects=off]) :is(.pb-tile,.pb-mini) { transition:opacity var(--t-landing-mark) var(--ease-out); }
+}
+/* Far out, area and bucket names keep their size and cards shrink to their stills, drafts dimmed. */
+[data-overview] .pb-region h2 { margin-top:var(--sp1); }
+[data-overview] :is(.pb-region h2 button,.pb-bucket) { font:var(--f-cap); font-weight:500; line-height:14px; }
+[data-overview] .pb-bucket { height:14px; margin-top:var(--mark-gap); transform:scale(var(--connection-scale)); transform-origin:0 50%; }
+[data-overview] :is(.pb-topic,.pb-mini-title,.pb-fold-key,.kit-tile-words) { visibility:hidden; }
+[data-overview] .kit-tile { background:none; box-shadow:none; }
+[data-overview] .pb-mini-face { box-shadow:none; }
 .pb-thumbnail,.pb-thumbnail iframe { width:100%; height:100%; border:0; display:block; pointer-events:none; }
 .pb-side { border-inline-start:var(--hairline) solid var(--line2); background:var(--raised); }
 .pb-side > .pb-scroll { flex:1; min-height:0; }
@@ -25,41 +80,39 @@
 .pb-selection { z-index:var(--layer-row); }
 .pb-selection { min-width:min-content; max-width:calc(100% - var(--sp3)); }
 .pb-selection form,.pb-receipt { display:flex; gap:var(--sp2); align-items:center; }
-.pb-workspace:is(:focus,:focus-visible,:focus-within),.pb-canvas,.pb-port,.pb-port .board-plane { outline:none; }
+.pb-workspace:is(:focus,:focus-visible,:focus-within),.pb-canvas,.pb-port:is(:focus,:focus-visible),.pb-port .board-plane { outline:none; }
 @container (max-width:720px) { .pb-body:has(.pb-side) > .pb-main { flex:0 0 24%; } }
 
 /* A note: text in one tile at the tile column's width, growing line by line. The first line is its title. */
-.pb-note { position:absolute; box-sizing:border-box; width:264px; padding:13px 16px 15px; border-radius:var(--craft-radius);
-  background:var(--craft-fill); box-shadow:var(--ring-plane),var(--shadow-plane); font:var(--f-reading); color:var(--fg);
+.pb-note:hover { --action-surface-edge:var(--surface-edge-hover); }
+.pb-note { position:absolute; box-sizing:border-box; width:264px; padding:var(--board-note-top) var(--sp4) var(--board-note-bottom); border-radius:var(--craft-radius);
+  border:var(--edge-w) solid transparent; background:linear-gradient(var(--pane),var(--pane)) padding-box,var(--action-surface-edge) border-box; box-shadow:var(--surface-shadow); font:var(--f-reading); color:var(--fg);
   overflow-wrap:anywhere; cursor:default; }
-.pb-note[data-writing] { z-index:1; background:color-mix(in srgb,var(--craft-fill),#fff 3%); box-shadow:0 0 0 1px var(--field-focus),var(--shadow-plane); cursor:text; }
-.pb-note[data-selected] { box-shadow:var(--craft-selection); }
+.pb-note[data-writing] { z-index:var(--layer-row); background:color-mix(in srgb,var(--craft-fill),var(--light) 3%); box-shadow:0 0 0 1px var(--field-focus),var(--shadow-plane); cursor:text; }
+.pb-note[data-selected] { --action-surface-edge:var(--selection-edge); box-shadow:var(--selection-glow); }
 .pb-note-text { display:block; outline:none; caret-color:var(--accent); white-space:pre-wrap; }
 .pb-note[data-capped] .pb-note-text { max-height:var(--cap); overflow:hidden;
   mask-image:linear-gradient(#000 calc(var(--cap) - 22px),transparent var(--cap)); }
 .pb-note-line { position:relative; }
-.pb-note-line[data-gap="2"] { margin-top:2px; }
-.pb-note-line[data-gap="10"] { margin-top:10px; }
+.pb-note-line[data-gap="2"] { margin-top:var(--optical-inset); }
+.pb-note-line[data-gap="10"] { margin-top:var(--compact-inset); }
 .pb-note-line[data-kind=title] { font-weight:600; }
-.pb-note:not([data-maker=you]) .pb-note-line[data-kind=title] { padding-right:24px; }
-.pb-note-line:is([data-kind=item],[data-kind=check],[data-kind=done]) { padding-left:22px; }
+.pb-note:not([data-maker=you]) .pb-note-line[data-kind=title] { padding-right:var(--sp5); }
+.pb-note-line:is([data-kind=item],[data-kind=check],[data-kind=done]) { padding-left:var(--mark-inset); }
 .pb-note-line[data-kind=item]::before { content:""; position:absolute; left:5px; top:9px; width:4px; height:4px; background:var(--fg2); }
 .pb-note-line[data-kind=done] { color:var(--hint); }
-.pb-note-box { position:absolute; left:0; top:4px; width:14px; height:14px; border-radius:4px; background:rgb(255 255 255/.03);
-  box-shadow:0 0 0 1px rgb(255 255 255/.26),inset 0 .5px 0 rgb(255 255 255/.12); cursor:pointer; user-select:none; }
-.pb-note-line[data-kind=done] .pb-note-box { background:#34353b; box-shadow:0 0 0 1px rgb(255 255 255/.16); }
+.pb-note-box { position:absolute; left:0; top:4px; width:14px; height:14px; border-radius:var(--r-control); background:rgb(var(--light-rgb)/.03);
+  box-shadow:0 0 0 1px rgb(var(--light-rgb)/.26),inset 0 .5px 0 rgb(var(--light-rgb)/.12); cursor:pointer; user-select:none; }
+.pb-note-line[data-kind=done] .pb-note-box { background:var(--diagram-quiet); box-shadow:0 0 0 1px rgb(var(--light-rgb)/.16); }
 .pb-note-box svg { display:block; width:14px; height:14px; fill:none; stroke:var(--fg2); stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; }
 .pb-note-text[data-empty] .pb-note-line[data-kind=title]::before { content:"Title"; position:absolute; left:0; top:0; font-weight:400; color:var(--fg3); pointer-events:none; }
 .pb-note-mark { position:absolute; top:16px; right:14px; width:16px; height:16px; }
 .pb-note-mark .kit-mark { display:block; width:16px; height:16px; }
-/* The tie to the element a note is on: one thin still line; on a piece it ends inside the tile in a small square. */
-.pb-note-tie { position:absolute; height:1px; margin-top:-.5px; background:rgb(255 255 255/.3); transform-origin:0 50%; pointer-events:none; }
-.pb-note-tie b { position:absolute; right:-2px; top:-2px; width:5px; height:5px; background:var(--fg); box-shadow:0 0 0 1px var(--bg); }
 .pb-note-gone { position:absolute; width:264px; border-radius:var(--craft-radius); background:var(--line2); opacity:.75; pointer-events:none;
-  mask:repeating-conic-gradient(#000 0 25%,transparent 0 50%) 0 0/8px 8px; animation:pb-note-gone .9s ease-out forwards; }
+  mask:repeating-conic-gradient(#000 0 25%,transparent 0 50%) 0 0/8px 8px; animation:pb-note-gone var(--t-stat-digit) var(--ease-out) forwards; }
 @keyframes pb-note-gone { to { opacity:0; } }
 /* A binned note in the idea bin: its first lines at the row's small sizes, the title in the row and the next line under it. */
-.pb-note-mini { position:absolute; inset:0; box-sizing:border-box; padding:4px 6px; overflow:hidden; background:var(--craft-fill);
+.pb-note-mini { position:absolute; inset:0; box-sizing:border-box; padding:var(--sp1) var(--compact-gap); overflow:hidden; background:var(--craft-fill);
   font:400 round(11px*var(--ts),1px)/round(14px*var(--ts),1px) var(--ui); color:var(--fg); overflow-wrap:anywhere; }
 .pb-note-mini .pb-note-line:is([data-gap="2"],[data-gap="10"]) { margin-top:0; }
 .pb-note-mini .pb-note-line:is([data-kind=item],[data-kind=check],[data-kind=done]) { padding-left:0; }
@@ -69,5 +122,5 @@
 @container (max-width:760px) {
   .pb-line { gap:var(--sp1); padding-inline:var(--sp2); }
   .pb-line .kit-address-prefix { display:none; }
-  .pb-line .kit-key { padding-inline:var(--sp2); }
+
 }

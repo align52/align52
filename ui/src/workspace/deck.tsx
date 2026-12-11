@@ -1,8 +1,13 @@
+import { Key as ActionKey } from '../kit/key.tsx';
 import { PreviewWorkspace, ServerRows } from './dev-preview.tsx';
-import { Failed } from '../signs/index.tsx';
+import { Failed, Loading } from '../signs/index.tsx';
 import { dragWords } from './board-drag.ts';
-import { localChoice } from '../model-options.ts';
-import { uuid7 } from '../client.ts';
+import { LOCAL_TARGET } from '../client.ts';
+import { envStore } from './environments.ts';
+import { isRemoteTab, tabTargetOf } from './environments-live.ts';
+import { MissingAgentPane, RolloutPane, SignInPane } from './remote-pane.tsx';
+import { isSandboxDiffTab, sandboxIdFromDiffTab } from './sandbox.ts';
+import { PendingSandboxStrip, SandboxBar, SandboxDiffPane } from './sandbox-pane.tsx';
 // A workspace on screen: panes placed from the layout tree, each a tab bar over its terminal, with the question or
 // the result its session has in a strip under the terminal; dividers that resize and balance; tabs that drag onto a
 // terminal to share its space, or onto tabs to join them. Nothing else: no per-pane toolbar, no status strip, no
@@ -18,8 +23,8 @@ import { shownPath } from '../system.ts';
 import * as L from './layout.ts';
 import { type Item, popup } from './menu.ts';
 import {
-  LOOSE, agentName, attach, call, closeTerminal, closeTab, projectName, copy, cue, details, fail, focusBoardArea, focusTerminal, keepInBackground, knownPageMeta, label, layout, newTerminal, offersResume, openPageTab, open, paste, questionOf,
-  endedSays, readSoon, records, redraw, rememberProjectPages, resultOf, resumeSession, runs, sessionOf, setLayout, show, store, pref, awaitAgentTab, textSize, textSizeBy, thoughtOf, ui, unheard,
+  LOOSE, projectWindowLabel, agentName, attach, call, closeTerminal, closeTab, projectName, copy, cue, details, fail, focusBoardArea, focusTerminal, keepInBackground, knownPageMeta, label, layout, newTerminal, offersResume, openPageTab, open, openRemoteShell, openSandboxDiff, paste, questionOf,
+  endedSays, readSoon, records, redraw, rememberProjectPages, resultOf, resumeSession, retryRemoteTab, runs, sessionOf, setLayout, show, store, startAgent, textSize, textSizeBy, thoughtOf, ui, unheard,
   homeLabel, moveToOpenWindow, moveToWindow, putBack, tabWindow,
 } from './model.ts';
 import { COMMANDS } from '../keys.ts';
@@ -36,29 +41,10 @@ import { ProjectPage } from './project.tsx';
 import { Preview, focusPreview, openedBy, previewMenu } from './preview.tsx';
 import { engine, engines, flushFits, queueFit } from './terminal.ts';
 
-/** “Agents on a local model”: a local terminal gets a provider for this run only.
- * Ordinary terminals still start the agent through its shell command. */
-export function startAgent(project: string, agent: string, into?: string, local?: ReturnType<typeof localChoice>) {
-  localStorage.setItem('align52.lastSessionAgent', agent);
-  localStorage.setItem('align52.lastSessionTime', String(Date.now()));
-  const health = records.agents.get(agent);
-  const managed = health?.shell_observer === false || health?.own || pref('agent_commands').some(c => c.agent === agent);
-  if (!local && (!managed || project === LOOSE)) return newTerminal(project, { into, title: agentName(agent), type: !managed ? agent : health?.program || agent, agent });
-  // The core attaches the adapter when the shell cannot observe this command.
-  show(project);
-  const id = uuid7();
-  const cancel = awaitAgentTab(id, project, into ?? L.selectedPane(layout(project))?.id);
-  return call('thought.capture', {
-    id, source: 'typed', text: '', strokes: [], project_id: project, agent, ...local,
-  }).catch(error => { cancel(); fail(error); });
-}
-
 export function agentStarts(project: string, into?: string): Item[] {
   return [...records.agents.values()].filter(runs).flatMap(agent => {
-    const local = localChoice(agent.id);
     const name = agentName(agent.id);
     const choices: Item[] = [{text: `New ${name} session`, do: () => void startAgent(project, agent.id, into)}];
-    if (local) choices.push({text: `${name} on ${local.model}`, do: () => void startAgent(project, agent.id, into, local)});
     return choices;
   });
 }
@@ -85,6 +71,7 @@ function tabMenu(project: string, id: string): Item[] {
   const several = L.panes(layout(project)).length > 1;
   const move: Item[] = [...(several ? [{ text:'Move tab to…', do:()=>open({kind:'move',project,id}) }] : []), ...windowItems(project, id)];
   if (id.startsWith('result:')) return [...move, {text:'Close result tab',key:'⌘W',do:()=>closeTab(project,id)}];
+  if (isSandboxDiffTab(id)) return [...move, {text:'Close diff tab',key:'⌘W',do:()=>closeTab(project,id)}];
   if (L.isPageTab(id)) {
     const address = L.pageTabAddress(id);
     const l = layout(project);
@@ -206,7 +193,7 @@ function Pane({ project, pane, index, sizes, focused, boardPages }: { boardPages
       if (owner && !pane.tabs.includes(owner)) el.remove();
     }
     for (const tab of pane.tabs) {
-      if (tab === L.PROJECT || tab.startsWith('result:') || L.isPageTab(tab) || records.previews.has(tab)) continue;
+      if (tab === L.PROJECT || tab.startsWith('result:') || isSandboxDiffTab(tab) || L.isPageTab(tab) || records.previews.has(tab) || isRemoteTab(tab)) continue;
       const size = textSize(tab);
       const e = engine(tab, size);
       if (e.element.parentElement !== surface.current) surface.current!.append(e.element);
@@ -241,6 +228,27 @@ function Pane({ project, pane, index, sizes, focused, boardPages }: { boardPages
   const style = rect ? { left: rect.x + 'px', top: rect.y + 'px', width: rect.w + 'px', height: rect.h + 'px' } : undefined;
   const q = questionOf(s);
   const full = id ? ui.full.get(id) : undefined, refused = id ? ui.refused.get(id) : undefined;
+  const isSpecialTab = !!shows || id === L.PROJECT || !!id?.startsWith('result:') || (!!id && (isSandboxDiffTab(id) || L.isPageTab(id)));
+  const activeTarget = id && !isSpecialTab ? tabTargetOf(id) : LOCAL_TARGET;
+  const remoteTab = id && !isSpecialTab ? envStore.remoteTabById(id) : undefined;
+  const activePrompt = activeTarget !== LOCAL_TARGET ? envStore.prompts.get(activeTarget) : undefined;
+  const activeMissing = id && activeTarget !== LOCAL_TARGET ? envStore.missingAgentFor(activeTarget, id) : undefined;
+  const activeRollout = activeTarget !== LOCAL_TARGET ? envStore.rollouts.get(activeTarget) : undefined;
+  const showPrompt = !!activePrompt && (remoteTab?.connecting || focused);
+  const showMissing = !showPrompt && !!activeMissing;
+  const showRollout = !showPrompt && !showMissing && !!activeRollout
+    && (activeRollout.showSteps || activeRollout.phase === 'failed')
+    && (!!remoteTab?.connecting || activeRollout.phase !== 'ready' || !engines.get(id ?? '')?.attached);
+  const showWarmConnecting = !showPrompt && !showMissing && !showRollout && !!remoteTab?.connecting;
+  const hasRemotePane = showPrompt || showMissing || showRollout || showWarmConnecting;
+  const activeSandbox = !isSpecialTab && !hasRemotePane && activeTarget !== LOCAL_TARGET && envStore.environmentById(activeTarget)?.sandbox
+    ? activeTarget
+    : null;
+  const openEnvChooser = () => {
+    const btn = document.querySelector<HTMLButtonElement>('.bar .newt:enabled');
+    if (btn) btn.click();
+    else open({ kind: 'settings', at: 'environments' });
+  };
   return (
     <section class={`pane${focused ? ' focus' : ''}`} hidden={!rect} style={style} data-pane={pane.id} aria-label={`Pane ${index + 1}`}
       onPointerDownCapture={(e) => {
@@ -249,16 +257,35 @@ function Pane({ project, pane, index, sizes, focused, boardPages }: { boardPages
       }} onFocusIn={select}>
       <div class="tabs" role="tablist" aria-label={`Pane ${index + 1}`}>
         {pane.tabs.map((tab) => <Tab key={tab} project={project} pane={pane} id={tab} boardPages={boardPages} />)}
-        <button type="button" class="tab-add ib" title={tip('New terminal', '⌘T')} aria-label="New terminal"
+        <ActionKey rank="quiet" square type="button" class="tab-add ib" title={tip('New terminal', '⌘T')} aria-label="New terminal"
           onClick={() => newTerminal(project, { into: pane.id })} onContextMenu={(e) => popup(e, starts(project, pane.id))}>
           <I n="plus" />
-        </button>
+        </ActionKey>
       </div>
       <EndingRows pane={pane.id} sizes={sizes} />
-      <div class="surface" ref={surface} role="tabpanel" hidden={!!shows || id === L.PROJECT || id?.startsWith('result:') || (!!id && L.isPageTab(id))} />
+      <PendingSandboxStrip project={project} openTabs={pane.tabs} onOpenDiff={(tab) => openSandboxDiff(project, tab)} />
+      {activeSandbox && <SandboxBar target={activeSandbox} onEnded={(p, tab) => openSandboxDiff(p, tab)} />}
+      <div class="surface" ref={surface} role="tabpanel" hidden={isSpecialTab || hasRemotePane} />
+      {showPrompt && activePrompt && <SignInPane prompt={activePrompt} />}
+      {showMissing && activeMissing && (
+        <MissingAgentPane
+          info={activeMissing}
+          onOpenShell={() => openRemoteShell(activeMissing.target, activeMissing.id, activeMissing.project)}
+          onChooseEnvironment={openEnvChooser}
+        />
+      )}
+      {showRollout && activeRollout && id && (
+        <RolloutPane
+          rollout={activeRollout}
+          onRetry={() => void retryRemoteTab(activeRollout.target, id).catch(fail)}
+          onChooseEnvironment={openEnvChooser}
+        />
+      )}
+      {showWarmConnecting && <div class="rt-pane rt-connecting"><Loading label="Connecting" /></div>}
       {id && <ServerRows terminal={id}/>}
       {id && ui.find === id && <TerminalFind key={id} id={id} />}
       {id?.startsWith('result:') && <ResultPane key={id} id={id.slice(7)}/>}
+      {id && isSandboxDiffTab(id) && <SandboxDiffPane key={id} id={sandboxIdFromDiffTab(id)} onClose={() => closeTab(project, id)} />}
       {id === L.PROJECT && <ProjectPage project={project} visible={!!rect} />}
       {id && L.isPageTab(id) && (
         <PageTabView
@@ -277,15 +304,15 @@ function Pane({ project, pane, index, sizes, focused, boardPages }: { boardPages
       {id && ui.openErrors.has(id) ? <div class="strip" data-open-error={id}>
         <Failed>Align52 could not open a terminal in {projectName(project)}.</Failed>
         <p class="said">{ui.openErrors.get(id)}</p>
-        <button type="button" class="btn" onClick={() => void attach(id, true)}>Open terminal again</button>
+        <ActionKey type="button" class="btn" onClick={() => void attach(id, true)}>Open terminal again</ActionKey>
       </div> : refused && id ? (
         // What the core would not show beside this terminal: said here, in its words, with the way it can be opened.
         <div class="strip" role="status" data-refused={id}>
           <p class="meta"><b>Align52 could not preview {refused.target}.</b></p>
           <p class="said">{refused.said}</p>
           <div class="qa">
-            <button type="button" class="btn" onClick={() => (ui.refused.delete(id), redraw(), void call('host.open', { target: refused.target, cwd: refused.cwd }).catch(fail))}>Open {refused.target}</button>
-            <button type="button" class="btn" onClick={() => (ui.refused.delete(id), redraw())}>Dismiss</button>
+            <ActionKey type="button" class="btn" onClick={() => (ui.refused.delete(id), redraw(), void call('host.open', { target: refused.target, cwd: refused.cwd }).catch(fail))}>Open {refused.target}</ActionKey>
+            <ActionKey type="button" class="btn" onClick={() => (ui.refused.delete(id), redraw())}>Dismiss</ActionKey>
           </div>
         </div>
       ) : full && id ? (
@@ -293,7 +320,7 @@ function Pane({ project, pane, index, sizes, focused, boardPages }: { boardPages
         <div class="strip" role="status" data-full={id}>
           <p class="meta"><b>{label(id)} is already open in the maximum number of panes.</b></p>
           <p class="qp">Close a view of {label(id)} in another pane, then try again.</p>
-          <div class="qa"><button type="button" class="btn" onClick={() => void attach(id, true)}>Try again</button></div>
+          <div class="qa"><ActionKey type="button" class="btn" onClick={() => void attach(id, true)}>Try again</ActionKey></div>
         </div>
       ) : q ? <QuestionStrip q={q} terminal={id} /> : hasResultChanges(th) && <ResultStrip t={th} />}
     </section>
@@ -308,7 +335,8 @@ function QuestionStrip({ q, terminal }: { q: Question; terminal?: string | null 
   return (
     <div class="strip attn" onKeyDown={(e) => e.key === 'Escape' && terminal && (e.preventDefault(), focusTerminal(terminal))}>
       <p class="meta"><b>{q.reply_via === 'terminal' ? `${who} asks in its terminal` : q.source === 'permission' ? `${who} asks permission` : `${who} asks`}</b>
-        <time>{ago(madeAt(q.id))}</time></p>
+        <time>{ago(madeAt(q.id))}</time>
+        {(ui.narrow ? !ui.peek : !ui.sidebar) && s?.activity.at(-1) === 'Prompt waiting' && <span>Prompt waiting</span>}</p>
       <Ask q={q} who={who} terminal={terminal ? () => focusTerminal(terminal) : undefined} />
     </div>
   );
@@ -367,15 +395,20 @@ function Tab({ project, pane, id, boardPages }: { project: string; pane: L.Pane;
   const pageMaker = boardPage?.maker.agent ?? cachedPage?.maker;
   const pageState = boardPage?.state ?? cachedPage?.state;
   const result = id.startsWith('result:');
-  const terminal = !shows && !projectTab && !result && !pageTab;
-  const c = result ? {s:'ready' as const,words:'Result'} : pageTab ? { s: 'shell' as const, words: '' } : projectTab ? { s: 'shell' as const, words: tip('Switch between Project and terminal', '⌘U') } : shows ? { s: 'shell' as const, words: [shows.kind === 'web' ? shows.target : shownPath(shows.target), openedBy(shows)].filter(Boolean).join('\n') } : cue(id);
+  const sandboxDiff = isSandboxDiffTab(id);
+  const terminal = !shows && !projectTab && !result && !sandboxDiff && !pageTab;
+  const remoteTab = terminal && isRemoteTab(id);
+  const tabTarget = terminal ? tabTargetOf(id) : LOCAL_TARGET;
+  const tabEnv = tabTarget !== LOCAL_TARGET ? envStore.environmentById(tabTarget) : undefined;
+  const tabEnvTag = tabEnv ? (tabEnv.sandbox ? 'Sandbox' : tabEnv.name) : '';
+  const c = result ? {s:'ready' as const,words:'Result'} : sandboxDiff ? { s: 'ready' as const, words: 'Sandbox diff' } : pageTab ? { s: 'shell' as const, words: '' } : projectTab ? { s: 'shell' as const, words: tip('Switch between Project and terminal', '⌘U') } : shows ? { s: 'shell' as const, words: [shows.kind === 'web' ? shows.target : shownPath(shows.target), openedBy(shows)].filter(Boolean).join('\n') } : remoteTab ? { s: 'shell' as const, words: tabEnvTag || 'Connecting' } : cue(id);
   // “Craft”: an agent's tab names the agent and the part it works in or last wrote to, never a cut sentence; where no
   // Agent tabs use the first words of the session name.
-  const agent = !projectTab && !result && !shows && !pageTab && c.s !== 'shell' ? sessionOf(id) : undefined;
+  const agent = !projectTab && !result && !sandboxDiff && !shows && !pageTab && !remoteTab && c.s !== 'shell' ? sessionOf(id) : undefined;
   const name = pageTab ? (boardPage?.title ?? cachedPage?.title ?? pageAddr) : (shows?.title ?? label(id));
   const words = agent && !active ? firstWords(name) : name;
   return (
-    <div class={`tabw${active ? ' on' : ''}${result ? ' result-tab' : ''}${pageTab ? ' page-tab' : ''}${projectTab ? ' project-tab' : c.s === 'shell' && !shows && !pageTab ? ' shl' : ''}`} data-surface={terminal ? 'terminal' : 'page'}>
+    <div class={`tabw${active ? ' on' : ''}${result || sandboxDiff ? ' result-tab' : ''}${pageTab ? ' page-tab' : ''}${projectTab ? ' project-tab' : c.s === 'shell' && !shows && !pageTab ? ' shl' : ''}`} data-surface={terminal ? 'terminal' : 'page'}>
       <button type="button" role="tab" class="tab" aria-label={projectTab ? name : undefined} data-id={id} aria-selected={active} tabIndex={active ? 0 : -1}
         title={pageTab ? undefined : [name, c.words].filter(Boolean).join('\n')} aria-description="Drag onto a terminal to share its space, onto tabs to join them. Right-click for its commands"
         onPointerDown={(e) => grab(e, project, pane.id, id)}
@@ -385,7 +418,7 @@ function Tab({ project, pane, id, boardPages }: { project: string; pane: L.Pane;
           e.currentTarget.focus({preventScroll:true});
           setLayout(project, (cur) => L.select(cur, pane.id, id));
           if (shows) focusPreview(id);
-          else if (!pageTab) focusTerminal(id);
+          else if (!pageTab && !remoteTab && !sandboxDiff) focusTerminal(id);
         }}
         onContextMenu={(e) => popup(e, tabMenu(project, id))}
         onKeyDown={(e) => {
@@ -397,11 +430,11 @@ function Tab({ project, pane, id, boardPages }: { project: string; pane: L.Pane;
           setLayout(project, (cur) => L.select(cur, pane.id, next));
           requestAnimationFrame(() => document.querySelector<HTMLElement>(`.tab[data-id="${CSS.escape(next)}"]`)?.focus());
         }}>
-        {result ? <i class="st" aria-hidden="true"><I n="ret" /></i>
+        {result || sandboxDiff ? <i class="st" aria-hidden="true"><I n="ret" /></i>
           : projectTab ? <i class="st project-tab-icon" aria-hidden="true"><BrandMark size={14} class="projectTab-mark" /></i>
           : pageTab ? <i class="st" aria-hidden="true">{pageMaker && pageMaker !== 'you' ? <Mark maker={pageMaker} size={14} /> : <I n="pad" />}</i>
           : shows ? <i class="st by" data-by={shows.by} role="img" aria-label={openedBy(shows) || 'Preview'}>{shows.by !== 'agent' ? <I n="view" /> : sessionOf(shows.terminal_id) ? <Glyph agent={sessionOf(shows.terminal_id)!.agent} size={14} /> : <I n="term" />}</i>
-          : <Seat agent={sessionOf(id)?.agent} started={records.terminals.get(id)?.agent ?? ui.starting.get(id)?.agent} s={c.s} label={c.words} />}<span class="lbl">{words}</span>{pageTab && pageState && pageState !== 'truth' && <StateSign state={toKitState(pageState)} />}{projectTab && pane.tabs.length > 1 && <Key k="⌘U" />}
+          : <Seat agent={remoteTab ? undefined : sessionOf(id)?.agent} started={remoteTab ? undefined : (records.terminals.get(id)?.agent ?? ui.starting.get(id)?.agent)} s={c.s} label={c.words} />}<span class="lbl">{words}</span>{tabEnvTag && <span class="env-tag">{tabEnvTag}</span>}{pageTab && pageState && pageState !== 'truth' && <StateSign state={toKitState(pageState)} />}{projectTab && pane.tabs.length > 1 && <Key k="⌘U" />}
       </button>
       {projectTab && tabWindow ? <button type="button" class="x" data-window-key title="Move Project back to main window" aria-label="Move Project back to main window" onMouseDown={(e) => e.preventDefault()} onClick={() => putBack(project, id)}><I n="ret" /></button>
         : projectTab ? <button type="button" class="x" data-window-key title="Move Project to new window" aria-label="Move Project to new window" onMouseDown={(e) => e.preventDefault()} onClick={() => moveToWindow(project, id)}><I n="window" /></button>
@@ -475,7 +508,7 @@ const outside = (m: PointerEvent) => m.clientX < 0 || m.clientY < 0 || m.clientX
 async function dropOutside(project: string, id: string, x: number, y: number, grip: { x: number; y: number }) {
   if (project === LOOSE) return;
   const under = (await call('host.window', { do: 'under', x, y }).catch(() => null))?.[0];
-  const prefix = `ws-${project}_`;
+  const prefix = projectWindowLabel(project) + '_';
   if (under && under === homeLabel(project)) return tabWindow ? putBack(project, id) : undefined;
   if (under?.startsWith(prefix)) return moveToOpenWindow(project, id, under.slice(prefix.length));
   moveToWindow(project, id, { x: x - grip.x, y: y - grip.y });

@@ -248,12 +248,13 @@ async function main() {
     const viewSwitch = '[aria-label="Project view"]';
     await click(q(viewSwitch + ' button:last-child'));
     await has(q(viewSwitch + ' button:last-child[aria-pressed=true]'));
-    await has(q('[data-buckets="168"]'));
-    await key('Show month');
+    // The Statistics tab opens on the month and steps to the week.
     const now = new Date();
     const monthDays = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-    await has(q('[data-buckets="' + monthDays + '"]'));
+    await has(q('.st-stacks[data-columns="' + monthDays + '"]'));
     await host.photo('07-statistics-month');
+    await key('Week');
+    await has(q('.st-stacks[data-columns="7"]'));
     await click(q(viewSwitch + ' [aria-label=Board]'));
     await board();
     pass('07 week, month and board');

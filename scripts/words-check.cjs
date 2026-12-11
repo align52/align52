@@ -23,15 +23,15 @@ const { projects } = require('./projects-fixtures.cjs');
 
 /** The labels the rows had before, which did not read by themselves or did not name what the person decides. */
 const OLD = ['Key to put a thought in', 'Delete finished thoughts after', 'Wait before an agent starts a thought', 'From any app', 'A sent thought starts', 'Placing', 'Return in a thought', 'Finished thoughts are kept', 'Tab at the top of the screen', 'Turned into text', 'Key',
-  'Hold to talk', 'Sign-in', 'Name', 'Command', 'Font', 'Size', 'Line height', 'Bold text in bright colours', 'Keep text readable', 'Align52', 'Updates', 'Voice',
+  'Hold to talk', 'Sign-in', 'Name', 'Command', 'Size', 'Line height', 'Bold text in bright colours', 'Keep text readable', 'Align52', 'Updates', 'Voice',
   'Thoughts and history', "A service's key", 'Looked', 'Where your agents have worked', 'Folders Align52 looks in', 'Workspace'];
 /** Words a person does not use (the checklist's rule): placing may stay, its row says what it is. */
 const WORDS = /\b(briefs?|briefed|harness|router|worktrees?|isolated?|cards?)\b/i;
-const SECTIONS = ['thoughts', 'agents', 'models', 'projects', 'voice', 'appearance', 'terminal', 'about'];
+const SECTIONS = ['general', 'agents', 'projects', 'environments', 'appearance', 'voice'];
 const MB = 574_000_000;
 /** Words of the asking build: the Behaviour choices that went with lead's decision 10, and the inbox. */
 const GATES = /Needs you|needs you|When a task’s size is unclear|Show the plan first|Do the task and leave a note|Sending off work|Agents ask you|Agents never|When a build leaves its plan|Stop and wait|Before ending a running session|Count down 10 s|End at once|Build without asking/;
-/** Assertions that hold once the named package of the realignment is joined (docs/build/zD.md, "Waits"). */
+/** Assertions that hold once the named package of the realignment is joined. */
 
 /** An agent's switch as the core words it, from its own source: what the row shows. */
 function option(file, id) {
@@ -55,37 +55,32 @@ function states() {
   };
   const tab = (display) => () => ({ ...scene('busy'), tab: { display, displays: [{ name: '\\\\.\\DISPLAY1', primary: true, width: 2560, height: 1440 }, { name: '\\\\.\\DISPLAY2', primary: false, width: 1920, height: 1080 }] } });
   return [
-    ['models disconnected', busy, SECTIONS],
-    ['models connected', () => {
-      const r = scene('normal');
-      r.prefs.push({id:'own_model',value:{address:'http://127.0.0.1:11434/v1',model:'qwen3:4b'},rev:1});
-      return r;
-    }, ['models','about','voice']],
+    ['Settings', busy, SECTIONS],
     ...[['none', {}], ['part', { have: MB / 4 }], ['fetching', { model: 'fetching', have: MB / 3 }], ['failed', { model: 'failed', have: MB / 3, error: 'No network: the model could not be fetched' }], ['ready', { model: 'ready', have: MB }], ['unsupported', { supported: false }]]
-      .map(([name, s]) => [`speech here ${name}`, speech({ model: 'none', ...s }), ['voice', 'about']]),
+      .map(([name, s]) => [`speech here ${name}`, speech({ model: 'none', ...s }), ['voice', 'general']]),
     ...[['off'], ['current', '1.3.0'], ['available', '1.3.0'], ['downloading', '1.3.0'], ['installing', '1.3.0'], ['failed', '1.3.0']]
-      .map(([state, version]) => [`update ${state}`, update({ state, version, notes: '', percent: 40, why: 'GitHub could not be reached' }), ['about']]),
+      .map(([state, version]) => [`update ${state}`, update({ state, version, notes: '', percent: 40, why: 'GitHub could not be reached' }), ['general']]),
     // The person turned off asking by itself: never checked, checking once at their word, and found nothing newer.
     ...[['unknown'], ['looking'], ['current', '1.3.0'], ['available', '1.3.0']].map(([state, version]) => [`update ${state}, asking by itself off`, () => {
       const r = update({ state, version, notes: '', percent: 40, why: '' })();
       r.prefs = [...(r.prefs || []), { id: 'update_checks', rev: 9, value: false }];
       return r;
-    }, ['about']]),
+    }, ['general']]),
     ['agents of every kind', agents, ['agents']],
     // A project's details opened: where its agent works, with Git and without.
     ['a project\'s details', () => projects('settings'), ['projects']], ['a project\'s details, no Git', () => projects('settings'), ['projects']],
-    ['finished thoughts kept 30 days, a key kept', () => { const r = flow(scene('busy'), 'plain'); r.prefs.push({ id: 'keep_days', rev: 9, value: 30 }, { id: 'hold', rev: 9, value: 0 }); return r; }, ['thoughts', 'about', 'voice']],
-    ['the capture key taken', () => ({ ...scene('busy'), capture: null }), ['thoughts']],
+    ['finished thoughts kept 30 days, a key kept', () => { const r = flow(scene('busy'), 'plain'); r.prefs.push({ id: 'keep_days', rev: 9, value: 30 }, { id: 'hold', rev: 9, value: 0 }); return r; }, ['general', 'voice']],
+    ['the capture key taken', () => ({ ...scene('busy'), capture: null }), ['general']],
     // A copy that takes no keys from other apps (a review build): no recorder, and why.
-    ['no keys from other apps', () => ({ ...scene('busy'), takes: false }), ['thoughts', 'voice']], ['Windows, no keys from other apps', () => ({ ...scene('busy'), takes: false }), ['thoughts'], 'windows'],
+    ['no keys from other apps', () => ({ ...scene('busy'), takes: false }), ['general', 'voice']], ['Windows, no keys from other apps', () => ({ ...scene('busy'), takes: false }), ['general'], 'windows'],
     // Opening at login, in each state the system can be in, and each copy that cannot.
     ...[{ state: 'off' }, { state: 'on' }, { state: 'approve' }, ...['review', 'check', 'unsigned'].map((why) => ({ state: 'unavailable', why }))]
-      .map((login) => [`opening at login ${login.state}${login.why ? `, ${login.why}` : ''}`, () => ({ ...scene('busy'), login }), ['thoughts']]),
+      .map((login) => [`opening at login ${login.state}${login.why ? `, ${login.why}` : ''}`, () => ({ ...scene('busy'), login }), ['general']]),
     ...[{ state: 'off' }, { state: 'on' }, { state: 'unavailable', why: 'uninstalled' }]
-      .map((login) => [`Windows, opening at login ${login.state}`, () => ({ ...scene('busy'), login }), ['thoughts'], 'windows']),
-    ['Windows, opening at login, no tab', () => ({ ...tab('off')(), login: { state: 'on' } }), ['thoughts'], 'windows'],
-    ['Windows', busy, SECTIONS, 'windows'], ['Windows, the tab on Display 2', tab('\\\\.\\DISPLAY2'), ['thoughts'], 'windows'],
-    ['Windows, no tab', tab('off'), ['thoughts'], 'windows'], ['Windows, the tab where last opened', tab('pointer'), ['thoughts'], 'windows'],
+      .map((login) => [`Windows, opening at login ${login.state}`, () => ({ ...scene('busy'), login }), ['general'], 'windows']),
+    ['Windows, opening at login, no tab', () => ({ ...tab('off')(), login: { state: 'on' } }), ['general'], 'windows'],
+    ['Windows', busy, SECTIONS, 'windows'], ['Windows, the tab on Display 2', tab('\\\\.\\DISPLAY2'), ['general'], 'windows'],
+    ['Windows, no tab', tab('off'), ['general'], 'windows'], ['Windows, the tab where last opened', tab('pointer'), ['general'], 'windows'],
   ];
 }
 
@@ -97,8 +92,9 @@ function rows() {
     const controls = [...c.querySelectorAll('button, input, [role=radio], [role=switch], .rec')].filter((b) => !b.matches('.disc, .disc *'));
     // What stands in the row as a sentence of help (an error or a status is what wants the person, and stays).
     return { label: text(r.querySelector(':scope>.t')), help: [...c.querySelectorAll(':scope>.hint:not(.err):not([role=status])')].map(text), controls: controls.length,
-      buttonsOnly: controls.every((b) => b.matches('.btn')), lines: [...r.querySelectorAll(':scope>.c .line .t')].map(text) };
-  }).concat([...document.querySelectorAll('.set-pane>.list .line')].map((l) => ({ label: text(l.querySelector('.t')), help: [], controls: 1, buttonsOnly: false, line: true })));
+      buttonsOnly: controls.length > 0 && controls.every(b => b.matches('button') && (text(b) || b.getAttribute('aria-label'))), lines: [...r.querySelectorAll(':scope>.c .line .t')].map(text) };
+  }).concat([...document.querySelectorAll('.env-list .env-name')].map(e => ({ label: text(e), help: [], line: true })),
+    [...document.querySelectorAll('.set-pane>.list .line')].map((l) => ({ label: text(l.querySelector('.t')), help: [], controls: 1, buttonsOnly: false, line: true })));
 }
 /** In the page: where the pointer goes to be on row `i`, and the first control of it that takes the keyboard. */
 function where(i) {
@@ -136,21 +132,21 @@ async function main() {
         await page.waitForTimeout(450);
         // Expanded agent rows and the agents folded away.
         if (at === 'agents' && state === 'agents of every kind') {
-          await page.evaluate(() => [...document.querySelectorAll('.set-pane :is(.fold-l, .chev)')].forEach((b) => b.click()));
+          await page.evaluate(() => [...document.querySelectorAll('.set-pane :is(.agent-fold, .fold-detail)')].forEach((b) => b.click()));
           await page.waitForTimeout(250);
         }
         if (state.startsWith("a project's details")) {
           const folders = await page.evaluate(() => window.__fake.records.projects.filter(p => p.open && p.kind === 'folder'));
           for (const p of folders) {
-            await page.getByRole('button',{name:'Project',exact:true}).click();
-            await page.getByRole('menuitemradio',{name:p.name,exact:true}).click();
+            const summary = page.getByRole('button',{name:p.name + ' settings',exact:true});
+            if (await summary.getAttribute('aria-expanded') !== 'true') await summary.click();
             const choices = page.getByRole('radiogroup', {name:p.name + ' working folder'});
             if ((await choices.count() > 0) !== p.git) failures.add(`${state}: ${p.name} working folder choices differ from Git status`);
           }
         }
         const where_ = `${state}, ${at}`;
         const found = await page.evaluate(rows);
-        if (!found.length) failures.add(`${where_}: no row`);
+        if (!found.length && !await page.locator('.env-row, .project-summary').count()) failures.add(`${where_}: no row`);
         await page.evaluate(() => document.activeElement?.blur());
         let rest = null;
         for (const [i, r] of found.entries()) {
@@ -203,7 +199,7 @@ async function main() {
         }
       }
       // The sheet Settings opens for a speech service.
-      if (state.startsWith('models ')) {
+      if (state === 'Settings') {
         await page.evaluate(() => ((window.__ws.ui.sheet = { kind: 'speech' }), window.__motion.redraw()));
         await page.waitForTimeout(450);
         sheets++;

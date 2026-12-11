@@ -204,6 +204,8 @@ fn project(name: &str) -> Project {
         aliases: Vec::new(),
         git: true,
         isolate: Isolate::Busy,
+        sandbox_image: None,
+        sandbox_network: None,
         open: true,
         available: true,
     }
@@ -211,7 +213,6 @@ fn project(name: &str) -> Project {
 
 fn thought(id: ThoughtId, mode: Mode, phase: Phase, text: &str) -> Thought {
     Thought {
-        local_server: None,
         card_id: None,
         id,
         rev: Rev::ZERO,
@@ -230,6 +231,7 @@ fn thought(id: ThoughtId, mode: Mode, phase: Phase, text: &str) -> Thought {
         placed: None,
         agent: None,
         model: None,
+        effort: None,
         workdir: None,
         hold_until: None,
         read: false,
@@ -497,6 +499,7 @@ fn put_writes_each_plain_collection_and_the_writer_sees_its_own_change() {
         color: Some("red".into()),
         aliases: Some(vec!["tt".into()]),
         isolate: Some(Isolate::Never),
+        ..ProjectPatch::default()
     };
     let r = put(&mut w, PutTarget::Projects { id: p.id, patch }, None).unwrap();
     let edited = Project {
@@ -673,6 +676,9 @@ fn put_refuses_what_is_not_plain_data_and_writes_nothing() {
 #[test]
 fn the_settings_preferences_are_stored_refused_in_a_sentence_and_restored_by_delete() {
     let data = Folder::new("tr");
+    let startup_theme =
+        || align52_core::store::Store::window_theme(&data.0.join("core.db")).unwrap();
+    assert_eq!(startup_theme(), align52_proto::WindowTheme::Graphite);
     let core = Core::start(&data);
     let mut w = core.device();
     let key = json!({"control": false, "alt": true, "shift": true, "meta": false, "code": "KeyK"});
@@ -686,13 +692,9 @@ fn the_settings_preferences_are_stored_refused_in_a_sentence_and_restored_by_del
         ("terminal_bold_bright", json!(false)),
         ("terminal_contrast", json!(false)),
         ("text_size", json!("small")),
+        ("theme", json!("umber")),
         ("update_checks", json!(false)),
         ("question_key", two("KeyB")),
-        (
-            "yes_key",
-            json!({"control": false, "alt": true, "shift": true, "meta": false, "code": "KeyY"}),
-        ),
-        ("no_key", two("KeyH")),
     ];
     for (id, value) in &settings {
         let args = json!({"c": "prefs", "id": id, "patch": value});
@@ -719,13 +721,7 @@ fn the_settings_preferences_are_stored_refused_in_a_sentence_and_restored_by_del
         ok => panic!("{id} took {ok:?}"),
     };
     let invalid = |why: &str| (Code::Invalid, why.to_owned());
-    for id in [
-        "capture_key",
-        "talk_key",
-        "question_key",
-        "yes_key",
-        "no_key",
-    ] {
+    for id in ["capture_key", "talk_key", "question_key"] {
         for (patch, why) in [
             (held(false, "Space"), align52_proto::Shortcut::BARE),
             (held(true, "Hyper"), align52_proto::Shortcut::NO_KEY),
@@ -740,20 +736,13 @@ fn the_settings_preferences_are_stored_refused_in_a_sentence_and_restored_by_del
     // sentence names the key that has it already.
     let taken_by = |id: PrefKey| align52_proto::Shortcut::taken(id).unwrap();
     for (id, patch, why) in [
-        ("capture_key", two("KeyH"), taken_by(PrefKey::NoKey)),
         ("capture_key", two("Space"), taken_by(PrefKey::TalkKey)),
         ("talk_key", two("KeyB"), taken_by(PrefKey::QuestionKey)),
         ("talk_key", key.clone(), taken_by(PrefKey::CaptureKey)),
         ("question_key", key.clone(), taken_by(PrefKey::CaptureKey)),
-        ("yes_key", two("KeyH"), taken_by(PrefKey::NoKey)),
-        ("no_key", two("Space"), taken_by(PrefKey::TalkKey)),
     ] {
         assert_eq!(said(&mut w, id, patch), invalid(why), "{id}");
     }
-    assert_eq!(
-        taken_by(PrefKey::NoKey),
-        "Align52 already uses that combination to answer No"
-    );
     // Align52's own window's keys, on this system, for every key; the
     // system's command modifier alone for a key taken from other apps, and
     // a text field's own keys for the key held to talk.
@@ -761,13 +750,7 @@ fn the_settings_preferences_are_stored_refused_in_a_sentence_and_restored_by_del
     let as_json = |k: &align52_proto::Shortcut| serde_json::to_value(k).unwrap();
     let new_task = align52_proto::keys::shortcut("⌘N", mac).unwrap();
     let says = if mac { "⌘N" } else { "Ctrl+N" };
-    for id in [
-        "capture_key",
-        "talk_key",
-        "question_key",
-        "yes_key",
-        "no_key",
-    ] {
+    for id in ["capture_key", "talk_key", "question_key"] {
         let why = format!("Align52 uses {says} for New session");
         assert_eq!(said(&mut w, id, as_json(&new_task)), invalid(&why), "{id}");
     }
@@ -777,7 +760,7 @@ fn the_settings_preferences_are_stored_refused_in_a_sentence_and_restored_by_del
     } else {
         "Other apps use Ctrl with a single key: hold Alt or Shift as well"
     };
-    for id in ["capture_key", "question_key", "yes_key", "no_key"] {
+    for id in ["capture_key", "question_key"] {
         assert_eq!(said(&mut w, id, alone.clone()), invalid(other_apps), "{id}");
     }
     let select_all =
@@ -787,23 +770,6 @@ fn the_settings_preferences_are_stored_refused_in_a_sentence_and_restored_by_del
         if mac { "⌘A" } else { "Ctrl+A" }
     );
     assert_eq!(said(&mut w, "talk_key", select_all), invalid(&field));
-    // None is this system's own key, which is refused while the capture key is it.
-    let mac = cfg!(target_os = "macos");
-    let usual = align52_proto::Shortcut::answer(mac, align52_proto::AnswerKey::No);
-    let taken = json!({"c": "prefs", "id": "capture_key", "patch": usual});
-    assert!(matches!(
-        raw(&mut w, "put", taken),
-        align52_proto::Outcome::Ok(_)
-    ));
-    assert_eq!(
-        said(&mut w, "no_key", json!(null)),
-        invalid(taken_by(PrefKey::CaptureKey))
-    );
-    let back = json!({"c": "prefs", "id": "capture_key", "patch": key});
-    assert!(matches!(
-        raw(&mut w, "put", back),
-        align52_proto::Outcome::Ok(_)
-    ));
     assert_eq!(
         said(&mut w, "keep_days", json!(3651)),
         invalid("Finished tasks are kept for 1 to 3650 days, or for ever with 0")
@@ -813,6 +779,7 @@ fn the_settings_preferences_are_stored_refused_in_a_sentence_and_restored_by_del
         ("terminal_bold_bright", json!(1)),
         ("terminal_contrast", json!(null)),
         ("text_size", json!("huge")),
+        ("theme", json!("unknown")),
         ("update_checks", json!("never")),
     ] {
         assert_eq!(said(&mut w, id, patch).0, Code::Invalid, "{id}");
@@ -833,6 +800,7 @@ fn the_settings_preferences_are_stored_refused_in_a_sentence_and_restored_by_del
 
     drop(w);
     core.stop();
+    assert_eq!(startup_theme(), align52_proto::WindowTheme::Umber);
     let core = Core::start(&data);
     let mut w = core.device();
     assert_eq!(stored(&mut w), wanted, "after a restart");
@@ -840,6 +808,7 @@ fn the_settings_preferences_are_stored_refused_in_a_sentence_and_restored_by_del
         let deleted = raw(&mut w, "delete", json!({"c": "prefs", "id": id}));
         assert!(matches!(deleted, align52_proto::Outcome::Ok(_)), "{id}");
     }
+    assert_eq!(startup_theme(), align52_proto::WindowTheme::Graphite);
     assert_eq!(stored(&mut w), settings.clone().map(|_| None));
 }
 

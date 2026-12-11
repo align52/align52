@@ -1,8 +1,8 @@
 #!/bin/bash
 # Resolve each connection independently. SSH verifies the VM's pinned host key.
 set -eu
-vmx=${ALIGN52_VMX:-"$HOME/Virtual Machines.localized/align52-win.vmwarevm/align52-win.vmx"}
-ip=$("$HOME/.ssh/align52-win-fusion" getGuestIPAddress "$vmx") || {
+vmx=${ALIGN52_VMX:?Set ALIGN52_VMX to the VM configuration file}
+ip=$("${ALIGN52_VMRUN:-$(dirname "$0")/vmrun.py}" getGuestIPAddress "$vmx") || {
   # Tools can be unavailable while Windows replaces a driver or awaits reboot.
   ip=$(python3 - "$vmx" <<'PY'
 import pathlib, re, sys

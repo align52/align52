@@ -5,6 +5,7 @@ use crate::{
     serve::Core,
 };
 use std::io::{Read, Seek, Write};
+use std::rc::Rc;
 
 pub(crate) fn upload(cx: &mut Cx, args: UploadPage) -> Result<(), Error> {
     let mut uploads = cx.link.page_uploads.borrow_mut();
@@ -32,7 +33,9 @@ pub(crate) fn edit(cx: &mut Cx, args: EditPage) -> Result<String, Error> {
     let project = super::super::project(cx, args.project_id)?;
     let writer = super::super::writer(cx);
     let agent = record::actor(&super::super::author(cx)?).to_owned();
+    let origin = board::local_origin(cx, project.id, &args.edit)?;
     let maker = PageMaker {
+        target: writer.and_then(|_| origin.as_ref().map(|r| r.member.target.to_string())),
         agent,
         session: writer.map(|w| w.session),
     };
@@ -59,7 +62,8 @@ pub(crate) fn edit(cx: &mut Cx, args: EditPage) -> Result<String, Error> {
     let turn = crate::plan_runs::session(cx)
         .ok()
         .and_then(|s| cx.core.plan_runs.page_turns.active(s.id, s.turn));
-    let reply = locked(Path::new(&project.folder), |p| {
+    let reply = locked(Path::new(&project.folder), |mut p| {
+        p.remote_edit = origin;
         p.writing(writer)
             .edit_pages_from(&source, args.edit, input, maker, turn)
     })?;
@@ -72,9 +76,19 @@ pub(crate) fn edit(cx: &mut Cx, args: EditPage) -> Result<String, Error> {
 }
 pub(crate) fn anchor_notes(cx: &mut Cx, args: PageAnchorNotes) -> Result<Vec<String>, Error> {
     let p = super::super::project(cx, args.project_id)?;
-    let source = checkout(cx, Path::new(&p.folder));
+    let source = if cx.core.boards.saved.contains_key(&p.id) {
+        PathBuf::from(&p.folder)
+    } else {
+        checkout(cx, Path::new(&p.folder))
+    };
     with_lock(Path::new(&p.folder), |root| {
-        anchors::notes(root, &source, &args.name, &args.version)
+        let mut notes = anchors::notes(root, &source, &args.name, &args.version)?;
+        if cx.core.boards.saved.contains_key(&p.id) {
+            let mut index = decode(files::document(root, INDEX)?.as_deref())?;
+            let (key, _) = resolve_saved(root, &mut index, &args.name)?;
+            board::local_notes(cx.core, p.id, &index[&key].anchors, &mut notes)?;
+        }
+        Ok(notes)
     })
 }
 pub(crate) fn content(cx: &mut Cx, args: FetchPage) -> Result<PageContent, Error> {
@@ -82,10 +96,24 @@ pub(crate) fn content(cx: &mut Cx, args: FetchPage) -> Result<PageContent, Error
     locked(Path::new(&p.folder), |p| p.current_page_content(args))
 }
 pub(crate) fn list(cx: &mut Cx, args: ListPages) -> Option<Control> {
-    let result = super::super::project(cx, args.project_id).and_then(|p| {
+    let agent = matches!(cx.who, Caller::Session(_));
+    let project = super::super::project(cx, args.project_id);
+    list_for(cx, args, project, agent, None)
+}
+pub(crate) fn list_for(
+    cx: &mut Cx,
+    args: ListPages,
+    project: Result<Project, Error>,
+    agent: bool,
+    subscription: Option<Uuid>,
+) -> Option<Control> {
+    let result = project.and_then(|p| {
         watch::open(cx.core, p.id, Path::new(&p.folder))?;
         cx.core.plans.page_waits.retain(|w| {
-            if std::rc::Rc::ptr_eq(&w.link, cx.link) {
+            if std::rc::Rc::ptr_eq(&w.link, cx.link)
+                && w.subscription == subscription
+                && w.project == p.id
+            {
                 w.link.send(&call::PagesList::reply(
                     w.call,
                     Err(Error::new(
@@ -98,6 +126,28 @@ pub(crate) fn list(cx: &mut Cx, args: ListPages) -> Option<Control> {
                 true
             }
         });
+        if subscription.is_some() && args.since.is_some() {
+            // The fan-in uses one host connection. Reap an abandoned window's wait even
+            // when the board is quiet, without changing ordinary local subscriptions.
+            let (me, source, request, project) =
+                (cx.core.me.clone(), Rc::downgrade(cx.link), cx.id, p.id);
+            tokio::task::spawn_local(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(90)).await;
+                let (Some(core), Some(link)) = (me.upgrade(), source.upgrade()) else {
+                    return;
+                };
+                let mut core = core.borrow_mut();
+                if let Some(wait) = core
+                    .plans
+                    .page_waits
+                    .iter_mut()
+                    .find(|w| w.call == request && Rc::ptr_eq(&w.link, &link))
+                {
+                    wait.since = None;
+                    core.plans.signal(project);
+                }
+            });
+        }
         let min_scan = cx.core.plans.next_scan(p.id);
         cx.core.plans.page_waits.push(Wait {
             project: p.id,
@@ -105,7 +155,8 @@ pub(crate) fn list(cx: &mut Cx, args: ListPages) -> Option<Control> {
             call: cx.id,
             since: args.since,
             cursor: args.cursor,
-            agent: matches!(cx.who, Caller::Session(_)),
+            agent,
+            subscription,
             min_scan,
         });
         cx.core.plans.signal(p.id);
@@ -120,6 +171,7 @@ pub(crate) struct Wait {
     since: Option<String>,
     cursor: Option<PageCursor>,
     agent: bool,
+    subscription: Option<Uuid>,
     min_scan: u64,
 }
 pub(crate) fn answer(
@@ -181,6 +233,9 @@ pub(crate) fn answer(
     });
 }
 pub(crate) fn ended(core: &mut Core, s: &Session) {
+    if core.boards.runner(s.project_id) {
+        return;
+    }
     let result = effects::read(core, |tx| tx.project(s.project_id)).and_then(|p| {
         let Some(p) = p else { return Ok(()) };
         let root = Path::new(&p.folder);
@@ -200,7 +255,15 @@ pub(crate) fn ended(core: &mut Core, s: &Session) {
                     session: s.id,
                     terminal,
                 }))
-                .end_pages(s.id, &s.agent)
+                .end_pages(
+                    s.id,
+                    &s.agent,
+                    core.boards
+                        .saved
+                        .get(&p.id)
+                        .map(|s| s.bind.member_target.to_string())
+                        .as_deref(),
+                )
             })?;
             core.plans.signal(p.id);
         }
@@ -215,6 +278,9 @@ pub(crate) fn ended(core: &mut Core, s: &Session) {
 pub(crate) fn recover(core: &mut Core) -> Result<(), Error> {
     let projects = effects::read(core, |tx| tx.projects())?;
     for p in projects {
+        if core.boards.runner(p.id) {
+            continue;
+        }
         let root = Path::new(&p.folder);
         if !root.join(DIR).join(INDEX).is_file() {
             continue;
@@ -235,4 +301,49 @@ pub(crate) fn recover(core: &mut Core) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+/// Receipts belong to this device's data directory. They never enter the board journal.
+pub(crate) fn run_receipt(cx: &mut Cx, args: PageRunReceipt) -> Result<bool, Error> {
+    local_run_receipt(cx.core.terminals.data(), &args)
+}
+
+fn local_run_receipt(data: &Path, args: &PageRunReceipt) -> Result<bool, Error> {
+    let generation =
+        Uuid::parse_str(&args.generation).map_err(|_| invalid("Invalid page generation."))?;
+    let dir = data.join("page-runs");
+    let path = dir.join(generation.to_string());
+    if args.record {
+        fs::create_dir_all(&dir).map_err(files::write_err)?;
+        match fs::File::create_new(path) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(true),
+            Err(e) => Err(files::write_err(e)),
+        }
+    } else {
+        path.try_exists().map_err(files::read_err)
+    }
+}
+
+#[cfg(test)]
+mod receipt_tests {
+    use super::*;
+    #[test]
+    fn receipts_survive_reopening_only_on_the_device_and_generation_that_ran() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        let mut args = PageRunReceipt {
+            generation: Uuid::now_v7().to_string(),
+            record: false,
+        };
+        assert!(!local_run_receipt(a.path(), &args).unwrap());
+        args.record = true;
+        assert!(local_run_receipt(a.path(), &args).unwrap());
+        assert!(local_run_receipt(a.path(), &args).unwrap());
+        args.record = false;
+        assert!(local_run_receipt(a.path(), &args).unwrap());
+        assert!(!local_run_receipt(b.path(), &args).unwrap());
+        args.generation = Uuid::now_v7().to_string();
+        assert!(!local_run_receipt(a.path(), &args).unwrap());
+    }
 }

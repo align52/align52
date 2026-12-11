@@ -1,5 +1,7 @@
+import type { SessionPick } from '../../workspace/session-choice.ts';
 // Device writes and prompt delivery use the workspace's existing connection and terminal engines.
 import type { Session, Terminal, Thought } from '../../../../core/proto/protocol.ts';
+import { envStore } from '../../workspace/environments.ts';
 import { uuid7 } from '../../client.ts';
 import { isSupportedAgent, sanitizePaste, toGiveSessions, type SendableThing, type SessionPromptBridge, type SupportedAgentId } from './give.ts';
 import type { PagesCaller } from './store.ts';
@@ -11,10 +13,10 @@ export function createWorkspacePagesCaller(): PagesCaller {
   };
 }
 
-type Destination = { session: string } | { resume: string } | { agent: SupportedAgentId };
+type Destination = { session: string } | { resume: string } | { agent: SupportedAgentId; pick?: SessionPick };
 type GiveRequest = { project: string; to: Destination; text: string };
 type Target = { project: string; text: string } & ({ session: string } | { launch: string; agent: SupportedAgentId });
-type SessionRow = Pick<Session, 'id' | 'project_id' | 'terminal_id' | 'state' | 'agent'>;
+type SessionRow = Pick<Session, 'id' | 'project_id' | 'terminal_id' | 'state' | 'agent' | 'resume'>;
 type Snapshot = {
   sessions: ReadonlyMap<string, SessionRow>;
   thoughts: ReadonlyMap<string, Pick<Thought, 'session_id' | 'phase'>>;
@@ -32,7 +34,7 @@ export function promptTarget(target: Target, records: Snapshot): SessionRow | un
     !isSupportedAgent(session.agent) || ('agent' in target && session.agent !== target.agent)) {
     throw Error('That session is no longer available.');
   }
-  if (!session.terminal_id || session.state === 'starting') return;
+  if (!session.terminal_id) return;
   const terminal = records.terminals.get(session.terminal_id);
   if (!terminal) return;
   if (terminal.state !== 'running') throw Error('The session’s terminal has closed.');
@@ -81,6 +83,7 @@ async function drain(direct?: Target) {
   if (!pending.size) return;
   const model = await import('../../workspace/model.ts');
   const { engines } = await import('../../workspace/terminal.ts');
+  if (envStore.isTargetOffline(model.records.activeTarget)) return;
   for (const target of pending) {
     try {
       if (!model.records.projects.get(target.project)?.open) throw Error('The project has closed.');
@@ -95,7 +98,7 @@ async function drain(direct?: Target) {
         void model.attach(terminal);
         continue;
       }
-      pending.delete(target);
+      if (!pending.delete(target)) continue;
       model.focusSession(session.id);
       await model.call('pages.give', {
         project_id: target.project, session_id: session.id, text: target.text,
@@ -151,7 +154,7 @@ async function deliverRequest(request: GiveRequest): Promise<'queued' | 'pasted'
     const cancel = model.awaitAgentTab(launch, project);
     try {
       // The same empty capture as the workspace's managed New session. Never put the draft into a task.
-      await model.call('thought.capture', { id: launch, project_id: project, agent: to.agent, source: 'typed', text: '', strokes: [] });
+      await model.call('thought.capture', { id: launch, project_id: project, ...to.pick, agent: to.agent, source: 'typed', text: '', strokes: [] });
     } catch (error) {
       cancel();
       throw error;
@@ -167,7 +170,7 @@ export function createWorkspacePromptBridge(project: string): SessionPromptBridg
   return {
     pasteIntoSession: (session, text) => deliverRequest({ project, to: { session }, text }),
     resumeSession: (projectId, session, text) => deliverRequest({ project: projectId, to: { resume: session }, text }),
-    startSessionWithPaste: (projectId, agent, text) => deliverRequest({ project: projectId, to: { agent }, text }),
+    startSessionWithPaste: (projectId, agent, text, pick) => deliverRequest({ project: projectId, to: { agent, pick }, text }),
     async writeClipboard(text) {
       await (await import('../../page.ts')).call('host.clipboard', { text });
     },

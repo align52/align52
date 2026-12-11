@@ -1,3 +1,5 @@
+import { Key as ActionKey } from '../kit/key.tsx';
+import { Key as Action } from '../kit/index.ts';
 import { Failed, Loading } from '../signs/index.tsx';
 import type { AgentHealth } from '../../../core/proto/protocol.ts';
 import type { ComponentChildren } from 'preact';
@@ -67,7 +69,7 @@ export function firstStart() {
 
 /** Settings › About: the welcome again, from the first step. */
 export function WelcomeRow() {
-  return <Row name="Welcome"><button type="button" class="btn" onClick={() => showWelcome('projects')}>Show again</button></Row>;
+  return <Row name="Welcome"><Action onClick={() => showWelcome('projects')}>Show welcome again</Action></Row>;
 }
 
 // ——— The page of a step ———
@@ -89,12 +91,12 @@ function Page({ title, aside, says, primary, other, children }: { title: string;
         {says && <p class="wc-s">{says}</p>}
         <div class="wc-b">{children}</div>
         <div class="wc-a">
-          {primary && !primary.card && <button type="button" class="key" id="wc-go" disabled={primary.off} onClick={primary.do}><I n="ret" /><span>{primary.label}</span></button>}
-          {other && <button type="button" class="btn lg" onClick={other.do}>{other.label}</button>}
+          {primary && !primary.card && <ActionKey rank="primary" type="button" class="key" id="wc-go" disabled={primary.off} onClick={primary.do}><I n="ret" /><span>{primary.label}</span></ActionKey>}
+          {other && <ActionKey type="button" class="btn lg" onClick={other.do}>{other.label}</ActionKey>}
         </div>
         <footer class="wc-f">
           <ol class="wc-m" aria-label={`Step ${at + 1} of ${STEPS.length}`}>{STEPS.map((s, i) => <li key={s} data-on={i === at || undefined} data-done={i < at || undefined} />)}</ol>
-          <button type="button" class="wc-skip" onClick={next}>Skip</button>
+          <ActionKey rank="quiet" type="button" class="wc-skip" onClick={next}>Skip</ActionKey>
         </footer>
       </div>
     </div>
@@ -118,7 +120,7 @@ function Agents() {
           <div class="wc-r" key={a.id}>
             <Glyph agent={a.id} size={20} tone={a.signed_in === false ? 'quiet' : undefined} /><button type="button" class="t" title={[a.name, a.version].filter(Boolean).join(' ')}
               aria-expanded={expanded === a.id} onClick={() => expand(expanded === a.id ? '' : a.id)}>{a.name}</button><span class="x">{a.version}</span>
-            {a.signed_in === false && canSignIn(a) && <button type="button" class="btn" onClick={() => signInTo(a)}>Sign in</button>}
+            {a.signed_in === false && canSignIn(a) && <ActionKey type="button" class="btn" onClick={() => signInTo(a)}>Sign in</ActionKey>}
             {expanded === a.id && <p class="wc-agent-detail">{[a.name, a.version].filter(Boolean).join(' ')}</p>}
           </div>
         ))}
@@ -173,16 +175,16 @@ function Voice4() {
         <dt>Hold to talk</dt><dd><Key k={keyName(talkKey())} /></dd>
         <dt>Microphone</dt>
         <dd>
-          <button type="button" class="btn" onClick={() => void tryIt()}>{trial ? 'Stop' : 'Listen'}</button>
+          <ActionKey type="button" class="btn" onClick={() => void tryIt()}>{trial ? 'Stop' : 'Listen'}</ActionKey>
           {trial && <Level l={trial.level} size={24} />}
           {said && <Failed as="span" class="warn">{said}</Failed>}
         </dd>
         <dt>Speech recognition</dt>
         <dd>
           {!readError && (failure ? <Failed as="span" class="warn">{failure}</Failed> : <span>{state}</span>)}
-          {readError && <Failed>Align52 could not read speech recognition. {readError} <button class="btn" onClick={read}>Read speech settings again</button></Failed>}
+          {readError && <Failed>Align52 could not read speech recognition. {readError} <ActionKey class="btn" onClick={read}>Read speech settings again</ActionKey></Failed>}
           {l?.model === 'fetching' && <span class="x">{share(l.have, l.of)}</span>}
-          {!readError && !service && l?.supported && l.model !== 'ready' && l.model !== 'fetching' && <button type="button" class="btn" onClick={install}>Download {size(l.of)}</button>}
+          {!readError && !service && l?.supported && l.model !== 'ready' && l.model !== 'fetching' && <ActionKey rank="primary" type="button" class="btn" onClick={install}>Download {size(l.of)}</ActionKey>}
           {l?.model === 'fetching' && <Loading local label="Speech model download" transfer={{ have: l.have, total: l.of, stop: () => void model('stop').catch(fail) }} />}
         </dd>
       </dl>

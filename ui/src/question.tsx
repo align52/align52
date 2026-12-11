@@ -1,3 +1,4 @@
+import { Key as ActionKey } from './kit/key.tsx';
 // A question under its terminal: stated once and in full, its
 // answers as key caps on 1 to 9, a reply in the person's own words on T. One only its terminal can answer offers the
 // way there instead. The keys act only while the question's own element has the keyboard, never the terminal's.
@@ -5,8 +6,8 @@ import { useState } from 'preact/hooks';
 import type { AnswerQuestion, Question } from '../../core/proto/protocol.ts';
 import { agentName, records } from './page.ts';
 import { call, fail, focus, pref } from './page.ts';
-import { control, mine, talk } from './speech/record.ts';
-import { Answer, I, Key, Level } from './ui.tsx';
+import { control } from './speech/record.ts';
+import { Answer, I, Key } from './ui.tsx';
 
 type Response = AnswerQuestion extends infer A ? (A extends { id: string } ? Omit<A, 'id'> : never) : never;
 
@@ -52,15 +53,13 @@ function Answers({ q, terminal, who }: { q: Question; terminal?: () => void; who
       </div>
     );
   // Speech into the reply: its words arrive in the field, and nothing is sent before Return.
-  const d = talk.field?.closest<HTMLElement>('[data-question]')?.dataset.question === q.id ? mine() : undefined;
-  const hears = d?.phase === 'recording' || d?.phase === 'transcribing';
   const field = (e: Event) => (e.currentTarget as HTMLElement).closest('.reply')!.querySelector('input');
   return (
     <div class="qa">
       {answers(q).map((label, i) => (i < 9 ? <Answer k={String(i + 1)} title={label} label={label} onClick={() => void choose(q, i)} /> : null))}
-      <label class="reply" data-hears={hears || undefined}>
-        {d?.phase === 'recording' ? <Level size={14} l={d.level / 100} /> : <Key k="T" cap />}
-        <input aria-label="Reply" placeholder={d?.phase === 'recording' ? 'Listening' : hears ? 'Transcribing…' : q.kind === 'text' ? 'Your answer' : 'Reply'} autocomplete="off" spellcheck={false}
+      <label class="reply">
+        <Key k="T" cap />
+        <input aria-label="Reply" placeholder={q.kind === 'text' ? 'Your answer' : 'Reply'} autocomplete="off" spellcheck={false}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.isComposing) {
               const text = e.currentTarget.value.trim();
@@ -72,10 +71,10 @@ function Answers({ q, terminal, who }: { q: Question; terminal?: () => void; who
               focus(e.currentTarget.closest<HTMLElement>('[data-question]'));
             }
           }} />
-        <button type="button" class="mic" data-off={!pref('speech_by') || undefined} aria-label="Talk" title="Hold to record, or click to start and stop recording"
+        <ActionKey rank="quiet" square type="button" class="mic" data-off={!pref('speech_by') || undefined} aria-label="Talk" title="Hold to record, or click to start and stop recording"
           onPointerDown={(e) => control.down(e, field(e))} onClick={(e) => control.key(e, field(e))}>
           <I n="mic" />
-        </button>
+        </ActionKey>
       </label>
     </div>
   );

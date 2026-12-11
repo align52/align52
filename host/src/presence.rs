@@ -18,6 +18,7 @@ pub enum Shows {
 /// The question the answer keys act on (`glance`), as far as the rule needs it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Asks {
+    pub target: Option<align52_proto::Uuid>,
     pub id: String,
     /// The session whose terminal it is asked in; none for the router's question.
     pub session: Option<String>,
@@ -63,10 +64,6 @@ pub enum Key {
     Capture,
     /// ⌃⌥J: the waiting question.
     Answer,
-    /// ⌃⌥Y.
-    Yes,
-    /// ⌃⌥N.
-    No,
 }
 
 /// What a key does.
@@ -76,8 +73,6 @@ pub enum Goes {
     NewTask,
     /// The window comes forward at the question: its terminal, or Home for the router's.
     Question(String),
-    /// The core answers as the person said: `answer.affirm` or `answer.deny`.
-    Core(&'static str),
     Nothing,
 }
 
@@ -101,15 +96,6 @@ impl Situation {
         match key {
             Key::Capture => Goes::NewTask,
             Key::Answer => ask(),
-            Key::Yes => match &self.question {
-                Some(q) if !q.terminal && q.confirm => Goes::Core("answer.affirm"),
-                // Yes does not answer a question with choices or words: the keys bring the person to it instead.
-                _ => ask(),
-            },
-            Key::No => match &self.question {
-                Some(q) if !q.terminal => Goes::Core("answer.deny"),
-                _ => ask(),
-            },
         }
     }
 }
@@ -203,6 +189,7 @@ pub use front as status_front;
 /// What the workspace is told: where Align52 is, the window it is in (`window`), and where the waiting question is.
 fn verdict(s: &Situation) -> Value {
     json!({"do": "where", "front": s.front, "window": last(),
+        "target": s.question.as_ref().and_then(|q| q.target),
         "place": s.question().map(Place::word), "question": s.question.as_ref().map(|q| q.id.clone())})
 }
 
@@ -398,6 +385,7 @@ mod tests {
             front: false,
             shows: Shows::Elsewhere,
             question: Some(Asks {
+                target: None,
                 id: "q".into(),
                 session: Some("s".into()),
                 confirm: true,
@@ -408,10 +396,17 @@ mod tests {
         assert_eq!(state.question(), Some(Place::Icon));
         assert_eq!(state.key(Key::Capture), Goes::NewTask);
         assert_eq!(state.key(Key::Answer), Goes::Question("q".into()));
-        assert_eq!(state.key(Key::Yes), Goes::Core("answer.affirm"));
         state.front = true;
         assert_eq!(state.question(), Some(Place::Line));
         state.shows = Shows::Terminals(vec!["s".into()]);
+        assert_eq!(state.question(), Some(Place::Strip));
+        let remote = align52_proto::Uuid::new_v4();
+        let scoped = format!("{remote}/s");
+        let question = state.question.as_mut().unwrap();
+        question.target = Some(remote);
+        question.session = Some(scoped.clone());
+        assert_eq!(state.question(), Some(Place::Line));
+        state.shows = Shows::Terminals(vec![scoped]);
         assert_eq!(state.question(), Some(Place::Strip));
         state.question = None;
         assert_eq!(state.question(), None);

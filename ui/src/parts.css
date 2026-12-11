@@ -36,7 +36,7 @@ i{font-style:normal}
 
 /* icons: one owned set, 16 px grid, strokes */
 .i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--i-w);stroke-linecap:var(--i-cap);stroke-linejoin:var(--i-join)}
-.ib{display:inline-grid;place-items:center;flex:none;width:28px;height:var(--ctl-h);border-radius:var(--r1);color:var(--fg3)}
+
 
 /* A terminal state fits the 14 px seat. Its tooltip and accessible name carry the words. */
 /* One weight: an icon's strokes are --i-w on the screen at whatever size its box is shown. */
@@ -45,7 +45,7 @@ i{font-style:normal}
 .st:not(.of)>svg.ring-o{width:100%;height:100%;--ring-px:inherit}
 .ring-o .pip{fill:currentColor;stroke:none}
 .st[data-s=asks]{color:var(--asks)}
-.st[data-s=ready]{color:#fff;filter:drop-shadow(0 0 2px rgb(255 255 255/.6))}
+.st[data-s=ready]{color:#fff;filter:drop-shadow(0 0 2px rgb(var(--light-rgb)/.6))}
 .st[data-s=failed]{color:var(--fail)}
 .st.bgd{opacity:.45}
 .st[data-s=shell]{color:var(--fg3)}.st[data-s=shell] .i{width:14px;height:14px}
@@ -65,37 +65,8 @@ i{font-style:normal}
    of a few percent, a tight contact shadow, one soft shadow and a halo in its own colour. Under the pointer its face
    brightens; pressed, the highlight goes, a shade falls along its top and it shrinks a little; with nothing to do it
    is quiet; while its work is on its way it shows that it works: the state mark, turning. No filter anywhere. */
-.key{background:var(--sheen-main);color:var(--ink);box-shadow:var(--depth-main)}
-kbd.keycap{background:var(--raised);color:var(--fg2);box-shadow:none;display:inline-grid;grid-auto-flow:column;place-items:center;min-width:var(--key-h);height:var(--key-h);padding:0 var(--sp1);border-radius:var(--r1)}
-kbd .i{width:12px;height:12px}
-.key{display:inline-flex;align-items:center;justify-content:center;gap:var(--sp1);flex:none;height:var(--ctl-h);padding:0 var(--sp3) 0 var(--sp2);border-radius:var(--r1);font:var(--f-title);white-space:nowrap}
-.key:not(:has(>*)){padding-inline:var(--sp3)}
-.key .i{width:14px;height:14px;stroke-width:var(--i-w-key)}
-.key kbd{color:rgb(13 13 14/.7)}
-.key:hover{background:var(--sheen-main-hover)}
-.key:active{background:var(--sheen-main-down);box-shadow:var(--depth-main-down);transform:scale(var(--press-scale))}
-.key:disabled{opacity:1;background:var(--fill);color:var(--fg3);box-shadow:none;transform:none}
-@media (prefers-reduced-motion:no-preference){.key{transition:transform var(--t-switch) var(--ease)}}
-.key[aria-busy]{pointer-events:none}
-.lg:is(.key,.btn){height:var(--ctl-l);gap:var(--sp2);padding:0 var(--sp4) 0 var(--sp3);border-radius:var(--r-in);font:var(--f-title)}
-/* Quiet: every other control. Text, with a fill only under the pointer, deeper while pressed. An answer is a cap and
-   its label; a button among words has a hairline round it. */
-:is(.btn,.ans,.act,.reply,.ib,.cap-list button,.mic):hover{background:var(--hover);color:var(--fg)}
-:is(.btn,.ans,.act,.ib,.cap-list button,.mic):active{background:var(--sel)}
-.ans,.act{display:inline-flex;align-items:center;gap:var(--sp2);height:var(--row-h);padding:0 var(--sp2) 0 var(--sp2);border-radius:var(--r1);font:var(--f-text);color:var(--fg);white-space:nowrap;flex:none}
-.ans.primary span,.act.primary span{font:var(--f-title)}
-.act.danger span,.btn.danger{color:var(--fail)}
-button:is(.act,.btn).danger:hover{color:var(--fail);background:color-mix(in srgb,var(--fail) 12%,var(--surface))}
-button:is(.act,.btn).danger:active{color:var(--fail);background:color-mix(in srgb,var(--fail) 22%,var(--surface))}
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:var(--sp2);height:var(--ctl-h);padding:0 var(--sp3);border-radius:var(--r1);font:var(--f-small);color:var(--fg);background:var(--craft-key);box-shadow:var(--depth-key);white-space:nowrap;flex:none}
-.btn:hover{background:var(--craft-key-hover);box-shadow:var(--depth-key-hover)}
-.btn:active{background:var(--craft-key);box-shadow:var(--depth-key-down)}
-.btn:disabled{background:var(--fill);box-shadow:none;color:var(--hint)}
-/* A label and its key (ui.tsx Key): the hint after the label, at one distance, in the key's own role. Where a row has
-   no room for both, the hint goes: it wraps under the label and is cut off there, and stays in the tooltip and the
-   menu. It is never made smaller, and never squeezes the label. */
-:is(.btn,.key,.newt,.mic):has(>kbd){flex:0 1 auto;flex-wrap:wrap;align-content:flex-start;column-gap:var(--sp2);min-width:min-content;overflow:hidden}
-:is(.btn,.key,.newt,.mic):has(>kbd)>span{display:inline-flex;align-items:center;gap:inherit;height:100%}
+kbd.keycap{background:var(--raised);color:var(--fg2);box-shadow:none;display:inline-grid;grid-auto-flow:column;place-items:center;min-width:var(--cap-h);height:var(--cap-h);padding:0 var(--sp1);border-radius:var(--r1)}
+.reply:hover{background:var(--hover)}
 /* A field is a line: a hairline at rest, the lit edge while it has the keyboard. */
 .reply{display:inline-flex;align-items:center;gap:var(--sp2);flex:1 1 180px;min-width:0;height:var(--row-h);padding:0 var(--sp2);border-radius:var(--r1);color:var(--fg)}
 .reply input{min-height:var(--ctl-h);flex:1;min-width:0;width:0;font:var(--f-text)}
@@ -138,14 +109,6 @@ button:is(.act,.btn).danger:active{color:var(--fail);background:color-mix(in srg
 .told li{padding:var(--hairline) 0 var(--hairline) var(--sp3)}
 .told .btn{display:flex;margin-top:var(--sp2);-webkit-user-select:none;user-select:none}
 
-/* Popover lists (shared by NewSession's session-menu). */
-.cap-list button{display:inline-flex;align-items:center;gap:var(--sp1);height:var(--row-h);padding:0 var(--sp2);border-radius:var(--r1);font:var(--f-small);color:var(--fg2);white-space:nowrap}
-.cap-list .i{width:14px;height:14px;color:var(--fg3)}
-.cap-list{display:grid;gap:0}
-.cap-list button{min-width:0;max-width:100%;margin:0}
-.cap-list [aria-selected=true]{background:var(--sel);color:var(--fg)}
-.cap-list button span{min-width:0;overflow:hidden;text-overflow:ellipsis}
-
 /* A key cap shows only where pressing its key does something now (page.ts markHeld; NOTES §13): inside an element
    whose keys act while it has the keyboard, only while it has it. */
 [data-keys]:not([data-held]) kbd.keycap{display:none}
@@ -161,21 +124,31 @@ button:is(.act,.btn).danger:active{color:var(--fail);background:color-mix(in srg
 
 kbd:not(button kbd){background:var(--raised);border-radius:var(--r1);padding-inline:var(--sp1);color:var(--fg2)}
 
-.agent-list:popover-open{position:fixed;inset:auto;z-index:var(--layer-menu);min-width:min(300px,calc(100vw - var(--sp2)));width:max-content;max-width:min(var(--sheet-s),calc(100vw - var(--sp2)));overflow:auto;margin:0;padding:var(--sp2);border:1px solid var(--line2);border-radius:var(--r2);background:var(--raised);box-shadow:var(--floating-edge),var(--floating-shadow);color:var(--fg)}
-.agent-list:popover-open button{width:100%}
+.surface-menu.session-destinations {
+  --destinations-room: calc(100vw - 2 * var(--sp1));
+  box-sizing: border-box;
+  width: max-content;
+  min-width: min(var(--picker-key-width, 0px), var(--destinations-room));
+  max-width: min(max(34em, var(--picker-key-width, 0px)), var(--destinations-room));
+}
 
 button kbd.keycap{background:transparent;padding-inline:0}
 
 /* A visible writing surface has the same edge in every pane. Terminal input stays with xterm. */
-:root body :is(input:not([type]),input[type=text],input[type=search],input[type=password],input[type=url],textarea):not(.xterm-helper-textarea):where(:not([data-group-draft] *, .kit-compose .kit-field)){
-  appearance:none;color:var(--fg);background:var(--field-fill);border:0;border-radius:var(--r2);
-  box-shadow:inset 0 0 0 1px var(--field-edge);caret-color:var(--accent);
+:root body :is(input:not([type]),input[type=text],input[type=search],input[type=password],input[type=url],textarea):not(.xterm-helper-textarea):where(:not([data-group-draft] *, .kit-compose .kit-field, .rt-prompt-input)){
+  appearance:none;color:var(--fg);background:var(--field-fill);border:0;border-radius:var(--r-field);
+  box-shadow:inset 0 -1px var(--field-bottom);caret-color:var(--accent);
 }
-:root body :is(input:not([type]),input[type=text],input[type=search],input[type=password],input[type=url],textarea):not(.xterm-helper-textarea):where(:not([data-group-draft] *, .kit-compose .kit-field)):focus{
-  outline:none;background:var(--field-edge);box-shadow:inset 0 0 0 1px var(--field-focus);
+:root body :is(input:not([type]),input[type=text],input[type=search],input[type=password],input[type=url],textarea):not(.xterm-helper-textarea):where(:not([data-group-draft] *, .kit-compose .kit-field, .rt-prompt-input)):focus{
+  outline:none;background:var(--field-edge);box-shadow:inset 0 -1px var(--field-focus);
 }
 :root body input.shape-words-editor:not(.xterm-helper-textarea){
   background:transparent;border:0;outline:none;box-shadow:none;
+}
+/* A find in a terminal is one light surface, and that surface is its field (workspace/terminal-find.tsx). */
+:root body .find-head input:not(.xterm-helper-textarea),
+:root body .find-head input:not(.xterm-helper-textarea):focus{
+  border-radius:0;background:transparent;box-shadow:none;
 }
 /* Reply fields provide their own surrounding field surface. */
 :root body .reply :is(input,textarea):not(.xterm-helper-textarea),
@@ -185,8 +158,31 @@ button kbd.keycap{background:transparent;padding-inline:0}
 :root body input.shape-words-editor:not(.xterm-helper-textarea):focus{background:transparent;box-shadow:none}
 
 :root body .reply{
-  background:var(--field-fill);border:0;border-radius:var(--r2);box-shadow:inset 0 0 0 1px var(--field-edge)
+  background:var(--field-fill);border:0;border-radius:var(--r-field);box-shadow:inset 0 -1px var(--field-bottom)
 }
 :root body .reply:focus-within{
-  background:var(--field-edge);box-shadow:inset 0 0 0 1px var(--field-focus)
+  background:var(--field-edge);box-shadow:inset 0 -1px var(--field-focus)
+}
+
+.kit-key[data-asks-run] { position:relative; }
+.kit-key[data-asks-run]::after, .run-mark[data-asks-run]::after {
+  content:""; position:absolute; inset:calc(-1 * var(--edge-w)); border:var(--edge-w) solid rgb(156 196 248/.92);
+  border-radius:inherit; pointer-events:none; box-shadow:0 0 3px rgb(156 196 248/.35),0 0 14px rgb(156 196 248/.3);
+  animation:asks-run var(--t-run-request) var(--ease-run-request) infinite;
+}
+@keyframes asks-run { 0%,100% {opacity:0} 50% {opacity:1} }
+.run-mark { vertical-align:middle; position:relative; display:inline-grid; place-items:center; width:16px; height:16px; margin-left:var(--key-gap); border-radius:var(--r-round); color:var(--fg2); }
+.run-mark .i { width:12px; height:12px; }
+.run-mark[data-asks-run] { color:var(--ice); }
+.run-mark[data-asks-run]::after { border-color:rgb(156 196 248/.55); box-shadow:0 0 10px 1px rgb(156 196 248/.3); }
+:root:is([data-effects=still],[data-effects=off]) [data-asks-run]::after { animation:none; opacity:1; }
+@media(prefers-reduced-motion:reduce) { [data-asks-run]::after { animation:none; opacity:1; } }
+
+.kit-key[data-run-hint] { position:relative; }
+.kit-key[data-run-hint]:is(:hover,:focus-visible)::before {
+  content:attr(data-run-hint); position:absolute; inset-inline-end:0; top:calc(100% + var(--sp1)); z-index:var(--layer-menu);
+  box-sizing:border-box; width:max-content; max-width:min(360px,75vw); min-height:var(--action-h);
+  padding:var(--sp1) var(--key-ink-pad); border:var(--edge-w) solid transparent; border-radius:var(--r-hint);
+  background:linear-gradient(var(--pane),var(--pane)) padding-box,var(--action-surface-edge) border-box;
+  box-shadow:var(--surface-shadow); color:var(--fg); font:var(--f-small); white-space:normal; pointer-events:none;
 }

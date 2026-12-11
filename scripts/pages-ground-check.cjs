@@ -15,7 +15,7 @@ async function main() {
   const temp = temporaryFolder();
   const root = path.join(temp, 'tidepool');
   fs.mkdirSync(path.join(root, '.align52/project'), { recursive: true });
-  const { files, requests, close } = await timelineFixture(root);
+  const { files, requests, endpoint, close } = await timelineFixture(root);
   const core = await pageService(temp);
   const served = await serve(path.resolve(__dirname, '../ui/dist'));
   let browser;
@@ -42,6 +42,17 @@ async function main() {
     assert.equal(absent.status, 1);
     assert.match(absent.stderr, /Nearest: interface\/tide-window/);
     assert.equal(cli('show', 'private-note.html', 'other-page.js').status, 0);
+    const constructs = {
+      srcdoc: `<iframe srcdoc="<script>parent.postMessage('still-executed','*')</script><img src='${endpoint}/srcdoc'>"></iframe>`,
+      address: `<a href="javascript:parent.postMessage('still-executed','*')">Activate</a>`,
+      refresh: `<meta http-equiv="refresh" content="0;url=${endpoint}/refresh">`,
+      object: `<object data="${endpoint}/object"></object>`,
+      embed: `<embed src="${endpoint}/embed">`,
+    };
+    for (const [name, markup] of Object.entries(constructs)) {
+      fs.writeFileSync(path.join(root, name+'.html'), '<p>Still '+name+'</p>'+markup);
+      assert.equal(cli('show',name+'.html','--in','interface','--as',name).status, 0);
+    }
     const conn = await core.connect();
     const forward = (n, a) => (n === 'fixture.file' ? null : conn(n, a));
     forward.calls = conn.calls;
@@ -138,10 +149,26 @@ async function main() {
     assert.equal(await page.locator('iframe[title="Closed page view"]').count(), 0);
     assert.deepEqual(downloads, []);
     assert.deepEqual(requests, []);
+    await page.evaluate(() => {
+      window.stillExecuted = false;
+      window.addEventListener('message', e => { if (e.data === 'still-executed') window.stillExecuted = true; });
+    });
+    for (const name of Object.keys(constructs)) {
+      await page.getByRole('tab', {name:'Project', exact:true}).first().click();
+      await page.locator(`[data-board-key="interface/${name}"] .kit-tile`).dblclick();
+      await frame.getByText('Still '+name, {exact:true}).waitFor();
+      assert.equal(await frame.locator('iframe,object,embed,meta[http-equiv="refresh" i],[href],script').count(), 0, name);
+      await page.getByRole('button', {name:'Run page', exact:true}).waitFor();
+      if (name === 'address') await frame.locator('a').evaluate(a=>a.click());
+      assert.equal(await page.evaluate(()=>window.stillExecuted), false, name);
+      assert.deepEqual(requests, [], name);
+      await page.locator('.tabw.page-tab.on > button.x').click({ force:true });
+      await page.locator('.page-opened').waitFor({state:'detached'});
+    }
     const first = await core.rpc('pages.list', { project_id: project });
     const changed = core.rpc('pages.list', { project_id: project, since: first.version });
     assert.equal(cli('built', 'interface/tide-window/paper').status, 0);
-    assert.equal((await changed).pages[0].state, 'truth');
+    assert.equal((await changed).pages.find(p=>p.name==='tide-window').state, 'truth');
     console.log(
       engine.name() +
         ': still, run, blocked requests, bridge isolation, click, return and index change passed',

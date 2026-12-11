@@ -75,6 +75,8 @@ pub struct Plan {
     pub argv: Vec<String>,
     pub cwd: PathBuf,
     pub env: Vec<(String, OsString)>,
+    #[cfg(unix)]
+    pub child_env: Vec<(String, OsString)>,
     pub size: Size,
 }
 
@@ -639,6 +641,9 @@ pub fn fixed(path: OsString) -> Vec<(String, OsString)> {
     put("TERM", "xterm-256color".into());
     put("COLORTERM", "truecolor".into());
     put("TERM_PROGRAM", "Align52".into());
+    for (key, value) in crate::sandbox::container::workspace_environment() {
+        put(key, value);
+    }
     for (key, value) in declared() {
         put(key, value.clone());
     }
@@ -691,6 +696,10 @@ pub fn shell() -> String {
     } else {
         ("SHELL", "/bin/sh")
     };
+    #[cfg(target_os = "linux")]
+    if crate::secrets::remote() {
+        return portable_pty::CommandBuilder::new_default_prog().get_shell();
+    }
     let shell = std::env::var(key).ok().filter(|s| !s.is_empty());
     shell.unwrap_or_else(|| default.into())
 }

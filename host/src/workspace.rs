@@ -4,6 +4,7 @@
 //! minimise and zoom buttons sit over the page's own top row (1.2's layout), its frame kept in
 //! `<data>/host.json` between launches; the application menu; the Dock icon that brings the
 //! window back. Closing the window leaves the status menu available.
+use align52_proto::WindowTheme;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::PathBuf;
@@ -12,17 +13,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 #[cfg(target_os = "macos")]
 use tauri::menu::{AboutMetadata, Menu, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::utils::config::{BackgroundThrottlingPolicy, WindowEffectsConfig};
-#[cfg(any(windows, target_os = "macos"))]
-use tauri::utils::WindowEffect;
-use tauri::utils::WindowEffectState;
+use tauri::utils::config::BackgroundThrottlingPolicy;
 use tauri::webview::{NewWindowResponse, PageLoadEvent};
+use tauri::window::Color;
 #[cfg(target_os = "macos")]
 use tauri::Wry;
 use tauri::{AppHandle, Emitter, LogicalSize, Manager, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
 /// The main window's label; a window of a workspace's own is `ws-<project>`.
 pub const LABEL: &str = "workspace";
+pub const PROMPT: &str = "new-session";
 const PREFIX: &str = "ws-";
 
 pub fn label_of(project: &str) -> String {
@@ -35,6 +35,28 @@ pub fn label_of(project: &str) -> String {
 // the two never collide.
 fn id_ok(id: &str) -> bool {
     !id.is_empty() && id.len() <= 64 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+// A detached window is native state on the laptop. Its label must distinguish
+// checkouts even when two cores minted the same project and tab-window IDs.
+fn scope_key(target: Option<align52_proto::Uuid>, key: String) -> String {
+    match target {
+        Some(id) => format!("rt-{id}--{key}"),
+        None => key,
+    }
+}
+
+fn split_scope(key: &str) -> (Option<align52_proto::Uuid>, &str) {
+    if let Some((id, local)) = key.strip_prefix("rt-").and_then(|k| k.split_once("--")) {
+        if let Ok(target) = id.parse() {
+            return (Some(target), local);
+        }
+    }
+    (None, key)
+}
+
+pub fn window_target(label: &str) -> Option<align52_proto::Uuid> {
+    split_scope(label.strip_prefix(PREFIX)?).0
 }
 
 /// The key of a project's window: its whole workspace's, or with `window` one of its tab windows.
@@ -51,15 +73,20 @@ fn window_key(project: &str, window: Option<&str>) -> Result<String, String> {
 
 /// A tab window's key, as its project and its window id.
 fn tab_key(key: &str) -> Option<(&str, &str)> {
-    key.split_once('_').filter(|(project, window)| id_ok(project) && id_ok(window))
+    split_scope(key).1.split_once('_').filter(|(project, window)| id_ok(project) && id_ok(window))
 }
 
 /// What a window's page is told it shows: the workspace of a project, and for a tab window which one it is.
 fn project_query(key: &str) -> String {
-    match tab_key(key) {
+    let (target, local) = split_scope(key);
+    let mut query = match tab_key(local) {
         Some((project, window)) => format!("project={project}&window={window}"),
-        None => format!("project={key}"),
+        None => format!("project={local}"),
+    };
+    if let Some(id) = target {
+        query.push_str(&format!("&environment={id}"));
     }
+    query
 }
 
 /// Whether `label` is one of a project's tab windows.
@@ -69,7 +96,7 @@ fn tab_window(label: &str) -> bool {
 
 /// Whether `label` is the main window or a workspace's own.
 pub fn is_window(label: &str) -> bool {
-    label == LABEL || label.starts_with(PREFIX)
+    label == LABEL || label == PROMPT || label.starts_with(PREFIX)
 }
 
 /// A workspace that is out, in a window of its own: its project, and where that window stood.
@@ -91,6 +118,7 @@ struct Settings {
 
 struct State {
     path: PathBuf,
+    theme: WindowTheme,
     settings: Settings,
     rules: FrameRules,
     /// The windows whose page's first paint showed them.
@@ -168,12 +196,17 @@ fn save() {
 
 /// Reads the settings.
 pub fn start(data: PathBuf) {
+    let theme = align52_core::store::Store::window_theme(&data.join("core.db")).unwrap_or_else(|error| {
+        eprintln!("Cannot read the saved window theme: {error}");
+        WindowTheme::Graphite
+    });
     let path = data.join("host.json");
     let settings: Settings =
         std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let queue = settings.windows.iter().map(|w| w.project.clone()).collect();
     *STATE.lock().unwrap() = Some(State {
         path,
+        theme,
         settings,
         rules: FrameRules::default(),
         shown: Vec::new(),
@@ -198,13 +231,16 @@ fn keyed(app: &AppHandle) -> String {
 /// the keyboard comes in front, and the page opens the New session menu over what it shows. A window made for it is
 /// told so as it opens.
 pub fn capture(app: &AppHandle) {
-    let label = keyed(app);
-    let _ = raise(app, &label, Some("capture:new-task"));
+    if crate::presence::status_front() {
+        let _ = raise(app, &keyed(app), Some("capture:new-task"));
+    } else {
+        let _ = raise(app, PROMPT, None);
+    }
 }
 
-// The existing workspace owns background dictation, including after login or closing its window.
+// At login the main workspace is prepared without bringing it forward.
 static BACKGROUND: AtomicBool = AtomicBool::new(false);
-static HELD: Mutex<Option<bool>> = Mutex::new(None);
+static TALK_HELD: AtomicBool = AtomicBool::new(false);
 pub fn prepare_background(app: &AppHandle) -> tauri::Result<()> {
     if app.get_webview_window(LABEL).is_none() {
         BACKGROUND.store(true, Ordering::Relaxed);
@@ -216,22 +252,29 @@ pub fn prepare_background(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-pub fn background_key(app: &AppHandle, down: bool, talk: bool) {
-    *HELD.lock().unwrap() = down.then_some(talk);
-    if down && prepare_background(app).is_err() {
-        return;
+pub fn talk_down(app: &AppHandle) {
+    TALK_HELD.store(true, Ordering::Relaxed);
+    if raise(app, PROMPT, None).is_ok() && with(|st| st.pages.contains(PROMPT)) {
+        let _ = app.emit_to(PROMPT, "ui", json!({"do":"talk-down"}));
     }
-    let _ = app.emit_to(LABEL, "ui", json!({"do": if down { "capture-down" } else { "capture-up" }, "talk":talk}));
-    // A tap can finish before a newly created page installed its listeners.
-    if !down && !talk && !with(|st| st.pages.contains(LABEL)) {
-        capture(app);
-    }
+}
+
+pub fn talk_up(app: &AppHandle) {
+    TALK_HELD.store(false, Ordering::Relaxed);
+    let _ = app.emit_to(PROMPT, "ui", json!({"do":"talk-up"}));
 }
 /// Shows the main window, made the first time; with `at`, the page shows that session's or terminal's tab (a
 /// workspace that is out has the window that shows it brought forward by that page). A passive run (the checks)
 /// never gives it the keyboard.
 pub fn show(app: &AppHandle, at: Option<&str>) -> tauri::Result<()> {
     raise(app, LABEL, at)
+}
+
+pub fn after_reload(label: &str, at: &str) {
+    with(|st| {
+        st.pages.remove(label);
+        st.destinations.insert(label.into(), at.into());
+    });
 }
 
 /// Whether a window brought forward takes the keyboard. “Same page”: Open beside brings the plan's own window forward
@@ -242,8 +285,33 @@ enum Keyboard {
     Keep,
 }
 
-fn raise(app: &AppHandle, label: &str, at: Option<&str>) -> tauri::Result<()> {
+pub(crate) fn raise(app: &AppHandle, label: &str, at: Option<&str>) -> tauri::Result<()> {
     raise_with(app, label, at, Keyboard::Take)
+}
+
+pub(crate) fn show_remote_project(
+    app: &AppHandle,
+    label: &str,
+    project: align52_proto::ProjectId,
+) -> tauri::Result<()> {
+    // A close racing the remote reply must never recreate a focused window.
+    let window = app.get_webview_window(label).ok_or(tauri::Error::WindowNotFound)?;
+    front_keeping_keyboard(&window, crate::passive_run());
+    send_destination(app, label, &format!("remote-project:{}", project.uuid()))
+}
+
+fn send_destination(app: &AppHandle, label: &str, at: &str) -> tauri::Result<()> {
+    let ready = with(|st| {
+        if st.pages.contains(label) {
+            return true;
+        }
+        st.destinations.insert(label.into(), at.into());
+        false
+    });
+    if ready {
+        app.emit_to(label, "ui", json!({"do":"focus","at":at}))?;
+    }
+    Ok(())
 }
 
 fn raise_with(app: &AppHandle, label: &str, at: Option<&str>, keyboard: Keyboard) -> tauri::Result<()> {
@@ -278,6 +346,32 @@ fn front_keeping_keyboard(window: &tauri::WebviewWindow, passive: bool) {
     let _ = (window.show(), passive);
 }
 
+/// The three native colours used before CSS loads, in the same order as the page tokens.
+pub(crate) fn palette(theme: WindowTheme) -> (Color, Color, Color) {
+    let (ground, line, text) = match theme {
+        WindowTheme::Graphite => (0x0a0a0b, 0x222328, 0xafb0b8),
+        WindowTheme::Black => (0x000000, 0x1b1b1e, 0xa9aab2),
+        WindowTheme::Slate => (0x0f1319, 0x232a35, 0xa9b3c2),
+        WindowTheme::Umber => (0x12100e, 0x2a2521, 0xb9afa3),
+    };
+    let rgb = |value: u32| Color((value >> 16) as u8, (value >> 8) as u8, value as u8, 255);
+    (rgb(ground), rgb(line), rgb(text))
+}
+
+pub fn set_theme(app: &AppHandle, theme: WindowTheme) {
+    let previous = with(|state| std::mem::replace(&mut state.theme, theme));
+    if previous == theme {
+        return;
+    }
+    for (label, window) in app.webview_windows() {
+        if is_window(&label) {
+            let _ = window.set_background_color(Some(palette(theme).0));
+            #[cfg(windows)]
+            crate::chrome::theme(&window, theme);
+        }
+    }
+}
+
 fn make_or_raise(app: &AppHandle, label: &str, at: Option<&str>, keyboard: Keyboard) -> tauri::Result<()> {
     let passive = crate::passive_run();
     if let Some(window) = app.get_webview_window(label) {
@@ -292,20 +386,19 @@ fn make_or_raise(app: &AppHandle, label: &str, at: Option<&str>, keyboard: Keybo
         }
         // “The workspace”: return the caret after the native window is in place.
         if let Some(at) = at {
-            let ready = with(|st| {
-                if st.pages.contains(label) {
-                    return true;
-                }
-                st.destinations.insert(label.to_owned(), at.to_owned());
-                false
-            });
-            if ready {
-                app.emit_to(label, "ui", json!({"do": "focus", "at": at}))?;
-            }
+            send_destination(app, label, at)?;
         }
         return Ok(());
     }
+    let theme = with(|state| state.theme);
+    let prompt = label == PROMPT;
     let mut query = Vec::new();
+    if theme != WindowTheme::Graphite {
+        query.push(format!("theme={}", json!(theme).as_str().unwrap()));
+    }
+    if prompt {
+        query.push("session-sheet".to_owned());
+    }
     if let Some(project) = label.strip_prefix(PREFIX) {
         query.push(project_query(project));
     }
@@ -317,17 +410,6 @@ fn make_or_raise(app: &AppHandle, label: &str, at: Option<&str>, keyboard: Keybo
     query.push(format!("chrome={}", if crate::chrome::own() { "own" } else { "native" }));
     let path =
         if query.is_empty() { "workspace.html".to_owned() } else { format!("workspace.html?{}", query.join("&")) };
-    let effects = WindowEffectsConfig {
-        // Each system's own backdrop: the Mac's under-window material, Windows 11's Mica.
-        effects: vec![
-            #[cfg(target_os = "macos")]
-            WindowEffect::UnderWindowBackground,
-            #[cfg(windows)]
-            WindowEffect::Mica,
-        ],
-        state: Some(WindowEffectState::FollowsWindowActiveState),
-        ..Default::default()
-    };
     let stored = frame_of(label);
     let frame = stored.filter(|f| on_screen(app, f));
     let (to, asks, here, there) = (app.clone(), app.clone(), label.to_owned(), label.to_owned());
@@ -368,7 +450,7 @@ fn make_or_raise(app: &AppHandle, label: &str, at: Option<&str>, keyboard: Keybo
         .title("Align52")
         .min_inner_size(640.0, 400.0)
         .transparent(true)
-        .effects(effects)
+        .background_color(palette(theme).0)
         .visible(false)
         .focused(!passive && !quiet && !BACKGROUND.load(Ordering::Relaxed))
         // A check reads the terminal while the window sits behind the person's own apps, where
@@ -406,10 +488,21 @@ fn make_or_raise(app: &AppHandle, label: &str, at: Option<&str>, keyboard: Keybo
             builder.inner_size(w, h).center()
         }
     };
+    if prompt {
+        builder = builder
+            .title("New session")
+            .decorations(false)
+            .resizable(false)
+            .min_inner_size(320.0, 100.0)
+            .inner_size(520.0, 320.0)
+            .center();
+    }
     let label = label.to_owned();
     let window = builder.build()?;
     #[cfg(windows)]
-    crate::chrome::dress(app, &window);
+    if !prompt {
+        crate::chrome::dress(app, &window, theme);
+    }
     let confined = with(|st| st.rules.begin(&label));
     // Linux keeps the preview closed until the host can confine its frame.
     #[cfg(target_os = "linux")]
@@ -553,12 +646,19 @@ fn out() -> Vec<String> {
     })
 }
 
+fn out_for(keys: &[String], target: Option<align52_proto::Uuid>) -> Vec<&str> {
+    keys.iter().map(|k| split_scope(k)).filter(|(t, _)| *t == target).map(|(_, k)| k).collect()
+}
+
 /// Every workspace window's page hears which workspaces are out and which tab windows there are, and which came back
 /// (`back`): the main window shows a workspace that did; a project's main window gives a tab window's tabs back to
 /// their places.
 fn tell_out(app: &AppHandle, back: Option<&str>) {
-    let state = json!({"do": "windows", "out": out(), "back": back});
+    let all = out();
     for label in app.webview_windows().keys().filter(|l| is_window(l)) {
+        let target = app.state::<crate::Host>().targets.target(label);
+        let back = back.map(split_scope).filter(|(t, _)| *t == target).map(|(_, k)| k);
+        let state = json!({"do":"windows","out":out_for(&all, target),"back":back});
         let _ = app.emit_to(label.as_str(), "ui", &state);
     }
 }
@@ -633,10 +733,8 @@ pub fn ready(app: &AppHandle, label: &str, by: &str) {
         if let Some(at) = at {
             let _ = app.emit_to(label, "ui", json!({"do":"focus","at":at}));
         }
-        if label == LABEL {
-            if let Some(talk) = *HELD.lock().unwrap() {
-                let _ = app.emit_to(LABEL, "ui", json!({"do":"capture-down","talk":talk}));
-            }
+        if label == PROMPT && TALK_HELD.load(Ordering::Relaxed) {
+            let _ = app.emit_to(PROMPT, "ui", json!({"do":"talk-down"}));
         }
     }
     if with(|st| {
@@ -663,8 +761,29 @@ pub fn ready(app: &AppHandle, label: &str, by: &str) {
     if label.starts_with(PREFIX) {
         tell_out(app, None);
     }
+    if label != PROMPT {
+        restore_next(app);
+    }
+}
+
+pub fn forget_target(app: &AppHandle, target: align52_proto::Uuid) {
+    with(|st| {
+        st.queue.retain(|key| split_scope(key).0 != Some(target));
+        st.settings.windows.retain(|w| split_scope(&w.project).0 != Some(target));
+    });
+    save();
+    for (label, window) in app.webview_windows() {
+        if window_target(&label) == Some(target) {
+            let _ = window.close();
+        }
+    }
+}
+
+pub fn restore_next(app: &AppHandle) {
+    let targets = &app.state::<crate::Host>().targets;
     let next = with(|st| {
-        let next = (!st.queue.is_empty()).then(|| st.queue.remove(0))?;
+        let i = st.queue.iter().position(|k| split_scope(k).0.is_none_or(|id| targets.online(id)))?;
+        let next = st.queue.remove(i);
         if tab_key(&next).is_some() {
             st.quiet.insert(label_of(&next));
         }
@@ -677,6 +796,9 @@ pub fn ready(app: &AppHandle, label: &str, by: &str) {
 
 /// The window's frame in points, kept in memory as it changes and written at close and at quit.
 fn remember(label: &str) {
+    if label == PROMPT {
+        return;
+    }
     let Some(app) = crate::APP.get() else { return };
     let Some(window) = app.get_webview_window(label) else { return };
     let (Ok(pos), Ok(size), Ok(scale)) = (window.outer_position(), window.inner_size(), window.scale_factor()) else {
@@ -736,13 +858,15 @@ fn about() -> AboutMetadata<'static> {
 pub fn window(app: &AppHandle, page: &str, args: &serde_json::Value) -> Result<serde_json::Value, String> {
     let what = args["do"].as_str().unwrap_or_default();
     let project = args["project"].as_str().filter(|p| !p.is_empty() && *p != "loose");
+    let target = app.state::<crate::Host>().targets.target(page);
+    let key = |project| window_key(project, args["window"].as_str()).map(|key| scope_key(target, key));
     match (what, project) {
         ("quit", _) => {
             quit();
             app.exit(0);
             return Ok(serde_json::Value::Null);
         }
-        ("out", _) => return Ok(json!(out())),
+        ("out", _) => return Ok(json!(out_for(&out(), target))),
         ("menu", _) => {
             on_menu(app, args["id"].as_str().unwrap_or_default());
             return Ok(serde_json::Value::Null);
@@ -753,7 +877,10 @@ pub fn window(app: &AppHandle, page: &str, args: &serde_json::Value) -> Result<s
                 .webview_windows()
                 .into_iter()
                 .filter(|(label, w)| {
-                    is_window(label) && w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(true)
+                    is_window(label)
+                        && app.state::<crate::Host>().targets.target(label) == target
+                        && w.is_visible().unwrap_or(false)
+                        && !w.is_minimized().unwrap_or(true)
                 })
                 .filter_map(|(label, w)| {
                     let scale = w.scale_factor().ok()?;
@@ -767,12 +894,11 @@ pub fn window(app: &AppHandle, page: &str, args: &serde_json::Value) -> Result<s
         ("pop", Some(project)) => {
             let size = args["w"].as_f64().zip(args["h"].as_f64());
             let at = args["x"].as_f64().zip(args["y"].as_f64());
-            return pop(app, &window_key(project, args["window"].as_str())?, page, size, at)
-                .map(|_| serde_json::Value::Null);
+            return pop(app, &key(project)?, page, size, at).map(|_| serde_json::Value::Null);
         }
         ("front", Some(project)) => {
             let keyboard = if args["focus"].as_bool() == Some(false) { Keyboard::Keep } else { Keyboard::Take };
-            let label = label_of(&window_key(project, args["window"].as_str())?);
+            let label = label_of(&key(project)?);
             return raise_with(app, &label, args["at"].as_str(), keyboard)
                 .map(|_| serde_json::Value::Null)
                 .map_err(|e| e.to_string());
@@ -781,6 +907,9 @@ pub fn window(app: &AppHandle, page: &str, args: &serde_json::Value) -> Result<s
     }
     let window = app.get_webview_window(page).ok_or("the window is not open")?;
     match what {
+        "fit-session" if page == PROMPT => {
+            window.set_size(LogicalSize::new(520.0, args["height"].as_f64().unwrap_or(320.0).clamp(100.0, 900.0)))
+        }
         "minimize" => window.minimize(),
         "maximize" if window.is_maximized().unwrap_or(false) => window.unmaximize(),
         "maximize" => window.maximize(),
@@ -927,6 +1056,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn equal_project_and_tab_window_ids_only_resolve_within_their_environment() {
+        let target = align52_proto::Uuid::new_v4();
+        let other = align52_proto::Uuid::new_v4();
+        let local = window_key("p1", Some("w1")).unwrap();
+        let key = scope_key(Some(target), local.clone());
+        assert_eq!(window_target(&label_of(&key)), Some(target));
+        assert_eq!(tab_key(&key), Some(("p1", "w1")));
+        assert_eq!(project_query(&key), format!("project=p1&window=w1&environment={target}"));
+        let keys = vec![key, local, scope_key(Some(other), "p1".into())];
+        assert_eq!(out_for(&keys, Some(other)), ["p1"]);
+        assert_eq!(out_for(&keys, Some(target)), ["p1_w1"]);
+        assert_eq!(out_for(&keys, None), ["p1_w1"]);
+    }
+
+    #[test]
     fn each_window_waits_for_its_own_preview_rules() {
         let mut rules = FrameRules::default();
         let main = rules.begin(LABEL);
@@ -1010,6 +1154,19 @@ mod tests {
         assert_eq!(label_of("p1"), "ws-p1");
         assert!(is_window(LABEL) && is_window("ws-p1"));
         assert!(!is_window("unrelated"));
+    }
+
+    #[test]
+    fn native_window_and_caption_colours_match_the_four_page_palettes() {
+        let css = include_str!("../../ui/src/tokens.css");
+        for theme in WindowTheme::ALL {
+            let selector = format!("[data-theme={}]", json!(theme));
+            let block = css.split_once(&selector).unwrap().1.split_once('}').unwrap().0;
+            let (bg, line, text) = palette(*theme);
+            for (name, c) in [("bg", bg), ("line", line), ("fg2", text)] {
+                assert!(block.contains(&format!("--{name}: #{:02x}{:02x}{:02x};", c.0, c.1, c.2)));
+            }
+        }
     }
 
     #[test]

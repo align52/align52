@@ -71,7 +71,7 @@ async function guide(browser, url, save) {
   const page = await ctx.newPage();
   const errors = attachGuards(page, url);
   try {
-    for (const [width, height] of [[1920,1080], ...screens]) {
+    for (const [width, height] of [[1920,1080], [1180,760], [720,760], ...screens]) {
       await page.setViewportSize({width,height});
       await page.goto(url + 'docs/');
       const current = page.locator('.contents [aria-current="location"]');
@@ -92,6 +92,16 @@ async function guide(browser, url, save) {
         const article = await page.locator('.doc article').boundingBox();
         assert.ok(article.width > (width === 1920 ? 1000 : 900), width + ' wide article');
       }
+      for (const table of await page.locator('.table-wrap').all()) {
+        const measured = await table.evaluate(frame => {
+          const cells = [...frame.querySelectorAll('td,th')];
+          frame.scrollLeft = frame.scrollWidth;
+          const reachedEnd = Math.abs(frame.scrollWidth-frame.clientWidth-frame.scrollLeft) < 2;
+          frame.scrollLeft = 0;
+          return cells.every(cell => getComputedStyle(cell).whiteSpace==='nowrap') && reachedEnd;
+        });
+        assert.ok(measured, width+' px guide table keeps its cells on one line and scrolls inside its frame');
+      }
       await save(page, 'docs-' + width);
 
       // At this height the two adjacent sections can each occupy half of
@@ -107,8 +117,8 @@ async function guide(browser, url, save) {
       });
       for (const motion of ['no-preference', 'reduce']) {
         await page.emulateMedia({reducedMotion:motion});
-        await page.locator('#make-a-page').evaluate(s => s.scrollIntoView());
-        await page.waitForFunction(() => document.querySelector('.contents [aria-current]')?.hash === '#make-a-page');
+        await page.locator('#page-commands').evaluate(s => s.scrollIntoView());
+        await page.waitForFunction(() => document.querySelector('.contents [aria-current]')?.hash === '#page-commands');
         for (const delta of [12, -12, 12]) {
           await page.evaluate(delta => {
             const header = document.querySelector('.bar').offsetHeight;
@@ -117,7 +127,7 @@ async function guide(browser, url, save) {
             const boundary = document.querySelector('#feedback').getBoundingClientRect().top + scrollY;
             scrollTo(0, boundary - (top + innerHeight) / 2 + delta);
           }, delta);
-          const expected = delta > 0 ? '#feedback' : '#agents';
+          const expected = delta > 0 ? '#feedback' : '#start-commands';
           await page.waitForFunction(id => document.querySelector('.contents [aria-current]')?.hash === id, expected);
           const transition = await mark.evaluate(el => {
             const style = getComputedStyle(el);

@@ -125,12 +125,16 @@ impl AsRef<Path> for Folder {
 pub struct Core {
     child: Child,
     pub data: PathBuf,
-    _watchdog: Watchdog,
+    watchdog: Watchdog,
     /// The last lines the core wrote after `ready`.
     pub said: client::Said,
 }
 
 impl Core {
+    pub fn progress(&self) {
+        self.watchdog.progress();
+    }
+
     /// A core whose idle delay is long enough never to matter.
     pub fn start(data: impl AsRef<Path>) -> Core {
         Self::start_with(data, &[])
@@ -155,7 +159,7 @@ impl Core {
         serve.args(["--idle-ms", "600000"]);
         let (child, said) = client::start_said(serve).unwrap();
         Core {
-            _watchdog: Watchdog::patient(&child, patience, said.clone()),
+            watchdog: Watchdog::patient(&child, patience, said.clone()),
             child,
             data: data.to_owned(),
             said,
@@ -221,7 +225,7 @@ impl Core {
         let (child, said) = client::start_said(serve).unwrap();
         note(&format!("core {} started", child.id()));
         Core {
-            _watchdog: Watchdog::patient(&child, patience, said.clone()),
+            watchdog: Watchdog::patient(&child, patience, said.clone()),
             child,
             data: data.to_owned(),
             said,
@@ -874,7 +878,6 @@ pub fn code(outcome: Outcome) -> Code {
 
 pub fn typed(id: ThoughtId, text: &str) -> Capture {
     Capture {
-        local_server: None,
         id,
         text: text.into(),
         strokes: Vec::new(),
@@ -885,6 +888,7 @@ pub fn typed(id: ThoughtId, text: &str) -> Capture {
         session_id: None,
         agent: None,
         model: None,
+        effort: None,
         current: None,
         view: None,
         auto: false,
@@ -1284,12 +1288,17 @@ impl Scene {
 
     /// What the fixture launcher and host were asked so far.
     pub fn log(&mut self) -> FixtureLog {
+        self.log_as(None)
+    }
+
+    fn log_as(&mut self, agent: Option<&str>) -> FixtureLog {
         let script = align52_proto::FixtureScript {
             route: self.route.clone(),
             refuse: self.refuse.clone(),
             unrecordable: false,
             pause: self.pause,
             agent: self.agent.clone(),
+            record_as: agent.map(str::to_owned),
         };
         self.w.ok::<call::FixtureScript>(&script)
     }
@@ -1318,8 +1327,14 @@ impl Scene {
     /// A thought launched after its hold, with the stand-in agent of its
     /// session connected, ready and in its first turn.
     pub fn launch(&mut self, text: &str) -> (ThoughtId, SessionId, Agent) {
-        let t = self.capture(text);
+        self.launch_as(text, None)
+    }
 
+    pub fn launch_as(&mut self, text: &str, agent: Option<&str>) -> (ThoughtId, SessionId, Agent) {
+        if agent.is_some() {
+            self.log_as(agent);
+        }
+        let t = self.capture(text);
         assert_eq!(self.w.model.status(t), Status::Working);
         let s = self.w.model.thought(t).session_id.unwrap();
         let mut agent = self.agent(s);

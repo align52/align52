@@ -92,15 +92,15 @@ async function visit(browser, url, screen, state, prepare, video) {
         }
       } else if (screen === 'result') await page.evaluate((t) => __ws.open({ kind: 'review', thought: t }), result.id);
       else if (screen.startsWith('welcome-')) {
-        await page.evaluate(() => __ws.open({ kind: 'settings', at: 'about' }));
-        await page.getByRole('button', { name: 'Show again' }).click();
+        await page.evaluate(() => __ws.open({ kind: 'settings', at: 'general' }));
+        await page.getByRole('button', { name: 'Show welcome again' }).click();
         for (const step of ['projects', 'agents', 'voice']) {
           if (screen === 'welcome-' + step) break;
           await page.locator('.wc-skip').click();
         }
       } else if (screen === 'capture') {
         await page.locator('.bar .newt').click();
-        await page.locator('#session-menu').waitFor();
+        await page.locator('#session-sheet').waitFor();
       } else {
         const sheet = screen.startsWith('settings-')
           ? { kind: 'settings', at: screen.substring(9) }

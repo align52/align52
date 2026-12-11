@@ -1,5 +1,6 @@
+import { useRunReceipt } from './run-receipt.tsx';
 import { I } from '../ui.tsx';
-import { changedFileCount } from './board/model.ts';
+import { changedFileCount, toKitState } from './board/model.ts';
 import './pane.css';
 import { nextFrame } from '../frame.ts';
 import { enableTextStillScroll, suppressDuplicateTitle } from './forms/text/frame.ts';
@@ -9,128 +10,23 @@ import { Key, PageFrame, PageTabFrame, type PageSection } from '../kit/index.ts'
 import { agentName } from '../page.ts';
 import { PersonGive, SUPPORTED_AGENTS, createWorkspacePromptBridge, toGiveSessions } from './person/index.ts';
 import { pageAddress as qualifiedAddress } from './board/model.ts';
-import { listen } from '@tauri-apps/api/event';
 import { RunForm, loadRunPicture, type LiveReactProps } from './forms/run/index.ts';
 import { isRunForm } from './forms/run/still.ts';
-import { invoke } from '@tauri-apps/api/core';
 import { liveDocument } from './live.ts';
-import { liveSurfaceObscured, watchLiveSurfaceVisibility } from './live-surface.ts';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { BoardPage, PageContent } from '../../../core/proto/protocol.ts';
 import { client, fail, records, runs, ui } from '../workspace/model.ts';
 import { fitSketchPaper, paint, renderPage, shell, embedCompanions } from './display.ts';
 
-type SurfaceAction =
-  | { kind: 'open'; document: string; bounds: DOMRect; preview?: boolean; visible?: boolean }
-  | { kind: 'server'; address: string; bounds: DOMRect; visible?: boolean }
-  | { kind: 'move'; bounds: DOMRect }
-  | { kind: 'visible'; visible: boolean }
-  | { kind: 'close' | 'reload' };
-let surfaceQueue: Promise<unknown> = Promise.resolve();
-function surface(run: string, action: SurfaceAction) {
-  const next = surfaceQueue.then(() => invoke('page_surface', { run, action }));
-  surfaceQueue = next.catch(() => {});
-  return next;
-}
-
-export function LiveSurface({
-  server = false, reload = 0,
-  prepare,
-  onError,
-  onSnapshot,
-}: {
-  server?: boolean; reload?: number;
-  prepare: () => Promise<string>;
-  onError: (message: string) => void;
-  onSnapshot?: (value: string) => void;
-}) {
-  const slot = useRef<HTMLDivElement>(null);
-  const child = useRef('');
-  const previous = useRef(reload);
-  useEffect(() => {
-    if (previous.current !== reload && child.current) void surface(child.current,{kind:'reload'}).catch(e=>callbacks.current.onError(String(e)));
-    previous.current = reload;
-  },[reload]);
-  const callbacks = useRef({ onSnapshot, onError });
-  callbacks.current = { onSnapshot, onError };
-  useEffect(() => {
-    if (!slot.current) return;
-    const target = slot.current,
-      doc = target.ownerDocument,
-      run = crypto.randomUUID();
-    let unsubscribe: (() => void) | undefined;
-    let active = true,
-      opened = false,
-      visible = !liveSurfaceObscured(doc);
-    const resize = () => {
-      if (!opened || !active || !visible) return;
-      const bounds = target.getBoundingClientRect();
-      if (bounds.width < 1 || bounds.height < 1) return;
-      void surface(run, { kind: 'move', bounds }).catch(fail);
-    };
-    const fail = (e: unknown) => {
-      if (active) callbacks.current.onError(String(e));
-    };
-    const stopOverlayWatch = watchLiveSurfaceVisibility(doc, (next) => {
-      visible = next;
-      if (!opened || !active) return;
-      void surface(run, { kind: 'visible', visible }).catch(fail);
-      if (visible) resize();
-    });
-    const observer = new ResizeObserver(resize);
-    observer.observe(target);
-    window.addEventListener('resize', resize);
-    window.addEventListener('scroll', resize, true);
-    void prepare()
-      .then(async (document) => {
-        if (callbacks.current.onSnapshot) {
-          const stop = await listen<{ kind: 'error' | 'snapshot'; value: string }>(
-            'page-preview-' + run,
-            (e) => {
-              if (!active) return;
-              if (e.payload.kind === 'error') callbacks.current.onError(e.payload.value);
-              else callbacks.current.onSnapshot?.(e.payload.value);
-            },
-          );
-          if (!active) {
-            stop();
-            return;
-          }
-          unsubscribe = stop;
-        }
-        if (!active) return;
-        opened = true;
-        child.current = run;
-        visible = !liveSurfaceObscured(doc);
-        await surface(run, server ? {kind:'server', address:document, bounds:target.getBoundingClientRect(), visible} : {
-          kind: 'open',
-          document,
-          preview: !!callbacks.current.onSnapshot,
-          bounds: target.getBoundingClientRect(),
-          visible,
-        });
-      })
-      .catch(fail);
-    return () => {
-      active = false;
-      child.current = '';
-      unsubscribe?.();
-      stopOverlayWatch();
-      observer.disconnect();
-      window.removeEventListener('resize', resize);
-      window.removeEventListener('scroll', resize, true);
-      if (opened) void surface(run, { kind: 'close' }).catch(() => {});
-    };
-  }, [prepare, server]);
-  return <div ref={slot} class="page-live-surface" aria-label={server ? "Running dev server" : "Running page"} />;
-}
+export { LiveSurface } from './native-surface.tsx';
+import { LiveSurface } from './native-surface.tsx';
 
 function ReactLive(props: LiveReactProps) {
   const prepare = useMemo(
     () => () => liveDocument(props.document, [], async () => new Uint8Array()),
     [props.document],
   );
-  return <LiveSurface prepare={prepare} onError={props.onError} onSnapshot={props.onSnapshot} />;
+  return <LiveSurface prepare={prepare} onError={props.onError} onSnapshot={props.onSnapshot} onOpened={props.onOpened} />;
 }
 
 function Frame({
@@ -143,7 +39,7 @@ function Frame({
   sketch,
   running,
   stop,
-  prepare,
+  prepare, onOpened,
   jumpTo,
   onSections,
   onActivePiece,
@@ -158,6 +54,7 @@ function Frame({
   sketch?: boolean;
   running:boolean; stop:()=>void;
   prepare?: () => Promise<string>;
+  onOpened?: () => void;
   jumpTo?: { piece: string; seq: number };
   onSections?: (sections: PageSection[]) => void;
   onActivePiece?: (piece: string | undefined) => void;
@@ -182,7 +79,7 @@ function Frame({
       {error && <p role="alert">{error}</p>}
       {running && prepare ? (
         <LiveSurface
-          prepare={prepare!}
+          prepare={prepare!} onOpened={onOpened}
           onError={(message) => {
             setError(message);
             stop();
@@ -249,6 +146,19 @@ export async function readFile(project: string, name: string, version?: string, 
   return { part, bytes };
 }
 
+/** Older indexes and piece projections carry no capability bit. Inspect inert markup. */
+function markupCanRun(markup: string) {
+  const template = document.createElement('template');
+  template.innerHTML = markup;
+  const root = template.content;
+  return Array.from(root.querySelectorAll('script')).some(script => {
+    const type = (script.getAttribute('type') ?? '').split(';')[0]!.trim().toLowerCase();
+    return ['', 'module', 'application/javascript', 'text/javascript', 'text/ecmascript', 'application/ecmascript'].includes(type) &&
+      !!(script.textContent?.trim() || script.getAttribute('src') || script.getAttribute('href') || script.getAttribute('xlink:href'));
+  }) || !!root.querySelector('svg animate, svg animateMotion, svg animateTransform, svg set') ||
+    Array.from(root.querySelectorAll('*')).some(el => Array.from(el.attributes).some(a => a.name.startsWith('on') && a.name in el && a.value.trim()));
+}
+
 export async function readPage(project: string, name: string, page?: BoardPage, primary?: Awaited<ReturnType<typeof readFile>>) {
   const parent = page && [page.area, page.name].filter(Boolean).join('/');
   const piece = page?.pieces.find(
@@ -273,7 +183,9 @@ export async function readPage(project: string, name: string, page?: BoardPage, 
     picture,
   );
   const original = rendered.markup;
-  const runnable = ['html', 'svg'].includes(part.form);
+  const markupPage = ['html', 'svg'].includes(part.form);
+  const whole = page && !page.selected && name === qualifiedAddress(page);
+  const runnable = markupPage && ((whole && page.runnable != null) ? page.runnable : markupCanRun(original));
   const files =
     page && !page.selected && name === [page.area, page.name].filter(Boolean).join('/')
       ? page.files.slice(1).map((f) => f.name)
@@ -284,7 +196,7 @@ export async function readPage(project: string, name: string, page?: BoardPage, 
     cache.set(file, bytes);
     return bytes;
   };
-  const markup = runnable && files.length ? await embedCompanions(original, files, read) : original;
+  const markup = markupPage && files.length ? await embedCompanions(original, files, read) : original;
   return {
     form: part.form,
     run: rendered.run ? { form: part.form, file: part.file, bytes, picture } : undefined,
@@ -316,6 +228,7 @@ export function OpenedPage({
   onCopy?: (address: string) => void | Promise<void>;
   onEscape?: () => void;
 }) {
+  const receipt = useRunReceipt(page);
   const [liveVersion, run] = useState('');
   const [sections, setSections] = useState<PageSection[]>([]);
   const [activePiece, setActivePiece] = useState<string>();
@@ -344,11 +257,11 @@ export function OpenedPage({
     return () => {
       active = false;
     };
-  }, [project, opened, page?.version]);
+  }, [project, opened, page?.version, page?.generation]);
   const stillPieces = useMemo(() => (page ? piecesForStill(page, opened) : undefined), [page, opened]);
   if (error) return <div class="page-opened page-opened-state">{closeKey}<p role="alert">{error}</p></div>;
   if (!display || !page || !stillPieces || display.version !== page.version) return <div class="page-opened page-opened-state">{closeKey}</div>;
-  const liveKey = opened + display.version;
+  const liveKey = opened + (page.generation ?? display.version);
   const running = liveVersion === liveKey;
   const when = new Date(page.time);
   const baseAddress = qualifiedAddress(page);
@@ -358,16 +271,17 @@ export function OpenedPage({
   const shownPiece = openedPiece ?? pointedPiece ?? activePiece;
   const pointable = onPoint ? { ...stillPieces, form: display.form, selected, onPoint } : undefined;
   const runKey = display.prepare && (
-    <Key icon={<I n="play" />} onClick={() => run(running ? '' : liveKey)}>
+    <Key icon={<I n="play" />} title={receipt.reason} data-run-hint={receipt.reason} data-asks-run={!running && receipt.pending || undefined} onClick={() => run(running ? '' : liveKey)}>
       {running ? 'Return to still' : 'Run page'}
     </Key>
   );
   const sendKey = onSend && (
-    <Key rank="quiet" icon={<I n="arrow" />} onClick={() => onSend(copyAddress)}>Send to agent</Key>
+    <Key trailing={<I n="chev" />} onClick={() => onSend(copyAddress)}>Send to agent</Key>
   );
   const content = display.run && client.offers('pages.cell') ? (
     <div class="page-run-form">
       <RunForm {...display.run} project={project} projectName={projectName} name={opened} version={display.version}
+        runReason={receipt.reason} pending={receipt.pending} onRan={receipt.acknowledge}
         call={args => client.call('pages.cell', args)} LiveFrame={ReactLive} />
     </div>
   ) : (
@@ -383,7 +297,7 @@ export function OpenedPage({
         sketch={page.maker.agent === 'you' && display.form === 'svg'}
         pointable={pointable}
         disclosure={display.disclosure}
-        prepare={display.prepare}
+        prepare={display.prepare} onOpened={receipt.acknowledge}
         jumpTo={jumpTo}
         onSections={tab && !running ? setSections : undefined}
         onActivePiece={tab && !running ? setActivePiece : undefined}
@@ -395,7 +309,7 @@ export function OpenedPage({
     fileCount: changedFileCount(page),
     changed: page.described_files_changed,
     title: display.title,
-    state: (display.state === 'idea_bin' ? 'bin' : display.state) as 'draft' | 'truth' | 'bin',
+    state: toKitState(display.state),
     by: page.maker.agent === 'you' ? 'You' : agentName(page.maker.agent),
     date: when.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }),
     dateTime: when.toISOString(),
@@ -501,6 +415,7 @@ export function PageTabView({
         <PersonGive
           project={project}
           name={compose}
+          version={page?.version}
           title={page && compose === base ? page.title : undefined}
           bridge={bridge}
           close={() => sendTo('')}

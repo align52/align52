@@ -1,3 +1,4 @@
+import { Key as ActionKey } from '../kit/key.tsx';
 import { Failed, Loading } from '../signs/index.tsx';
 // Previews: what an agent made or serves, shown beside its terminal instead of in another app (design §9, "Previews").
 // A preview is the core's record and a tab of the layout like a terminal's (layout.ts beside). This file is what a
@@ -18,7 +19,7 @@ import { Failed, Loading } from '../signs/index.tsx';
 // when its terminal has printed something and gone quiet, when the window comes back into use, and on Reload.
 import type { FileKind, FileRead, Preview as Row } from '../../../core/proto/protocol.ts';
 import type { ComponentChildren } from 'preact';
-import { useEffect, useRef } from 'preact/hooks';
+import { useEffect, useMemo, useRef } from 'preact/hooks';
 import { CallError, type Stream } from '../client.ts';
 import { Key } from '../ui.tsx';
 import { FILES, asAddress, shownPath } from '../system.ts';
@@ -27,6 +28,7 @@ import { type Block, type Inline, parse } from './markdown.ts';
 import { popup, type Item } from './menu.ts';
 import { agentName, call, client, closeTab, current, fail, focus, focusTerminal, layout, projectOf, records, redraw, sentence, sessionOf, setLayout, ui } from './model.ts';
 import { sealedHTML } from './picture-data.ts';
+import { LiveSurface } from '../pages/native-surface.tsx';
 import { hooks } from './terminal.ts';
 
 /** What a ⌘-click previews, by its name: a person can tell before they click. Everything else on disk is the
@@ -50,11 +52,14 @@ type View = {
   text?: string;
   /** A picture, as an address of this page's own. */
   picture?: string;
+  sealed?: string;
   size?: string;
   real?: boolean;
   /** Where a frame loads a file from, and whether a web address is answered. */
   base?: string;
   listens?: boolean;
+  url?: string;
+  posix?: boolean;
   /** Counted up to load a frame anew. */
   turn: number;
   /** Why there is nothing to show, in the core's or the host's sentence; `gone`: the file is no longer there. */
@@ -76,35 +81,54 @@ export async function load(id: string, again = false) {
   v.busy = true;
   try {
     if (p.kind === 'web') {
-      const f = await call('host.frame', { listens: p.target });
+      const f = await call('host.frame', { listens: p.target, preview: p.id });
       if (again && v.listens) v.turn++;
-      Object.assign(v, { base: f.base, listens: !!f.listens });
+      Object.assign(v, { base: f.base, url: f.url, listens: !!f.listens });
     } else {
       const chunks: Uint8Array[] = [];
-      let ended = () => {};
-      const all = new Promise<void>((ok) => (ended = ok));
+      let ended = (_overflow: boolean) => {};
+      const all = new Promise<boolean>((ok) => (ended = ok));
+      let slab: Uint8Array | undefined;
+      let used = 0;
+      const remote = client.bridge.remote;
       const { file, stream } = await client.read({ path: p.target, credit: WINDOW, unless: again ? null : (v.file?.stamp ?? null) }, {
         ondata(this: Stream, bytes: Uint8Array) {
-          chunks.push(bytes);
+          if (remote) {
+            let at = 0;
+            while (at < bytes.length) {
+              if (!slab || used === slab.length) {
+                if (slab) chunks.push(slab);
+                slab = new Uint8Array(64 << 10);
+                used = 0;
+              }
+              const take = Math.min(slab.length - used, bytes.length - at);
+              slab.set(bytes.subarray(at, at + take), used);
+              used += take;
+              at += take;
+            }
+          } else chunks.push(bytes);
           this.consumed(bytes.length);
         },
-        onclose: ended,
+        onclose: (why) => ended(why === 'overflow'),
       });
       if (stream || file.kind === 'other' || file.stamp !== v.file?.stamp) {
         if (file.kind === 'pdf' || (file.kind === 'html' && p.by !== 'agent')) {
           // A frame loads the file itself: its bytes are not wanted here.
           stream?.close();
           v.file = file;
-          v.base = (await call('host.frame', {})).base;
+          const frame = await call('host.frame', { preview: p.id });
+          v.base = frame.base;
+          v.posix = frame.posix;
           v.turn++;
         } else if (stream) {
-          await all;
+          if (await all) throw new Error('The environment preview file exceeds the read limit.');
+          if (slab) chunks.push(slab.subarray(0, used));
           if (PICTURES[file.kind]) {
             if (v.picture) URL.revokeObjectURL(v.picture);
             v.picture = URL.createObjectURL(new Blob(chunks as BlobPart[], { type: PICTURES[file.kind]! }));
           } else v.text = new TextDecoder(file.encoding ?? 'utf-8').decode(await new Blob(chunks as BlobPart[]).arrayBuffer());
         }
-        if (p.by === 'agent' && file.kind === 'html' && v.text !== undefined) v.text = sealedHTML(v.text);
+        v.sealed = p.by === 'agent' && file.kind === 'html' ? sealedHTML(v.text ?? '') : undefined;
         v.file = file;
       }
     }
@@ -149,8 +173,8 @@ function bring(id: string) {
  *  it went before: a remote address to the browser, a file of text to the editor, the rest to Finder. ⌥ does the
  *  other of the two; ⇧ shows a file in Finder. What the core refuses is said under the terminal in its words. */
 export async function follow(terminal: string, to: { kind: 'web' | 'path'; target: string }, cwd: string, e: { shiftKey?: boolean; altKey?: boolean }) {
-  const elsewhere = () => call('host.open', { target: to.target, cwd, reveal: !!e.shiftKey }).catch(fail);
-  if (e.shiftKey || (to.kind === 'web' || SHOWN.test(to.target)) === !!e.altKey) return void elsewhere();
+  const elsewhere = () => call('host.open', { target: to.target, terminal, cwd, reveal: !!e.shiftKey }).catch(fail);
+  if (!client.bridge.remote && (e.shiftKey || (to.kind === 'web' || SHOWN.test(to.target)) === !!e.altKey)) return void elsewhere();
   try {
     const id = await call('preview.open', { terminal, target: to.target, cwd });
     ui.refused.delete(terminal);
@@ -196,7 +220,7 @@ export function swap() {
 /** Shows a file among its neighbours, in the system's words. */
 const REVEAL = `Show in ${FILES}`;
 const elsewhere = (p: Row, kind?: FileKind) => (p.kind === 'web' ? 'Open in browser' : kind && TEXTS.includes(kind) ? 'Open in editor' : REVEAL);
-const open = (p: Row, reveal = false) => void call('host.open', { target: p.target, reveal }).catch(fail);
+const open = (p: Row, reveal = false) => void call('host.open', { target: p.target, terminal: p.terminal_id, reveal }).catch(fail);
 const tilde = (path: string) => shownPath(path);
 /** Who opened it, when it was the agent in its terminal. */
 export const openedBy = (p: Row) => (p.by !== 'agent' ? '' : sessionOf(p.terminal_id) ? `Opened by ${agentName(sessionOf(p.terminal_id)!.agent)}` : 'Opened from its terminal');
@@ -204,10 +228,11 @@ export const openedBy = (p: Row) => (p.by !== 'agent' ? '' : sessionOf(p.termina
 /** What a preview's tab offers on a right-click. */
 export function previewMenu(project: string, p: Row, several: boolean, move: () => void, windows: Item[] = []): Item[] {
   const how = elsewhere(p, views.get(p.id)?.file?.kind);
+  const localFile = !client.bridge.remote;
   return [
     { text: 'Reload preview', key: '⌘R', do: () => reload(p.id) },
-    { text: how, do: () => open(p, how === REVEAL) },
-    ...(p.kind === 'file' && how !== REVEAL ? [{ text: REVEAL, do: () => open(p, true) }] : []),
+    ...(localFile ? [{ text: how, do: () => open(p, how === REVEAL) }] : []),
+    ...(localFile && p.kind === 'file' && how !== REVEAL ? [{ text: REVEAL, do: () => open(p, true) }] : []),
     '-',
     ...(several ? [{ text: 'Move tab to…', do: move }] : []),
     ...windows,
@@ -271,7 +296,10 @@ function FilePreview({ p, project, select }: { p: Row; project: string; select: 
     return () => removeEventListener('blur', entered);
   }, []);
   const kind = v.file?.kind, web = p.kind === 'web', how = elsewhere(p, kind);
+  const external = !client.bridge.remote;
   const framed = web ? v.listens : kind === 'html' || kind === 'pdf';
+  const address = web ? v.url ?? p.target : (v.base ?? '') + encodeURI(v.posix ? p.target : asAddress(p.target)).replace(/[?#]/g, encodeURIComponent) + (kind === 'pdf' ? '?pdf' : '');
+  const prepare = useMemo(() => async () => address, [address]);
   // A frame shows once its page is there, and until then the pane's dark ground: before a page has drawn anything a
   // frame is the white a page without a ground of its own is given, a flash on the dark ground each time one opens or
   // reloads. Shown at the latest after DRAWN, for a page that loads something for ever (a stream, a socket).
@@ -306,11 +334,11 @@ function FilePreview({ p, project, select }: { p: Row; project: string; select: 
       if (v.picture) items.push({text:zoomLabel, do:zoom});
       items.push({text:'Reload preview', key:'⌘R', do:() => reload(p.id)});
     }
-    if (!cut) items.push({text:how, do:() => open(p,how === REVEAL)});
+    if (!cut && external) items.push({text:how, do:() => open(p,how === REVEAL)});
     void popup(e,items,trigger);
   };
   const recoverInBody = !!v.said || (web && v.listens === false) || kind === 'other';
-  const act = (label: string, f: () => void, k?: string) => <button type="button" class="btn" onClick={f}><span>{label}</span>{k && <Key k={k} />}</button>;
+  const act = (label: string, f: () => void, k?: string) => <ActionKey type="button" class="btn" onClick={f}><span>{label}</span>{k && <Key k={k} />}</ActionKey>;
   return (
     <div class="pv" data-preview={p.id} data-kind={v.said ? 'said' : web ? 'web' : (kind ?? 'loading')} role="tabpanel" aria-label={p.title}>
       <div class="pv-h">
@@ -322,8 +350,8 @@ function FilePreview({ p, project, select }: { p: Row; project: string; select: 
             {v.picture && act(zoomLabel,zoom)}
             {act('Reload preview', () => reload(p.id), '⌘R')}
           </span>
-          {!cut && <span class="pv-external">{act(how, () => open(p, how === REVEAL))}</span>}
-          <button class={`btn pv-more${cut ? ' cut' : ''}`} aria-label="Preview actions" aria-haspopup="menu" onClick={moreActions}><svg class="i" viewBox="0 0 16 16" aria-hidden="true">{[3,8,13].map(x=><circle cx={x} cy="8" r="1" fill="currentColor" />)}</svg></button>
+          {!cut && external && <span class="pv-external">{act(how, () => open(p, how === REVEAL))}</span>}
+          <ActionKey rank="quiet" class={`btn pv-more${cut || !external ? ' cut' : ''}`} aria-label="Preview actions" aria-haspopup="menu" onClick={moreActions}><svg class="i" viewBox="0 0 16 16" aria-hidden="true">{[3,8,13].map(x=><circle cx={x} cy="8" r="1" fill="currentColor" />)}</svg></ActionKey>
         </span>}
       </div>
       {v.said ? (
@@ -338,10 +366,12 @@ function FilePreview({ p, project, select }: { p: Row; project: string; select: 
           <div class="qa">{act('Reload preview', () => reload(p.id))}</div>
         </div>
       ) : p.by === 'agent' && kind === 'html' ? (
-        <iframe class="picture-frame" sandbox="" referrerpolicy="no-referrer" srcDoc={v.text ?? ''} title={p.title}/>
+        <iframe class="picture-frame" sandbox="" referrerpolicy="no-referrer" srcDoc={v.sealed ?? ''} title={p.title}/>
+      ) : framed && v.base && client.bridge.remote ? (
+        <LiveSurface server previewId={p.id} prepare={prepare} reload={v.turn} onError={(error) => { v.said = sentence(error); redraw(); }} />
       ) : framed && v.base ? (
         <iframe key={v.turn} ref={frame} class="pv-f" title={p.title} referrerpolicy="no-referrer" sandbox={kind === 'pdf' ? undefined : SANDBOX} onLoad={(e) => drawn(e.currentTarget)}
-          src={web ? p.target : v.base + encodeURI(asAddress(p.target)).replace(/[?#]/g, encodeURIComponent) + (kind === 'pdf' ? '?pdf' : '')} />
+          src={address} />
       ) : v.picture ? (
         <div class={`pv-b pv-p${v.real ? ' real' : ''}`} tabIndex={-1}>
           <img src={v.picture} alt={p.title} draggable={false} title={v.real ? 'Fit image' : 'Show original size'}
@@ -351,12 +381,12 @@ function FilePreview({ p, project, select }: { p: Row; project: string; select: 
       ) : text !== undefined ? (
         <div class={`pv-b ${kind === 'markdown' ? 'md' : 'pv-t'}`} tabIndex={-1}>
           {kind === 'markdown' ? <Blocks blocks={parse(text)} to={to} /> : <pre>{text}</pre>}
-          {cut && <p class="pv-cut"><span>The preview shows the beginning of {p.title}.</span>{act('Open in editor', () => open(p))}</p>}
+          {cut && <p class="pv-cut"><span>The preview shows the beginning of {p.title}.</span>{external && act('Open in editor', () => open(p))}</p>}
         </div>
       ) : kind === 'other' ? (
         <div class="pv-b pv-s" tabIndex={-1} role="status">
           <b>Align52 cannot preview {p.title}.</b>
-          <div class="qa">{act(REVEAL, () => open(p, true))}</div>
+          {external && <div class="qa">{act(REVEAL, () => open(p, true))}</div>}
         </div>
       ) : <div class="pv-b pv-s" tabIndex={-1} role="status"><Loading label="Opening preview" /></div>}
       {stopped && framed && (

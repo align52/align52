@@ -6,12 +6,13 @@ use crate::{effects, serve::Core};
 #[derive(Default)]
 pub(crate) struct Turns(BTreeMap<SessionId, Active>);
 struct Shown {
+    remote_text: Option<(String, String)>,
     generation: String,
     baseline: super::changed::Baseline,
     writes: BTreeMap<PathBuf, String>,
 }
 
-pub(super) struct Active {
+pub(in crate::plan) struct Active {
     editing_turn: Option<u32>,
     shown: BTreeMap<String, Shown>,
     checkout: PathBuf,
@@ -33,6 +34,7 @@ impl Active {
             self.shown.insert(
                 place,
                 Shown {
+                    remote_text: None,
                     generation: generation.clone(),
                     baseline,
                     writes: BTreeMap::new(),
@@ -41,6 +43,36 @@ impl Active {
         }
     }
 
+    pub(in crate::plan) fn showed_remote(&mut self, request: Uuid, title: String, body: String) {
+        if let Some(baseline) = super::changed::Baseline::take(&self.checkout) {
+            let generation = request.to_string();
+            self.shown.insert(
+                generation.clone(),
+                Shown {
+                    generation,
+                    baseline,
+                    writes: Default::default(),
+                    remote_text: Some((title, body)),
+                },
+            );
+        }
+    }
+    pub(in crate::plan) fn remote_candidates(&self) -> BTreeMap<String, Vec<String>> {
+        self.shown
+            .values()
+            .filter_map(|s| {
+                let (title, body) = s.remote_text.as_ref()?;
+                let paths = self.confirmed_paths(s);
+                if paths.is_empty() {
+                    return None;
+                }
+                Some((
+                    s.generation.clone(),
+                    anchors::inferred_names(&self.checkout, paths, title, body),
+                ))
+            })
+            .collect()
+    }
     pub(super) fn finished_build(&mut self, place: &str) {
         self.shown.remove(place);
     }
@@ -48,12 +80,15 @@ impl Active {
         let Some(shown) = self.shown.get(place) else {
             return vec![];
         };
-        if page.state != PageState::Draft
+        if !matches!(page.state, PageState::Draft | PageState::Chosen)
             || page.generation.as_ref() != Some(&shown.generation)
             || !page.anchors.is_empty()
         {
             return vec![];
         }
+        self.confirmed_paths(shown)
+    }
+    fn confirmed_paths(&self, shown: &Shown) -> Vec<String> {
         shown
             .writes
             .iter()
@@ -70,12 +105,18 @@ impl Active {
     }
 }
 impl Turns {
-    pub(super) fn active(&mut self, id: SessionId, turn: u32) -> Option<&mut Active> {
+    pub(in crate::plan) fn active(&mut self, id: SessionId, turn: u32) -> Option<&mut Active> {
         let active = self.0.get_mut(&id)?;
         if active.editing_turn.replace(turn) != Some(turn) {
             active.shown.clear();
         }
         Some(active)
+    }
+    pub(crate) fn attributed(&self, id: SessionId, path: &str) -> bool {
+        self.0.get(&id).is_some_and(|a| {
+            let p = receipt_path(a.checkout.join(path));
+            !a.shared || (a.paths.contains(&p) && !a.other_paths.contains(&p))
+        })
     }
     pub(crate) fn forget(&mut self, id: SessionId) {
         self.0.remove(&id);
@@ -90,6 +131,7 @@ impl Turns {
             true
         });
     }
+    #[cfg(test)]
     fn begin(
         &mut self,
         id: SessionId,
@@ -97,14 +139,30 @@ impl Turns {
         checkout: &Path,
         remind: bool,
     ) -> Result<(), Error> {
+        self.begin_at(id, root, checkout, remind, false, None)
+    }
+    fn begin_at(
+        &mut self,
+        id: SessionId,
+        root: &Path,
+        checkout: &Path,
+        remind: bool,
+        runner: bool,
+        member: Option<align52_proto::board::Member>,
+    ) -> Result<(), Error> {
         if self.0.contains_key(&id) {
             return Ok(());
         }
         let checkout = crate::terminal::folder(checkout.to_owned());
-        let before = locked(root, |p| {
-            anchors::observe(&p, &checkout, None, |_| false)?;
-            anchors::begin(root, &checkout)
-        })?;
+        let before = if runner {
+            Default::default()
+        } else {
+            locked(root, |p| {
+                let legacy_checkout = if member.is_some() { root } else { &checkout };
+                anchors::observe(&p, legacy_checkout, None, |_| false)?;
+                anchors::begin(root, &checkout, member)
+            })?
+        };
         let mut shared = false;
         for active in self.0.values_mut().filter(|a| a.checkout == checkout) {
             active.shared = true;
@@ -235,9 +293,35 @@ pub(crate) fn answer(
         && checkout == root
         && (session.adopted || core.plan_runs.person_started.contains(&session.id))
         && !core.plan_runs.board_spoken.contains(&session.id);
+    let runner = core.boards.runner(session.project_id);
+    let mut member = None;
+    if hook == PageHook::PageBegin
+        && !runner
+        && let Some(s) = core.boards.saved.get(&project.id)
+    {
+        member = s.bind.board.member(s.bind.member_target).cloned();
+        if checkout != root
+            && let Some(m) = &mut member
+        {
+            m.checkout = effects::read(core, |tx| tx.worktrees())?
+                .into_iter()
+                .find(|t| {
+                    t.project_id == Some(project.id)
+                        && t.workdir
+                            .as_ref()
+                            .is_some_and(|w| Path::new(&w.path) == checkout)
+                })
+                .ok_or_else(board::denied)?
+                .id
+                .uuid()
+                .to_string();
+        }
+    }
     let turns = &mut core.plan_runs.page_turns;
     match hook {
-        PageHook::PageBegin => turns.begin(session.id, root, checkout, remind)?,
+        PageHook::PageBegin => {
+            turns.begin_at(session.id, root, checkout, remind, runner, member)?
+        }
         PageHook::PageShellBegin { call } => {
             if let Some(turn) = turns.0.get_mut(&session.id)
                 && ((remind && turn.baseline.is_some()) || !turn.shown.is_empty())
@@ -268,7 +352,11 @@ pub(crate) fn answer(
             let reminder = (remind && !quiet)
                 .then(|| turns.reminder(session.id))
                 .flatten();
-            reply.context = turns.end(session.id, root, quiet)?;
+            if runner {
+                turns.forget(session.id);
+            } else {
+                reply.context = turns.end(session.id, root, quiet)?;
+            }
             if let Some(reminder) = reminder {
                 core.plan_runs.board_spoken.insert(session.id);
                 reply.context = Some(match reply.context {
@@ -301,10 +389,12 @@ mod tests {
         write("earlier.rs", "earlier");
         receipt(&mut turns, id, "earlier.rs");
         let maker = PageMaker {
+            target: None,
             agent: "fixture".into(),
             session: Some(id),
         };
         let show = ShowPage {
+            run_reason: None,
             files: vec!["decision.md".into()],
             source_path: None,
             area: Some("timer".into()),
@@ -332,6 +422,7 @@ mod tests {
                 p.edit_pages_from(
                     &root,
                     PageEdit::Show(ShowPage {
+                        run_reason: None,
                         name: Some(name.into()),
                         ..show.clone()
                     }),
@@ -384,6 +475,28 @@ mod tests {
         assert!(turns.end(id, &root, false).unwrap().is_none());
         turns.begin(id, &root, &root, false).unwrap();
         assert_eq!(build(&mut turns, "next"), "Built timer/next.");
+
+        // Moving a draft through chosen before building in the same turn still derives anchors.
+        publish(&mut turns, "approved");
+        locked(&root, |p| {
+            p.edit_pages_from(
+                &root,
+                PageEdit::Chosen {
+                    name: "approved".into(),
+                    text: "Ship pauseTimer".into(),
+                },
+                vec![],
+                maker.clone(),
+                turns.active(id, 1),
+            )
+        })
+        .unwrap();
+        write("approved.ts", "function pauseTimer() {}");
+        receipt(&mut turns, id, "approved.ts");
+        assert_eq!(
+            build(&mut turns, "approved"),
+            "Built timer/approved. Describes approved.ts."
+        );
     }
 
     #[test]
@@ -395,6 +508,7 @@ mod tests {
         fs::write(&file, "fn clock() { tick(0); }").unwrap();
         for name in ["minute", "dial"] {
             let submit = ShowPage {
+                run_reason: None,
                 fresh_name: None,
                 files: vec!["clock.md".into()],
                 source_path: None,
@@ -410,6 +524,7 @@ mod tests {
                     PageEdit::Show(submit),
                     vec![b"# Time".to_vec()],
                     PageMaker {
+                        target: None,
                         agent: "fixture".into(),
                         session: None,
                     },

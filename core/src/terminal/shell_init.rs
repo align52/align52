@@ -24,7 +24,7 @@ else
 fi
 unset ALIGN52_ZDOTDIR
 __tt_user_zdotdir=${ZDOTDIR:-$HOME}
-if [[ -r "$__tt_user_zdotdir/.zshenv" ]]; then
+if [[ -z ${ALIGN52_LOGIN_READY:-} && -r "$__tt_user_zdotdir/.zshenv" ]]; then
   source "$__tt_user_zdotdir/.zshenv"
 fi
 if [[ -n ${ZDOTDIR+x} ]]; then
@@ -90,7 +90,7 @@ __tt_user_zdotdir=${ZDOTDIR:-$HOME}
 if [[ "${HISTFILE:-}" == "${__tt_zdotdir:-}/.zsh_history" ]]; then
   HISTFILE="$__tt_user_zdotdir/.zsh_history"
 fi
-if [[ -r "$__tt_user_zdotdir/.zshrc" ]]; then
+if [[ -z ${ALIGN52_LOGIN_READY:-} && -r "$__tt_user_zdotdir/.zshrc" ]]; then
   source "$__tt_user_zdotdir/.zshrc"
 fi
 if [[ -o login ]]; then
@@ -146,7 +146,9 @@ const BASH_INIT: &str = r#"__align52_shims_first() {
   fi
   return $__tt_rc
 }
-if [ "${ALIGN52_BASH_LOGIN:-0}" = "1" ]; then
+if [ "${ALIGN52_LOGIN_READY:-0}" = "1" ]; then
+  :
+elif [ "${ALIGN52_BASH_LOGIN:-0}" = "1" ]; then
   unset ALIGN52_BASH_LOGIN
   if [ -r /etc/profile ]; then
     . /etc/profile
@@ -195,7 +197,7 @@ end
 __align52_shims_first
 "#;
 
-const SH_INIT: &str = r#"if [ -n "${ALIGN52_ORIG_ENV:-}" ] && [ -r "$ALIGN52_ORIG_ENV" ]; then
+const SH_INIT: &str = r#"if [ -z "${ALIGN52_LOGIN_READY:-}" ] && [ -n "${ALIGN52_ORIG_ENV:-}" ] && [ -r "$ALIGN52_ORIG_ENV" ]; then
   . "$ALIGN52_ORIG_ENV"
 fi
 if [ -n "${ALIGN52_ORIG_ENV+x}" ]; then

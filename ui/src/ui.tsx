@@ -1,4 +1,5 @@
-import { NeedsYou } from './signs/index.tsx';
+import { useContext } from 'preact/hooks';
+import { InKey, Key as ActionKey } from './kit/key.tsx';
 import { Dots, Turning, TurningSign, turnOf } from './craft/sign.tsx';
 // The small parts both pages draw (parts.css): the icon set, the state mark with its words, Align52's mark, key caps,
 // an answer, a diffstat, and the words for times.
@@ -21,6 +22,7 @@ const icons = {
   reload: () => <path d="M13 3v4H9m3.3-.9A4.9 4.9 0 1 0 13 10"/>,
   external: () => <path d="M9 2.5h4.5V7m0-4.5L7 9m-1-5H3v9h9v-3"/>,
   window: () => <><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.25" /><path d="M1.75 6.25h12.5" /></>,
+  gear: () => <><circle cx="8" cy="8" r="4.1"/><circle cx="8" cy="8" r="1.6"/><path d="M8 2v2m0 8v2M2 8h2m8 0h2M3.8 3.8l1.4 1.4m5.6 5.6 1.4 1.4m0-8.4-1.4 1.4m-5.6 5.6-1.4 1.4"/></>,
   sidebar: () => <><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.25" /><path d="M5.75 2.75v10.5" /></>,
   splitr: () => <><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.25" /><path d="M8 2.75v10.5" /></>,
   splitd: () => <><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.25" /><path d="M1.75 8h12.5" /></>,
@@ -37,15 +39,30 @@ const icons = {
   pad: () => <><rect x="3.25" y="3" width="9.5" height="10.5" rx="1.75" /><path d="M6 1.75v2.5M10 1.75v2.5M5.75 7.25h4.5M5.75 10h3" /></>,
   ret: () => <path d="M12.75 3.5v4.75H3.5M6.75 5L3.5 8.25l3.25 3.25" />,
   down: () => <path d="M8 2.75v10M4 9l4 4 4-4" />,
+  up: () => <path d="M8 13.25v-10M4 7l4-4 4 4" />,
   check: () => <path d="M3.25 8.25l3 3 6.5-6.5" />,
   view: () => <><path d="M1.75 8S4 3.75 8 3.75 14.25 8 14.25 8 12 12.25 8 12.25 1.75 8 1.75 8z" /><circle cx="8" cy="8" r="1.75" /></>,
   menu: () => <path d="M2.75 4.75h10.5M2.75 8h10.5M2.75 11.25h10.5" />,
   mic: () => <><rect x="6" y="2.25" width="4" height="7.5" rx="2" /><path d="M3.75 7.75a4.25 4.25 0 0 0 8.5 0M8 12v1.75" /></>,
+  computer: () => <path d="M2 3h12v8.5H2zM8 11.5v2M5 13.5h6" />,
+  host: () => <path d="M2.25 2.5h11.5V8H2.25zM2.25 9.5h11.5v4H2.25zM4 5.25h1M4 11.5h1" />,
 } as const;
 export type IconName = keyof typeof icons;
 
-export function I({ n }: { n: IconName }) {
-  return <svg class="i" viewBox="0 0 16 16" aria-hidden="true">{icons[n]()}</svg>;
+const keyGlyphs = {
+  chev: ['0 0 5 8', 'M.75 .75 4.25 4 .75 7.25'],
+  'chev-down': ['0 0 8 5', 'M.75 .75 4 4.25 7.25 .75'],
+  plus: ['0 0 8 8', 'M4 .75v6.5M.75 4h6.5'],
+  play: ['0 0 7 8', 'M.85 .9v6.2L6.2 4z'],
+} as const;
+
+export function I({ n }: { n: IconName | "chev-down" }) {
+  const inside = useContext(InKey);
+  if ((inside || n === "chev-down") && n in keyGlyphs) {
+    const [box, path] = keyGlyphs[n as keyof typeof keyGlyphs];
+    return <svg class="i" data-icon={n} viewBox={box} aria-hidden="true"><path d={path}/></svg>;
+  }
+  return <svg class="i" data-icon={inside ? n : undefined} viewBox="0 0 16 16" aria-hidden="true">{icons[n as IconName]()}</svg>;
 }
 
 /** What a mark can say: a thought's or a terminal's state. */
@@ -61,7 +78,7 @@ export function Mark({ s, bg = false, label }: { s: State; bg?: boolean; label?:
   const words = label ?? said(s, bg);
   const named = words ? { role: 'img' as const, 'aria-label': words, title: words } : { 'aria-hidden': true };
   if (s === 'shell') return <i class="st" data-s="shell" {...named}><I n="term" /></i>;
-  if (s === 'asks') return <i class="st" data-s={s} {...named}><NeedsYou /></i>;
+  if (s === 'asks') return <i class="st" data-s={s} {...named}><I n="term" /></i>;
   // A terminal at work that no agent's mark stands for: the nine dots of a run that is nobody's.
   if (s === 'working') return <i class="st" data-s={s} {...named}><Dots /></i>;
   return (
@@ -105,8 +122,7 @@ export function Level({ l, size = 24 }: { l: number; size?: MarkSize }) {
  *  (tokens.css --f-key), so none is smaller than another; Return is the icon set's own arrow, as large as the
  *  letters beside it. */
 export function Key({ k, cap = false }: { k: string; cap?: boolean }) {
-  const s = spell(k), at = s.indexOf('↩');
-  return <kbd class={cap ? 'keycap' : undefined}>{at < 0 ? s : <>{s.slice(0, at)}<I n="ret" />{s.slice(at + 1)}</>}</kbd>;
+  return <kbd class={cap ? 'keycap' : undefined}>{spell(k)}</kbd>;
 }
 
 /** An agent's own mark, on a 24 px grid; older entries without a named product use a neutral dot (way.ts: `letters`, and
@@ -183,9 +199,9 @@ export function Answer({ k, label, primary = false, danger = false, onClick, cls
   k: string; label: string; primary?: boolean; danger?: boolean; onClick: () => void; cls?: string; lead?: ComponentChildren; more?: string; title?: string;
 }) {
   return (
-    <button type="button" class={`${cls}${primary ? ' primary' : ''}${danger ? ' danger' : ''}`} title={title} onClick={onClick}>
+    <ActionKey rank={primary ? "ordinary" : "quiet"} type="button" class={`${cls}${primary ? ' primary' : ''}${danger ? ' danger' : ''}`} title={title} onClick={onClick}>
       <Key k={k} cap />{lead}<span>{label}</span>{more && <i>{more}</i>}
-    </button>
+    </ActionKey>
   );
 }
 

@@ -4,15 +4,14 @@
 html{background:var(--bg)}
 .win::before{content:"";position:absolute;inset:0 auto 0 0;width:var(--side-w);background:var(--bg)}
 .win.solo::before{content:none}
-.win{--window-lead:92px;position:relative;height:100%;display:grid;grid-template-columns:var(--side-w) minmax(0,1fr);grid-template-rows:minmax(0,1fr) var(--rail-h);isolation:isolate}
+.win{--window-lead:92px;position:relative;height:100%;display:grid;grid-template-columns:var(--side-w) minmax(0,1fr);grid-template-rows:minmax(0,1fr);isolation:isolate}
 .win.solo{grid-template-columns:minmax(0,1fr)}
-.win.lean{grid-template-rows:minmax(0,1fr)}
-.win.peek .side{position:absolute;z-index:var(--layer-menu);top:0;bottom:var(--rail-h);left:0;width:var(--side-w);box-shadow:var(--sheet-shadow)}
+.win.peek .side{position:absolute;z-index:var(--layer-menu);top:0;bottom:0;left:0;width:var(--side-w);box-shadow:var(--sheet-shadow)}
 .main{position:relative;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:var(--bar-h) var(--ending-track,) minmax(0,1fr);min-width:0;min-height:0}
 /* Craft rule 10. The pane layout follows the sidebar's transformed edge.
    Keep one toggle in reach as the edge passes the window controls. */
 .win[data-slide]{grid-template-columns:var(--side-visible,var(--side-w)) minmax(0,1fr)}
-.win[data-slide] .side{position:absolute;inset:0 auto var(--rail-h) 0;width:var(--side-w);z-index:var(--layer-menu);transform:translateX(calc(var(--side-visible,var(--side-w)) - var(--side-w)))}
+.win[data-slide] .side{position:absolute;inset:0 auto 0 0;width:var(--side-w);z-index:var(--layer-menu);transform:translateX(calc(var(--side-visible,var(--side-w)) - var(--side-w)))}
 .win[data-slide] .main{grid-column:2}
 .win[data-slide] .bar .lead{display:none}
 :root:not(.windows) .win[data-slide] .bar{padding-left:max(var(--sp4),calc(var(--window-lead) + var(--sp4) + var(--sp3) - var(--side-visible,0%)))}
@@ -35,7 +34,7 @@ html{background:var(--bg)}
 button.row:hover,.row.w:hover{background:var(--hover);color:var(--fg)}
 button.row:active{background:var(--sel)}
 .row.sel{background:var(--sel);color:var(--fg)}
-:is(.row,.tab,.line,.file,.rail button,.tree button,.tabs .tab-add,.tabs .x,.pv-h button,.terminal-find button,.set-nav button):focus-visible{outline-offset:-2px}
+:is(.row,.tab,.line,.file,.tree button,.tabs .tab-add,.tabs .x,.pv-h button,.terminal-find button,.set-nav button):focus-visible{outline-offset:-2px}
 .row.s{align-items:baseline;align-content:center}
 .row.s>:is(.i,.st,.bgi){align-self:center}
 .sec{display:flex;align-items:center;justify-content:space-between;height:30px;margin-top:var(--sp2);padding:0 var(--sp2) 0 var(--sp4);font:var(--f-section);color:var(--fg2)}
@@ -46,14 +45,14 @@ button.row:active{background:var(--sel)}
 .side-update{position:relative;flex:none;margin-top:auto;border-top:1px solid var(--line);white-space:nowrap;--un-indent:26px}
 .un-bar{position:absolute;left:0;top:-1px;height:1px;background:var(--fg2)}
 .un-h{display:flex;align-items:center;height:32px;padding:0 var(--sp3) 0 var(--sp1)}
-.un-m{flex:none;display:inline-grid;place-items:center;width:20px;margin-right:2px;color:var(--fg)}
+.un-m{flex:none;display:inline-grid;place-items:center;width:20px;margin-right:var(--optical-inset);color:var(--fg)}
 .un-n{font:var(--f-label);color:var(--fg)}
-.un-v{margin-left:6px;font:var(--f-num);color:var(--arrived)}
+.un-v{margin-left:var(--compact-gap);font:var(--f-num);color:var(--arrived)}
 .side-update.failed .un-v{color:var(--fail)}
 .un-end{margin-left:auto;font:var(--f-num);color:var(--fg2)}
 .un-q{margin-left:auto;margin-right:calc(-1 * var(--sp1));display:inline-flex;align-items:center;height:var(--ctl-h);padding:0 var(--sp2);border-radius:var(--r1);font:var(--f-small);color:var(--fg2)}
 .un-q:hover{background:var(--hover);color:var(--fg)}
-.un-line{height:24px;margin-top:-4px;padding:0 var(--sp3) 0 var(--un-indent);font:var(--f-small);line-height:20px;color:var(--fg2);overflow:hidden;text-overflow:ellipsis}
+.un-line{height:24px;margin-top:calc(-1 * var(--sp1));padding:0 var(--sp3) 0 var(--un-indent);font:var(--f-small);line-height:20px;color:var(--fg2);overflow:hidden;text-overflow:ellipsis}
 .un-kvs{padding:var(--sp1) 0;border-top:1px solid var(--line)}
 .un-kv{display:flex;align-items:center;justify-content:space-between;gap:var(--sp3);height:24px;padding:0 var(--sp3) 0 var(--un-indent);font:var(--f-small);color:var(--fg2)}
 .un-kv>:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis}
@@ -64,8 +63,8 @@ button.row:active{background:var(--sel)}
 /* Grouping by nearness only: no vertical guide line and no hairline under a project name. Sessions sit tight under
    their project name; the next project stands clearly further away. */
 .ws{position:relative;padding-bottom:0}
-.ws+.ws,.ws+.row.new-project{margin-top:var(--project-gap)}
-.row.new-project+.ws{margin-top:var(--sp3)}
+.ws+.ws,.ws+.new-project{margin-top:var(--project-gap)}
+.new-project+.ws{margin-top:var(--sp3)}
 .ws>.row.w+.srow{margin-top:var(--optical-inset)}
 .row.w{padding:0 var(--sp3) 0 var(--sp1);gap:0;color:var(--fg)}
 .row.w .fold{flex:none;display:inline-grid;place-items:center;width:var(--fold-w);height:var(--row-h);margin-right:var(--optical-inset);color:var(--fg3)}
@@ -74,8 +73,7 @@ button.row:active{background:var(--sel)}
 .row.w .name{display:grid;grid-template-columns:minmax(0,1fr);grid-auto-flow:column;grid-auto-columns:max-content;column-gap:var(--sp1);align-items:center;align-content:center;flex:1;min-width:0;height:100%;font:var(--f-label);text-align:left}
 .row.w .name>.lbl{display:block;line-height:inherit}
 .row.w.on .name{color:var(--fg)}
-.row.new-project{padding-left:var(--sp1);gap:var(--optical-inset);font:var(--f-label)}
-.row.new-project>.i{margin-inline:var(--optical-inset)}
+.new-project{align-self:flex-start}
 /* Sessions start at the left edge of their project's name (not under the fold chevron). */
 .row.s{display:grid;grid-template-columns:16px minmax(0,1fr);grid-auto-flow:column;grid-auto-columns:max-content;padding-left:var(--side-indent);gap:var(--sp1)}
 .row.s>.st{width:16px;height:16px;--ring-px:16}
@@ -98,12 +96,10 @@ button.row:active{background:var(--sel)}
    row, where the time and the background glyph stood, which give way to it. The words end before it, from where
    they start; nothing moves. The row's own target is everything left of it, 8 px off. */
 .srow{position:relative}
-.srow>.x{position:absolute;right:var(--sp2);top:calc((var(--row-h) - var(--ctl-h)) / 2);display:inline-grid;place-items:center;width:var(--ctl-h);height:var(--ctl-h);border-radius:var(--r-small);color:var(--fg2);opacity:0;pointer-events:none}
-.srow:has(>.row[data-local],>.row.s.told,>.row.s.compact)>.x{top:50%;transform:translateY(-50%)}
-.srow>.x .i{width:12px;height:12px}
+.srow>.x{position:absolute;right:var(--sp2);top:50%;translate:0 -50%;opacity:0;pointer-events:none}
 .srow:is(:hover,:focus-within)>.x{opacity:.75;pointer-events:auto}
-.srow>.x:hover{opacity:1;background:var(--line2);color:var(--fg)}
-.srow:is(:hover,:focus-within)>.row.s:not(.told,.compact){padding-right:calc(var(--ctl-h) + 2 * var(--sp2))}
+.srow>.x:hover{opacity:1}
+.srow:is(:hover,:focus-within)>.row.s:not(.told,.compact){padding-right:calc(var(--action-h) + 2 * var(--sp2))}
 .srow:is(:hover,:focus-within)>.row.s:not(.told,.compact)>:is(.meta,.bgi){display:none}
 /* Two-line session row (default): 26 px agent mark aligned to the top two lines, name on line 1 and state on line 2,
    time or duration right-aligned and vertically centred across both lines. Under the pointer or keyboard focus the
@@ -111,7 +107,7 @@ button.row:active{background:var(--sel)}
 .row.s.told{grid-template-columns:var(--told-mark) minmax(0,1fr);max-width:none;height:auto;margin:0;align-items:start;align-content:normal;padding:var(--told-pad) var(--sp2) var(--told-foot) var(--side-indent);column-gap:var(--sp1);white-space:normal;overflow-wrap:normal;text-wrap:wrap;cursor:default;-webkit-user-select:none;user-select:none;
   --told-pad:5px;--told-foot:6px;--told-line:round(16px * var(--ts), 1px);
   --told-mark-top:calc((2 * var(--told-line) + var(--craft-hair) - var(--told-mark)) / 2)}
-.row.s.told:not(:has(>.told-time)){padding-right:calc(var(--ctl-h) + var(--sp2) + var(--sp1))}
+.row.s.told:not(:has(>.told-time)){padding-right:calc(var(--action-h) + 2 * var(--sp2))}
 .row.s.told>.st{align-self:start;width:var(--told-mark);height:var(--told-mark);--ring-px:26;margin-top:var(--told-mark-top)}
 .row.s.told>.lbl{display:grid;margin-left:var(--optical-inset);overflow:visible}
 .row.s.told .task{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font:var(--f-small);color:var(--fg);text-wrap:wrap;overflow-wrap:normal}
@@ -151,14 +147,12 @@ button.row:active{background:var(--sel)}
 .pane-focus .focus-count{display:none;font-variant-numeric:tabular-nums}
 .bar-r{display:flex;align-items:center;gap:var(--sp1);margin-left:auto}
 .bar .ib{color:var(--fg2)}
-.newt{display:inline-flex;align-items:center;gap:var(--sp2);height:var(--ctl-h);margin-left:var(--sp2);padding:0 var(--sp2) 0 var(--sp2);border-radius:var(--r1);font:var(--f-small);color:var(--fg)}
-.newt:hover{background:var(--hover)}
 /* “The workspace” links to a waiting terminal from the title bar when its prompt is elsewhere. */
-.asks-line{display:flex;align-items:center;gap:var(--sp2);flex:0 1 auto;min-width:0;max-width:min(560px,56%);height:var(--ctl-h);margin:0 auto;padding:0 var(--sp2) 0 var(--sp2);border-radius:var(--r1);font:var(--f-small);color:var(--fg2);overflow:hidden}
-.asks-line:hover{background:var(--hover);color:var(--fg)}
+.bar .asks-line{flex:0 1 auto;min-width:0;margin:0 auto; max-width:min(560px,56%); overflow:hidden;}
+.asks-line .ring-o{flex:none}
 .asks-line b{flex:none;font:inherit;color:var(--fg)}
 .asks-line .what{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.asks-line .more{flex:none;color:var(--fg3)}
+.asks-line .more{flex:none;height:auto;padding:0;font:inherit;color:var(--fg3)}
 .asks-line kbd{flex:none}
 /* Windows (chrome.tsx). The top row is the title bar: the window is dragged by it, a double click maximises it and a
    right click opens the window's own menu (WebView2 takes app-region for the system's title bar), and what is pressed
@@ -170,13 +164,9 @@ button.row:active{background:var(--sel)}
 :root.windows .bar .lead{justify-content:flex-start;gap:var(--sp1);width:auto;margin-left:calc(var(--sp2) - var(--sp4));overflow:visible}
 .wbs{display:flex;flex:none;align-self:stretch;margin:0 calc(-1*var(--sp2)) 0 auto}
 .bar-r~.wbs{margin-left:var(--sp2)}
-.wb{display:grid;place-items:center;width:46px;color:var(--fg2);border-radius:0}
+.window-control{display:grid;place-items:center;width:46px}
 .wb svg{width:10px;height:10px;fill:none;stroke:currentColor;stroke-width:1;overflow:visible}
-.wb:is(:hover,.over){background:rgb(255 255 255/.07);color:var(--fg)}
-.wb.down{background:rgb(255 255 255/.045)}
-.wb.close:is(:hover,.over){background:#c42b1c;color:#fff}
-.wb.close.down{background:#b3271b;color:rgb(255 255 255/.8)}
-.wb:focus-visible{outline-offset:-3px}
+.wb.close:is(:hover,[data-show=hover]){color:var(--fail)}
 :root.inactive .wb:not(:hover,.over){color:var(--fg3)}
 
 /* ——— panes ——— */
@@ -296,7 +286,7 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 .pv-do{display:flex;flex:0 1 auto;gap:var(--sp1);min-width:0;margin-left:auto;overflow-x:auto}
 @container (width < 480px){.pv-h>.pv-by{display:none}}
 @container (width < 360px){.pv-h>.pv-n{display:none}}
-.pv-h .btn{box-shadow:none;color:var(--fg2)}
+
 .pv-b{min-width:0;min-height:0;overflow:auto;outline:0;-webkit-user-select:text;user-select:text;cursor:auto}
 /* A page in a frame: on the pane's dark ground until its page is there (preview.tsx `drawn`), then on the white a
    page without a ground of its own is given. Its scrollers show no bar: the host gives every frame a style for that
@@ -310,7 +300,7 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 .pv-s .qa{margin:var(--sp2) 0 0}
 /* A picture: fitted, on a ground that shows where it ends; at its real size it scrolls. */
 .pv-p{display:grid;place-items:center;padding:var(--sp4)}
-.pv-p img{display:block;max-width:100%;max-height:100%;object-fit:contain;background:repeating-conic-gradient(#1b1b1e 0 25%,#141416 0 50%) 0 0/16px 16px;cursor:zoom-in}
+.pv-p img{display:block;max-width:100%;max-height:100%;object-fit:contain;background:repeating-conic-gradient(var(--checker-light) 0 25%,var(--checker-dark) 0 50%) 0 0/16px 16px;cursor:zoom-in}
 .pv-p.real{display:block}
 .pv-p.real img{max-width:none;max-height:none;cursor:zoom-out}
 /* Text as it is, and what says it is cut. */
@@ -343,18 +333,28 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 .pv-b.md th{font:var(--f-section);color:var(--fg2);white-space:nowrap}
 .said code,.sheet code{font:var(--f-num);color:var(--fg);-webkit-user-select:text;user-select:text}
 
-/* ——— rail ——— */
-.rail{position:relative;z-index:var(--layer-menu);grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:var(--sp4);min-width:0;padding:0 var(--sp2) 0 var(--sp4);
-  background:var(--bg);border-top:1px solid var(--line);font:var(--f-num);color:var(--fg3);white-space:nowrap}
-.rail-l{display:flex;align-items:center;gap:var(--sp4);min-width:0;overflow:hidden}
-/* Align the mark with the small capitals in the status text. */
-.rail-l .st{margin-right:calc(-1 * var(--sp2));margin-top:calc(-1 * var(--hairline))}
-.rail-l b{color:var(--asks)}
-.rail-l span{color:var(--fg2)}
-.rail-l .err{overflow:hidden;text-overflow:ellipsis;color:var(--fail)}
-.rail-r{display:flex;align-items:center;gap:var(--sp1);flex:none}
-.rail button{height:var(--ctl-h);padding:0 var(--sp2);border-radius:var(--r1);font:var(--f-num);color:var(--fg3)}
-.rail button:hover{background:var(--hover);color:var(--fg)}
+.side-foot{margin-top:auto;flex:none;display:flex;align-items:center;gap:var(--compact-gap);min-height:36px;padding:0 var(--compact-gap) 0 var(--sp3);
+  border-top:var(--hairline) solid var(--line);font:var(--f-small);color:var(--fg2);white-space:nowrap}
+.settings-gear{position:relative;margin-left:auto;flex:none}
+.gear-hint{position:absolute;bottom:calc(100% + var(--sp1));right:0;display:none;align-items:center;gap:var(--sp2);
+  padding:var(--sp1) var(--sp2);border-radius:var(--r-hint);border:var(--edge-w) solid transparent; background:linear-gradient(var(--pane),var(--pane)) padding-box,var(--action-surface-edge) border-box; box-shadow:var(--surface-shadow);color:var(--fg);font:var(--f-small);pointer-events:none}
+.settings-gear:hover .gear-hint,.settings-gear:focus-within .gear-hint{display:flex}
+.settings-gear .kit-key,.foot-agent .kit-key{width:var(--action-h);height:var(--action-h)}
+.settings-gear .kit-key>.i{width:26px;height:26px}
+.settings-gear .kit-key>span,.foot-agent .kit-key>span{display:none}
+.foot-sessions{display:flex;align-items:center;min-width:0;overflow-x:auto;scrollbar-width:none}
+.foot-agent{position:relative;flex:none}
+.foot-agent:has([data-sign=working])::after{content:"";position:absolute;inset:2px;pointer-events:none;border-radius:var(--r-round);
+  border:1px solid transparent;border-top-color:var(--fg2);transform:rotate(30deg)}
+.foot-agent .ring-o{width:22px;height:22px}
+.foot-count{font:var(--f-num)}
+.foot-error{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.un-h{height:34px;padding-inline:var(--sp2) var(--compact-gap);gap:var(--sp1)}
+.un-notes{margin-left:auto}
+.un-h .un-v{margin:0}
+.un-h .un-m{width:16px;margin:0}
+.un-notes+.settings-gear,.un-end+.settings-gear{margin-left:0}
+.un-keys{padding:var(--optical-inset) var(--sp3) var(--sp3) var(--entry-text-inset);border:0}
 
 .room{position:relative;min-height:0;display:grid;background:var(--bg);overflow:hidden;container-type:inline-size}
 .sx-m{margin-left:var(--sp3);color:var(--fg3)}
@@ -367,7 +367,7 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 .scrim{position:absolute;inset:0;background:var(--scrim)}
 .popup-layer[inert]{pointer-events:none}
 .sheet{--w:var(--sheet-s);--pad:var(--sp4);position:relative;grid-row:2;display:flex;flex-direction:column;min-height:0;width:min(var(--w),100%);max-height:calc(100dvh - 2 * var(--sp4));
-  background:var(--raised);border-radius:var(--r2);box-shadow:var(--floating-edge),var(--floating-shadow);outline:0}
+  border:var(--edge-w) solid transparent; background:linear-gradient(var(--pane),var(--pane)) padding-box,var(--action-surface-edge) border-box; border-radius:var(--r-sheet); box-shadow:var(--sheet-shadow);outline:0}
 .sheet.md{--w:var(--sheet-m)}
 .sheet.lg{--w:var(--sheet-l)}
 .sh-h{display:flex;align-items:baseline;justify-content:space-between;gap:var(--sp3);flex:none;padding:var(--sp4) var(--pad) var(--sp3)}
@@ -392,13 +392,13 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 /* The room is as tall as the hints take at the width they have, so the keys beside it keep their width while the
    keyboard is between two places (a click moves it through the sheet): a cap not shown then keeps its place. */
 [data-keys]:not([data-held]) .sh-f:has(>.sh-say) kbd.keycap{display:inline-grid;visibility:hidden}
-.sh-f .key{height:var(--row-h);margin-left:var(--sp2)}
+
 /* The restart window (restart.tsx): what stops, what comes back, in columns that never wrap. */
-.rs-title{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.rs-title{display:inline-flex;align-items:center;gap:var(--compact-gap);white-space:nowrap}
 .rs-title .brand-m,.rs-title svg{color:var(--fg)}
 .rs-title .v{font:var(--f-num);color:var(--arrived)}
 .restart-plan{white-space:nowrap}
-.rs-grp{padding-bottom:6px;border-top:1px solid var(--line)}
+.rs-grp{padding-bottom:var(--compact-gap);border-top:1px solid var(--line)}
 .sheet h3.rs-gl{display:flex;align-items:center;justify-content:space-between;height:30px;margin:0;padding:0 var(--pad);font:var(--f-section);color:var(--fg2)}
 .rs-gl>span:last-child{font:var(--f-num)}
 .rs-row{display:grid;grid-template-columns:minmax(0,1fr) 160px 64px;gap:var(--sp3);align-items:center;height:var(--row-h);padding:0 var(--pad);font:var(--f-small)}
@@ -414,7 +414,7 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 .sh-held{min-width:0;padding:0 var(--sp2);font:var(--f-small);color:var(--asks);text-wrap:pretty}
 /* Answers that are a list of their own: where to move, where to send. */
 .choices{display:flex;flex-direction:column;padding:var(--sp1) var(--sp3) var(--sp2)}
-.choices .act{width:100%;height:32px;gap:var(--sp2);color:var(--fg)}
+.choices .act{justify-self:start;max-width:100%}
 .choices .act>span{min-width:0;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
 .choices kbd.keycap{min-width:30px}
 @keyframes arrive{from{opacity:0}}
@@ -495,7 +495,7 @@ button.line.fold-l{grid-template-columns:28px 190px minmax(0,1fr)}
    inside it, dissolving at the edge there is more beyond (scripts/align-check.cjs). The owner froze how its Appearance
    controls look (2026-11-17): the switch, the choices, the swatches, the hue slider and the preview keep the look they
    had, and nothing in them follows a later change to the materials. */
-.sheet:has(>.sh-b>.settings){background:var(--craft-fill);border-radius:var(--craft-radius);box-shadow:var(--dialog-depth);height:min(720px,calc(100dvh - 2 * var(--sp4)))}
+.sheet:has(>.sh-b>.settings){height:min(720px,calc(100dvh - 2 * var(--sp4)))}
 .sh-b:has(>.settings){display:flex;overflow:hidden;border-top:1px solid var(--line)}
 .settings{display:grid;grid-template-columns:176px minmax(0,1fr);flex:1;min-width:0;min-height:0}
 .set-nav{display:flex;flex-direction:column;padding:var(--sp2) 0;border-right:1px solid var(--line)}
@@ -510,8 +510,10 @@ button.line.fold-l{grid-template-columns:28px 190px minmax(0,1fr)}
    stands its label above its answer (form.tsx Row). */
 .set-pane{display:grid;grid-template-columns:minmax(0,max-content) minmax(min-content,1fr);align-content:start;column-gap:var(--sp3);min-width:0;min-height:0;overflow:auto}
 .set-pane:where(:has(.project-settings)){grid-template-columns:max-content minmax(0,1fr)}
-.set-pane>*,.set-pane :is(.list,.ag-d,section,.project-settings,.model-options)>*{grid-column:1/-1;min-width:0}
-.set-pane .set,.set-pane .list,.set-pane .ag-d,.set-pane section,.set-pane .project-settings,.set-pane .model-options,.set-pane .line.ag,.set-pane .line.fold-l{display:grid;grid-template-columns:subgrid}
+.set-pane>*,.set-pane :is(.list,.ag-d,section,.project-settings)>*{grid-column:1/-1;min-width:0}
+.set-pane .set,.set-pane .list,.set-pane .ag-d,.set-pane section,.set-pane .project-settings,.set-pane .line.ag,.set-pane .line.fold-l{display:grid;grid-template-columns:subgrid}
+.set-pane:has(.line.ag){grid-template-columns:minmax(0,max-content) minmax(0,1fr)}
+.set-pane:has(.line.ag) .set>.t{display:block;align-content:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .set-pane .line.ag,.set-pane .line.fold-l{column-gap:var(--sp3);row-gap:var(--sp1);height:auto;min-height:calc(var(--ctl-h) + 2 * var(--sp3) + 1px);padding-block:var(--sp3)}
 .set-pane .line>.ag-n{grid-column:1}
 .set-pane .line>:is(.ag-v,.x){grid-column:2}
@@ -522,7 +524,7 @@ button.line.fold-l{grid-template-columns:28px 190px minmax(0,1fr)}
 .set-pane>.note{margin:var(--sp3) var(--pad) var(--sp4)}
 .about-brand{display:flex;align-items:center;gap:var(--sp5);padding:var(--sp4);}
 .about-brand-name{font:var(--f-thought);letter-spacing:var(--ls-thought);color:var(--fg)}
-.set .btn .i{width:12px;height:12px;margin-right:calc(-1 * var(--sp1));color:var(--fg3)}
+
 .set{display:grid;grid-template-columns:190px minmax(0,1fr);align-items:start;gap:0 var(--sp3);padding:var(--sp3) var(--sp4);}
 .set .t{display:flex;align-items:center;min-height:var(--ctl-h);font:var(--f-label);color:var(--fg)}
 .set .c{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp2) var(--sp3);min-width:0}
@@ -534,25 +536,10 @@ button.line.fold-l{grid-template-columns:28px 190px minmax(0,1fr)}
 .set .c>.to{margin-left:auto}
 /* A key recorded (form.tsx Recorder): the key in use on its cap, and the way to change it; while it listens, the lit
    edge it has the keyboard by, and what to do. */
-.rec{display:inline-flex;align-items:center;gap:var(--sp2);height:var(--ctl-h);padding:0 var(--sp2) 0 var(--sp1);border-radius:var(--r1);background:var(--fill);font:var(--f-small);color:var(--fg2)}
-.rec:hover{background:var(--fill-hover);color:var(--fg)}
-.rec>span:first-child{padding-left:var(--sp2)}
-.rec[aria-pressed=true]{background:var(--sel);color:var(--fg)}
 /* The key on a recorder's cap is the setting's value, not a key to press here: it shows whether the keyboard is in the
    sheet or not (parts.css hides the caps of keys that act only while it is). */
 [data-keys]:not([data-held]) .rec>kbd.keycap{display:inline-grid}
-.seg{display:inline-flex;flex-wrap:wrap;gap:var(--sp1)}
-.seg button{display:inline-flex;align-items:center;gap:var(--sp1);height:var(--ctl-h);padding:0 var(--sp2);border-radius:var(--r1);font:var(--f-small);color:var(--fg2)}
-.seg button:hover{background:var(--hover);color:var(--fg)}
-.seg button:is([aria-checked=true],[aria-pressed=true]){background:var(--sel);color:var(--fg);box-shadow:inset 0 0 0 1px var(--line2)}
 .seg .sw{width:12px;height:12px;border-radius:var(--r-round)}
-.switch{position:relative;width:30px;height:var(--ctl-h);border-radius:var(--r3);background:transparent;flex:none}
-.switch::before{content:"";position:absolute;inset:50% 0 auto;height:18px;transform:translateY(-50%);border-radius:inherit;background:var(--fill-hover)}
-.switch span{position:absolute;top:calc(50% - 7px);left:2px;width:14px;height:14px;border-radius:var(--r-round);background:var(--fg3);transition:transform var(--t-switch) var(--ease)}
-.switch[aria-checked=true]::before{background:var(--key)}
-.switch:enabled:hover::before{box-shadow:inset 0 0 0 1px var(--fg3)}
-.switch:enabled:active::before{box-shadow:inset 0 0 0 1px var(--fg)}
-.switch[aria-checked=true] span{transform:translateX(12px);background:var(--ink)}
 /* Appearance. Draw the chosen portion of the track on both browser engines. */
 .hue{appearance:none;background:transparent;width:100%;height:var(--ctl-h);--chosen:hsl(var(--hue) 90% 62%);--stop:calc(var(--hue) / 359 * 100%)}
 .hue::-webkit-slider-runnable-track{height:var(--sp1);border-radius:var(--r1);background:linear-gradient(to right,var(--chosen) var(--stop),var(--line2) var(--stop))}
@@ -610,10 +597,9 @@ input.hue:focus-visible{outline:1.5px solid var(--accent);outline-offset:1px}
 /* A workspace's own window (sidebar.tsx Workspace): the icon that opens it stands in the row's trailing place while the
    pointer or keyboard focus is on the row, over the count, which gives way; a workspace that is out shows the same icon
    always, after its name. Its row brings the window forward: the row is the target, the mark only says it. */
-.row.w>.pop{position:absolute;right:var(--sp2);top:calc((var(--row-h) - var(--ctl-h)) / 2);display:inline-grid;place-items:center;width:var(--ctl-h);height:var(--ctl-h);border-radius:var(--r-small);color:var(--fg2);opacity:0;pointer-events:none}
-.row.w>.pop .i{width:12px;height:12px}
+.row.w>.pop{position:absolute;right:var(--sp2);top:50%;translate:0 -50%;opacity:0;pointer-events:none}
 .row.w:is(:hover,:focus-within)>.pop{opacity:.75;pointer-events:auto}
-.row.w>.pop:hover{opacity:1;background:var(--line2);color:var(--fg)}
+.row.w>.pop:hover{opacity:1}
 .row.w:not(.out):is(:hover,:focus-within)>.name{padding-right:var(--sp6)}
 .row.w .mark{display:inline-grid;place-items:center;align-self:center;margin-left:var(--sp2);color:var(--fg2)}
 .row.w .mark .i{width:12px;height:12px}
@@ -627,9 +613,8 @@ input.hue:focus-visible{outline:1.5px solid var(--accent);outline-offset:1px}
 
 .sheet.lg,.sheet.md:has(.terms){container:settings-sheet/inline-size}
 @container settings-sheet (max-width:780px){
-  .settings{grid-template-columns:minmax(104px,20%) minmax(0,1fr)}
+  .settings{grid-template-columns:minmax(max-content,20%) minmax(0,1fr)}
   .set-nav button{padding:0 var(--sp2) 0 var(--pad)}
-  .set-nav kbd{display:none}
 }
 @container settings-sheet (max-width:660px){
   .set{grid-template-columns:minmax(0,1fr);row-gap:var(--sp1);padding-inline:var(--sp3)}
@@ -654,11 +639,62 @@ input.hue:focus-visible{outline:1.5px solid var(--accent);outline-offset:1px}
 
 /* Craft rule 1. The label has its full name on hover. */
 .set>.t{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:var(--ctl-h)}
-.terminal-find{position:absolute;grid-row:content;z-index:var(--layer-menu);top:var(--sp2);right:var(--sp2);display:flex;align-items:center;gap:var(--sp1);height:28px;max-width:calc(100% - 2 * var(--sp2));padding-inline:var(--sp2);border-radius:var(--r1);background:var(--raised);box-shadow:var(--floating-edge),var(--floating-shadow)}
-.terminal-find input{width:14ch;min-width:0;height:var(--ctl-h);color:var(--fg);border:0;border-bottom:1px solid var(--line2);background:transparent;font:inherit}
-.terminal-find input:focus{outline:0;border-bottom-color:var(--field-focus)}
-.terminal-find span{color:var(--fg2);font:var(--f-small);white-space:nowrap;font-variant-numeric:tabular-nums}
-.terminal-find button{flex:none;width:24px;height:24px}
+/* Find in a terminal, “Line list” (terminal-find.tsx): one light surface in the pane's corner. Its head is the field
+   itself, no box in it; under the head, in the same surface, every line that holds the text, the current one lit. */
+.terminal-find{position:absolute;grid-row:content;z-index:var(--layer-menu);top:var(--sp2);right:14px;display:flex;flex-direction:column;
+  width:min(196px,calc(100% - 22px));max-height:min(calc(100% - 2 * var(--sp2)),max(calc(100% / 3 + 40px),126px));
+  border-radius:var(--craft-radius-in);background:var(--craft-fill);box-shadow:var(--tray-depth)}
+.terminal-find[data-text]{width:min(392px,calc(100% - 22px))}
+.find-head{display:flex;align-items:center;gap:var(--sp1);flex:none;height:32px;padding:0 var(--mark-gap) 0 var(--compact-inset);cursor:text}
+.find-head>.i{width:12px;height:12px;margin-right:var(--optical-inset);color:var(--fg2)}
+.find-head input{flex:1;min-width:0;height:100%;padding:0;border:0;background:none;outline:none;font:var(--f-code);color:var(--fg);caret-color:var(--accent)}
+.find-head input::placeholder{color:var(--hint);opacity:1}
+.find-head [role=status]{flex:none;padding-inline:var(--optical-inset);font:var(--f-num);font-variant-numeric:tabular-nums;color:var(--fg2);white-space:nowrap}
+.find-head [role=status]:empty{display:none}
+.find-head [role=status][data-none]{color:var(--fail)}
+.find-head button{display:grid;place-items:center;flex:none;height:22px;border-radius:var(--craft-radius-key);cursor:default}
+.find-head button .i{width:12px;height:12px}
+/* The keys to the match above and below are the kit's ordinary keys; Aa and Close are its quiet ones, flat with a wash
+   under the pointer, Aa lit in the active colour while it matches case (kit.css .kit-key). */
+.find-key{width:22px;background:var(--craft-key);box-shadow:var(--depth-key);color:var(--fg)}
+.find-key:hover{background:var(--craft-key-hover);box-shadow:var(--depth-key-hover)}
+.find-key:active{background:var(--craft-key);box-shadow:var(--depth-key-down);transform:scale(var(--press-scale))}
+.find-case,.find-close{color:var(--fg2)}
+.find-case{padding:0 var(--sp1);font:var(--f-num)}
+.find-close{width:22px}
+:is(.find-case,.find-close):hover{background:var(--hover);color:var(--fg)}
+:is(.find-case,.find-close):active{background:var(--sel);color:var(--fg)}
+.find-case[aria-pressed=true]{background:var(--sel);color:var(--craft-active)}
+/* A key's hint hangs under the head at its right end, over the list, while the key is pointed at: the kit's hint. */
+.find-hint{position:absolute;z-index:var(--layer-row);top:calc(32px + var(--sp1));right:var(--sp1);display:flex;align-items:baseline;gap:var(--sp2);padding:var(--craft-key-pad) var(--entry-row-pad);
+  border-radius:var(--craft-radius-in);background:var(--tray-hint-fill);box-shadow:var(--tray-hint-depth);font:var(--f-small);color:var(--fg);white-space:nowrap;pointer-events:none;visibility:hidden}
+.find-hint kbd{color:var(--fg3)}
+.find-head button:is(:hover,:focus-visible)>.find-hint{visibility:visible}
+.find-list{position:relative;flex:0 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;padding:var(--sp1) 0;box-shadow:inset 0 1px 0 var(--line)}
+.find-list::-webkit-scrollbar{display:none}
+.find-list[data-down]{mask-image:linear-gradient(180deg,#000 calc(100% - 14px),transparent)}
+.find-list[data-up]{mask-image:linear-gradient(180deg,transparent,#000 14px)}
+.find-list[data-up][data-down]{mask-image:linear-gradient(180deg,transparent,#000 14px,#000 calc(100% - 14px),transparent)}
+.find-row{position:relative;height:24px;padding:var(--tight-gap) var(--compact-inset);overflow:hidden;text-overflow:ellipsis;white-space:pre;font:var(--f-code);color:var(--find-dim);cursor:default}
+.find-row:hover{background:var(--hover)}
+.find-row b{font-weight:inherit;color:var(--fg)}
+.find-row[aria-selected=true]{color:var(--fg2)}
+.find-row[aria-selected=true] b{color:var(--lit-ice)}
+.find-lit{position:absolute;left:0;right:0;top:var(--sp1);height:24px;background:var(--sel);transform:translateY(calc(var(--at) * 24px));pointer-events:none}
+/* The matches in the terminal: a hairline ring round each, the current one lit; a tick for each on the right edge. */
+.term .xterm-decoration.find-ring{pointer-events:none;border-radius:var(--r-small);box-shadow:inset 0 0 0 1px var(--find-ring)}
+.term .xterm-decoration.find-ring.lit{box-shadow:inset 0 0 0 1px var(--lit-ice)}
+.find-edge{position:absolute;grid-row:content;z-index:var(--layer-row);top:0;bottom:0;right:0;width:14px;pointer-events:none}
+.find-edge i{position:absolute;right:3px;top:calc(var(--sp3) + (100% - 2 * var(--sp3) - 2px) * var(--at));width:5px;height:2px;background:var(--find-tick)}
+.find-edge i.on{right:2px;width:9px;background:var(--lit-ice)}
+@media (prefers-reduced-motion:no-preference){
+  .terminal-find{transition:width var(--t-menu-in) var(--ease)}
+  .find-key{transition:transform var(--t-switch) var(--ease)}
+  .find-lit{transition:transform var(--t-selection) var(--ease)}
+  .find-edge i.on{transition:top var(--t-selection) var(--ease)}
+  .find-list[data-unfold] .find-row{animation:find-unfold var(--t-row) var(--ease) calc(min(var(--i),8) * var(--t-line)) both}
+}
+@keyframes find-unfold{from{opacity:0;transform:translateY(-6px)}}
 
 @media(max-width:520px){
   .sx .list{grid-template-columns:calc(var(--sp4) + 20px) minmax(0,1fr) minmax(0,1.25fr);column-gap:var(--sp1)}
@@ -690,14 +726,17 @@ input.hue:focus-visible{outline:1.5px solid var(--accent);outline-offset:1px}
 .ending-what{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ending-program{min-width:0;flex:1;color:var(--fg2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ending-time{flex:none;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--fg2)}
-.ending-row .btn{flex:none;padding-inline:var(--sp2)}
+
 .ending-row .btn:first-of-type{margin-inline-start:auto}
 .ending-row [data-sign=failed]{display:flex;align-items:baseline;min-width:0;overflow-wrap:anywhere}
-.ending-row [data-sign=failed]::before{flex:none;align-self:flex-start;margin-top:var(--sp1)}
 @container ending (max-width:520px){.ending-program{display:none}}
+@container ending (max-width:240px){
+  .ending-row {flex-wrap:wrap;height:auto;min-height:var(--ctl-l)}
+  .ending-what {flex:1 0 75%}
+}
 @container ending (max-width:320px){
   .ending-row{gap:var(--sp1);padding-inline:var(--sp1)}
-  .ending-row .btn{padding-inline:var(--sp1)}
+
   .ending-row:has([data-sign=failed]){flex-wrap:wrap}
   .ending-row [data-sign=failed]{flex-basis:100%}
 }
@@ -722,9 +761,8 @@ input.hue:focus-visible{outline:1.5px solid var(--accent);outline-offset:1px}
   .pane-focus .focus-count{display:inline}
   .pane-focus .focus-label{display:none}
   .bar:has(.project-label) .newt{min-width:var(--ctl-h);padding-inline:var(--sp1);margin:0}
-  .asks-line .more,.asks-line .what{display:none}
+  .asks-line .what{min-width:0}
   .asks-line b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
-  .rail-l>:nth-child(n+3){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 }
 
 .ending-row{position:relative}
@@ -750,13 +788,11 @@ input.hue:focus-visible{outline:1.5px solid var(--accent);outline-offset:1px}
 @media(max-width:520px){.core-impact{display:none}}
 
 .starting-room{padding:var(--sp5) calc(var(--sp6) + var(--sp1))}
-.bar .newt:disabled,.rail button:disabled{color:var(--fg3);cursor:default;background:transparent}
+
 .ending-row:has([data-sign=failed],[aria-disabled=true]){height:auto;min-height:var(--ctl-l);padding-block:var(--sp2)}
 
 /* Foundry headings follow Vision's text size in the window and its project panes. */
 .win .empty-window h1{font:var(--f-thought);letter-spacing:var(--ls-thought)}
-.rail-l{flex-wrap:wrap;align-content:flex-start;max-height:var(--rail-h);line-height:var(--rail-h);column-gap:var(--sp4);row-gap:var(--sp4)}
-.rail-l>*{flex:none}
 .choices .act:focus-visible>span{white-space:normal;overflow-wrap:anywhere}
 .choices .act:focus-visible{height:auto;min-height:32px;padding-block:var(--sp1)}
 
@@ -774,14 +810,31 @@ input.hue:focus-visible{outline:1.5px solid var(--accent);outline-offset:1px}
 .agent-usage[tabindex]{min-height:var(--ctl-h)}
 .agent-usage[tabindex]{min-width:var(--ctl-h)}
 
-.session-menu:popover-open { --row-h: var(--ctl-l); background: var(--craft-fill); }
-.session-menu button, .session-menu .session-heading, .session-menu .session-message {
-  display: flex; align-items: center; gap: var(--sp2); justify-content: flex-start;
-  height: auto; min-height: var(--row-h); padding: var(--sp1) var(--sp2);
-  font: var(--f-small); white-space: normal; overflow-wrap: anywhere; color: var(--fg);
+
+.listening-mark,.speech-failure{position:fixed;inset:auto;margin:0;padding:0;border:0;color:var(--fg)}
+.listening-mark:popover-open{display:grid;place-items:center;width:18px;height:18px;border-radius:var(--r-round);pointer-events:none;
+  background:color-mix(in srgb,var(--arrived) 12%,var(--bg));box-shadow:0 0 0 1px color-mix(in srgb,var(--arrived) 45%,transparent),0 0 14px color-mix(in srgb,var(--arrived) 45%,transparent)}
+.speech-failure:popover-open{display:flex;align-items:center;gap:var(--sp2);max-width:calc(100vw - var(--sp2));padding:var(--sp1) var(--sp2);
+  border-radius:var(--r-hint);border:var(--edge-w) solid transparent; background:linear-gradient(var(--pane),var(--pane)) padding-box,var(--action-surface-edge) border-box; box-shadow:var(--surface-shadow);font:var(--f-small)}
+.speech-failure span:first-child{color:var(--fail)}
+.standalone-session .session-sheet{width:100%;max-width:none;max-height:none;margin:0}
+.standalone-session,.standalone-session body,.standalone-session .session-sheet::backdrop{background:transparent}
+
+.standalone-session .kit-compose .kit-field[data-lines]{max-height:none}
+
+.project-wait { margin-left:auto; display:inline-flex; align-items:center; gap:var(--sp1); font:var(--f-num); }
+.srow { margin-inline:calc(var(--sp2) + var(--hairline)); }
+.srow > button.row.s { margin-inline:0; width:100%; border:var(--edge-w) solid transparent; border-radius:var(--r-key);
+  padding-left:calc(var(--sp2) - var(--edge-w)); column-gap:var(--sp2); }
+.srow > button.row.s.sel { background:linear-gradient(var(--key-face),var(--key-face)) padding-box,var(--action-edge) border-box; box-shadow:var(--key-shadow); }
+
+.srow > .row.sel:has(.selected-agent) { --told-mark:20px; padding-left:calc(var(--sp2) - var(--edge-w) - var(--session-ring-inset)); column-gap:calc(var(--sp2) - var(--hairline)); }
+.srow > .row.sel .selected-agent { width:20px; height:20px; --ring-px:20; }
+.srow > .row.sel .lbl { margin-left:0; }
+
+@media (max-width:800px) {
+  .bar:has(.asks-line) .project-label { min-width:0; flex-shrink:0; }
+  .bar:has(.asks-line) .project-label .path { display:none; }
+  :root.windows .bar:has(.asks-line) { gap:var(--sp1); }
+  :root.windows .bar:has(.asks-line) .newt kbd { display:none; }
 }
-.session-menu button:is(:hover,:focus) { background: var(--sel); color: var(--fg); }
-.session-menu button:focus-visible { outline: none; background: var(--sel); color: var(--accent); }
-.session-menu small, .session-menu .session-message { font: var(--f-small); color: var(--fg3); }
-.session-menu .session-query, .session-menu .session-heading small { margin-left: auto; }
-.session-menu .session-project .i { flex: none; }

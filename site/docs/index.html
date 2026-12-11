@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0a0a0b">
-<title>Align52 4.0.2 guide</title>
-<meta name="description" content="You can follow project decisions, give an agent feedback and try a page beside your terminal.">
-<meta property="og:title" content="Align52 4.0.2 guide">
-<meta property="og:description" content="You can follow project decisions, give an agent feedback and try a page beside your terminal.">
+<title>Align52 4.1 guide</title>
+<meta name="description" content="You and your agents can refer to the same project page from any terminal on any connected machine.">
+<meta property="og:title" content="Align52 4.1 guide">
+<meta property="og:description" content="You and your agents can refer to the same project page from any terminal on any connected machine.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://align52.com/docs/">
 <meta property="og:image" content="https://align52.com/assets/og.png">
@@ -40,145 +40,318 @@
 
 <main id="main" class="doc wrap">
   <header class="doc-head">
-    <h1>Align52 4.0 guide</h1>
-    <p class="lead">You and your agents can refer to the same project page from any terminal.</p>
+    <h1>Align52 4.1 guide</h1>
+    <p class="lead">You and your agents can refer to the same project page from any terminal on any connected machine.</p>
   </header>
 
   <div class="doc-in">
     <nav class="contents" aria-label="Guide sections">
       <div class="section-links">
         <span class="section-mark" aria-hidden="true" hidden></span>
-        <a href="#terminals-first">You can see the whole project</a>
-        <a href="#page-states">You can tell which decisions stand</a>
-        <a href="#make-a-page">Your terminal has the latest pages</a>
-        <a href="#agents">Your agents share project context</a>
-        <a href="#feedback">Your feedback names the right page</a>
-        <a href="#run-page">You can try a saved page</a>
-        <a href="#dev-server">You can see your edits live</a>
-        <a href="#statistics">You can compare agent usage</a>
-        <a href="#settings">Your workspace fits how you work</a>
-        <a href="#voice">You can dictate a note</a>
-        <a href="#windows">You can find waiting terminals on Windows</a>
-        <a href="#missing">Align52 runs on your desktop</a>
+        <a href="#board">Board</a>
+        <a href="#page-states">Page states</a>
+        <a href="#page-commands">Page commands</a>
+        <a href="#agents">Agents</a>
+        <a href="#start-commands">Start commands</a>
+        <a href="#feedback">Feedback</a>
+        <a href="#run-page">Run page</a>
+        <a href="#dev-server">Dev server</a>
+        <a href="#sessions-and-workspace">Sessions and workspace</a>
+        <a href="#environments">Environments</a>
+        <a href="#shared-board">Shared board</a>
+        <a href="#sandbox">Sandbox</a>
+        <a href="#statistics">Statistics</a>
+        <a href="#settings">Settings</a>
+        <a href="#themes">Themes</a>
+        <a href="#voice">Voice</a>
+        <a href="#windows">Windows</a>
+        <a href="#install">Install</a>
       </div>
     </nav>
 
     <article>
-      <section id="terminals-first" aria-labelledby="terminals-first-h">
-        <h2 id="terminals-first-h">You can see the whole project</h2>
-        <p>Each project has one board beside its terminals. A tile shows a page, its maker and its state. Opening the tile shows the saved page as a tab that can stand beside the board or a terminal. Zooming out shows the areas of the project and the threads between related pages.</p>
-        <p>A page address names something a person or agent can refer to in a terminal. In <code>interface/start-button/paper</code>, <code>interface</code> is the area, <code>start-button</code> is the page and <code>paper</code> is one piece of that page. A page can also stand on its own. The project keeps its pages and their source files in <code>.align52/</code>.</p>
+      <section id="board" aria-labelledby="board-h">
+        <span class="anchor" id="terminals-first" aria-hidden="true"></span>
+        <h2 id="board-h">You can see the whole project</h2>
+        <p>Each project has one board beside the project's terminals, so decisions and live work stay in sight together.</p>
+        <p>A tile on the board shows a page, the page's maker and the page's state. Opening a tile opens the saved page as a tab that can stand beside the board, a terminal or a second page. Zooming out shows the areas of the project and the threads between related pages.</p>
+        <p>A page address names something a person or agent can refer to in a terminal. In <code>interface/start-button/paper</code>, <code>interface</code> is the area, <code>start-button</code> is the page and <code>paper</code> is one piece of that page. A page can also stand at the top level without an area. The project keeps saved pages and companion files in <code>.align52/</code>.</p>
+        <dl class="rows">
+          <div><dt>Sorted buckets</dt><dd>Each area groups cards under three bucket headings: <b>Waiting on you</b> for drafts, <b>Being built</b> for chosen pages and <b>Built</b> for adopted pages. Older built pages fold behind a strip of small stills.</dd></div>
+          <div><dt>Drag order</dt><dd>Dragging a card moves that card to a new slot inside the card's bucket or topic. A card's state decides the card's bucket, so dragging changes order without changing state.</dd></div>
+          <div><dt>Card links</dt><dd>A page shown with <code>--on</code> names the linked parent card beneath the title. Hovering either card highlights linked cards, and clicking the link line jumps to that card.</dd></div>
+        </dl>
       </section>
 
       <section id="page-states" aria-labelledby="page-states-h">
         <h2 id="page-states-h">You can tell which decisions stand</h2>
+        <p>Page state signs and board buckets separate proposals waiting on you from work being built, adopted decisions and set-aside options.</p>
         <dl class="rows">
-          <div><dt>Draft</dt><dd>A newly shown page is a draft. Showing a file again at the same address replaces the page with a fresh draft.</dd></div>
-          <div><dt>Truth</dt><dd>Truth marks a decision the project has adopted or built. Building one piece makes that piece the visible page and moves the other options to the idea bin.</dd></div>
-          <div><dt>Idea bin</dt><dd>The bin keeps unused pieces and drafts left when their agent session ends. A binned item keeps its address. An agent can read the item by name, and <b>Bring back to board</b> restores the selected item.</dd></div>
+          <div><dt>Draft</dt><dd>A newly shown page carries the <b>Draft</b> state sign and sits under <b>Waiting on you</b>. Showing a file again at the same address replaces the page with a fresh draft.</dd></div>
+          <div><dt>Being built</dt><dd>Recording a decision with <code>align52 chosen</code> moves a draft under <b>Being built</b> while keeping the <b>Draft</b> sign, and attaches the decision sentence as a note on the page.</dd></div>
+          <div><dt>Truth and Built</dt><dd>Running <code>align52 built</code> marks a page with the <b>Truth</b> state sign and moves the card under <b>Built</b>. Building one piece makes that piece the visible page and moves the unused pieces to the idea bin.</dd></div>
+          <div><dt>Idea bin</dt><dd>The <b>Idea bin</b> keeps unused pieces, binned notes and drafts left when an agent session ends. A binned item keeps an address an agent can read by name, and <b>Bring back to board</b> restores the selected item.</dd></div>
+          <div><dt>Changed files</dt><dd>When a project file watched by a page changes on disk, the page shows the <b>Described files have changed</b> sign until the page is renewed or confirmed.</dd></div>
         </dl>
       </section>
 
-      <section id="make-a-page" aria-labelledby="make-a-page-h">
-        <h2 id="make-a-page-h">Your terminal has the latest pages</h2>
-        <p>These examples follow a button with two named pieces, <code>paper</code> and <code>glass</code>. Each command runs in the project directory.</p>
+      <section id="page-commands" aria-labelledby="page-commands-h">
+        <span class="anchor" id="make-a-page" aria-hidden="true"></span>
+        <h2 id="page-commands-h">Any agent or shell reads and updates the board with seven commands</h2>
+        <p>Seven commands let an agent or shell publish, choose, build, read, note, bin and confirm pages from the project folder.</p>
+        <p>The examples below follow a button page with two named pieces, <code>paper</code> and <code>glass</code>. Linking an HTML page to <code>.align52/kit.css</code> gives that HTML page the board's own dark palette, tables, cards and diagrams without custom styling.</p>
         <dl class="rows">
-          <div><dt><code>align52 show</code></dt><dd>Shows a file as a draft. The area and page name give the draft a stable address.<samp>align52 show button.html --in interface --as start-button --pieces paper,glass</samp></dd></div>
-          <div><dt><code>align52 read</code></dt><dd>Lists the visible board. A page or piece address returns the saved content, including a binned option named explicitly.<samp>align52 read interface/start-button/paper</samp></dd></div>
-          <div><dt><code>align52 built</code></dt><dd>Records the named page or piece as truth. This example keeps the paper option.<samp>align52 built interface/start-button/paper</samp></dd></div>
-          <div><dt><code>align52 still-true</code></dt><dd>Records that the agent checked the page against the files it describes. Acknowledging a change clears the page’s changed-files mark.<samp>align52 still-true interface/start-button</samp></dd></div>
+          <div><dt><code>align52 show</code></dt><dd>Publishes a file as a draft with a stable area and page address. Adding <code>--on</code> links the card to a parent page, <code>--describes</code> watches files or symbols, and <code>--run "reason"</code> marks the page as needing a live run.<samp>align52 show button.html --in interface --as start-button --pieces paper,glass</samp></dd></div>
+          <div><dt><code>align52 chosen</code></dt><dd>Marks a draft as chosen under <b>Being built</b> and records the decision sentence as a note on the page before implementation starts.<samp>align52 chosen interface/start-button "Use paper"</samp></dd></div>
+          <div><dt><code>align52 built</code></dt><dd>Marks the named page or piece as <b>Truth</b> under <b>Built</b>. Building one piece keeps that piece visible and moves sibling pieces to the idea bin.<samp>align52 built interface/start-button/paper</samp></dd></div>
+          <div><dt><code>align52 read</code></dt><dd>Lists the visible board, notes and areas. Passing a page or piece address returns the saved content, including a binned item named explicitly.<samp>align52 read interface/start-button/paper</samp></dd></div>
+          <div><dt><code>align52 still-true</code></dt><dd>Records that an agent checked the page against the files watched by the page and clears the changed-files sign.<samp>align52 still-true interface/start-button</samp></dd></div>
+          <div><dt><code>align52 note</code></dt><dd>Attaches a note to a page or piece so decisions and checklists stay beside the card.<samp>align52 note interface/start-button "Keep focus ring visible"</samp></dd></div>
+          <div><dt><code>align52 bin</code></dt><dd>Moves superseded agent pages, pieces or notes to the idea bin with an optional reason.<samp>align52 bin interface/old-button --why "Replaced by start-button"</samp></dd></div>
         </dl>
       </section>
 
       <section id="agents" aria-labelledby="agents-h">
-        <h2 id="agents-h">Your agents share project context</h2>
-        <p>Claude Code, Antigravity (<code>agy</code>), Codex, OpenCode and Pi use the same page addresses and commands. Settings → Projects sets the board level for each project.</p>
+        <h2 id="agents-h">Five coding agents read and write the same project board</h2>
+        <p>Claude Code, Antigravity, Codex, OpenCode and Pi use the same addresses, and unusable installations are named before a session starts.</p>
+        <p>Claude Code, Antigravity (<code>agy</code>), Codex, OpenCode and Pi use the same page addresses and page commands. In <b>Settings</b>, open <b>Projects</b> and select a project row to choose <b>Agents and the board</b>.</p>
         <dl class="rows">
-          <div><dt>Mention</dt><dd>The default level adds the board instructions and current areas to the project’s agent instructions.</dd></div>
-          <div><dt>Remind</dt><dd>A session you start also gets one reminder after a turn that changes a project file, if the agent has yet to show a page.</dd></div>
-          <div><dt>Off</dt><dd>Align52 removes its managed board instructions and hooks for this project. The four page commands remain available.</dd></div>
+          <div><dt>Mention</dt><dd>The default level adds board instructions and current areas to the project's agent instructions.</dd></div>
+          <div><dt>Remind</dt><dd>A session you start receives one reminder after a turn that changes a project file when the agent has not yet shown a page.</dd></div>
+          <div><dt>Off</dt><dd>Align52 removes managed board instructions and hooks from the project while all seven page commands remain available.</dd></div>
+          <div><dt>Folder trust</dt><dd>Codex and Antigravity ask once per folder whether you trust it. Align52 shows the agent's question. A prompt you type in <b>New session</b> waits until the agent's start-up questions are answered.</dd></div>
+          <div><dt>Unusable agents</dt><dd>Detection checks each installed agent's version command with a time limit. An agent that cannot start or lacks the hooks Align52 needs to observe sessions is listed in <b>Settings</b> under <b>Agents</b> (or in a remote environment's row) with one sentence naming the cause, and <b>New session</b> does not offer that agent.</dd></div>
         </dl>
+      </section>
+
+      <section id="start-commands" aria-labelledby="start-commands-h">
+        <h2 id="start-commands-h">You can set an agent's start command per machine and keep laptop keys local</h2>
+        <p>Start commands pass flags or environment variables per agent on this computer and per agent on each remote environment while keeping this computer's keys local.</p>
+        <div class="table-wrap">
+          <table aria-label="Start command scopes">
+            <thead><tr><th>Place in Settings</th><th>Scope</th><th>What happens to leading NAME=value words</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Agents</th><td>This computer and sandboxes</td><td>Masked in Settings and saved on this computer for local and sandbox launches</td></tr>
+              <tr><th scope="row">Environments</th><td>One remote environment</td><td>Passed to that agent process at start only, held in memory by the remote core until launch</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>In <b>Settings</b> under <b>Agents</b>, each supported installed agent row has a start-command field. Leading <code>NAME=value</code> words are stored in a private file on this computer, shown with masked values in the field, and passed only to the agent process started on this computer or inside a sandbox whose <b>Sandbox network</b> policy allows the command. Saving a masked command again keeps the stored value intact.</p>
+        <p>In <b>Settings</b> under <b>Environments</b>, opening a saved environment row lists the agents found on that machine with the same masked start-command field. An empty field runs the plain agent command from that machine's login environment. The command is saved on this computer. Its leading assignments override the login environment for that agent and its children. Changing the environment’s address or removing the environment clears its saved commands.</p>
       </section>
 
       <section id="feedback" aria-labelledby="feedback-h">
         <h2 id="feedback-h">Your feedback names the right page</h2>
-        <p>The board’s tool rail places notes and sketches alongside the agents’ pages.</p>
-        <table class="shortcuts" aria-label="Board tools"><thead><tr><th>Key</th><th>Tool</th><th>Outcome</th></tr></thead>
-          <tbody>
-            <tr><td><kbd>V</kbd></td><th scope="row">Select</th><td>Selects a tile and shows actions for that page.</td></tr>
-            <tr><td><kbd>T</kbd></td><th scope="row">Write</th><td>Opens a note at the chosen spot. The first words supply an editable page name. Clicking outside the note saves the draft.</td></tr>
-            <tr><td><kbd>D</kbd></td><th scope="row">Draw</th><td>Opens the sketch editor. Save sketch places the drawing on the board as a draft.</td></tr>
-          </tbody>
-        </table>
-        <p><b>Send to agent</b> pairs the selected page or piece address with an optional note. The destination menu lists open sessions by agent and offers installed agents under New session.</p>
-        <p>The Send button submits the address and note in the chosen terminal. <b>Copy as a prompt</b> copies the same line to the clipboard.</p>
+        <p>Notes, checklists, sketches and Send to agent keep every review attached to the exact page or piece under discussion.</p>
+        <div class="table-wrap">
+          <table aria-label="Board tools">
+            <thead><tr><th>Key</th><th>Tool</th><th>Outcome</th></tr></thead>
+            <tbody>
+              <tr><td><kbd>V</kbd></td><th scope="row">Select</th><td>Selects a tile or note and shows actions for that item</td></tr>
+              <tr><td><kbd>T</kbd></td><th scope="row">Write</th><td>Opens a note with editable title and in-place checklist boxes</td></tr>
+              <tr><td><kbd>D</kbd></td><th scope="row">Draw</th><td>Opens the sketch editor and places the drawing as a draft</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Checklists inside a note tick in place on the board without opening an editor, and agents can attach notes to cards with <code>align52 note</code>. Selecting a note or page shows <b>Send to agent</b> and <b>Copy name</b>.</p>
+        <p><b>Send to agent</b> pairs the selected page or piece address with an optional note. The destination menu places the session that made the page first and resumes that session if the session was closed, followed by open sessions and installed agents under <b>New session</b>. Choosing <b>Copy as a prompt</b> copies the same line to the clipboard.</p>
       </section>
 
       <section id="run-page" aria-labelledby="run-page-h">
         <h2 id="run-page-h">You can try a saved page</h2>
-        <p>An HTML page opens as a still. Run page starts the saved HTML and its companion files in an isolated browser view on macOS and Windows. Controls, timers and canvas work inside the page. The view blocks network requests and access to local files and the app.</p>
-        <p>Return to still closes the live view and shows the saved page again. Linux displays the still.</p>
+        <p>Interactive HTML and SVG pages open as a closed live page on macOS and Windows, and Run page calls for a press only when an agent asks for a live run.</p>
+        <p>An HTML or SVG page opens first as a still. The <b>Run page</b> key appears only on pages that can run. When an agent publishes a page with <code>align52 show file.html --run "reason"</code>, the key's edge pulses until that generation is run once on this device, and hovering the key shows the agent's reason. With reduced motion or <b>Effects</b> set to <b>Still</b> or <b>Off</b>, the key's lit edge stays steady instead of pulsing.</p>
+        <p>Pressing <b>Run page</b> opens the saved HTML and companion files as a closed live page on macOS and Windows. Controls, timers, canvas and local modules work inside the live page, while the live page blocks network requests, local file access and app access. <b>Return to still</b> closes the live page and shows the saved still again. Linux keeps the saved still; pressing <b>Run page</b> on Linux reports that this system cannot open a closed live page.</p>
       </section>
 
       <section id="dev-server" aria-labelledby="dev-server-h">
         <h2 id="dev-server-h">You can see your edits live</h2>
-        <p>A running dev server serves the project as you edit it. Align52 detects local addresses announced in the project’s terminals and lists them on the board.</p>
+        <p>Local and remote dev servers open beside the terminal that started the server, without leaving the workspace.</p>
         <dl class="rows">
-          <div><dt>Start dev server</dt><dd>Starts the project’s dev command in a visible terminal. Settings → Projects can supply a custom command or a fixed preview address.</dd></div>
-          <div><dt>Open preview</dt><dd>Opens the selected address beside the workspace. Changes served by the project appear through the server’s own hot reload.</dd></div>
-          <div><dt>Reload preview</dt><dd>Loads the current server page again. Closing the preview releases its private browser session.</dd></div>
+          <div><dt>Start dev server</dt><dd>Starts the project's dev command in a visible terminal. Open the project row in <b>Settings</b> under <b>Projects</b> to set <b>Dev server command</b> or <b>Fixed preview address</b>.</dd></div>
+          <div><dt>Open preview</dt><dd>Opens the detected server address beside the workspace so edits appear through the server's own hot reload.</dd></div>
+          <div><dt>Reload preview</dt><dd>Loads the current preview page again. Closing the preview releases the preview's private browser session.</dd></div>
+          <div><dt>Remote previews</dt><dd>A dev server or file preview on a connected remote environment tunnels through Align52 into a preview pane beside the remote terminal. On a Mac, remote web previews require <b>macOS 14 or newer</b>; Align52 itself runs on macOS 13 or newer. Windows renders remote web previews in WebView2.</dd></div>
+        </dl>
+      </section>
+
+      <section id="sessions-and-workspace" aria-labelledby="sessions-and-workspace-h">
+        <h2 id="sessions-and-workspace-h">Your sessions stay where you left them</h2>
+        <p>Panes, detached windows, returning sessions, terminal search and the sidebar foot keep active work in sight across restarts and screens.</p>
+        <dl class="rows">
+          <div><dt>Panes and windows</dt><dd>Drag tabs to split terminals, pages and the board side by side. Right-click any tab or press <kbd>⇧⌘T</kbd> (<kbd>Ctrl+Shift+L</kbd> on Windows) for <b>Move tab to new window</b> to place a terminal or page on a second screen, and use <b>Move tab back to main window</b> to return the tab.</dd></div>
+          <div><dt>New session sheet</dt><dd>Press <kbd>⌘N</kbd> (<kbd>Ctrl+N</kbd> on Windows) to open <b>New session</b>. Choose <b>Project</b>, <b>Environment</b> when several exist, <b>Prompt</b>, <b>Agent</b>, <b>Model</b> and <b>Effort</b> in one sheet. <b>New session</b> defaults to the agent you started most recently.</dd></div>
+          <div><dt>Sessions return</dt><dd>Align52 remembers live terminals continuously so resumable agent sessions and shells reopen in their folders after an app restart, update, crash or reboot.</dd></div>
+          <div><dt>Find in terminal</dt><dd>Press <kbd>⌘F</kbd> (<kbd>Ctrl+Shift+F</kbd> on Windows) to search a terminal's scrollback. Matching lines appear in a scrollable list with markers along the scrollbar and an <b>Aa</b> case switch when your search includes uppercase letters.</dd></div>
+          <div><dt>Waiting terminals</dt><dd>The macOS menu bar icon and Windows system tray list every waiting terminal across local and remote environments. Press <b>Go to the waiting terminal</b> (<kbd>⌃⌥J</kbd> on Mac, <kbd>Alt+Shift+J</kbd> on Windows) from any app to jump to the waiting prompt.</dd></div>
+          <div><dt>Sidebar foot</dt><dd>Panes reach the bottom of the window. The sidebar foot holds the <b>Settings</b> gear beside the marks and count of working and waiting agents, waiting first; clicking any mark opens that terminal.</dd></div>
+          <div><dt>Update notice</dt><dd>When a new Align52 version is ready, the sidebar foot shows <b>Notes</b> and <b>Install Align52</b>. Before restarting, the restart sheet lists <b>Commands that stop</b>, <b>Agents that resume in their panes</b> and <b>Shells that reopen in their folder</b>.</dd></div>
+          <div><dt>Keys in three ranks</dt><dd>Every pressable key through the app uses one of three ranks: a bright key for the committing action, raised keys for actions and navigation, and quiet keys inside rows and toolbars.</dd></div>
+        </dl>
+      </section>
+
+      <section id="environments" aria-labelledby="environments-h">
+        <h2 id="environments-h">A session on another machine behaves like a local session</h2>
+        <p>SSH hosts, containers, jump chains and WSL 2 distributions appear in one sidebar, and Align52 brings its own Linux binary on the first connection.</p>
+        <p>Open <b>Settings</b> under <b>Environments</b> and choose <b>Add environment</b>. Align52 discovers SSH config hosts, running local containers and installed WSL 2 distributions, and offers <b>Enter SSH address</b> for manual entry. Selecting an environment in <b>New session</b> connects through system SSH, the container runtime or WSL and pushes Align52's verified Linux binary on the first connection.</p>
+        <p>On ordinary remote environments, the core reads the machine's login environment once per service start. Agents and shells inherit that machine's tools and profile variables. Ordinary remote sessions leave the laptop's start-command values and speech keys on this computer. Sessions from every environment stand in one sidebar, stay alive through laptop sleep or dropped networks, and keep their last known state visible while offline.</p>
+        <div class="table-wrap">
+          <table aria-label="Remote environment kinds">
+            <thead><tr><th>Environment kind</th><th>Proven live</th><th>Notes and limits</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Shared machines</th><td>All environments</td><td>The agent receives the first New session prompt in its process arguments. Align52 passes it privately to the terminal owner and redacts it in Terminal records. The remote core keeps the message in thought history.</td></tr>
+              <tr><th scope="row">SSH hosts</th><td>Yes</td><td>Password, key passphrase, host-key check and keyboard-interactive prompts with OpenSSH 8.4+</td></tr>
+              <tr><th scope="row">Docker containers</th><td>Yes</td><td>Running containers on this computer or a connected SSH host</td></tr>
+              <tr><th scope="row">Jump-host chains</th><td>Yes</td><td>Container reached through an SSH host or ProxyJump</td></tr>
+              <tr><th scope="row">WSL 2 on Windows</th><td class="unverified">Not yet</td><td>Discovery and WSL 1 refusal tested; live Windows hardware pass pending</td></tr>
+              <tr><th scope="row">Podman and Kubernetes</th><td class="unverified">Not yet</td><td>Supported in configuration; not yet proven live</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="shared-board" aria-labelledby="shared-board-h">
+        <h2 id="shared-board-h">Checkouts on different machines share one board</h2>
+        <p>Linking checkouts across environments lets every agent read and write the same board even while the board's machine sleeps.</p>
+        <p>In <b>Settings</b> under <b>Projects</b>, open a project row and choose <b>Add environment to project</b>. Checkouts with a matching Git origin appear as suggestions that you can link or decline with <b>Keep projects separate</b>. Linking never copies source trees between machines; each machine keeps local Git files and terminals while sharing the board.</p>
+        <dl class="rows">
+          <div><dt>Board owner</dt><dd><b>Board owner</b> names the machine that stores the project's pages. This computer owns a new link whenever this computer is a member.</dd></div>
+          <div><dt>Edits wait</dt><dd>When the board owner is offline, a member session queues eligible board edits locally and reports each queued edit in the terminal. Queued edits replay in order when the owner reconnects, and any conflicting edit appears under <b>Pending board edits</b> with <b>Discard pending edit</b>.</dd></div>
+          <div><dt>Cross-machine send</dt><dd><b>Send to agent</b> delivers a board page or piece to a live session on another linked machine.</dd></div>
+          <div><dt>Board transfer</dt><dd>To move the board to another member, choose the new machine under <b>Board owner</b> and confirm <b>Transfer board</b>. All member environments must be online before transfer begins so pending edits settle first.</dd></div>
+        </dl>
+      </section>
+
+      <section id="sandbox" aria-labelledby="sandbox-h">
+        <h2 id="sandbox-h">An agent can try a change closed off from this computer</h2>
+        <p>A disposable container sandbox lets an agent edit a Git copy under explicit network, resource and diff gates before any file touches your branch.</p>
+        <p>In <b>Settings</b> under <b>Projects</b>, open a local Git project row and set <b>Sandbox image</b> and <b>Sandbox network</b>. Choosing <b>Sandbox</b> in <b>New session</b> runs the agent on an isolated Git worktree inside a container with a read-only image root and dropped capabilities. Press <b>End sandbox</b> to stop the container and open <b>Review sandbox diff</b>, where you read every changed file before pressing <b>Keep in &lt;branch&gt;</b> or <b>Discard sandbox changes</b>.</p>
+        <div class="table-wrap">
+          <table aria-label="Sandbox network policies">
+            <thead><tr><th>Sandbox network</th><th>Reachable destinations</th><th>Notes</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">None</th><td>No network access</td><td>Refuses start commands that set a custom address</td></tr>
+              <tr><th scope="row">Model providers</th><td>Model provider hosts only</td><td>Default choice; refuses custom model base addresses</td></tr>
+              <tr><th scope="row">Full</th><td>Public internet on any port</td><td>Blocks private peers, loopback and current laptop interfaces</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <dl class="rows">
+          <div><dt>Refused changes</dt><dd>Changes to Git submodules, nested Git repositories, special files, Windows directory junctions and changes totaling over 2 GiB stand in dedicated review rows (<b>Changes exceed 2 GiB</b> names the <b>Largest file</b>) and refuse <b>Keep</b> while leaving <b>Discard sandbox changes</b> available. Changes to Git settings and executable file modes are flagged in review rows.</dd></div>
+          <div><dt>Resource limits</dt><dd>Each sandbox receives three quarters of container runtime memory (minimum 2 GiB, with memory-plus-swap equal to memory), runtime processors minus one (minimum two), 4,096 processes and executable temporary mounts at half the sandbox memory. Docker is proven live; Podman is not yet proven live.</dd></div>
+          <div><dt>Disk check limit</dt><dd>Starting a sandbox requires at least 5 GiB free on the checkout volume (reported as 5 GB free in the stop notice). A watcher checks free space every second while the sandbox runs and stops the container after free space drops below 5 GiB, then removes untracked files from the sandbox copy, largest first, to recover space. It also removes individual files larger than the 2 GiB Keep bound, including tracked files. Review lists the removals. When recovery ends below the floor, Review shows the estimated space Discard would free. A fast writer can cross the floor between checks.</dd></div>
         </dl>
       </section>
 
       <section id="statistics" aria-labelledby="statistics-h">
-        <h2 id="statistics-h">You can compare agent usage</h2>
-        <p>The Statistics button beside Board opens the project’s usage view. Token history shows usage by agent for the selected day, week or month. Limits shows the latest subscription readings available from the agents. Sessions today groups the day’s sessions with their recorded usage.</p>
+        <h2 id="statistics-h">You can compare exact usage and API value</h2>
+        <p>Statistics reads exact token counts, plan limits and live timelines from the agents' own local records without storing or sending message text.</p>
+        <p>Open <b>Statistics</b> from the sidebar or beside <b>Board</b> to browse usage across <b>All projects</b> or one project by <b>Day</b>, <b>Week</b>, <b>Month</b> or a custom <b>Range</b> up to 31 days. History reaches back twelve previous full calendar months across saved agent records on this computer.</p>
+        <div class="table-wrap">
+          <table aria-label="Statistics panels">
+            <thead><tr><th>Panel</th><th>What you see</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Total</th><td>Exact Input, Output, Reasoning, Cache write and Cache read tokens plus API value at list prices</td></tr>
+              <tr><th scope="row">Running now</th><td>Live timelines showing when each active session worked, waited and accumulated tokens</td></tr>
+              <tr><th scope="row">Limits</th><td>Provider allowance windows with reset times plus This device and Elsewhere shares</td></tr>
+              <tr><th scope="row">Tokens over time</th><td>Hourly or daily stacked columns comparing each agent across the chosen period</td></tr>
+              <tr><th scope="row">Usage</th><td>Expandable rows grouped by Day, Model, Session or Project with sub-agent totals</td></tr>
+              <tr><th scope="row">Projects and Agents</th><td>Per-project and per-agent token shares and API list-price values</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>API value uses cached public model list prices refreshed at most once a day and omits unknown models rather than guessing. Only token counts, model names, folders and timestamps are read; message text is never stored, logged or sent.</p>
       </section>
 
       <section id="settings" aria-labelledby="settings-h">
-        <h2 id="settings-h">Your workspace fits how you work</h2>
-        <dl class="rows">
-          <div><dt>Tasks</dt><dd>The Tasks section sets the shortcut for a new session and how long finished tasks stay on the device.</dd></div>
-          <div><dt>Agents</dt><dd>The Agents section lists installation and sign-in status and sets the default agent for new tasks.</dd></div>
-          <div><dt>Models</dt><dd>The Models section configures a local model connection and the agents allowed to use it.</dd></div>
-          <div><dt>Projects</dt><dd>Each project has its own board level, dev server command and fixed preview address.</dd></div>
-          <div><dt>Voice</dt><dd>Voice sets the transcription service, spoken languages and talk shortcut.</dd></div>
-          <div><dt>Appearance</dt><dd>Appearance sets workspace text size, session row density and motion.</dd></div>
-          <div><dt>Terminal</dt><dd>Terminal settings control the font, text size, line spacing and contrast in terminal panes.</dd></div>
-          <div><dt>About</dt><dd>About shows the installed version, update checks, storage and third-party licences.</dd></div>
-        </dl>
+        <h2 id="settings-h">Every setting has one place across six sections</h2>
+        <p>Six sections organize every preference, opened from the sidebar gear or numbered shortcuts.</p>
+        <p>Press <kbd>⌘,</kbd> (<kbd>Ctrl+,</kbd> on Windows) or click the gear in the sidebar foot to open <b>Settings</b>, and use <kbd>⌘1</kbd> through <kbd>⌘6</kbd> (<kbd>Ctrl+1</kbd> through <kbd>Ctrl+6</kbd> on Windows) to jump between sections.</p>
+        <div class="table-wrap">
+          <table aria-label="Settings sections">
+            <thead><tr><th>Section</th><th>Shortcut</th><th>What you configure</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">General</th><td><kbd>⌘1</kbd></td><td>Launch at login, version and updates, Keys from any app, Keep closed sessions for, licences</td></tr>
+              <tr><th scope="row">Agents</th><td><kbd>⌘2</kbd></td><td>Sign-ins, plan usage, default model and effort, start commands, permissions, unusable agents</td></tr>
+              <tr><th scope="row">Projects</th><td><kbd>⌘3</kbd></td><td>Agents and the board, Agent working folder, dev server, Board owner, environments, sandbox</td></tr>
+              <tr><th scope="row">Environments</th><td><kbd>⌘4</kbd></td><td>Saved environments, discovery, Enter SSH address, per-environment agent start commands</td></tr>
+              <tr><th scope="row">Appearance</th><td><kbd>⌘5</kbd></td><td>Theme tiles, Text size, Session rows, Effects and all five Terminal look controls</td></tr>
+              <tr><th scope="row">Voice</th><td><kbd>⌘6</kbd></td><td>Where your speech becomes text, Key to hold while you talk and Languages you speak</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p><b>General</b> also shows <b>What leaves this computer</b> and <b>Kept on this computer</b> with links to <b>Agents</b>, <b>Voice</b> and <b>Read licences</b>. The three global keys under <b>Keys from any app</b> are <b>Start a session</b> (<kbd>⌃⌥Space</kbd> on Mac, <kbd>Alt+Shift+Space</kbd> on Windows), <b>Go to the waiting terminal</b> (<kbd>⌃⌥J</kbd> on Mac, <kbd>Alt+Shift+J</kbd> on Windows) and <b>Hold while you talk</b> (<kbd>⌥Space</kbd> on Mac, <kbd>Ctrl+Space</kbd> on Windows).</p>
+      </section>
+
+      <section id="themes" aria-labelledby="themes-h">
+        <h2 id="themes-h">Four dark themes colour your windows and terminals</h2>
+        <p>Choosing a theme updates every workspace window, detached tab, kit-styled board still and open terminal together.</p>
+        <div class="table-wrap">
+          <table aria-label="Dark themes">
+            <thead><tr><th>Theme</th><th>Ground</th><th>Character</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Graphite</th><td><code>#0a0a0b</code></td><td>Default neutral dark ground with matched 16-colour terminal palette</td></tr>
+              <tr><th scope="row">Black</th><td><code>#000000</code></td><td>Pure black ground tuned for OLED screens</td></tr>
+              <tr><th scope="row">Slate</th><td><code>#0f1319</code></td><td>Cool blue-grey surfaces and matching terminal palette</td></tr>
+              <tr><th scope="row">Umber</th><td><code>#12100e</code></td><td>Warm brown-grey surfaces and matching terminal palette</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Every theme is checked by test to keep text and all sixteen ANSI terminal colours at or above a 4.5:1 contrast ratio against the ground, while agent marks, environment marks and signal lights keep their own colours. Below <b>Theme</b>, <b>Appearance</b> sets workspace <b>Text size</b> (<b>Small</b>, <b>Default</b>, <b>Large</b>), <b>Session rows</b> (<b>Two lines</b> or <b>One line</b>), <b>Effects</b> (<b>Still</b> or <b>Full</b>) and <b>Terminal</b> controls for <b>Font</b> (<b>Hack (built in)</b> by default), <b>Text size</b> (12 to 18), <b>Space between lines</b> (1.0 to 1.3), <b>Bold text in brighter colours</b> and <b>Adjust text that is hard to read</b>.</p>
       </section>
 
       <section id="voice" aria-labelledby="voice-h">
-        <h2 id="voice-h">You can dictate a note</h2>
-        <p>The talk shortcut dictates into the focused Align52 text field. An Apple silicon Mac can transcribe speech locally after downloading the speech model in Settings → Voice. Windows uses a speech service.</p>
-        <p>Remote transcription sends the recording to the chosen service when dictation ends. The setup sheet identifies the service and the data it receives before you enable it.</p>
+        <h2 id="voice-h">Your spoken words land where the keyboard is</h2>
+        <p>Holding the talk key dictates at the caret or opens New session, and spoken words wait for you to review before sending.</p>
+        <div class="table-wrap">
+          <table aria-label="Where spoken words land">
+            <thead><tr><th>Where the keyboard is</th><th>Where spoken words land</th><th>What submits the words</th></tr></thead>
+            <tbody>
+              <tr><th scope="row">Inside a terminal</th><td>Typed into the terminal prompt</td><td>You press Return</td></tr>
+              <tr><th scope="row">In a note, field or question reply</th><td>Inserted at the text caret</td><td>You save or send</td></tr>
+              <tr><th scope="row">In Align52 outside any text field</th><td>Opens New session with the draft</td><td>You choose Start</td></tr>
+              <tr><th scope="row">In another app</th><td>Opens standalone New session sheet</td><td>You choose Start</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p>Hold <b>Key to hold while you talk</b> (<kbd>⌥Space</kbd> on Mac, <kbd>Ctrl+Space</kbd> on Windows) to speak. A still Align52 mark sits at the caret position while listening and transcribing, and pressing <kbd>Esc</kbd> discards the recording. Spoken words are never submitted by themselves.</p>
+        <p>In <b>Settings</b> under <b>Voice</b>, <b>Where your speech becomes text</b> lets an Apple silicon Mac transcribe on-device after downloading <b>Whisper large-v3 turbo</b> once. Mac and Windows can also choose <b>At a speech service</b> (<b>OpenAI</b>, <b>Groq</b> or <b>Another server</b>), where the setup sheet names the service and exact data sent before enabling transcription. <b>Languages you speak</b> lets you pick up to four languages.</p>
       </section>
 
       <section id="windows" aria-labelledby="windows-h">
         <h2 id="windows-h">You can find waiting terminals on Windows</h2>
-        <p>The Windows x64 app uses WebView2 for the workspace and live pages. Claude Code and Codex are the built-in Windows agents. The tray menu lists waiting terminals and opens the terminal that needs a reply.</p>
-        <table class="shortcuts" aria-label="Windows keyboard shortcuts"><thead><tr><th>Key</th><th>Thing</th><th>Outcome</th></tr></thead>
-        <tbody>
-          <tr><td><kbd>Ctrl+Shift+T</kbd></td><th scope="row">Terminal</th><td>Opens a terminal tab.</td></tr>
-          <tr><td><kbd>Ctrl+Shift+F</kbd></td><th scope="row">Find</th><td>Searches the current terminal.</td></tr>
-          <tr><td><kbd>Ctrl+Shift+D</kbd></td><th scope="row">Split right</th><td>Opens a pane to the right.</td></tr>
-          <tr><td><kbd>Ctrl+Shift+E</kbd></td><th scope="row">Split down</th><td>Opens a pane below.</td></tr>
-          <tr><td><kbd>Ctrl+Shift+Y</kbd></td><th scope="row">Project board</th><td>Opens the board beside the terminal.</td></tr>
-          <tr><td><kbd>Ctrl+Shift+M</kbd></td><th scope="row">Project window</th><td>Opens the project in its own window.</td></tr>
-          <tr><td><kbd>Ctrl+,</kbd></td><th scope="row">Settings</th><td>Opens Settings.</td></tr>
-          <tr><td><kbd>Ctrl+Space</kbd></td><th scope="row">Voice</th><td>Dictates into the focused field while held (default shortcut).</td></tr>
-        </tbody></table>
+        <p>The Windows x64 app brings the same board, panes, closed live pages and waiting-terminal tray menu to Windows 11.</p>
+        <p>The Windows x64 app uses WebView2 for the workspace, closed live pages and remote web previews. Claude Code and Codex are the built-in Windows agents, and the system tray menu lists waiting terminals across local and remote environments so one click opens the terminal that needs a reply.</p>
+        <div class="table-wrap">
+          <table aria-label="Windows keyboard shortcuts">
+            <thead><tr><th>Key</th><th>Command</th><th>Outcome</th></tr></thead>
+            <tbody>
+              <tr><td><kbd>Ctrl+N</kbd></td><th scope="row">New session</th><td>Opens the New session sheet</td></tr>
+              <tr><td><kbd>Ctrl+Shift+T</kbd></td><th scope="row">New terminal</th><td>Opens a new terminal tab</td></tr>
+              <tr><td><kbd>Ctrl+Shift+L</kbd></td><th scope="row">Move tab to new window</th><td>Moves the active tab to a window of its own</td></tr>
+              <tr><td><kbd>Ctrl+Shift+F</kbd></td><th scope="row">Find in terminal</th><td>Searches the current terminal scrollback</td></tr>
+              <tr><td><kbd>Ctrl+Shift+D</kbd></td><th scope="row">Split right</th><td>Opens a pane to the right</td></tr>
+              <tr><td><kbd>Ctrl+Shift+E</kbd></td><th scope="row">Split down</th><td>Opens a pane below</td></tr>
+              <tr><td><kbd>Ctrl+Shift+Y</kbd></td><th scope="row">Open the board beside the terminal</th><td>Opens the board beside the active terminal</td></tr>
+              <tr><td><kbd>Ctrl+Shift+M</kbd></td><th scope="row">Open project in new window</th><td>Opens the whole project in a new window</td></tr>
+              <tr><td><kbd>Ctrl+,</kbd></td><th scope="row">Settings</th><td>Opens Settings</td></tr>
+              <tr><td><kbd>Ctrl+Space</kbd></td><th scope="row">Hold while you talk</th><td>Dictates at the keyboard or into New session</td></tr>
+              <tr><td><kbd>Alt+Shift+J</kbd></td><th scope="row">Go to the waiting terminal</th><td>Opens the waiting terminal from any app</td></tr>
+            </tbody>
+          </table>
+        </div>
       </section>
 
-      <section id="missing" aria-labelledby="installation-h">
-        <h2 id="installation-h">Align52 runs on your desktop</h2>
-        <p>The <a href="../#install">download page</a> offers the Apple silicon disk image and the Windows x64 installer. The install scripts check the download against the release checksum.</p>
+      <section id="install" aria-labelledby="install-h">
+        <span class="anchor" id="missing" aria-hidden="true"></span>
+        <h2 id="install-h">Checksum-verified installers put Align52 on Apple silicon macOS and Windows</h2>
+        <p>Installers for Apple silicon macOS and Windows x64 check release SHA-256 sums, and Linux builds from source.</p>
+        <p>The <a href="../#install">download page</a> offers the Apple silicon disk image and the Windows x64 installer. Both install scripts verify the download against the release checksum.</p>
         <dl class="rows">
-          <div><dt>Apple silicon</dt><dd>The Mac app requires macOS 13 or later. The <a href="../install.sh.txt">macOS install script</a> runs from a terminal.<samp>curl -fsSL https://align52.com/install.sh | sh</samp></dd></div>
+          <div><dt>Apple silicon</dt><dd>The Mac app requires macOS 13 or later, and remote web previews require macOS 14 or later. The <a href="../install.sh.txt">macOS install script</a> runs from a terminal.<samp>curl -fsSL https://align52.com/install.sh | sh</samp></dd></div>
           <div><dt>Windows x64</dt><dd>The <a href="../install.ps1.txt">PowerShell install script</a> installs Align52 for the current Windows user. SmartScreen may flag the unsigned browser download.<samp>irm https://align52.com/install.ps1 | iex</samp></dd></div>
-          <div><dt>Linux</dt><dd>Linux build instructions are available in the <a href="https://github.com/align52/align52#readme">source repository</a>.</dd></div>
-          <div><dt id="release-4">Release 4.0.2</dt><dd>The <a href="https://github.com/align52/align52/releases/tag/v4.0.2">4.0.2 release notes</a> accompany the installers.</dd></div>
+          <div><dt>Linux</dt><dd>Linux build instructions live in the <a href="https://github.com/align52/align52#readme">source repository README</a>, and remote Linux environments receive a bundled static binary automatically over SSH or Docker.</dd></div>
+          <div><dt id="release-4">Release 4.1.0</dt><dd>The 4.1.0 release notes accompany the installers on <a href="https://github.com/align52/align52/releases">GitHub Releases</a>.</dd></div>
         </dl>
       </section>
     </article>

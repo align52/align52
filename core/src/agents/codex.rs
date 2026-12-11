@@ -5,11 +5,9 @@
 //! asks Codex's app server (`codex app-server`, `hooks/list`) for the hash of
 //! each of these hooks, and the run trusts exactly those with `-c
 //! hooks.state=…`, keeping the trust the person gave their own hooks. The
-//! run's folder is trusted for the run with `-c projects=…`, as 1.2 trusted
-//! a folder the person had chosen, so that Codex does not stop at its trust
-//! prompt and nothing is written to `~/.codex`; the setting adds that folder
-//! to the person's own trusted folders, which still apply. It runs without the shared
-//! background server (`--no-daemon`), so these settings are its own.
+//! project hooks can join that list only with a matching private installation
+//! receipt. Folder trust belongs to the person. The probe and the run use
+//! their own app server (`--no-daemon`).
 //!
 //! | Hook | Heard |
 //! | --- | --- |
@@ -106,7 +104,12 @@ fn command(exe: &Path) -> String {
 
 /// Reads the app server's answer to `hooks/list`: the trust of these hooks,
 /// and of every hook the person trusted, as one `hooks.state` setting.
-fn trusted(line: &str, command: &str) -> Option<Result<Vec<String>, String>> {
+fn trusted(
+    line: &str,
+    command: &str,
+    cwd: &Path,
+    owned: &std::collections::BTreeSet<String>,
+) -> Option<Result<Vec<String>, String>> {
     let message: Value = serde_json::from_str(line).ok()?;
     if message.get("id") != Some(&json!(2)) {
         return None;
@@ -120,19 +123,38 @@ fn trusted(line: &str, command: &str) -> Option<Result<Vec<String>, String>> {
     }
     let hooks = (message["result"]["data"].as_array().into_iter().flatten())
         .flat_map(|folder| folder["hooks"].as_array().into_iter().flatten());
-    let (mut ours, mut state) = (0, Vec::new());
+    let mut ours = std::collections::BTreeSet::new();
+    let mut state = Vec::new();
+    let project_file = cwd.join(".codex/hooks.json");
+    let page_command = super::page_hooks::command("codex");
     for hook in hooks {
         let (Some(key), Some(hash)) = (hook["key"].as_str(), hook["currentHash"].as_str()) else {
             continue;
         };
-        let mine = hook["source"] == "sessionFlags" && hook["command"] == command;
+        let event = hook["eventName"].as_str().unwrap_or_default();
+        let mine = hook["source"] == "sessionFlags"
+            && hook["command"] == command
+            && HOOKS
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case(event));
+        let board = owned.contains(key)
+            && hook["source"] == "project"
+            && hook["sourcePath"].as_str().map(Path::new) == Some(project_file.as_path())
+            && hook["handlerType"] == "command"
+            && hook["command"] == page_command
+            && match event {
+                "preToolUse" => hook["matcher"] == "exec_command",
+                "userPromptSubmit" | "postToolUse" | "stop" => hook["matcher"].is_null(),
+                _ => false,
+            };
         if mine {
-            ours += 1;
-        } else if hook["trustStatus"] != "trusted" {
+            ours.insert(event.to_ascii_lowercase());
+        } else if !board && hook["trustStatus"] != "trusted" {
             continue;
         }
         state.push(format!("{}={{trusted_hash={}}}", toml(key), toml(hash)));
     }
+    let ours = ours.len();
     if ours != HOOKS.len() {
         return Some(Err(format!(
             "Codex listed {ours} of the {} hooks Align52 attaches, so none was trusted",
@@ -168,21 +190,18 @@ impl Agent for Codex {
     }
 
     fn launch(&self, run: &Run) -> Vec<String> {
-        let cwd = run.cwd.to_string_lossy();
         let mut argv: Vec<String> = vec![self.program().into(), "--no-daemon".into()];
-        // An inline table, which Codex adds to the person's `projects`; the
-        // dotted `projects.<folder>.trust_level` breaks on a folder with a
-        // dot, since Codex splits the key on every one.
-        argv.extend([
-            "-c".into(),
-            format!("projects={{{}={{trust_level=\"trusted\"}}}}", toml(&cwd)),
-        ]);
-        // As 1.2: a resumed conversation keeps its model.
+        // As 1.2: a resumed conversation keeps its model and effort.
         if run.resume.is_none() {
             argv.extend(
                 run.model
                     .into_iter()
                     .flat_map(|m| ["--model".into(), m.into()]),
+            );
+            argv.extend(
+                run.effort
+                    .into_iter()
+                    .flat_map(|e| ["-c".into(), format!("model_reasoning_effort={e}")]),
             );
         }
         let attached = self.attach(run.hook, run.home).into_iter();
@@ -225,8 +244,8 @@ impl Agent for Codex {
         &["OPENAI_API_KEY", "CODEX_HOME"]
     }
 
-    fn probe(&self, exe: &Path, cwd: &Path) -> Option<Probe> {
-        let mut argv = vec![self.program().to_owned()];
+    fn probe(&self, exe: &Path, cwd: &Path, data: Option<&Path>) -> Option<Probe> {
+        let mut argv = vec![self.program().to_owned(), "--no-daemon".into()];
         argv.extend(
             self.attach(exe, Path::new(""))
                 .into_iter()
@@ -243,11 +262,45 @@ impl Agent for Codex {
         ];
         let input = lines.iter().map(|l| format!("{l}\n")).collect();
         let command = command(exe);
+        let owned = data
+            .map(|d| super::page_hooks::codex_keys(d, cwd))
+            .unwrap_or_default();
+        let cwd = cwd.to_owned();
         Some(Probe {
             argv,
             input,
-            read: Box::new(move |line| trusted(line, &command)),
+            read: Box::new(move |line| trusted(line, &command, &cwd, &owned)),
         })
+    }
+
+    fn prompts(&self) -> &'static [super::Prompt] {
+        use super::Prompt;
+        &[
+            Prompt {
+                shows: "Trust this folder?",
+                asks: "Codex is asking whether to trust this folder",
+            },
+            Prompt {
+                shows: "Trust and continue",
+                asks: "Codex is asking whether to trust this folder",
+            },
+            Prompt {
+                shows: "hooks need review",
+                asks: "Codex is asking you to review hooks",
+            },
+            Prompt {
+                shows: "Continue without trusting",
+                asks: "Codex is asking you to review hooks",
+            },
+            Prompt {
+                shows: "Sign in with ChatGPT",
+                asks: "Codex is asking you to sign in",
+            },
+            Prompt {
+                shows: "Paste your API key",
+                asks: "Codex is asking you to sign in",
+            },
+        ]
     }
 
     fn detect(&self) -> Detect {

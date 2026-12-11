@@ -97,11 +97,6 @@ table! {
     PlacingsCount "placings.count" Device (Empty) -> u32;
     PlacingsClear "placings.clear" Device (Empty) -> ();
     AgentsDetect "agents.detect" Device (DetectAgents) -> Agents;
-    ChatgptSignIn "chatgpt.sign_in" Device (Empty) -> String;
-    ChatgptSignOut "chatgpt.sign_out" Device (Empty) -> ();
-    OwnModelSet "own_model.set" Device (crate::args::SetOwnModel) -> ();
-    OwnModelRemove "own_model.remove" Device (Empty) -> ();
-    OwnModelList "own_model.list" Device (crate::args::ListModels) -> crate::args::Models;
     // Terminals
     TerminalOpen "terminal.open" Device (OpenTerminal) -> crate::frame::Opened;
     TerminalResize "terminal.resize" Device (ResizeTerminal) -> ();
@@ -118,17 +113,17 @@ table! {
     PagesAnchorNotes "pages.anchor_notes" Either (crate::PageAnchorNotes) -> Vec<String>;
     PagesContent "pages.content" Either (crate::FetchPage) -> crate::PageContent;
     PagesGive "pages.give" Device (crate::GivePage) -> ();
+    PagesRunReceipt "device.page_run" Device (crate::PageRunReceipt) -> bool;
     PagesCell "pages.cell" Device (crate::PageCell) -> Option<crate::CellOutput>;
     SessionPageHook "session.page_hook" Session (PageHook) -> PageHookAnswer;
     PagesRecord "pages.record" Device (ReadRecord) -> RecordPage;
     SessionUsage "session.usage" Session (crate::PlanUsage) -> ();
     SessionTurnUsage "session.turn_usage" Session (crate::TurnUsage) -> ();
-    SettingsModels "settings.models" Device (SettingsValues<ModelChoices>) -> ModelSettings;
-    LocalAgents "models.agents" Device (Empty) -> Vec<String>;
     SettingsProject "settings.project" Device (ProjectOptions) -> ProjectSettings;
     PagesTakeBack "pages.take_back" Device (TakeBackWrite) -> WriteReceipt;
     AgentsUsage "agents.usage" Device (Empty) -> Vec<crate::PlanUsage>;
     UsageRead "usage.read" Device (crate::ReadUsage) -> crate::UsageView;
+    ProjectOrigin "project.origin" Device (Ref<ProjectId>) -> Option<String>;
     ProjectStartup "project.startup" Device (StartupProject) -> Option<ProjectId>;
     // What Align52 knows of the person's projects (docs/projects-design.md)
     LookAdd "look.add" Device (crate::args::AddLook) -> crate::ids::LookId;
@@ -136,6 +131,22 @@ table! {
     ProjectsLook "projects.look" Device (Empty) -> crate::args::Looked;
     ProjectsFind "projects.find" Device (crate::args::Find) -> crate::args::Finds;
     // Files and previews (design §9)
+    FsList "fs.list" Device (crate::remote::ListFolders) -> crate::remote::FolderPage;
+    RemoteProjectBind "remote.project_bind" Device (crate::board::ProjectBind) -> ();
+    RemoteBoardApply "remote.board_apply" Device (crate::board::BoardApply) -> crate::board::BoardResult;
+    RemoteBoardAnchor "remote.board_anchor" Device (crate::board::AnchorCheck) -> Vec<crate::board::AnchorSample>;
+    RemoteBoardTransfer "remote.board_transfer" Device (crate::board::BoardTransfer) -> crate::board::BoardResult;
+    RemoteBoardPending "remote.board_pending" Device (crate::board::BoardPending) -> Vec<crate::board::PendingEdit>;
+    RemoteBoardGive "remote.board_give" Device (crate::board::BoardGive) -> ();
+    HostBoardForward "host.board_forward" Ability (crate::board::BoardForward) -> crate::board::BoardReceipt;
+    RemoteAgentCapture "remote.agent_capture" Device (crate::remote::RemoteCapture) -> ();
+    RemoteCapture "remote.capture" Device (crate::remote::RemoteCapture) -> ();
+    RemoteTerminal "remote.terminal" Device (crate::remote::RemoteTerminal) -> crate::frame::Opened;
+    RemoteBind "remote.bind" Device (crate::remote::Bind) -> ();
+    RemoteKeyGrant "remote.key_grant" Device (crate::remote::Grant) -> ();
+    RemoteKeyInput "remote.key_input" Device (crate::remote::KeyStream) -> crate::frame::Opened;
+    RemoteKeyOutput "remote.key_output" Device (crate::remote::KeyStream) -> crate::frame::Opened;
+    RemoteOpen "remote.open" Anyone (crate::remote::OpenFolder) -> ();
     FileRead "file.read" Device (crate::args::ReadFile) -> crate::args::FileRead;
     PreviewOpen "preview.open" Either (crate::args::OpenPreview) -> crate::ids::PreviewId;
     // Input
@@ -365,6 +376,8 @@ words! {
         KeptOtherBranch,
         /// A process still has the working copy open.
         CopyInUse,
+        /// The bounded board worker queue has reached its limit.
+        Busy,
         Failed,
     }
 }

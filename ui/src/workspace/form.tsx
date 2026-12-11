@@ -1,3 +1,4 @@
+import { Key as ActionKey } from '../kit/key.tsx';
 import { RowSurface } from '../kit/rows.tsx';
 import { Failed, Refused } from '../signs/index.tsx';
 // The parts of a form, wherever one is: Settings, and the sheets that ask before something leaves this Mac. One row
@@ -91,10 +92,10 @@ const cramped = new Set<object>();
  *  row do not fit side by side, those of every row of the section are chips, so a section shows one form of them.
  *  Whether they fit is measured as the window and the text size change, not guessed from their words; the place they
  *  are measured in has no width of its own, so the label's column does not give way to them. */
-export function Choice<T extends string | number | boolean>({ name, value, all, set }: { name: string; value: T; all: [T, ComponentChildren][]; set: (v: T) => void }) {
+export function Choice<T extends string | number | boolean>({ name, value, all, set, inline = false }: { inline?: boolean; name: string; value: T; all: [T, ComponentChildren][]; set: (v: T) => void }) {
   const selected = all.findIndex(([id]) => id === value);
   const names = all.map(([, label]) => wordsOf(label));
-  const settings = ui.sheet?.kind === 'settings', many = all.length > 3;
+  const settings = ui.sheet?.kind === 'settings', many = !inline && all.length > 3;
   const place = useRef<HTMLDivElement>(null), side = useRef<HTMLDivElement>(null), me = useRef({}).current;
   // What this one was drawn with: once the section's measure says otherwise, the page is drawn again.
   const drawn = useRef(false);
@@ -134,8 +135,8 @@ export function Choice<T extends string | number | boolean>({ name, value, all, 
   const sideBySide = (
     <div ref={side} class="seg" role="radiogroup" aria-label={name} aria-hidden={compact || undefined} onKeyDown={arrows}>
       {/* While the chip stands for them the choices are only measured: out of reach of Tab and the pointer. */}
-      {all.map(([id, label], i) => <button key={String(id)} type="button" role="radio" aria-checked={value === id} disabled={compact}
-        tabIndex={i === Math.max(0, selected) ? 0 : -1} onClick={(e) => (taking(e), set(id))}>{label}</button>)}
+      {all.map(([id, label], i) => <ActionKey rank={value === id ? "ordinary" : "quiet"} key={String(id)} type="button" role="radio" aria-checked={value === id} disabled={compact}
+        tabIndex={i === Math.max(0, selected) ? 0 : -1} onClick={(e) => (taking(e), set(id))}>{label}</ActionKey>)}
     </div>
   );
   if (!settings) return sideBySide;
@@ -201,12 +202,12 @@ export function Recorder({ name, value, own, usual, set }: { name: string; value
   };
   return (
     <>
-      <button type="button" ref={trigger} class="rec" data-refused={!!said} aria-pressed={listens} aria-label={`${name}: ${value ? keyName(value) : 'no key'}. ${listens ? 'Press the keys, or Escape to leave it' : 'Press to change it'}`}
+      <ActionKey type="button" ref={trigger} class="rec" data-refused={!!said} aria-pressed={listens} aria-label={`${name}: ${value ? keyName(value) : 'no key'}. ${listens ? 'Press the keys, or Escape to leave it' : 'Press to change it'}`}
         onClick={(e) => (listens ? listen(false) : (taking(e), listen(true)))} onKeyDown={keys} onKeyUp={keys} onBlur={() => listens && listen(false)}>
         {listens ? <>{held && <Key k={held} cap />}<span>{held ? 'and a key' : 'Press the keys'}</span><Key k="esc" /></>
           : value ? <><Key k={keyName(value)} cap /><span>Change</span></> : <span>Record a key</span>}
-      </button>
-      {own && !listens && <button type="button" class="btn" onClick={() => { trigger.current?.focus(); tries(null); }}>{usual ? `Use ${keyName(usual)}` : 'Use the default'}</button>}
+      </ActionKey>
+      {own && !listens && <ActionKey type="button" class="btn" onClick={() => { trigger.current?.focus(); tries(null); }}>{usual ? `Use ${keyName(usual)}` : 'Use the default'}</ActionKey>}
       {said && !refuse && <Refused class="hint">{said}</Refused>}
     </>
   );
@@ -214,14 +215,19 @@ export function Recorder({ name, value, own, usual, set }: { name: string; value
 
 // Every choice the core keeps is a preference, written at once, so every window follows. One write in flight per
 // preference; the latest value waits for it (a hue slider moves faster than the core needs).
-const pending = new Map<string, PrefPatch | null>();
-export function setPref(p: PrefPatch) {
-  if (pending.has(p.id)) return void pending.set(p.id, p);
-  pending.set(p.id, null);
-  void call('put', { c: 'prefs', ...p }).catch(fail).finally(() => {
+const pending = new Map<string, PrefPatch>();
+/** The latest edit, including the write in flight, for controls editing one part of a shared preference. */
+export function pendingPref(key: string) { return pending.get(key); }
+
+export function setPref(p: PrefPatch, send: typeof call = call) {
+  const writing = pending.has(p.id);
+  pending.set(p.id, p);
+  if (writing) return;
+  void send('put', { c: 'prefs', ...p }).catch(fail).finally(() => {
     const next = pending.get(p.id);
     pending.delete(p.id);
-    if (next) setPref(next);
+    if (next && next !== p) setPref(next, send);
+    else redraw();
   });
 }
 
@@ -229,7 +235,9 @@ export function setPref(p: PrefPatch) {
 // row cannot clip it.
 type ChipChoices = {
   label?:string; checked?:string[]; disabled?:(value:string)=>boolean;
-  name: string; value: string; options: { value: string; label: string; group?:string; content?: ComponentChildren }[];
+  name: string; value: string; menuClass?:string;
+  /** `expanded` makes a row that opens or closes more rows in place, and the menu stays open. */
+  options: { value: string; label: string; ariaLabel?:string; group?:string; content?: ComponentChildren; menuRole?: "menuitem"; expanded?: boolean }[];
   choose: (value: string) => void; mark?: ComponentChildren;
 };
 
@@ -240,7 +248,7 @@ function mouseFocus(event: MouseEvent) {
   taking(event);
 }
 
-function ChipMenu({id, anchor, keyboard, close, name, options, value, checked, disabled, choose}: ChipChoices & {
+function ChipMenu({id, anchor, keyboard, close, name, options, value, checked, disabled, choose, menuClass}: ChipChoices & {
   id:string; anchor:HTMLButtonElement; keyboard:boolean; close:(cancel:boolean)=>void;
 }) {
   const panel = usePicker(() => anchor,close);
@@ -248,7 +256,7 @@ function ChipMenu({id, anchor, keyboard, close, name, options, value, checked, d
     const menu = panel.current!;
     (menu.querySelector<HTMLButtonElement>('[aria-checked=true]:enabled') ?? menu.querySelector<HTMLButtonElement>('button:enabled'))?.focus({focusVisible:keyboard});
   },[]);
-  return <div id={id} ref={panel} data-picker popover="manual" class="surface-menu" role="menu" aria-label={name}
+  return <div id={id} ref={panel} data-picker popover="manual" class={menuClass ? `surface-menu ${menuClass}` : "surface-menu"} role="menu" aria-label={name}
     onKeyDown={e=>{
       const rows = [...panel.current!.querySelectorAll<HTMLButtonElement>('button:enabled')];
       const index = rows.indexOf(document.activeElement as HTMLButtonElement);
@@ -256,8 +264,9 @@ function ChipMenu({id, anchor, keyboard, close, name, options, value, checked, d
         e.key==='Home' ? 0 : e.key==='End' ? rows.length-1 : -1;
       if(target>=0){e.preventDefault();e.stopPropagation();rows[target]?.focus({focusVisible:true});}
     }}>
-    {options.map((o,i)=><>{o.group && options[i-1]?.group !== o.group && <div class="kit-menu-group">{o.group}</div>}<RowSurface as="button" type="button" role={checked ? "menuitemcheckbox" : "menuitemradio"} disabled={disabled?.(o.value)} key={o.value} aria-checked={checked ? checked.includes(o.value) : o.value===value}
-      title={o.label} onMouseDown={mouseFocus} onClick={()=>{if (!checked) close(true); choose(o.value);}}>{o.content ?? o.label}</RowSurface></>)}
+    {options.map((o,i)=><>{o.group && options[i-1]?.group !== o.group && <div class="kit-menu-group">{o.group}</div>}<RowSurface as="button" type="button" role={o.menuRole === "menuitem" || o.expanded !== undefined ? "menuitem" : checked ? "menuitemcheckbox" : "menuitemradio"} disabled={disabled?.(o.value)} key={o.value}
+      aria-checked={o.menuRole === "menuitem" || o.expanded !== undefined ? undefined : checked ? checked.includes(o.value) : o.value===value} aria-expanded={o.expanded}
+      title={o.label} aria-label={o.ariaLabel} onMouseDown={mouseFocus} onClick={()=>{if (!checked && o.expanded === undefined) close(true); choose(o.value);}}>{o.content ?? o.label}</RowSurface></>)}
   </div>;
 }
 
@@ -272,10 +281,10 @@ export function MenuChip(props:ChipChoices) {
   const chosen = options.find(o=>o.value===value);
   const current = label ?? chosen?.label ?? value;
   return <>
-    <button type="button" ref={button} disabled={!options.length} title={current} class="surface-chip" aria-label={name} aria-haspopup="menu" aria-expanded={expanded}
+    <ActionKey type="button" ref={button} disabled={!options.length} title={current} class="surface-chip" aria-label={name} aria-haspopup="menu" aria-expanded={expanded}
       aria-controls={expanded ? menuId : undefined} onMouseDown={mouseFocus} onClick={e=>reveal(e.detail===0)} onKeyDown={e=>{if(e.key==='ArrowDown'){e.preventDefault();reveal(true);}}}>
-      {mark}<span class="choice-name">{label ?? chosen?.content ?? current}</span><I n="chev" />
-    </button>
+      {mark}<span class="choice-name">{label ?? chosen?.content ?? current}</span><I n="chev-down" />
+    </ActionKey>
     {expanded && button.current && <ChipMenu {...props} id={menuId} anchor={button.current} keyboard={keyboard.current} close={close} />}
   </>;
 }

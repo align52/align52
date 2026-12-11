@@ -44,6 +44,7 @@ pub struct Peer {
     pub v: u32,
     /// The client offered `shim.hold` in its hello.
     pub holds: bool,
+    pub role: align52_proto::Role,
 }
 
 /// The core's handle on one connection.
@@ -51,8 +52,12 @@ pub struct Peer {
 pub struct Link {
     peer: Cell<Option<Peer>>,
     pub(crate) notebooks: RefCell<crate::plan::pages::run::Notebooks>,
+    pub(crate) board_group: Cell<Option<align52_proto::Uuid>>,
+    pub(crate) board_chunks: RefCell<Vec<crate::plan::board::PendingOp>>,
     pub(crate) page_uploads: RefCell<HashMap<String, std::fs::File>>,
     pub streams: RefCell<Streams>,
+    #[cfg(unix)]
+    pub(crate) remote: RefCell<Option<Rc<crate::remote::Binding>>>,
     /// Frames the task has not taken yet.
     out: RefCell<Vec<u8>>,
     /// Bytes queued and not yet written, including those the task took.
@@ -194,7 +199,9 @@ impl Link {
         self.next.set(id.0.wrapping_add(1));
         let (reply, replied) = oneshot::channel();
         if !self.is_closing() && !self.deaf.get() {
-            self.calls.borrow_mut().insert(id, reply);
+            let mut calls = self.calls.borrow_mut();
+            calls.retain(|_, pending| !pending.is_closed());
+            calls.insert(id, reply);
         }
         self.send(&C::request(id, args));
         replied
@@ -323,6 +330,8 @@ async fn run(core: Rc<RefCell<Core>>, link: Rc<Link>, stream: sys::Stream, hello
         sys::hang_up(&rd.unsplit(wr));
     }
     link.notebooks.borrow_mut().clear();
+    #[cfg(unix)]
+    link.remote.take();
     stream::end(&link);
     link.calls.take();
     core.borrow_mut().remove(&link);

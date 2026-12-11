@@ -9,20 +9,25 @@ const {open,serve,boardWindow} = require('./motion-pages.cjs');
 const {scene} = require('./instrument-fixtures.cjs');
 const {SUPPORTED_AGENTS} = require('../ui/src/pages/person/give.ts');
 const {seedPages, boardUsage} = require('./fixtures/twelve-pages.cjs');
-async function checkPlacement(core,project) {
-  const name='interface/poolside-timer', other=await core.connect();
-  const read=async client=>(await client('pages.list',{project_id:project})).pages.find(p=>p.name==='poolside-timer');
-  const before=await read(other);
-  const place={x:before.place.x+24,y:before.place.y+24};
-  await core.rpc('pages.edit',{project_id:project,edit:{kind:'place',name,place}});
-  const moved=await read(other);
-  assert.deepEqual(moved.place,place);
-  assert.equal(moved.version,before.version);
+/** The service keeps the order the person gives a bucket: every client sees it, a card from another bucket is
+ *  refused, the pages keep their versions, and the order is taken back like any change. */
+async function checkOrdering(core,project) {
+  const other=await core.connect();
+  const listed=async client=>(await client('pages.list',{project_id:project})).pages.filter(p=>p.area==='interface');
+  const order=async client=>(await listed(client)).filter(p=>p.state==='draft')
+    .sort((a,b)=>(b.rank??b.time)-(a.rank??a.time)||a.name.localeCompare(b.name)).map(p=>'interface/'+p.name);
+  const before=await order(other), versions=(await listed(other)).map(p=>p.version);
+  const wanted=[...before].reverse();
+  await core.rpc('pages.edit',{project_id:project,edit:{kind:'order',names:wanted}});
+  assert.deepEqual(await order(other),wanted);
+  assert.deepEqual((await listed(other)).map(p=>p.version),versions);
+  await assert.rejects(core.rpc('pages.edit',{project_id:project,edit:{kind:'order',names:[wanted[0],'interface/poolside-timer']}}),
+    /own bucket/);
   const {lines}=await other('pages.record',{project_id:project,decisions:false});
-  const receipt=lines.find(r=>r.place===name && r.action==='placed');
+  const receipt=lines.find(r=>r.place==='interface' && r.action==='ordered');
   assert.ok(receipt?.blocks?.length);
   await other('pages.take_back',{project_id:project,record:receipt.id});
-  assert.deepEqual((await read(core.rpc)).place,before.place);
+  assert.deepEqual(await order(core.rpc),before);
 }
 
 async function sendSession(dialog) {
@@ -125,21 +130,20 @@ async function detachedGives(browser, to, records, project, core, url) {
     page.setDefaultTimeout(8000);
     const address='interface/poolside-timer';
     const tile=page.locator('[data-board-key="'+address+'"] .kit-tile');
-    // A real drag in this window must also move the tile in the other board.
+    // A real drag in this window must also reorder the cards in the other board: the older built card goes in front.
     await to.getByRole('tab',{name:'Project',exact:true}).first().click();
     await to.getByRole('button',{name:'Board',exact:true}).click();
     const selector='[data-board-key="'+address+'"]';
     const original=await to.locator(selector).evaluate(el=>el.style.left);
     await tile.focus();
-    const word=tile.locator('.kit-tile-title, .kit-name, h3, strong').first();
-    const handle=await word.count() ? word : tile;
-    const rect=await handle.boundingBox();
-    const x=rect.x+Math.min(18,rect.width/2), y=rect.y+Math.min(12,rect.height/2);
+    const rect=await tile.locator('.kit-tile-face').boundingBox();
+    const aim=await page.locator('[data-board-key="interface/start-a-set"] .kit-tile-face').boundingBox();
+    const x=rect.x+rect.width/2, y=rect.y+rect.height/2;
     await page.mouse.move(x,y); await page.mouse.down();
-    await page.mouse.move(x+72,y+24,{steps:5}); await page.mouse.up();
+    await page.mouse.move(aim.x+aim.width/4,aim.y+aim.height/2,{steps:8}); await page.mouse.up();
     await to.waitForFunction(({selector,original})=>document.querySelector(selector)?.style.left!==original,{selector,original});
     const {lines}=await core.rpc('pages.record',{project_id:project,decisions:false});
-    const movement=lines.find(line=>line.place===address && line.action==='placed');
+    const movement=lines.find(line=>line.place==='interface' && line.action==='ordered');
     assert.ok(movement);
     await core.rpc('pages.take_back',{project_id:project,record:movement.id});
     await to.waitForFunction(({selector,original})=>document.querySelector(selector)?.style.left===original,{selector,original});
@@ -268,22 +272,21 @@ async function checkSharpZoom(page, out) {
   await port.focus(); await page.keyboard.press('f');
   for (const z of [.75,1.5,2.5]) {
     await page.locator('.zoom-bar').evaluate((el,z)=>{el.value=String(Math.round(1000*Math.log(z/.1)/Math.log(50)));el.dispatchEvent(new Event('input',{bubbles:true}));},z);
-    await raised.evaluate(el=>{
+    await raised.evaluate(async el=>{
+      // Changing detail can resize the card. Pan from its post-layout centre.
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const board=el.closest('.pb-port'), v=board.getBoundingClientRect(), b=el.getBoundingClientRect();
       board.dispatchEvent(new WheelEvent('wheel',{deltaX:b.left+b.width/2-v.left-v.width/2,deltaY:b.top+b.height/2-v.top-v.height/2,bubbles:true,cancelable:true}));
     });
-    // Stills load as they come into view.
-    await page.waitForFunction(() => {
-      const v=document.querySelector('.pb-port').getBoundingClientRect();
-      return [...document.querySelectorAll('.pb-port .kit-thumb-page iframe')].filter(f=>{const r=f.getBoundingClientRect();
-        return r.right>v.left&&r.left<v.right&&r.bottom>v.top&&r.top<v.bottom;}).every(f=>f.contentDocument?.body?.childElementCount);
-    });
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    const at = await page.evaluate(() => {
+    // Inspect the same set of loaded documents atomically. Zoom can replace
+    // an iframe between Playwright calls, even after its predecessor loaded.
+    const handle = await page.waitForFunction(() => {
       const v=document.querySelector('.pb-port').getBoundingClientRect();
       const plane=document.querySelector('.pb-port .board-plane'), css=getComputedStyle(plane), m=new DOMMatrixReadOnly(css.transform);
       const stills=[...plane.querySelectorAll('.kit-thumb-page iframe')].filter(f=>{const r=f.getBoundingClientRect();
         return r.right>v.left&&r.left<v.right&&r.bottom>v.top&&r.top<v.bottom;});
+      if (!stills.some(f=>f.closest('[data-board-key]')?.dataset.boardKey === 'interface/raised') ||
+        stills.some(f=>f.contentDocument?.readyState !== 'complete' || !f.contentDocument.body?.childElementCount)) return false;
       const raised=stills.flatMap(f=>{
         const doc=f.contentDocument, win=doc.defaultView, found=[];
         const root=win.getComputedStyle(doc.documentElement);
@@ -303,6 +306,8 @@ async function checkSharpZoom(page, out) {
         dpr:devicePixelRatio, stills:stills.map(f=>f.title), raised,
         promoted:[...plane.querySelectorAll('*')].filter(el=>getComputedStyle(el).willChange!=='auto').map(el=>el.getAttribute('class'))};
     });
+    const at = await handle.jsonValue();
+    await handle.dispose();
     const [a,b,c,d,e,f] = at.matrix, name = 'at ' + z;
     assert.ok(Math.abs(at.camera/z-1) < .01, 'the zoom bar sets the zoom ' + name);
     assert.deepEqual([at.zoom,at.scale,at.willChange],['1','none','auto'],'the plane is laid out at 100 % and promoted by nothing ' + name);
@@ -548,12 +553,18 @@ async function checkBoardActions(page, width, core, project, take, addPage) {
   await tile(first).locator('.kit-tile-face').waitFor();
   await fit(); await tile(third).locator('.kit-tile-face').waitFor();
   // Check pointer focus and keyboard focus on the region itself and inside it.
-  const plain=()=>port.evaluate(el=>[el,el.closest('.pb-canvas'),el.closest('.pb-workspace'),el.querySelector('.board-plane')]
-    .every(n=>getComputedStyle(n).outlineStyle==='none' && getComputedStyle(n).boxShadow==='none'));
-  await port.click({position:{x:12,y:160}}); assert.ok(await plain());
-  await page.keyboard.press('Tab'); await port.focus();assert.ok(await plain());
-  await page.keyboard.press('Tab');const focus=page.locator('.kit-tile:focus-visible');
-  await focus.waitFor();assert.ok(await plain());
+  const plain = async () => {
+    const outlines = await port.evaluate(el =>
+      [el, el.closest('.pb-canvas'), el.closest('.pb-workspace'), el.querySelector('.board-plane')]
+        .map(n => [n.className, getComputedStyle(n).outlineStyle, getComputedStyle(n).boxShadow]));
+    for (const [region, outline, shadow] of outlines) {
+      assert.deepEqual([outline, shadow], ['none', 'none'], region);
+    }
+  };
+  await port.click({position:{x:12,y:160}}); await plain();
+  await page.keyboard.press('Tab'); await port.focus(); await plain();
+  await page.keyboard.press('Tab'); const focus=page.locator('.kit-tile:focus-visible');
+  await focus.waitFor(); await plain();
   assert.ok(await focus.evaluate(el=>{
     const token=document.body.appendChild(document.createElement('span'));
     token.style.boxShadow='var(--craft-focus)';
@@ -563,6 +574,7 @@ async function checkBoardActions(page, width, core, project, take, addPage) {
   await take(page,'keyboard-focus',width);
   await fit();
   await take(page,'three-drafts',width);
+  await fit();
   const a=tile(first), b=tile(second);
   const drag=async(el,dx,dy)=>{
     const box=await el.boundingBox(),x=box.x+box.width*.5,y=box.y+box.height*.5;
@@ -571,44 +583,48 @@ async function checkBoardActions(page, width, core, project, take, addPage) {
   const listed=async()=>(await core.rpc('pages.list',{project_id:project})).pages;
   async function waitPlacement(name,old) {
     await page.waitForFunction(({name,old})=>{const el=document.querySelector('[data-board-key="'+name+'"]');return el && (el.offsetTop!==old[1] || el.offsetLeft!==old[0]);},{name,old});
-    const rows=await listed();assert.ok(rows.find(p=>(p.area?p.area+'/':'')+p.name===name)?.place);
-  }
-  const stationary=await position(b), before=await position(a);
-  // Step-by-step drag: once the pointer moves past the 4 px threshold, the tile must stay under
-  // the pointer and rest at the snapped drop place on release without jumping back to start.
-  {
-    const handle = a.locator('.kit-tile-face');
-    const startRect = await a.boundingBox();
-    const box = await handle.boundingBox();
-    const sx = box.x + box.width * 0.5, sy = box.y + box.height * 0.5;
-    await page.mouse.move(sx, sy);
-    await page.mouse.down();
-    const steps = 6, dx = 16, dy = 48;
-    let movedSeen = false;
-    for (let i = 1; i <= steps; i++) {
-      const mx = sx + (dx * i) / steps, my = sy + (dy * i) / steps;
-      await page.mouse.move(mx, my);
-      const cur = await a.boundingBox();
-      if (Math.hypot((dx * i) / steps, (dy * i) / steps) >= 6) {
-        movedSeen = true;
-        assert.ok(Math.abs(cur.x - startRect.x) > 1 || Math.abs(cur.y - startRect.y) > 1,
-          `drag step ${i} at ${width} must not jump back to start: ${JSON.stringify({startRect, cur})}`);
-      }
+    for (let tries=0;!(await listed()).find(p=>(p.area?p.area+'/':'')+p.name===name)?.place;tries++) {
+      assert.ok(tries<100,'the service keeps the place of '+name);await new Promise(r=>setTimeout(r,30));
     }
-    assert.ok(movedSeen, 'drag moved tile past threshold');
-    await page.mouse.up();
-    const immediate = await a.boundingBox();
-    const immediatePos = await position(a);
-    assert.ok(Math.abs(immediate.x - startRect.x) > 1 || Math.abs(immediate.y - startRect.y) > 1,
-      `release frame at ${width} must not jump back to start: ${JSON.stringify({startRect, immediate})}`);
-    await page.evaluate(() => new Promise(r => requestAnimationFrame(r)));
-    const nextFramePos = await position(a);
-    assert.deepEqual(nextFramePos, immediatePos, 'tile stays at drop place across animation frame before service echo');
-    await waitPlacement(first, before);
-    const settledPos = await position(a);
-    assert.deepEqual(settledPos, immediatePos, 'tile stays at exact drop place after service confirms');
   }
-  assert.deepEqual(await position(b),stationary);
+  // The cards in the board's order, as drawn, and as the service keeps them.
+  const shown=()=>board.evaluate(el=>[...el.querySelectorAll(':scope > .pb-tile[data-board-key]')].filter(n=>!n.dataset.boardKey.includes('/'))
+    .sort((x,y)=>parseFloat(x.style.top)-parseFloat(y.style.top)||parseFloat(x.style.left)-parseFloat(y.style.left)).map(n=>n.dataset.boardKey));
+  const kept=async()=>(await listed()).filter(p=>!p.area).sort((x,y)=>(y.rank??y.time)-(x.rank??x.time)||x.name.localeCompare(y.name)).map(p=>p.name);
+  const place=el=>el.evaluate(n=>[parseFloat(n.style.left),parseFloat(n.style.top)]);
+  // A real drag: the card lifts and stays under the pointer, the cards of its bucket open a gap where it would land and
+  // slide aside, and the drop settles it there; the service keeps that order.
+  {
+    const start=await shown();
+    assert.deepEqual(start,await kept());
+    const moving=tile(start[2]), front=tile(start[0]);
+    await moving.locator('.kit-tile-face').click({trial:true});
+    const frontAt=await place(front), startRect=await moving.boundingBox();
+    const from=await moving.locator('.kit-tile-face').boundingBox(), aim=await front.locator('.kit-tile-face').boundingBox();
+    const sx=from.x+from.width/2, sy=from.y+from.height/2, tx=aim.x+aim.width/4, ty=aim.y+aim.height/2, steps=8;
+    await page.mouse.move(sx,sy);
+    await page.mouse.down();
+    for (let i=1;i<=steps;i++) {
+      await page.mouse.move(sx+(tx-sx)*i/steps,sy+(ty-sy)*i/steps);
+      const cur=await moving.boundingBox();
+      assert.ok(Math.abs(cur.x-startRect.x-(tx-sx)*i/steps)<2,`the lifted card stays under the pointer at step ${i} at ${width}`);
+    }
+    assert.notEqual(await moving.getAttribute('data-lifted'),null,'the dragged card lifts');
+    await page.waitForFunction(at=>{const slot=document.querySelector('.pb-slot');return slot && parseFloat(slot.style.left)===at[0];},frontAt);
+    assert.ok((await place(front))[0]>frontAt[0],'the first card slides aside to open the gap');
+    await take(page,'reorder-drag',width);
+    await page.mouse.up();
+    await page.waitForFunction(()=>!document.querySelector('[data-ordering],.pb-slot'));
+    await page.waitForFunction(()=>document.getAnimations().every(a=>a.playState!=='running' || !a.effect?.target?.closest?.('.pb-tile')));
+    assert.deepEqual(await place(moving),frontAt,'the dropped card settles in the gap');
+    const wanted=[start[2],start[0],start[1]];
+    assert.deepEqual(await shown(),wanted);
+    for (let tries=0; JSON.stringify(await kept())!==JSON.stringify(wanted); tries++) {
+      assert.ok(tries<100,'the service keeps the dropped order');
+      await new Promise(r=>setTimeout(r,30));
+    }
+    assert.ok((await listed()).every(p=>p.place==null),'a card has no place of its own');
+  }
   await fit();
   const target = a.locator('.kit-tile');
   await target.focus();
@@ -659,18 +675,341 @@ async function checkBoardActions(page, width, core, project, take, addPage) {
   await button(`Delete ${third} for good`).click();await button(`Delete ${third} for good`).waitFor({state:'detached'});
   assert.ok(!(await listed()).some(p=>p.name===third));
   await button('Close idea bin').click();
-  await addPage('Relay start','Start at the signal.',0,390,'training');
-  await addPage('Relay finish','Touch with both hands.',312,390,'training');
+  await addPage('Relay start','Start at the signal.','training');
+  await addPage('Relay finish','Touch with both hands.','training');
   await fit();const left=tile('training/relay-start'), right=tile('training/relay-finish');
   await left.locator('.kit-tile-face').waitFor();await fit();
-  const fixed=await position(right),start=await position(left);
-  await drag(left.locator('.kit-tile-face'),16,42);await waitPlacement('training/relay-start',start);
-  assert.deepEqual(await position(right),fixed);
-  const old=await position(left),other=await position(a);
+  // An area moves as a whole: its cards move by one offset, the service keeps one place for them, and nothing else moves.
+  const fixed=await position(right),old=await position(left),other=await position(a);
   await drag(board.locator('[data-area=training] h2'),32,-32);await waitPlacement('training/relay-start',old);
   const next=await position(left), neighbour=await position(right);
   assert.deepEqual(next.map((v,i)=>v-old[i]),neighbour.map((v,i)=>v-fixed[i]));
+  assert.equal(new Set((await listed()).filter(p=>p.area==='training').map(p=>JSON.stringify(p.place))).size,1);
   assert.deepEqual(await position(a),other);
+}
+
+/** The board's order: each area sorts itself into Waiting on you, Being built and Built, newest first; a bucket with no
+ *  pages is not drawn and a lone bucket has no heading, with no rule anywhere between buckets; Built folds all but its
+ *  two newest into one row that opens in place; a card holds its notes and opens them in place; the pages of a topic
+ *  (linked by --on) stand side by side under its name; nothing overlaps at any zoom. */
+async function checkOrder({core, project, folder, windowAt, out, now}) {
+  const index = path.join(folder,'.align52/project/pages/index.json'), notesFile = path.join(folder,'.align52/project/pages/notes.json');
+  fs.writeFileSync(index,'{}');
+  fs.rmSync(notesFile,{force:true});
+  let clock = now - 3600000;
+  const edit = e => core.rpc('pages.edit',{project_id:project,edit:e});
+  const show = async (area, name, title, hue, {state='draft', threads=[], text}={}) => {
+    clock += 60000;
+    await core.rpc('fixture.clock',{now:clock});
+    const file = name+'.html';
+    const html = '<html><body style="margin:0"><svg xmlns="http://www.w3.org/2000/svg" width="100%" viewBox="0 0 400 250"><rect width="400" height="250" fill="'+hue+
+      '"/><text x="24" y="44" font-family="sans-serif" font-size="18" fill="#e8ecef">'+title+'</text><rect x="24" y="72" width="220" height="110" rx="6" fill="#ffffff" fill-opacity=".12"/>'+
+      '<rect x="264" y="72" width="112" height="50" rx="6" fill="#ffffff" fill-opacity=".2"/></svg></body></html>';
+    await core.rpc('pages.upload',{name:file,offset:0,bytes:[...Buffer.from(html)]});
+    await edit({kind:'show',files:[file],area,name,title,anchors:[],pieces:[],threads});
+    if (state === 'truth') await edit({kind:'built',name:area+'/'+name});
+    if (state === 'chosen') await edit({kind:'chosen',name:area+'/'+name,text});
+  };
+  for (const [name,title,hue] of [['idea-bin','Idea bin: agents clean up, the person empties','#2b3a55'],['update-notice','Update notice','#38305a'],
+    ['update-resume','Terminals across an update','#283f4a'],['tab-window','Every tab can become its own window','#3a3448'],['note-editing','Notes','#2f3d34']])
+    await show('app',name,title,hue,{state:'truth'});
+  await show('app','terminal-find','Terminal search','#1d4a52',{state:'truth'});
+  await show('app','session-model','Model and effort for new sessions','#423a2a',{state:'truth'});
+  await show('app','statistics-usage','Statistics: exact usage','#24324a',{state:'chosen',text:'API value: chosen B, Total in two halves, tokens left and value right.'});
+  await show('app','paid-cloud-ideas','Paid Cloud Ideas','#4a2f3c');
+  await show('app','remote-targets','Remote & Container Targets: Free / BYO','#1b4787');
+  await show('app','remote-targets-screens','Remote & Container Targets: Screens','#17506a',{threads:['app/remote-targets']});
+  await show('app','remote-targets-build','Remote targets: build plan','#164a3c',{threads:['app/remote-targets']});
+  // Shown on pages of another area: one being built, one folded away in Built.
+  await show('ideas','dither-hero','Dither hero','#3c2f4a',{threads:['app/statistics-usage']});
+  await show('ideas','strand-landing','Strand landing','#2f3f4a',{threads:['app/update-notice']});
+  await show('ideas','ribbon-mark','Ribbon mark','#4a3f2f');
+  await show('site','hero-dissolve-live','Align52 4.0.1: A project board','#101820',{state:'truth'});
+  clock += 60000; await core.rpc('fixture.clock',{now:clock});
+  await edit({kind:'note',target:'app/terminal-find',text:'Chosen: C, the corner field with a list of every matching line.'});
+  for (const text of ['Chosen: A, the effort band, coloured in each agent’s own colour throughout.',
+    'Approved as drawn: ⌘N opens the sheet at once, agents only, slider replaces the ladder everywhere, no Weekly in the sheet.',
+    'Proven with real pointer clicks on points and on the track, a drag across points and the arrow keys.']) {
+    clock += 60000; await core.rpc('fixture.clock',{now:clock});
+    await edit({kind:'note',target:'app/session-model',text});
+  }
+  await core.rpc('fixture.clock',{now});
+  // Recorded makers, as the twelve page fixture does: no agent needs to run.
+  const pages = JSON.parse(fs.readFileSync(index));
+  const makers = {'app/remote-targets':'agy','app/paid-cloud-ideas':'agy','app/remote-targets-screens':'codex'};
+  for (const [key,p] of Object.entries(pages)) p.maker = {agent:makers[key] ?? 'claude', session:null};
+  fs.writeFileSync(index,JSON.stringify(pages));
+  const notes = JSON.parse(fs.readFileSync(notesFile));
+  for (const note of Object.values(notes.notes ?? notes)) if (note && typeof note === 'object' && note.maker) note.maker = {agent:'claude', session:null};
+  fs.writeFileSync(notesFile,JSON.stringify(notes));
+
+  const page = await windowAt(1600, 1500);
+  let reordered;
+  try {
+    const port = page.locator('.pb-port'), plane = page.locator('.board-plane');
+    const tile = name => page.locator('[data-board-key="'+name+'"] > .kit-tile');
+    await tile('app/session-model').locator('.kit-tile-face').waitFor();
+    const zoom = async value => {
+      await page.locator('.zoom-bar').evaluate((el,z)=>{el.value=String(Math.round(1000*Math.log(z/.1)/Math.log(50)));el.dispatchEvent(new Event('input',{bubbles:true}));},value);
+      await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    };
+    const frame = async area => {
+      await page.evaluate(({project,area}) => window.dispatchEvent(new CustomEvent('align52-board-frame',{detail:{project,area}})),{project,area});
+      await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    };
+    const heads = area => plane.evaluate((el,area) => [...el.querySelectorAll('.pb-bucket')].filter(h => {
+      const region = el.querySelector('[data-area="'+area+'"]').getBoundingClientRect(), r = h.getBoundingClientRect();
+      return r.left >= region.left && r.right <= region.right && r.top >= region.top && r.bottom <= region.bottom;
+    }).map(h => h.textContent), area);
+    // No two things on the board overlap: every card, free note, heading, topic name, small still and fold key.
+    const clear = async (label, sets = ['.pb-tile > .kit-tile','.pb-note','.pb-bucket','.pb-topic','.pb-mini','.pb-fold-key .kit-key']) => {
+      const boxes = await plane.evaluate((el,sets) => sets.flatMap(sel => [...el.querySelectorAll(sel)].map(n => {
+        const r = n.getBoundingClientRect();
+        return {what:sel+' '+(n.closest('[data-board-key]')?.dataset.boardKey ?? n.dataset.noteId ?? n.textContent.slice(0,24)), x:r.left, y:r.top, w:r.width, h:r.height};
+      })).filter(b => b.w && b.h), sets);
+      for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
+        const a = boxes[i], b = boxes[j];
+        assert.ok(a.x + a.w <= b.x + .5 || b.x + b.w <= a.x + .5 || a.y + a.h <= b.y + .5 || b.y + b.h <= a.y + .5,
+          label+': '+a.what+' overlaps '+b.what);
+      }
+      return boxes.length;
+    };
+    const inside = async (inner, outer, label) => {
+      const [a, b] = [await inner.boundingBox(), await outer.boundingBox()];
+      assert.ok(a.x >= b.x - .5 && a.y >= b.y - .5 && a.x + a.width <= b.x + b.width + .5 && a.y + a.height <= b.y + b.height + .5, label);
+    };
+    await frame('app'); await zoom(1);
+    // Buckets present in order with their counts; a bucket with no pages is not drawn; a lone bucket has no heading.
+    assert.deepEqual(await heads('app'), ['Waiting on you4','Being built1','Built7']);
+    assert.deepEqual(await heads('ideas'), []);
+    assert.deepEqual(await heads('site'), []);
+    // Buckets are set apart by space and their heading alone: no rule, line or dot between them.
+    const rules = await plane.evaluate(el => [...el.querySelectorAll('*')].filter(n => !n.closest('.kit-tile,.pb-note,.pb-mini,.kit-key')).flatMap(n => {
+      const r = n.getBoundingClientRect(), cs = getComputedStyle(n);
+      const painted = cs.backgroundColor !== 'rgba(0, 0, 0, 0)' || cs.backgroundImage !== 'none' ||
+        ['Top','Bottom','Left','Right'].some(side => cs['border'+side+'Style'] !== 'none' && parseFloat(cs['border'+side+'Width']) > 0);
+      const thin = r.width && r.height && (r.height <= 3 && r.width >= 24 || r.width <= 3 && r.height >= 24);
+      const ruled = n.matches('.pb-bucket,.pb-topic') && (cs.boxShadow !== 'none' || painted);
+      return (thin && painted) || ruled || n.tagName === 'HR' ? [n.className || n.tagName] : [];
+    }));
+    assert.deepEqual(rules, [], 'no separator lines on the board');
+    // Waiting on you: the topic's pages side by side under its name, the page linked to nothing apart.
+    const topic = page.locator('.pb-topic');
+    assert.deepEqual(await topic.allTextContents(), ['remote-targets']);
+    const xs = {};
+    for (const name of ['paid-cloud-ideas','remote-targets-build','remote-targets-screens','remote-targets']) xs[name] = await tile('app/'+name).boundingBox();
+    const label = await topic.boundingBox();
+    assert.ok(Math.abs(label.x - xs['remote-targets-build'].x) < 1, 'the topic name stands over its newest page');
+    assert.ok(xs['remote-targets-build'].x < xs['remote-targets-screens'].x && xs['remote-targets-screens'].x < xs['remote-targets'].x);
+    assert.ok(xs['paid-cloud-ideas'].x > xs['remote-targets'].x, 'a page linked to nothing stands outside the topic');
+    // Built keeps two cards and folds five into one row with a key that says what it does.
+    const unfold = page.getByRole('button',{name:'Unfold 5 older'});
+    await unfold.waitFor();
+    assert.equal(await page.locator('.pb-mini').count(), 5);
+    assert.equal(await page.locator('[data-board-key^="app/"] > .kit-tile[data-state=truth]').count(), 2);
+    // A card holds its notes: the newest as a line under the title and the others behind their count.
+    const card = tile('app/session-model');
+    assert.equal(await card.locator('.pb-card-note').count(), 1);
+    assert.match(await card.locator('.pb-card-note-text').textContent(), /^Proven with real pointer clicks/);
+    await inside(card.locator('.pb-card-note'), card, 'the note line is inside its card');
+    assert.equal(await tile('app/statistics-usage').locator('.pb-card-note').count(), 1, 'what was chosen is a note in the card');
+    assert.ok(await clear('at rest') > 20);
+    if (out) {
+      await page.evaluate(() => document.fonts.ready);
+      const shoot = async (name, locator, pad = 24) => {
+        const b = await locator.boundingBox();
+        await page.screenshot({path:path.join(out,name+'.png'), clip:{x:Math.max(0,b.x-pad), y:Math.max(0,b.y-pad), width:b.width+2*pad, height:b.height+2*pad}});
+      };
+      await shoot('area', page.locator('[data-area=app]'));
+      const t = await topic.boundingBox(), last = xs['paid-cloud-ideas'];
+      await page.screenshot({path:path.join(out,'topic.png'), clip:{x:t.x-24, y:t.y-72, width:last.x+last.width-t.x+48, height:last.y+last.height-t.y+96}});
+      await frame('ideas'); await zoom(1);
+      await shoot('drafts', page.locator('[data-area=ideas]'));
+      await frame('app'); await zoom(1);
+    }
+    // The count opens every note in place: the card grows and the cards below it move down, still clear.
+    const below = await tile('app/statistics-usage').boundingBox();
+    await card.getByRole('button',{name:'3 notes'}).click();
+    await page.waitForFunction(() => document.querySelectorAll('[data-board-key="app/session-model"] .pb-card-note').length === 3);
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    for (const n of await card.locator('.pb-card-note').all()) await inside(n, card, 'an opened note stays in its card');
+    assert.ok((await card.boundingBox()).height > 300);
+    assert.deepEqual(await tile('app/statistics-usage').boundingBox(), below, 'a card beside it keeps its place');
+    await clear('notes opened');
+    if (out) await page.screenshot({path:path.join(out,'notes.png'), clip:await (async () => {
+      const b = await card.boundingBox(); return {x:b.x-48, y:b.y-48, width:b.width+96, height:b.height+96};
+    })()});
+    // Unfolded in place: seven built cards, and the key says it folds them again.
+    await unfold.click();
+    await page.getByRole('button',{name:'Fold 5 older'}).waitFor();
+    assert.equal(await page.locator('[data-board-key^="app/"] > .kit-tile[data-state=truth]').count(), 7);
+    assert.equal(await page.locator('.pb-mini').count(), 0);
+    await clear('unfolded');
+    // The camera moved with the wheel so that the things given stand in the middle of the board.
+    const center = async (...locators) => {
+      const boxes = await Promise.all(locators.map(l => l.boundingBox()));
+      const v = await port.boundingBox();
+      const x = (Math.min(...boxes.map(b => b.x)) + Math.max(...boxes.map(b => b.x + b.width))) / 2;
+      const y = (Math.min(...boxes.map(b => b.y)) + Math.max(...boxes.map(b => b.y + b.height))) / 2;
+      await port.dispatchEvent('wheel', {deltaX:x - v.x - v.width / 2, deltaY:y - v.y - v.height / 2, bubbles:true, cancelable:true});
+      await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    };
+    // The pointer on the board's ground, over no card.
+    const away = async () => {
+      const at = await port.evaluate(el => {
+        const r = el.getBoundingClientRect();
+        for (let y = r.bottom - 40; y > r.top + 80; y -= 37) for (let x = r.left + 80; x < r.right - 80; x += 41) {
+          const hit = document.elementFromPoint(x, y);
+          if (hit && el.contains(hit) && !hit.closest('.pb-tile,.pb-mini,.pb-note,.board-zoom,.pb-tools,.pb-selection,button,h2')) return {x, y};
+        }
+      });
+      await page.mouse.move(at.x, at.y);
+    };
+    const lit = () => plane.evaluate(el => [...el.querySelectorAll('[data-lit]')].map(n => n.dataset.boardKey ?? n.dataset.miniKey).sort());
+    const dimmed = () => plane.evaluate(el => el.querySelectorAll('[data-dim]').length);
+    const still = () => page.waitForFunction(() => document.getAnimations().every(a => a.playState !== 'running' || !Number.isFinite(a.effect?.getTiming().iterations)));
+    // A click on the board's ground lets go of what is selected.
+    const ground = async () => { await away(); await page.mouse.down(); await page.mouse.up(); };
+    const shootAround = async (name, locators, pad = 48) => {
+      if (!out) return;
+      const boxes = await Promise.all(locators.map(l => l.boundingBox()));
+      const x = Math.max(0, Math.min(...boxes.map(b => b.x)) - pad), y = Math.max(0, Math.min(...boxes.map(b => b.y)) - pad);
+      const viewport = page.viewportSize();
+      const right = Math.min(viewport.width, Math.max(...boxes.map(b => b.x + b.width)) + pad);
+      const bottom = Math.min(viewport.height, Math.max(...boxes.map(b => b.y + b.height)) + pad);
+      await page.screenshot({path:path.join(out,name+'.png'), clip:{x, y, width:right - x, height:bottom - y}});
+    };
+    // A card shown on another page names that page in one line under its title, cut short with an ellipsis.
+    const build = tile('app/remote-targets-build'), link = build.locator('.pb-link');
+    assert.match(await link.textContent(), /^on Remote & Container Targets/);
+    await inside(link, build, 'the link line is inside its card');
+    assert.deepEqual(await link.evaluate(el => [getComputedStyle(el).whiteSpace, getComputedStyle(el).textOverflow]), ['nowrap','ellipsis']);
+    assert.equal(await tile('app/remote-targets').locator('.pb-link').count(), 0, 'the page others are shown on carries no line');
+    // With the pointer elsewhere nothing is lit or dimmed; on a card, the cards it is linked with light up wherever they
+    // stand, in another area and another bucket, and the rest step back a little.
+    await away();
+    assert.deepEqual([await lit(), await dimmed()], [[], 0]);
+    const usage = tile('app/statistics-usage');
+    await center(usage); await usage.hover();
+    assert.deepEqual(await lit(), ['ideas/dither-hero']);
+    assert.ok(await dimmed() > 10);
+    await still();
+    assert.equal(await page.locator('[data-board-key="app/paid-cloud-ideas"]').evaluate(n => getComputedStyle(n).opacity), '0.55');
+    assert.equal(await page.locator('[data-board-key="app/statistics-usage"]').evaluate(n => getComputedStyle(n).opacity), '1');
+    assert.notEqual(await tile('ideas/dither-hero').evaluate(n => getComputedStyle(n).boxShadow),
+      await tile('ideas/strand-landing').evaluate(n => getComputedStyle(n).boxShadow), 'a lit card glows');
+    await away();
+    assert.deepEqual([await lit(), await dimmed()], [[], 0]);
+    // Folded away, a linked page lights in the fold; on a small still, its links light too.
+    await page.getByRole('button',{name:'Fold 5 older'}).evaluate(key => key.click());
+    await unfold.waitFor();
+    const strand = tile('ideas/strand-landing'), mini = page.locator('[data-mini-key="app/update-notice"]');
+    await center(strand); await strand.hover();
+    assert.deepEqual(await lit(), ['app/update-notice']);
+    await zoom(.6); await center(strand, mini); await strand.hover(); await still();
+    await shootAround('links-fold', [strand, page.locator('.pb-fold-key'), mini]);
+    await zoom(1);
+    await center(mini); await mini.hover();
+    assert.deepEqual(await lit(), ['ideas/strand-landing']);
+    // Selected, a card keeps its links lit with the pointer away.
+    await center(usage); await usage.click(); await away();
+    assert.deepEqual(await lit(), ['ideas/dither-hero']);
+    await zoom(.6); await center(usage, tile('ideas/dither-hero')); await usage.hover(); await still();
+    await shootAround('links-hover', [usage, tile('ideas/dither-hero')]);
+    await zoom(1); await away();
+    await page.keyboard.press('Escape');
+    await ground();
+    // A click on the line goes to the page it names, as Show on board does: framed and selected; a folded page unfolds.
+    await center(build); await link.click(); await away();
+    await page.waitForFunction(() => document.querySelector('[data-board-key="app/remote-targets"] > .kit-tile')?.getAttribute('aria-pressed') === 'true');
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const portBox = await port.boundingBox(), target = await tile('app/remote-targets').boundingBox();
+    assert.ok(target.x >= portBox.x && target.y >= portBox.y && target.x + target.width <= portBox.x + portBox.width &&
+      target.y + target.height <= portBox.y + portBox.height, 'the page the line names is in view');
+    assert.deepEqual(await lit(), ['app/remote-targets-build','app/remote-targets-screens']);
+    if (out) await page.screenshot({path:path.join(out,'link-jump.png')});
+    await center(strand); await strand.locator('.pb-link').click();
+    await page.getByRole('button',{name:'Fold 5 older'}).waitFor();
+    await page.waitForFunction(() => document.querySelector('[data-board-key="app/update-notice"] > .kit-tile')?.getAttribute('aria-pressed') === 'true');
+    await away();
+    await page.keyboard.press('Escape');
+    await ground();
+    await clear('jumped');
+    // A dragged card lifts, its bucket opens a gap where it would land and the others slide aside; the drop settles it
+    // and the order is kept. A topic moves as one; its own pages trade places within it; no card leaves its bucket.
+    await frame('app'); await zoom(1); await center(tile('app/remote-targets-build'), tile('app/paid-cloud-ideas'));
+    const drafts = ['app/remote-targets-build','app/remote-targets-screens','app/remote-targets','app/paid-cloud-ideas'];
+    const waiting = () => plane.evaluate((el, names) => names.map(name => el.querySelector('[data-board-key="'+name+'"]'))
+      .sort((a, b) => parseFloat(a.style.top) - parseFloat(b.style.top) || parseFloat(a.style.left) - parseFloat(b.style.left)).map(n => n.dataset.boardKey), drafts);
+    const kept = async () => (await core.rpc('pages.list',{project_id:project})).pages.filter(p => p.area === 'app' && p.state === 'draft')
+      .sort((a, b) => (b.rank ?? b.time) - (a.rank ?? a.time) || a.name.localeCompare(b.name)).map(p => 'app/' + p.name);
+    const keeps = async wanted => {
+      for (let tries = 0; JSON.stringify(await kept()) !== JSON.stringify(wanted); tries++) {
+        assert.ok(tries < 100, 'the service keeps the dropped order'); await new Promise(r => setTimeout(r, 30));
+      }
+    };
+    const place = name => page.locator('[data-board-key="'+name+'"]').evaluate(n => [parseFloat(n.style.left), parseFloat(n.style.top)]);
+    const dragOnto = async (name, onto, hold) => {
+      const from = await tile(name).locator('.kit-tile-face').boundingBox(), aim = await tile(onto).locator('.kit-tile-face').boundingBox();
+      const sx = from.x + from.width / 2, sy = from.y + from.height / 2;
+      await page.mouse.move(sx, sy); await page.mouse.down();
+      await page.mouse.move(aim.x + aim.width / 4, aim.y + aim.height / 2, {steps:10});
+      await hold?.();
+      await page.mouse.up();
+      await page.waitForFunction(() => !document.querySelector('[data-ordering],.pb-slot'));
+      await still();
+    };
+    assert.deepEqual(await waiting(), drafts);
+    assert.deepEqual(await kept(), drafts);
+    await shootAround('reorder-rest', [page.locator('.pb-bucket[data-bucket=wait]'), tile('app/paid-cloud-ideas')]);
+    const firstAt = await place('app/remote-targets-build');
+    await dragOnto('app/paid-cloud-ideas', 'app/remote-targets-build', async () => {
+      await page.waitForFunction(at => parseFloat(document.querySelector('.pb-slot')?.style.left) === at[0], firstAt);
+      assert.ok((await place('app/remote-targets-build'))[0] > firstAt[0], 'the topic slides aside to open the gap');
+      assert.notEqual(await page.locator('[data-board-key="app/paid-cloud-ideas"]').getAttribute('data-lifted'), null, 'the dragged card lifts');
+      await still();
+      await clear('dragging', ['.pb-tile:not([data-lifted]) > .kit-tile','.pb-bucket','.pb-topic','.pb-slot']);
+      await shootAround('reorder-drag', [page.locator('.pb-bucket[data-bucket=wait]'), tile('app/remote-targets')]);
+    });
+    const front = ['app/paid-cloud-ideas','app/remote-targets-build','app/remote-targets-screens','app/remote-targets'];
+    assert.deepEqual(await waiting(), front);
+    assert.deepEqual(await place('app/paid-cloud-ideas'), firstAt, 'the dropped card settles in the gap');
+    await shootAround('reorder-drop', [page.locator('.pb-bucket[data-bucket=wait]'), tile('app/remote-targets')]);
+    await keeps(front);
+    // Within its topic a page trades places with the topic's others; the topic's name stands over its first.
+    await dragOnto('app/remote-targets', 'app/remote-targets-build');
+    const topicFirst = ['app/paid-cloud-ideas','app/remote-targets','app/remote-targets-build','app/remote-targets-screens'];
+    assert.deepEqual(await waiting(), topicFirst);
+    assert.ok(Math.abs((await topic.boundingBox()).x - (await tile('app/remote-targets').boundingBox()).x) < 1);
+    await keeps(topicFirst);
+    // Over another bucket, a card goes back to its place and the order stays.
+    await dragOnto('app/remote-targets-screens', 'app/terminal-find');
+    assert.deepEqual(await waiting(), topicFirst);
+    await keeps(topicFirst);
+    await clear('reordered');
+    reordered = topicFirst;
+    await page.getByRole('button',{name:'Fold 5 older'}).evaluate(key => key.click());
+    await unfold.waitFor();
+    for (const z of [.7, .5]) { await zoom(z); await clear('zoom '+z); }
+    // Far out the board reads as drawn: area and bucket names keep their size, cards shrink to their stills.
+    await port.focus(); await page.keyboard.press('f'); await zoom(.34);
+    await page.locator('[data-overview] .pb-bucket').first().waitFor();
+    assert.equal(await page.locator('[data-overview] .pb-tile .kit-tile-words').evaluateAll(ns => ns.every(n => getComputedStyle(n).visibility === 'hidden')), true);
+    const sizes = await page.locator('[data-overview] .pb-bucket').evaluateAll(ns => ns.map(n => n.getBoundingClientRect().height));
+    assert.ok(sizes.every(h => Math.abs(h - 14) < 1.5), 'bucket names keep their size far out: ' + sizes);
+    await clear('zoomed out', ['.pb-tile > .kit-tile','.pb-mini']);
+    if (out) await page.screenshot({path:path.join(out,'zoomed-out.png')});
+  } finally { await page.close(); }
+  // The order survives a reload: a new window draws the bucket as it was left.
+  const again = await windowAt(1600, 1500);
+  try {
+    await again.locator('[data-board-key="app/paid-cloud-ideas"] > .kit-tile').waitFor();
+    const order = await again.locator('.board-plane').evaluate(el => [...el.querySelectorAll(':scope > .pb-tile[data-board-key^="app/"]')]
+      .filter(n => n.querySelector('.kit-tile[data-state=draft]') && !n.querySelector('.pb-card-note'))
+      .sort((a, b) => parseFloat(a.style.top) - parseFloat(b.style.top) || parseFloat(a.style.left) - parseFloat(b.style.left)).map(n => n.dataset.boardKey));
+    assert.deepEqual(order, reordered);
+  } finally { await again.close(); }
+  console.log('PASS '+engine.name()+' board order');
 }
 
 async function check() {
@@ -678,6 +1017,8 @@ async function check() {
   fs.mkdirSync(folder);
   const records = scene('beside'), project = records.ids.projects.cuegrid;
   records.pageSurfaceFixture = true;
+  const longSessionName = 'Review the rehearsal timer on mobile and check how the controls behave at the narrowest split. '.repeat(4).slice(0, 300);
+  records.sessions.find(s => s.id === records.ids.timer.session).name = longSessionName;
   const now = new Date(2028, 2, 19, 16, 40).getTime();
   const layout = records.layouts.find(l => l.id === project).tree;
   layout.tree = {...layout.tree.first, tabs:[...layout.tree.first.tabs,...layout.tree.second.tabs]};
@@ -718,8 +1059,8 @@ async function check() {
         if (rect) fs.writeFileSync(path.join(out,name+'-'+width+'.frame.json'),JSON.stringify(rect));
       }
       await p.screenshot({caret:'initial',path:path.join(out,name+'-'+width+'.png')}); };
-    const windowAt = async width => {
-      const page=await open(browser,{label:'workspace',records,url:server.url,viewport:{width,height:900},dpr:2,fixed:now,query:'?project='+project,projectFixture:await core.connect()});
+    const windowAt = async (width, height = 900) => {
+      const page=await open(browser,{label:'workspace',records,url:server.url,viewport:{width,height},dpr:2,fixed:now,query:'?project='+project,projectFixture:await core.connect()});
       page.setDefaultTimeout(8000);
       page.on('pageerror', e=>console.error('workspace:',e.message));
       await page.getByRole('tab',{name:'Project',exact:true}).first().click();
@@ -727,6 +1068,36 @@ async function check() {
       await page.evaluate(()=>document.fonts.ready);
       return page;
     };
+    async function settingsFromBoard(page, width) {
+      await page.evaluate(()=>__ws.open({kind:'settings',at:'agents'}));
+      await page.locator('.agent-name, .agent-fold').first().waitFor();
+
+      await take(page,'settings-agents',width);
+      await page.getByRole('tab',{name:/^Projects/}).click();
+      const projectRow = page.getByRole('button',{name:'Tidepool settings',exact:true});
+      if (await projectRow.getAttribute('aria-expanded') !== 'true') await projectRow.click();
+      await page.getByLabel('Dev server command',{exact:true}).waitFor();
+      const clipped = await page.locator('.set-pane .set > .t').evaluateAll(labels =>
+        labels.filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.textContent));
+      assert.deepEqual(clipped, [], 'project setting names fit at ' + width);
+      await take(page,'settings-projects',width);
+      const settings = page.getByRole('tablist',{name:'Settings'});
+      const sections = settings.getByRole('tab');
+      assert.deepEqual((await sections.allInnerTexts()).map(s=>s.split('\n')[0]), ['General','Agents','Projects','Environments','Appearance','Voice']);
+      for(const tab of await sections.all()) {
+        await tab.click();
+        assert.doesNotMatch(await page.getByRole('tabpanel').innerText(), /Draws the plan|Challenges the plan|Builds packages|Checks the result|Behaviour sentences|Fresh.eyes check/i);
+      }
+    }
+    if (process.argv.includes('--settings')) {
+      for (const width of [1180,720]) {
+        const page = await windowAt(width);
+        try { await settingsFromBoard(page, width); }
+        finally { await page.close(); }
+      }
+      console.log('Passed Settings opened from the board at both widths.');
+      return;
+    }
     for(const width of [1440,720]) {
       const page=await windowAt(width);
       await page.getByRole('button',{name:'Write',exact:true}).waitFor();
@@ -734,6 +1105,20 @@ async function check() {
       await page.close();
     }
     await seedPages(core,project,folder,records.ids.cues.session);
+    if (process.argv.includes('--board-order')) {
+      const index = process.argv.indexOf('--board-order-pictures');
+      await checkOrder({core,project,folder,windowAt,now,out:index < 0 ? null : process.argv[index+1]});
+      return;
+    }
+    if (process.argv.includes('--session-choices')) {
+      const {addChoices, checkChoices} = require('./session-choices-check.cjs');
+      addChoices(records,now);
+      await core.rpc('fixture.usage',boardUsage(project,now));
+      const page = await windowAt(1180);
+      try { await checkChoices(page,out,{project,source:records.ids.cues}); } finally { await page.close(); }
+      console.log('PASS '+engine.name()+' session choices');
+      return;
+    }
     const fixtureIndex = path.join(folder,'.align52/project/pages/index.json');
     const twelve = fs.readFileSync(fixtureIndex,'utf8');
     // Notes live beside the index; each phase starts without the last one's notes.
@@ -741,15 +1126,14 @@ async function check() {
     let papers, kept;
     await core.rpc('pages.upload',{name:'raised.html',offset:0,bytes:[...Buffer.from(raisedStill)]});
     await core.rpc('pages.edit',{project_id:project,edit:{kind:'show',files:['raised.html'],area:'interface',name:'raised',title:'Raised still',anchors:[],pieces:[],threads:[]}});
-    await core.rpc('pages.edit',{project_id:project,edit:{kind:'place',name:'interface/raised',place:{x:384,y:696}}});
     const zoomed = await windowAt(1440);
     try { await checkSharpZoom(zoomed,out); } finally { await zoomed.close(); }
     fs.writeFileSync(fixtureIndex,twelve);
     for (const width of [1440,720]) {
       fs.rmSync(fixtureNotes,{force:true});
       const fixture = JSON.parse(twelve);
-      const truth = {...fixture['interface/poolside-timer'],area:null,name:'last-split',place:{x:0,y:0},threads:[]};
-      const draft = {...fixture['storage/device-sync'],area:null,name:'recovery',place:{x:312,y:0},threads:['last-split']};
+      const truth = {...fixture['interface/poolside-timer'],area:null,name:'last-split',threads:[]};
+      const draft = {...fixture['storage/device-sync'],area:null,name:'recovery',threads:['last-split']};
       fs.writeFileSync(fixtureIndex,JSON.stringify({'last-split':truth,recovery:draft}));
       const file = 'recovery.txt';
       await core.rpc('pages.upload',{name:file,offset:0,bytes:[...Buffer.from('Recovery clock\nCount down the rest interval below the last split.')]});
@@ -768,44 +1152,50 @@ async function check() {
       fs.writeFileSync(fixtureIndex,'{}');
       fs.rmSync(fixtureNotes,{force:true});
       // The person's own pages are sketches.
-      const add=async(title,body,x,y,area=null)=>{
+      const add=async(title,body,area=null)=>{
         const name=title.toLowerCase().replaceAll(' ','-'),file=name+'.svg';
         const sketch='<svg class="align52-sketch" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" fill="none"><title>'+title+'</title>'+
           '<g stroke="#dfe4ec"><title>Ink</title><text x="40" y="200" stroke="none" fill="#dfe4ec" font-family="system-ui,sans-serif" font-size="20">'+body+'</text></g></svg>';
         await core.rpc('pages.upload',{name:file,offset:0,bytes:[...Buffer.from(sketch)]});
-        await core.rpc('pages.edit',{project_id:project,edit:{kind:'paper',original:null,version:null,place:{x,y},
+        await core.rpc('pages.edit',{project_id:project,edit:{kind:'paper',original:null,version:null,
           show:{title,files:[file],area,name,threads:[],anchors:[],pieces:[]}}});
       };
-      await add('First length','Settle into the first length. Count four strokes before the first breath.',0,0);
-      await add('Turn at the wall','Keep the last split in view while the swimmer rests at the wall.',312,0);
-      await add('Last length','Hold the same pace all the way to the flags. Record the final split.',624,0);
-      // Older pages can have no stored position. The service must not write a
-      // second page, and the watch response must not reflow it around the first.
+      await add('First length','Settle into the first length. Count four strokes before the first breath.');
+      await add('Turn at the wall','Keep the last split in view while the swimmer rests at the wall.');
+      await add('Last length','Hold the same pace all the way to the flags. Record the final split.');
+      // A nudge that keeps a card in its place in the order settles it back where it stood: no card moves and the
+      // service is told nothing.
       const trio=fs.readFileSync(fixtureIndex,'utf8');
       const pair=JSON.parse(trio);
-      delete pair['last-length'];pair['turn-at-the-wall'].place=null;
+      delete pair['last-length'];
       fs.writeFileSync(fixtureIndex,JSON.stringify(pair));
       const unplaced=await windowAt(width);
       try {
         const first=unplaced.locator('[data-board-key=first-length]'), second=unplaced.locator('[data-board-key=turn-at-the-wall]');
         await unplaced.locator('.pb-port').press('f');
         const origin=await first.locator('.kit-tile-face').boundingBox();
-        const coords=()=>second.evaluate(el=>[el.offsetLeft,el.offsetTop]);
+        const coords=()=>Promise.all([first,second].map(el=>el.evaluate(n=>[n.style.left,n.style.top])));
         const before=await coords();
         const x=origin.x+origin.width/2,y=origin.y+origin.height/2;
-        await unplaced.mouse.move(x,y);await unplaced.mouse.down();await unplaced.mouse.move(x+18,y+42,{steps:5});await unplaced.mouse.up();
-        const watch = await core.rpc('pages.list',{project_id:project});
-        assert.equal(watch.pages.find(p=>p.name==='turn-at-the-wall').place ?? null,null);
-        await unplaced.waitForFunction(()=>document.querySelector('[data-board-key=first-length]').offsetTop!==0);
+        await unplaced.mouse.move(x,y);await unplaced.mouse.down();await unplaced.mouse.move(x+18,y+42,{steps:5});
+        assert.notEqual(await first.getAttribute('data-lifted'),null,'the dragged card lifts');
+        await unplaced.mouse.up();
+        await unplaced.waitForFunction(()=>!document.querySelector('[data-ordering]'));
         assert.deepEqual(await coords(),before);
+        const watch = await core.rpc('pages.list',{project_id:project});
+        assert.ok(watch.pages.every(p=>p.rank==null && p.place==null),'a nudge writes no order and no place');
       } finally {await unplaced.close();}
       fs.writeFileSync(fixtureIndex,trio);
       const page=await windowAt(width);
       try {await checkBoardActions(page,width,core,project,take,add);} finally {await page.close();}
     }
+    {
+      const index = process.argv.indexOf('--board-order-pictures');
+      await checkOrder({core,project,folder,windowAt,now,out:index < 0 ? null : process.argv[index+1]});
+    }
     fs.writeFileSync(fixtureIndex,twelve);
     fs.rmSync(fixtureNotes,{force:true});
-    await checkPlacement(core,project);
+    await checkOrdering(core,project);
     await core.rpc('fixture.usage',boardUsage(project,now));
     // Page facts are indexed asynchronously. Wait for the seed's three areas
     // before comparing the same range in two independently opened windows.
@@ -845,10 +1235,11 @@ async function check() {
       const zoom = async value => {
         await page.locator('.zoom-bar').evaluate((el,z)=>{el.value=String(Math.round(1000*Math.log(z/.1)/Math.log(50)));el.dispatchEvent(new Event('input',{bubbles:true}));},value);
       };
-      // Centre the area overview with the actual Fit key.
+      // Centre the area overview with the actual Fit key; the three areas stand in one row, which a narrow window
+      // shows whole only as Fit leaves it.
       await page.getByText('12 pages',{exact:true}).waitFor();
       await port.locator('.pb-region').nth(2).waitFor();
-      await port.focus(); await page.keyboard.press('f'); await zoom(width === 720 ? .25 : .34);
+      await port.focus(); await page.keyboard.press('f'); if (width !== 720) await zoom(.34);
       await page.locator('[data-overview] h2 small').first().waitFor();
       const overviewFits = await port.evaluate(el => {
         const viewport = el.getBoundingClientRect();
@@ -858,7 +1249,9 @@ async function check() {
         });
       });
       assert.ok(overviewFits, 'all three overview areas fit at ' + width);
-      await page.waitForFunction(()=>new Set([...document.querySelectorAll('.pb-mini-ink')].map(el=>el.style.getPropertyValue('--page-ink')).filter(Boolean)).size >= 3);
+      // Far out the cards are their stills: each area shows its pages' pictures.
+      await page.waitForFunction(()=>new Set([...document.querySelectorAll('[data-overview] .pb-tile .kit-thumb-page iframe')]
+        .map(el=>el.closest('[data-board-key]').dataset.boardKey.split('/')[0])).size >= 3);
       await take(page,'overview',width);
       await zoom(.58);
       const tile = address=>page.locator('[data-board-key="'+address+'"] .kit-tile');
@@ -882,7 +1275,7 @@ async function check() {
       await frame(tile(pool),1,width===720 ? .40 : .29);
       await take(page,'board',width);
       const areaLabel = port.locator('[data-area=interface] h2 button');
-      await areaLabel.click();await take(page,'area-selected',width);
+      await frame(areaLabel,1,.3,.2);await areaLabel.click();await take(page,'area-selected',width);
       await button('Write').click();await frame(tile(pool),1);await take(page,'rail-write',width);await button('Select').click();
       await zoom(.58);
       const show = async address => {await tile(address).focus();await page.keyboard.press('Enter');await page.locator('.page-tab-view .page-opened iframe').first().waitFor();};
@@ -920,10 +1313,7 @@ async function check() {
       await plainStill.getByText('Swim four lengths at an even pace.').waitFor();
       assert.deepEqual(await colors(plainStill.locator('html')), palette);
       await take(page,'no-background',width);
-      await button('Run page').click();
-      const plainLive = page.frameLocator('iframe[title="Closed page view"]').frameLocator('iframe');
-      await plainLive.getByText('Swim four lengths at an even pace.').waitFor();
-      assert.deepEqual(await colors(plainLive.locator('html')), palette);
+      assert.equal(await button('Run page').count(),0,'A still page has no run action');
       await closePageTab();
       await show(pool);
       await page.frameLocator('.person-still iframe').locator('section').first().waitFor();
@@ -992,10 +1382,33 @@ async function check() {
         const box=menu.getBoundingClientRect(),style=getComputedStyle(menu);
         const keys=[...menu.closest('dialog').querySelectorAll('footer button')].map(key=>{const r=key.getBoundingClientRect();return {key:key.textContent,x:r.x+r.width/2,y:r.y+r.height/2};})
           .filter(k=>k.x>box.left && k.x<box.right && k.y>box.top && k.y<box.bottom);
-        return {opacity:style.opacity,background:style.backgroundColor,under:keys.map(k=>k.key),through:keys.filter(k=>!menu.contains(document.elementFromPoint(k.x,k.y))).map(k=>k.key)};
+        return {opacity:style.opacity,opaqueFace:style.backgroundImage.startsWith('linear-gradient(rgb(') || /^rgb\(/.test(style.backgroundColor),under:keys.map(k=>k.key),through:keys.filter(k=>!menu.contains(document.elementFromPoint(k.x,k.y))).map(k=>k.key)};
       });
-      assert.ok(cover.under.length && !cover.through.length && cover.opacity==='1' && /^rgb\(/.test(cover.background),JSON.stringify({width,cover}));
-      await take(page,'give-menu',width);await page.keyboard.press('Escape');
+      assert.ok(cover.under.length && !cover.through.length && cover.opacity==='1' && cover.opaqueFace,JSON.stringify({width,cover}));
+      const menu = give.getByRole('menu');
+      const longRow = menu.getByRole('menuitemradio', { name: longSessionName + ', working', exact: true });
+      assert.equal(await longRow.getAttribute('title'), longSessionName);
+      assert.ok(await longRow.locator('.kit-destination-entry > span').evaluate(el =>
+        el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === 'ellipsis'));
+      await menu.evaluate(menu => {
+        const box = menu.getBoundingClientRect();
+        const key = menu.previousElementSibling.getBoundingClientRect();
+        const cap = Math.max(key.width, 34 * parseFloat(getComputedStyle(menu).fontSize));
+        const rows = [...menu.querySelectorAll('.kit-destination-entry')];
+        const states = rows.map(row => row.querySelector('small').getBoundingClientRect());
+        const labels = rows.map(row => row.querySelector('span'));
+        if (box.width > cap + 1 || box.width < key.width - 1 || box.left < 0 || box.right > innerWidth ||
+            !labels.every(label => getComputedStyle(label).whiteSpace === 'nowrap' &&
+              Math.abs(label.offsetHeight - labels[0].offsetHeight) <= 1) ||
+            !states.every(state => Math.abs(state.right - states[0].right) <= 1 && state.right <= box.right)) {
+          throw Error('Destination rows must fit the capped menu in single lines with aligned states: '+JSON.stringify({cap,key:key.width,width:box.width,right:box.right,states:states.map(s=>s.right),labels:labels.map(s=>[s.offsetHeight,getComputedStyle(s).whiteSpace])}));
+        }
+      });
+      await page.keyboard.press('End');
+      assert.equal(await menu.getByRole('menuitemradio').last().evaluate(el => el === document.activeElement), true);
+      await take(page,'give-menu',width);
+      await page.keyboard.press('Escape');
+      assert.equal(await give.getByRole('button',{name:'Destination'}).evaluate(el => el === document.activeElement), true);
       await sendSession(give);
       await page.waitForFunction(({term,text})=>__fake.terminalInput.some(p=>p.term===term && p.text.includes(text)),
         {term:records.ids.cues.terminal,text:pool+': Keep the last split.'}).catch(async e=>{console.error(await page.evaluate(()=>({input:__fake.terminalInput,calls:__fake.calls.slice(-8),alert:document.querySelector('[role=alert]')?.textContent})));throw e;});
@@ -1004,10 +1417,11 @@ async function check() {
       await page.getByRole('tab',{name:'Project',exact:true}).first().click();
       await tile(pool).focus();await page.keyboard.press('Space');
       await button('Statistics').click();
-      await page.locator('.stat-page').waitFor();
-      await page.locator('[data-buckets="168"]').waitFor();
-      const facts = () => page.locator('.stat-facts .stat-row b').allTextContents();
-      const week = await facts();
+      // The tab opens on the month; the Total's sessions follow the period.
+      const sessions = (words) => page.locator('.st-tab .st-total .st-caps').filter({ hasText: words }).waitFor();
+      const days = await page.evaluate(() => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate(); });
+      await page.locator('.st-tab .st-stacks[data-columns="' + days + '"]').waitFor();
+      await sessions('57 sessions');
       const photographRange = async range => {
         await take(page,'statistics-' + range,width);
         if (!out) return;
@@ -1016,50 +1430,29 @@ async function check() {
         try { await take(page,'statistics-' + range + '-full',width); }
         finally { await page.setViewportSize({width,height:900}); }
       };
-      await photographRange('week');
-      await button('Show month').click();
-      await page.locator('[data-buckets="31"]').waitFor();
-      const month = await facts();
-      for (const i of [1,3,5]) assert.notEqual(week[i],month[i], 'Change, Sessions and Page writes follow the range');
-      assert.equal(week[3],'21');
-      assert.equal(month[3],'57');
-      assert.equal(await button('Statistics').getAttribute('aria-pressed'),'true');
       await photographRange('month');
+      await page.getByRole('group', { name: 'Period' }).getByRole('button', { name: 'Week', exact: true }).click();
+      await page.locator('.st-tab .st-stacks[data-columns="7"]').waitFor();
+      await sessions('21 sessions');
+      assert.equal(await button('Statistics').getAttribute('aria-pressed'),'true');
+      await photographRange('week');
       await page.keyboard.press('Escape');
       await port.waitFor();
       await button('Statistics').click();
       await button('Board').click();
       await port.waitFor();
       await button('Statistics').click();
-      await page.evaluate(()=>__ws.open({kind:'settings',at:'agents'}));
-      await page.locator('.ag-n .t').first().waitFor();
-
-      await take(page,'settings-agents',width);
-      await page.getByRole('tab',{name:/^Projects/}).click();
-      await page.getByLabel('Dev server command',{exact:true}).waitFor();
-      const clipped = await page.locator('.set-pane .set > .t').evaluateAll(labels =>
-        labels.filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.textContent));
-      assert.deepEqual(clipped, [], 'project setting names fit at ' + width);
-      await take(page,'settings-projects',width);
-      const settings = page.getByRole('tablist',{name:'Settings'});
-      const sections = settings.getByRole('tab');
-      assert.deepEqual((await sections.allInnerTexts()).map(s=>s.split('\n')[0]), ['Tasks','Agents','Models','Projects','Voice','Appearance','Terminal','About']);
-      for(const tab of await sections.all()) {
-        await tab.click();
-        assert.doesNotMatch(await page.getByRole('tabpanel').innerText(), /Draws the plan|Challenges the plan|Builds packages|Checks the result|Behaviour sentences|Fresh.eyes check/i);
-      }
+      await settingsFromBoard(page, width);
       if(width===1440){await page.keyboard.press('Escape');await detachedGives(browser,page,records,project,core,server.url);}
       await page.close();
       if(out) {
         const fixture = JSON.parse(twelve);
-        const slot='interface/training-states';
-        fixture['interface/lap-rhythm']={...papers['lap-rhythm'], area:'interface',place:fixture[slot].place};
-        delete fixture[slot];
-        // The note from the paper check stands where the start-a-set page stood.
-        const free=fixture['interface/start-a-set'].place;
+        // The sketch from the paper check takes the mermaid page's turn in the interface area; the note stands free.
+        fixture['interface/lap-rhythm']={...papers['lap-rhythm'], area:'interface'};
+        delete fixture['interface/training-states'];
         delete fixture['interface/start-a-set'];
         fs.writeFileSync(fixtureIndex,JSON.stringify(fixture));
-        fs.writeFileSync(fixtureNotes,JSON.stringify({[kept.id]:{...kept,place:free}}));
+        fs.writeFileSync(fixtureNotes,JSON.stringify({[kept.id]:kept}));
         const photos=await windowAt(width);
         try {
           const focus=async(name)=>{
@@ -1392,10 +1785,6 @@ async function checkOpenedPageTabs(browser, server, core, project, folder, baseR
     idx['main-screen/main-screen-preview'].maker = { agent: 'claude', session: null };
     idx['main-screen/main-screen-preview'].time = Date.UTC(2026, 11, 7);
     fs.writeFileSync(fixtureIndex, JSON.stringify(idx, null, 2) + '\n');
-    // Placed only once their agents are recorded: a placed Markdown page of the person's own is a note.
-    for (const [name, place] of [['data-model/streaks', { x: 48, y: 72 }], ['data-model/habits-and-check-ins', { x: 384, y: 72 }], ['main-screen/main-screen-preview', { x: 864, y: 72 }]]) {
-      await core.rpc('pages.edit', { project_id: project, edit: { kind: 'place', name, place } });
-    }
 
     const records = structuredClone(baseRecords);
     let failNextPlace = false;
@@ -1408,7 +1797,7 @@ async function checkOpenedPageTabs(browser, server, core, project, folder, baseR
       }
       const conn = await core.connect();
       const wrappedFixture = (name, args) => {
-        if (failNextPlace && name === 'pages.edit' && args?.edit?.kind === 'place') {
+        if (failNextPlace && name === 'pages.edit' && args?.edit?.kind === 'place_area') {
           failNextPlace = false;
           return Promise.reject(new Error('Placement refused by fixture'));
         }
@@ -1440,20 +1829,20 @@ async function checkOpenedPageTabs(browser, server, core, project, folder, baseR
       await page.locator('.pb-port').dispatchEvent('wheel', { deltaX: 40, deltaY: 20, bubbles: true, cancelable: true });
       const savedCamera = await page.locator('.board-plane').evaluate((el) => el.style.transform);
 
-      // Refused placement returns tile once to its old place and surfaces the alert.
+      // A refused area move returns its cards once to their old place and surfaces the alert.
       {
         const tileWrap = page.locator('[data-board-key="data-model/streaks"]');
         const beforePos = await tileWrap.evaluate((el) => [el.offsetLeft, el.offsetTop]);
-        const b = await tileWrap.boundingBox();
+        const b = await page.locator('[data-area="data-model"] h2').boundingBox();
         failNextPlace = true;
-        const sx = b.x + b.width / 2, sy = b.y + 30;
+        const sx = b.x + 12, sy = b.y + b.height / 2;
         await page.mouse.move(sx, sy);
         await page.mouse.down();
         await page.mouse.move(sx + 72, sy + 48, { steps: 4 });
         await page.mouse.up();
         await page.getByRole('alert').filter({ hasText: /Placement refused by fixture/ }).waitFor();
         const revertedPos = await tileWrap.evaluate((el) => [el.offsetLeft, el.offsetTop]);
-        assert.deepEqual(revertedPos, beforePos, 'refused drag returns tile to prior position');
+        assert.deepEqual(revertedPos, beforePos, 'a refused area move returns its cards to their prior place');
         await page.locator('.pb-port').dispatchEvent('wheel', { deltaX: 0, deltaY: 0, bubbles: true, cancelable: true });
       }
 
@@ -1483,9 +1872,9 @@ async function checkOpenedPageTabs(browser, server, core, project, folder, baseR
 
       // Compact section jump list scrolls to section and updates breadcrumb.
       await page.getByRole('button', { name: 'Page sections', exact: true }).click();
-      await page.getByRole('menuitem', { name: 'Stored identifiers and digests' }).waitFor();
+      await page.getByRole('menuitemradio', { name: 'Stored identifiers and digests' }).waitFor();
       await shot(page, '02b-streaks-sections-menu-1440');
-      await page.getByRole('menuitem', { name: 'Stored identifiers and digests' }).click();
+      await page.getByRole('menuitemradio', { name: 'Stored identifiers and digests' }).click();
       await page.waitForFunction(() => document.querySelector('.kit-crumb-section')?.textContent.toLowerCase().includes('stored'));
 
       // Copy key copies exact full address; hovering shows no covering tooltip.

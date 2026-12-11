@@ -90,7 +90,6 @@ pub enum PutTarget {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub enum PrefPatch {
     Hold(u32),
-    Agent(#[serde(deserialize_with = "crate::within::<MAX_LINE, _, _>")] Option<String>),
     MotionAmbient(MotionAmbient),
     TerminalFont(#[serde(deserialize_with = "crate::within::<MAX_FONT, _, _>")] String),
     TerminalSize(#[serde(deserialize_with = "ranged::<8, 32, _, _>")] u8),
@@ -101,13 +100,16 @@ pub enum PrefPatch {
     CaptureKey(Option<Shortcut>),
     TalkKey(Option<Shortcut>),
     QuestionKey(Option<Shortcut>),
-    YesKey(Option<Shortcut>),
-    NoKey(Option<Shortcut>),
     KeepDays(#[serde(deserialize_with = "kept")] u16),
     TerminalBoldBright(bool),
     TerminalContrast(bool),
+    Theme(crate::WindowTheme),
     TextSize(TextSize),
     SessionRows(SessionRows),
+    SessionDefaults(
+        #[serde(deserialize_with = "crate::within::<MAX_LINE, _, _>")]
+        Vec<crate::records::SessionDefault>,
+    ),
     /// Deprecated. A and C remove the Before ending a running session preference.
     AgentFullPermissions(bool),
     AgentBoardPermissions(bool),
@@ -163,7 +165,6 @@ impl From<PrefPatch> for PrefValue {
     fn from(patch: PrefPatch) -> Self {
         match patch {
             PrefPatch::Hold(seconds) => PrefValue::Hold(seconds),
-            PrefPatch::Agent(agent) => PrefValue::Agent(agent),
             PrefPatch::MotionAmbient(v) => PrefValue::MotionAmbient(v),
             PrefPatch::TerminalFont(v) => PrefValue::TerminalFont(v),
             PrefPatch::TerminalSize(v) => PrefValue::TerminalSize(v),
@@ -173,12 +174,12 @@ impl From<PrefPatch> for PrefValue {
             PrefPatch::CaptureKey(v) => PrefValue::CaptureKey(v),
             PrefPatch::TalkKey(v) => PrefValue::TalkKey(v),
             PrefPatch::QuestionKey(v) => PrefValue::QuestionKey(v),
-            PrefPatch::YesKey(v) => PrefValue::YesKey(v),
-            PrefPatch::NoKey(v) => PrefValue::NoKey(v),
             PrefPatch::KeepDays(v) => PrefValue::KeepDays(v),
             PrefPatch::TerminalBoldBright(v) => PrefValue::TerminalBoldBright(v),
             PrefPatch::TerminalContrast(v) => PrefValue::TerminalContrast(v),
+            PrefPatch::Theme(v) => PrefValue::Theme(v),
             PrefPatch::TextSize(v) => PrefValue::TextSize(v),
+            PrefPatch::SessionDefaults(v) => PrefValue::SessionDefaults(v),
             PrefPatch::SessionRows(v) => PrefValue::SessionRows(v),
             PrefPatch::AgentFullPermissions(v) => PrefValue::AgentFullPermissions(v),
             PrefPatch::AgentBoardPermissions(v) => PrefValue::AgentBoardPermissions(v),
@@ -211,6 +212,10 @@ pub struct ProjectPatch {
     #[serde(default, deserialize_with = "crate::within::<MAX_LINE, _, _>")]
     pub aliases: Option<Vec<String>>,
     pub isolate: Option<Isolate>,
+    #[serde(default, deserialize_with = "crate::within::<MAX_LINE, _, _>")]
+    pub sandbox_image: Option<String>,
+    #[serde(default)]
+    pub sandbox_network: Option<crate::SandboxNetwork>,
 }
 
 /// What the person corrects of a card; a missing field is left as it is.
@@ -363,7 +368,7 @@ pub struct Capture {
     pub card_id: Option<CardId>,
     pub session_id: Option<SessionId>,
     /// The agent a new run of the thought uses, by the id `agents.detect`
-    /// lists; without one, the `agent` preference, else the first agent
+    /// lists; without one, the last session’s agent, else the first agent
     /// this core has. The agent named runs the thought or nobody does: one
     /// its row of the `agents` collection says is not installed, or not
     /// signed in, is refused as `failed` with that for a message, and one
@@ -371,12 +376,17 @@ pub struct Capture {
     /// whatever is named here.
     #[serde(default, deserialize_with = "crate::within::<MAX_LINE, _, _>")]
     pub agent: Option<String>,
-    /// “Agents on a local model”: the selected server for this run. Absent on ordinary runs.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub local_server: Option<String>,
     /// The model a new run asks its agent for; without one, the agent's own default.
     #[serde(default, deserialize_with = "crate::within::<MAX_LINE, _, _>")]
     pub model: Option<String>,
+    /// The reasoning effort a new run asks its agent for; without one, the
+    /// agent's own default.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::within::<MAX_LINE, _, _>"
+    )]
+    pub effort: Option<String>,
     /// The session the person was in when they captured, which the router
     /// sends the thought on to unless its text names another project. Not
     /// a pick: unlike `session_id`, the router still decides (design §8).
@@ -607,6 +617,41 @@ pub struct AgentHealth {
     pub permissions: Option<crate::records::ReplyVia>,
     /// Where the questions it asks the person are answered; none: none are heard.
     pub questions: Option<crate::records::ReplyVia>,
+    /// Models and effort levels read live from the installed agent; none when
+    /// nothing could be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub choices: Option<AgentChoices>,
+}
+
+/// Models and reasoning effort levels read live from an installed agent.
+/// A model's own `efforts` win over the agent-wide `efforts`; when both are
+/// empty, no effort is offered.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct AgentChoices {
+    pub models: Vec<ModelChoice>,
+    #[serde(default)]
+    pub efforts: Vec<String>,
+    pub default_model: Option<String>,
+    pub default_effort: Option<String>,
+    pub read: crate::ids::Time,
+}
+
+/// One model offered by an agent, with its own effort levels when they vary
+/// by model.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ModelChoice {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub efforts: Vec<String>,
+    /// True when the agent places this model under a secondary "More models"
+    /// section (such as Claude Code's `overflow` catalog section).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub more: bool,
 }
 
 /// Something an agent does only when the person lets it: a switch in its
@@ -842,6 +887,13 @@ pub struct FixtureScript {
     /// only records what it is asked, as `refuse` and `unrecordable` say.
     #[serde(default, deserialize_with = "crate::within::<MAX_LINE, _, _>")]
     pub agent: Option<String>,
+    /// An agent whose historical events a stand-in launcher is replaying.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::within::<MAX_LINE, _, _>"
+    )]
+    pub record_as: Option<String>,
 }
 
 /// `route.terms`: what placing by a model sends and to whom (design §8),
@@ -1286,47 +1338,6 @@ impl std::fmt::Debug for SetKey {
             .field("server", &self.server)
             .finish_non_exhaustive()
     }
-}
-
-/// `own_model.set`: the model at `address` that places tasks, with the key
-/// it takes where it takes one. An empty `key` leaves the one stored for
-/// that address as it is; a new address has none until one is given. No call
-/// returns a key.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable))]
-pub struct SetOwnModel {
-    #[serde(deserialize_with = "crate::within::<MAX_LINE, _, _>")]
-    pub address: String,
-    #[serde(deserialize_with = "crate::within::<MAX_LINE, _, _>")]
-    pub model: String,
-    #[serde(default, deserialize_with = "crate::within::<MAX_LINE, _, _>")]
-    pub key: Option<String>,
-}
-
-impl std::fmt::Debug for SetOwnModel {
-    /// Without the key, so that printing the arguments never shows it.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SetOwnModel")
-            .field("address", &self.address)
-            .field("model", &self.model)
-            .finish_non_exhaustive()
-    }
-}
-
-/// `own_model.list`: the models the server at `address` lists. No key is
-/// sent with it, ever: the address may be half typed.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct ListModels {
-    #[serde(deserialize_with = "crate::within::<MAX_LINE, _, _>")]
-    pub address: String,
-}
-
-/// The names of the models a server lists, as it names them.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct Models {
-    pub models: Vec<String>,
 }
 
 /// `key.remove`: the server whose key goes.

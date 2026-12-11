@@ -1,10 +1,16 @@
 //! The project command index, page stylesheet and example pieces agents can read.
 use crate::plan::files;
-use crate::roles::pages::{BIN, BUILT, READ, SHOW, STILL, VISUAL};
+use crate::roles::pages::{BIN, BUILT, CHOSEN, NOTE, READ, SHOW, STILL, VISUAL};
 use align52_proto::Error;
 use std::path::Path;
 
-pub const KIT_CSS: &str = include_str!("page-kit.css");
+pub fn kit_css() -> &'static str {
+    static CSS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    CSS.get_or_init(|| {
+        let keys = include_str!("page-key.css").replace(".kit-key", ":is(button, .kit-key)");
+        format!("{}\n{keys}", include_str!("page-kit.css"))
+    })
+}
 const GITIGNORE_BODY: &str = "/.gitignore\n/guide.md\n/guide/\n/kit.css";
 
 pub fn guide() -> String {
@@ -13,13 +19,25 @@ pub fn guide() -> String {
 
 ```text
 {SHOW}
+{CHOSEN}
 {BUILT}
 {READ}
 {STILL}
 {BIN}
+{NOTE}
 ```
 
+Use `align52 chosen <name> "…"` once the person has decided which direction or approved a draft, before building it, and `align52 built <name>` after.
+
+## Linked environments and sandboxes
+
+Run the page commands in the checkout where your session started. Linked checkouts share one board. The board owner stores the pages and their history. If a board edit reports that it is queued, keep its receipt and let Align52 replay it when the owner reconnects. Read the owner's latest page before resolving a version conflict.
+
+In a sandbox, work in `/work`. Use the tools the image carries and the network access the person chose. When the work is ready, describe the changes for review. The person ends the sandbox, inspects its diff, and chooses which result to keep.
+
 {VISUAL}
+
+Use `--run "reason"` only when the still cannot show what the page is for.
 
 ## HTML kit (`.align52/kit.css`)
 
@@ -131,7 +149,7 @@ pub fn install(root: &Path) -> Result<(), Error> {
         Some(GITIGNORE_BODY.into()),
     )?;
     sync_file(root, ".align52/guide.md", &guide())?;
-    sync_file(root, ".align52/kit.css", KIT_CSS)
+    sync_file(root, ".align52/kit.css", kit_css())
 }
 
 /// Git may collapse a whole ignored directory to one status entry. Only the exact
@@ -167,7 +185,7 @@ pub(crate) fn generated(root: &Path, relative: &str) -> bool {
     }
     let expected = match relative {
         ".align52/guide.md" => guide(),
-        ".align52/kit.css" => KIT_CSS.into(),
+        ".align52/kit.css" => kit_css().into(),
         ".align52/.gitignore" => {
             format!("# align52:guide\n{GITIGNORE_BODY}\n# /align52:guide\n")
         }
@@ -191,10 +209,10 @@ mod tests {
         );
         assert_eq!(
             std::fs::read_to_string(folder.join(".align52/kit.css")).unwrap(),
-            KIT_CSS
+            kit_css()
         );
-        assert!(!KIT_CSS.contains("url("));
-        assert!(!KIT_CSS.contains("@import"));
+        assert!(!kit_css().contains("url("));
+        assert!(!kit_css().contains("@import"));
         assert!(generated(&folder, ".align52/"));
         // Stale managed files are refreshed on upgrade.
         std::fs::write(folder.join(".align52/kit.css"), "/* old */").unwrap();
@@ -203,7 +221,7 @@ mod tests {
         install(&folder).unwrap();
         assert_eq!(
             std::fs::read_to_string(folder.join(".align52/kit.css")).unwrap(),
-            KIT_CSS
+            kit_css()
         );
         assert_eq!(
             std::fs::read_to_string(folder.join(".align52/guide.md")).unwrap(),

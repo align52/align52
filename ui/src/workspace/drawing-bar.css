@@ -107,4 +107,3 @@
   font: var(--f-num);
 }
 .colour-hex:focus-visible { outline: 0; border-bottom-color: var(--fg2); }
-.colour-field .btn { box-shadow: none; }

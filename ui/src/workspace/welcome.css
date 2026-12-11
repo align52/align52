@@ -14,7 +14,7 @@
 .wc-s{max-width:48ch;font:var(--f-text);color:var(--fg2);text-wrap:pretty}
 .wc-b{display:flex;flex-direction:column;align-items:center;gap:var(--sp3);width:100%;min-width:0;max-height:100%;overflow:auto;padding:var(--sp1)}
 .wc-a{display:flex;align-items:center;justify-content:center;gap:var(--sp3);margin-top:var(--sp2)}
-.wc-a .key{height:var(--ctl-l);padding:0 var(--sp4) 0 var(--sp4);border-radius:var(--r-in)}
+
 /* A list of what was found: a row each, its words left, its switch right. */
 .wc-l{display:grid;width:100%;border-block:1px solid var(--line);text-align:left}
 .wc-r{display:grid;grid-template-columns:24px minmax(0,auto) minmax(0,1fr) auto;align-items:center;gap:var(--sp3);min-height:var(--settings-row);padding:0 var(--sp2);border-bottom:1px solid var(--line);font:var(--f-small)}

@@ -207,7 +207,6 @@ fn every_call_round_trips() {
         seen,
     );
     let capture = Capture {
-        local_server: None,
         id: id(1),
         text: "Note to self".into(),
         strokes: vec![vec![[1.5, 2.25]]],
@@ -218,12 +217,13 @@ fn every_call_round_trips() {
         session_id: Some(id(3)),
         agent: None,
         model: Some("sonnet".into()),
+        effort: Some("high".into()),
         current: Some(id(4)),
         view: None,
         auto: false,
         taken: None,
     };
-    round_trip::<call::ThoughtCapture>(capture, (), seen);
+    round_trip::<call::ThoughtCapture>(capture.clone(), (), seen);
     round_trip::<call::ThoughtStart>(
         Start {
             id: id(1),
@@ -414,6 +414,26 @@ fn every_call_round_trips() {
         resume: true,
         permissions: Some(ReplyVia::Core),
         questions: Some(ReplyVia::Terminal),
+        choices: Some(AgentChoices {
+            models: vec![
+                ModelChoice {
+                    id: "gpt-6.2-sol".into(),
+                    label: "GPT-6.2-Sol".into(),
+                    efforts: vec!["low".into(), "medium".into(), "high".into()],
+                    more: false,
+                },
+                ModelChoice {
+                    id: "gpt-5.6-luna".into(),
+                    label: "GPT-5.6-Luna".into(),
+                    efforts: vec!["low".into(), "medium".into()],
+                    more: true,
+                },
+            ],
+            efforts: Vec::new(),
+            default_model: Some("gpt-6.2-sol".into()),
+            default_effort: Some("high".into()),
+            read: time(42),
+        }),
     };
     let detect = DetectAgents {
         agents: Some(vec!["codex".into()]),
@@ -423,25 +443,6 @@ fn every_call_round_trips() {
         agents: vec![health],
     };
     round_trip::<call::AgentsDetect>(detect, agents, seen);
-    let address = "https://auth.openai.com/api/accounts/authorize?client_id=x".to_owned();
-    round_trip::<call::ChatgptSignIn>(Empty {}, address, seen);
-    round_trip::<call::ChatgptSignOut>(Empty {}, (), seen);
-    let set = SetOwnModel {
-        address: "http://127.0.0.1:11434/v1".into(),
-        model: "llama3.1:8b".into(),
-        key: Some("sk-not-a-key".into()),
-    };
-    // Printing the arguments never shows the key.
-    assert!(!format!("{set:?}").contains("sk-not-a-key"));
-    round_trip::<call::OwnModelSet>(set, (), seen);
-    round_trip::<call::OwnModelRemove>(Empty {}, (), seen);
-    let list = ListModels {
-        address: "http://127.0.0.1:11434/v1".into(),
-    };
-    let models = Models {
-        models: vec!["llama3.1:8b".into()],
-    };
-    round_trip::<call::OwnModelList>(list, models, seen);
     for (start, from) in [
         (None, None),
         (
@@ -537,6 +538,181 @@ fn every_call_round_trips() {
         }],
     };
     round_trip::<call::ProjectsFind>(find, found, seen);
+    round_trip::<call::FsList>(
+        remote::ListFolders::default(),
+        remote::FolderPage {
+            path: "/home".into(),
+            entries: vec![],
+            next: None,
+        },
+        seen,
+    );
+    let link = Uuid::new_v4();
+    let args = remote::KeyStream {
+        link,
+        input: "operation".into(),
+        credit: 128,
+    };
+    let stream = Opened {
+        s: StreamId(1),
+        credit: 128,
+        from: None,
+    };
+    use align52_proto::board::*;
+    let board = ProjectBoard {
+        project: link,
+        owner: link,
+        epoch: 1,
+        members: vec![Member {
+            target: link,
+            project_id: id(2),
+            checkout: "/project".into(),
+        }],
+    };
+    let forward = BoardForward {
+        approval: None,
+        project: link,
+        epoch: 1,
+        request: link,
+        member_project_id: id(2),
+        actor: BoardActor::Device,
+        samples: vec![],
+        checkout: None,
+        upload_group: None,
+        name: "pages.list".into(),
+        args: json!({}),
+    };
+    let value = BoardResult {
+        result: json!(null),
+    };
+    round_trip::<call::RemoteProjectBind>(
+        ProjectBind {
+            project_id: id(2),
+            owner_project_id: id(2),
+            member_target: link,
+            board,
+        },
+        (),
+        seen,
+    );
+    round_trip::<call::RemoteBoardApply>(
+        BoardApply {
+            validation: None,
+            origin_target: link,
+            forward: forward.clone(),
+        },
+        value.clone(),
+        seen,
+    );
+    round_trip::<call::RemoteBoardAnchor>(
+        AnchorCheck {
+            project: link,
+            project_id: id(2),
+            epoch: 1,
+            checkout: "/project".into(),
+            anchors: vec![],
+        },
+        vec![],
+        seen,
+    );
+    round_trip::<call::RemoteBoardTransfer>(
+        BoardTransfer {
+            movement: BoardMove {
+                project: link,
+                transfer: link,
+                from: link,
+                to: Uuid::nil(),
+                epoch: 1,
+            },
+            step: MoveStep::Freeze,
+        },
+        value,
+        seen,
+    );
+    round_trip::<call::RemoteBoardPending>(
+        BoardPending {
+            settle: false,
+            project_id: id(2),
+            project: link,
+            epoch: 1,
+            discard: None,
+        },
+        vec![],
+        seen,
+    );
+    round_trip::<call::RemoteBoardGive>(
+        BoardGive {
+            project: link,
+            epoch: 1,
+            give: GivePage {
+                target: Some(link.to_string()),
+                project_id: id(2),
+                session_id: id(3),
+                page: Some("plan".into()),
+                version: Some("1".into()),
+                text: "plan".into(),
+                bracketed: false,
+            },
+        },
+        (),
+        seen,
+    );
+    round_trip::<call::HostBoardForward>(forward, BoardReceipt::Queued { request: link }, seen);
+    let commands = vec![remote::LaunchCommand {
+        agent: "claude".into(),
+        command: "claude".into(),
+        omitted: true,
+    }];
+    round_trip::<call::RemoteAgentCapture>(
+        remote::RemoteCapture {
+            capture: capture.clone(),
+            commands: commands.clone(),
+        },
+        (),
+        seen,
+    );
+    round_trip::<call::RemoteCapture>(
+        remote::RemoteCapture {
+            capture,
+            commands: commands.clone(),
+        },
+        (),
+        seen,
+    );
+    round_trip::<call::RemoteTerminal>(
+        remote::RemoteTerminal {
+            terminal: OpenTerminal {
+                id: id(4),
+                start: None,
+                cols: 80,
+                rows: 24,
+                from: None,
+                credit: 1024,
+            },
+            commands,
+        },
+        stream,
+        seen,
+    );
+    round_trip::<call::RemoteBind>(remote::Bind { link }, (), seen);
+    round_trip::<call::RemoteKeyGrant>(
+        remote::Grant {
+            link,
+            grant: Uuid::new_v4(),
+            usage: mux::KeyUse::SpeechTranscription,
+        },
+        (),
+        seen,
+    );
+    round_trip::<call::RemoteKeyInput>(args.clone(), stream, seen);
+    round_trip::<call::RemoteKeyOutput>(args, stream, seen);
+    round_trip::<call::RemoteOpen>(
+        remote::OpenFolder {
+            path: "/project".into(),
+        },
+        (),
+        seen,
+    );
     for (unless, stream) in [
         (None, Some(diff.stream)),
         (Some("18a9c2f0-4d2".to_owned()), None),
@@ -578,7 +754,6 @@ fn every_call_round_trips() {
         );
     }
     let spoken = Capture {
-        local_server: None,
         id: id(1),
         text: String::new(),
         strokes: vec![],
@@ -589,6 +764,7 @@ fn every_call_round_trips() {
         session_id: None,
         agent: None,
         model: None,
+        effort: None,
         current: None,
         view: None,
         auto: false,
@@ -756,6 +932,7 @@ fn every_call_round_trips() {
             unrecordable: true,
             pause: true,
             agent: Some("fixture".into()),
+            record_as: None,
         };
         round_trip::<call::FixtureScript>(script, log, seen);
     }
@@ -805,7 +982,7 @@ fn every_call_round_trips() {
 
     seen.dedup();
     assert_eq!(seen.as_slice(), Name::ALL, "every call in table order");
-    assert_eq!(Name::ALL.len(), 82);
+    assert_eq!(Name::ALL.len(), 93);
 }
 
 #[test]
@@ -828,7 +1005,7 @@ fn access_follows_the_authorization_table() {
     };
     // With no shared version both bootstrap calls are anyone's (the core's
     // calls.rs); with one, retiring the core is a device's.
-    assert_eq!(by(Access::Anyone), ["core.status"]);
+    assert_eq!(by(Access::Anyone), ["remote.open", "core.status"]);
     assert_eq!(
         by(Access::Device),
         [
@@ -853,11 +1030,6 @@ fn access_follows_the_authorization_table() {
             "placings.count",
             "placings.clear",
             "agents.detect",
-            "chatgpt.sign_in",
-            "chatgpt.sign_out",
-            "own_model.set",
-            "own_model.remove",
-            "own_model.list",
             "terminal.open",
             "terminal.resize",
             "terminal.stop",
@@ -866,19 +1038,33 @@ fn access_follows_the_authorization_table() {
             "project.scan",
             "project.close",
             "pages.give",
+            "device.page_run",
             "pages.cell",
             "pages.record",
-            "settings.models",
-            "models.agents",
             "settings.project",
             "pages.take_back",
             "agents.usage",
             "usage.read",
+            "project.origin",
             "project.startup",
             "look.add",
             "projects.offer",
             "projects.look",
             "projects.find",
+            "fs.list",
+            "remote.project_bind",
+            "remote.board_apply",
+            "remote.board_anchor",
+            "remote.board_transfer",
+            "remote.board_pending",
+            "remote.board_give",
+            "remote.agent_capture",
+            "remote.capture",
+            "remote.terminal",
+            "remote.bind",
+            "remote.key_grant",
+            "remote.key_input",
+            "remote.key_output",
             "file.read",
             "input",
             "dictation.start",
@@ -909,7 +1095,7 @@ fn access_follows_the_authorization_table() {
             "session.adopt",
             "session.page_hook",
             "session.usage",
-            "session.turn_usage"
+            "session.turn_usage",
         ]
     );
     assert_eq!(
@@ -923,7 +1109,10 @@ fn access_follows_the_authorization_table() {
             "preview.open"
         ]
     );
-    assert_eq!(by(Access::Ability), ["shim.hold", "host.notify"]);
+    assert_eq!(
+        by(Access::Ability),
+        ["host.board_forward", "shim.hold", "host.notify"]
+    );
     for (access, allowed) in [
         (Access::Anyone, [true, true, true]),
         (Access::Device, [true, false, false]),
@@ -1249,6 +1438,15 @@ fn the_keys_the_history_and_the_text_preferences_put_as_the_wire_says() {
             PrefPatch::SessionRows(SessionRows::OneLine),
             PrefKey::SessionRows,
         ),
+        (
+            json!({"c": "prefs", "id": "session_defaults", "patch": [{"agent": "codex", "effort": "high"}]}),
+            PrefPatch::SessionDefaults(vec![SessionDefault {
+                agent: "codex".into(),
+                model: None,
+                effort: Some("high".into()),
+            }]),
+            PrefKey::SessionDefaults,
+        ),
     ];
     for (wire, patch, key) in cases {
         let target: PutTarget = serde_json::from_value(wire.clone()).unwrap();
@@ -1265,6 +1463,7 @@ fn the_keys_the_history_and_the_text_preferences_put_as_the_wire_says() {
         (PrefKey::TerminalContrast, json!(true)),
         (PrefKey::TextSize, json!("default")),
         (PrefKey::SessionRows, json!("two_lines")),
+        (PrefKey::SessionDefaults, json!([])),
     ] {
         assert_eq!(
             serde_json::to_value(key.default()).unwrap()["value"],
@@ -1284,6 +1483,7 @@ fn the_keys_the_history_and_the_text_preferences_put_as_the_wire_says() {
         json!({"c": "prefs", "id": "terminal_bold_bright", "patch": 1}),
         json!({"c": "prefs", "id": "text_size", "patch": "huge"}),
         json!({"c": "prefs", "id": "session_rows", "patch": "compact"}),
+        json!({"c": "prefs", "id": "session_defaults", "patch": [{"agent": "codex", "speed": "fast"}]}),
     ] {
         assert!(
             serde_json::from_value::<PutTarget>(bad.clone()).is_err(),
@@ -1464,6 +1664,12 @@ fn retired_preferences_have_no_key_default_or_write() {
         ("route_by", json!(null)),
         ("show_target", json!(false)),
         ("return_sends", json!(true)),
+        ("agent", json!("claude")),
+        ("yes_key", json!(null)),
+        ("no_key", json!(null)),
+        ("chatgpt", json!(null)),
+        ("own_model", json!(null)),
+        ("model_choices", json!(null)),
     ] {
         assert!(serde_json::from_value::<PrefKey>(json!(id)).is_err());
         assert!(
@@ -1566,11 +1772,7 @@ fn the_answer_keys_are_each_systems_own_and_no_two_of_align52s_keys_are_one() {
         code: code.into(),
     };
     // Control-Option on a Mac, as in 1.2; Alt-Shift elsewhere, never Control-Alt, which is AltGr there.
-    for (which, code) in [
-        (AnswerKey::Question, "KeyJ"),
-        (AnswerKey::Yes, "KeyY"),
-        (AnswerKey::No, "KeyN"),
-    ] {
+    for (which, code) in [(AnswerKey::Question, "KeyJ")] {
         assert_eq!(Shortcut::answer(true, which), key(true, true, false, code));
         assert_eq!(Shortcut::answer(false, which), key(false, true, true, code));
         for mac in [true, false] {
@@ -1600,7 +1802,7 @@ fn the_answer_keys_are_each_systems_own_and_no_two_of_align52s_keys_are_one() {
     let talk = key(true, false, true, "KeyT");
     for mac in [true, false] {
         let stored = |id: PrefKey| match id {
-            PrefKey::YesKey => Some(mine.clone()),
+            PrefKey::QuestionKey => Some(mine.clone()),
             PrefKey::TalkKey => Some(talk.clone()),
             _ => None,
         };
@@ -1609,17 +1811,11 @@ fn the_answer_keys_are_each_systems_own_and_no_two_of_align52s_keys_are_one() {
             used,
             vec![
                 (PrefKey::CaptureKey, Shortcut::capture(mac)),
-                (
-                    PrefKey::QuestionKey,
-                    Shortcut::answer(mac, AnswerKey::Question)
-                ),
-                (PrefKey::YesKey, mine.clone()),
-                (PrefKey::NoKey, Shortcut::answer(mac, AnswerKey::No)),
+                (PrefKey::QuestionKey, mine.clone()),
                 (PrefKey::TalkKey, talk.clone()),
             ]
         );
         // No two of the five are one, whichever is recorded, and the sentence names the key that has it already.
-        let no = Shortcut::answer(mac, AnswerKey::No);
         let says = |id: PrefKey| Shortcut::taken(id);
         for id in KEY_PREFS {
             for (other, k) in &used {
@@ -1631,39 +1827,6 @@ fn the_answer_keys_are_each_systems_own_and_no_two_of_align52s_keys_are_one() {
                 }
             }
         }
-        assert_eq!(
-            clash(PrefKey::CaptureKey, &no, &used),
-            Some("Align52 already uses that combination to answer No")
-        );
-        assert_eq!(
-            clash(PrefKey::TalkKey, &no, &used),
-            Some("Align52 already uses that combination to answer No")
-        );
-        assert_eq!(
-            clash(PrefKey::NoKey, &talk, &used),
-            Some("Align52 already uses that combination as the key to hold while you talk")
-        );
-        assert_eq!(
-            clash(PrefKey::TalkKey, &Shortcut::capture(mac), &used),
-            Some("Align52 already uses that combination to start a task")
-        );
-        assert_eq!(
-            clash(
-                PrefKey::YesKey,
-                &Shortcut::answer(mac, AnswerKey::Question),
-                &used
-            ),
-            Some("Align52 already uses that combination to go to an agent’s question")
-        );
-        // The old answer key, given up by a change, is free for another; a key no one has is free.
-        assert_eq!(
-            clash(
-                PrefKey::NoKey,
-                &Shortcut::answer(mac, AnswerKey::Yes),
-                &used
-            ),
-            None
-        );
         assert_eq!(
             clash(PrefKey::TalkKey, &key(true, true, true, "F7"), &used),
             None
@@ -1734,12 +1897,7 @@ fn no_recorded_key_is_a_key_of_align52s_own_window_nor_one_every_app_has() {
         } else {
             "Other apps use Ctrl with a single key: hold Alt or Shift as well"
         };
-        for id in [
-            PrefKey::CaptureKey,
-            PrefKey::QuestionKey,
-            PrefKey::YesKey,
-            PrefKey::NoKey,
-        ] {
+        for id in [PrefKey::CaptureKey, PrefKey::QuestionKey] {
             assert_eq!(every_app(id, &alone, mac), Some(other_apps), "{id:?}");
             assert_eq!(
                 every_app(id, &k(!mac, true, false, mac, "KeyB"), mac),
@@ -1786,7 +1944,7 @@ fn no_recorded_key_is_a_key_of_align52s_own_window_nor_one_every_app_has() {
     assert_eq!(tasks, k(false, false, false, true, "Digit1"));
     assert_eq!(
         own_key(PrefKey::CaptureKey, &tasks, true).as_deref(),
-        Some("Align52 uses ⌘1 for Tasks in Settings")
+        Some("Align52 uses ⌘1 for General in Settings")
     );
     assert_eq!(
         keys::shortcut("⌘1", false).unwrap(),
@@ -1819,4 +1977,132 @@ fn what_a_core_of_2_0_0_answers_is_read_without_the_fields_that_came_after_it() 
     });
     let read: RouteTerms = serde_json::from_value(terms).unwrap();
     assert_eq!((read.cuts.as_str(), read.terms), ("", 3));
+}
+
+#[test]
+fn model_choice_more_flag_omits_when_false_and_round_trips_when_true() {
+    let main = ModelChoice {
+        id: "claude-opus-5-5".into(),
+        label: "Opus 5.5".into(),
+        efforts: vec!["low".into(), "high".into()],
+        more: false,
+    };
+    let main_val = serde_json::to_value(&main).unwrap();
+    assert!(main_val.get("more").is_none(), "{main_val}");
+    assert_eq!(
+        serde_json::from_value::<ModelChoice>(main_val).unwrap(),
+        main
+    );
+
+    let overflow = ModelChoice {
+        id: "claude-mythos-5-2".into(),
+        label: "Mythos 5.2".into(),
+        efforts: vec!["medium".into(), "high".into()],
+        more: true,
+    };
+    let overflow_val = serde_json::to_value(&overflow).unwrap();
+    assert_eq!(overflow_val.get("more"), Some(&json!(true)));
+    assert_eq!(
+        serde_json::from_value::<ModelChoice>(overflow_val).unwrap(),
+        overflow
+    );
+}
+
+#[test]
+fn optional_usage_additions_omit_when_none_and_read_when_absent() {
+    let day = UsageDay {
+        day: "2026-12-09".into(),
+        agent: "claude".into(),
+        model: Some("unknown".into()),
+        project: None,
+        tokens: Tokens::default(),
+        sub_agents: Tokens::default(),
+        known: Known::Measured,
+        value_usd: None,
+    };
+    let day_json = serde_json::to_value(&day).unwrap();
+    assert!(day_json.get("value_usd").is_none());
+    assert_eq!(serde_json::from_value::<UsageDay>(day_json).unwrap(), day);
+
+    let limit = UsageLimit {
+        kind: LimitKind::Weekly,
+        name: "seven_day".into(),
+        state: LimitState::Used {
+            percent: 20.0,
+            resets: None,
+        },
+        read: time(10),
+        source: LimitSource::GetUsage,
+        elsewhere: None,
+    };
+    let limit_json = serde_json::to_value(&limit).unwrap();
+    assert!(limit_json.get("elsewhere").is_none());
+    assert_eq!(
+        serde_json::from_value::<UsageLimit>(limit_json).unwrap(),
+        limit
+    );
+}
+
+#[test]
+fn each_board_entry_point_has_a_route_and_an_access_decision() {
+    use align52_proto::board::BoardRoute::*;
+    let expected = [
+        ("pages.list", Read, Access::Either),
+        ("pages.content", Read, Access::Either),
+        ("pages.anchor_notes", Read, Access::Either),
+        ("pages.record", Journal, Access::Device),
+        ("pages.upload", Upload, Access::Either),
+        ("pages.edit", Edit, Access::Either),
+        ("pages.take_back", Journal, Access::Device),
+        ("pages.cell", Cell, Access::Device),
+        ("pages.give", Give, Access::Device),
+        ("session.page_hook", Hook, Access::Session),
+        ("settings.project", Settings, Access::Device),
+    ];
+    for &name in Name::ALL {
+        let wire = name.as_str();
+        let wanted = expected.iter().find(|row| row.0 == wire);
+        assert_eq!(
+            wanted.is_some(),
+            wire.starts_with("pages.") || matches!(wire, "session.page_hook" | "settings.project")
+        );
+        assert_eq!(
+            align52_proto::board::BoardRoute::for_name(name),
+            wanted.map(|row| row.1)
+        );
+        if let Some(row) = wanted {
+            assert_eq!(name.access(), row.2);
+        }
+    }
+}
+
+#[test]
+fn page_state_chosen_wire_word_and_edit_round_trip() {
+    let words: Vec<_> = PageState::ALL
+        .iter()
+        .map(|s| serde_json::to_value(s).unwrap())
+        .collect();
+    assert_eq!(
+        json!(words),
+        json!(["draft", "chosen", "truth", "idea_bin"])
+    );
+    assert_eq!(
+        serde_json::from_value::<PageState>(json!("chosen")).unwrap(),
+        PageState::Chosen
+    );
+
+    let edit = PageEdit::Chosen {
+        name: "app/board".into(),
+        text: "Buckets by state".into(),
+    };
+    let wire = serde_json::to_value(&edit).unwrap();
+    assert_eq!(
+        wire,
+        json!({
+            "kind": "chosen",
+            "name": "app/board",
+            "text": "Buckets by state"
+        })
+    );
+    assert_eq!(serde_json::from_value::<PageEdit>(wire).unwrap(), edit);
 }

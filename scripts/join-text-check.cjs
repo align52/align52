@@ -83,8 +83,14 @@ async function main() {
       const piece = part && base + '/' + part;
       await board();
       const tile = page.locator('[data-board-key="'+base+'"] .kit-tile');
+      await tile.evaluate(el => {
+        const port = el.closest('.pb-port'), viewport = port.getBoundingClientRect(), box = el.getBoundingClientRect();
+        port.dispatchEvent(new WheelEvent('wheel', { bubbles:true, cancelable:true,
+          deltaX:box.left + box.width/2 - viewport.left - viewport.width/2,
+          deltaY:box.top + box.height/2 - viewport.top - viewport.height/2 }));
+      });
       await tile.focus();
-      await page.keyboard.press('Enter');
+      await tile.press('Enter');
       await page.locator('.tab[data-id="page:'+base+'"][aria-selected="true"]').waitFor();
       if (piece) {
         await page.getByRole('button',{name:'Point at '+piece,exact:true}).focus();
@@ -131,8 +137,10 @@ async function main() {
     await close();
     await page.evaluate(()=>__ws.open({kind:'settings',at:'agents'}));
     const settings = page.locator('.settings');
-    await settings.locator('.ag-n .t').first().waitFor();
-    assert.deepEqual((await settings.locator('.ag-n .t').allTextContents()).sort(),SUPPORTED_AGENTS.map(a=>a.name).sort());
+    await settings.locator('.agent-fold, .agent-name').first().waitFor();
+    const missing = settings.locator('.agent-fold');
+    if (await missing.count()) await missing.click();
+    assert.deepEqual((await settings.locator('.agent-name b').allTextContents()).sort(),SUPPORTED_AGENTS.map(a=>a.name).sort());
     await photo(settings,'settings-agents');
     console.log(engine.name()+': person writes, fresh addresses, text form and diagram selectors, diagnostics and the five Settings rows passed.');
   } finally { await browser?.close(); await server?.close(); await core.close(); }

@@ -115,10 +115,6 @@ const server=await createServer({configFile:false,server:{host:'127.0.0.1',port:
         pieces: [],
       },
     });
-    await core.rpc('pages.edit', {
-      project_id: project,
-      edit: { kind: 'place', name: 'lap-pace', place: { x: 72, y: 144 } },
-    });
     return {
       project,
       root,

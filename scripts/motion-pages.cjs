@@ -13,7 +13,7 @@ const { VERSION } = (() => {
 })();
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.json': 'application/json' };
 
-function serve(distDir) {
+function serve(distDir, port = 0) {
   // Rule 8 compares one build. A native build can replace dist while another
   // process is photographing it. Keep the files served by this fixture together.
   const files = new Map();
@@ -31,11 +31,12 @@ function serve(distDir) {
   const server = http.createServer((req,res) => {
     const name = decodeURIComponent(new URL(req.url,'http://fixture').pathname);
     const file = name.endsWith('/') ? name + 'index.html' : name;
+    if (file === '/favicon.ico' && !files.has(file)) return res.writeHead(204).end();
     const body = files.get(file);
     if (!body) return res.writeHead(404).end();
     res.writeHead(200,{'content-type':TYPES[path.extname(file)] || 'application/octet-stream'}).end(body);
   });
-  return new Promise((ok) => server.listen(0, '127.0.0.1', () =>
+  return new Promise((ok) => server.listen(port, '127.0.0.1', () =>
     ok({ url: `http://127.0.0.1:${server.address().port}`, close: () => new Promise((d) => server.close(d)) })));
 }
 
@@ -46,14 +47,17 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys, 
   let nextCb = 1;
   const listeners = new Map(); // event -> [{handler, id}]
   let channel = 0, index = 0, rev = 100, nextEvent = 1;
-  const records = records0;
+  const records = records0.fixtureTargets?.[sessionStorage.getItem('fixture-primary')] ?? records0;
   const enc = new TextEncoder(), dec = new TextDecoder();
-  const deliver = (obj) => {
+  const message = bytes => records.remoteRoute ? { ...records.remoteRoute, bytes: Array.from(bytes) } : bytes.buffer;
+  const packet = obj => {
     const p = enc.encode(JSON.stringify(obj)), out = new Uint8Array(5 + p.length);
     new DataView(out.buffer).setUint32(0, p.length + 1, true);
     out.set(p, 5);
-    callbacks.get(channel)({ index: index++, message: out.buffer });
+    return out;
   };
+  const deliver = obj => callbacks.get(channel)({ index: index++, message: message(packet(obj)) });
+  const secondary = new Map();
   // `lateMs` (or SLOW_CORE in the environment): everything the core says comes that much later, in its order, as a
   // core that is far away or busy says it.
   const afterTransit = (send) => records.lateMs ? setTimeout(send, records.lateMs) : send();
@@ -79,7 +83,7 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys, 
     new DataView(out.buffer).setUint32(5, s, true);
     out.set(p, 9);
     // The open reply, bytes and close travel in order even when the fixture delays the wire.
-    afterTransit(() => callbacks.get(channel)({ index: index++, message: out.buffer }));
+    afterTransit(() => callbacks.get(channel)({ index: index++, message: message(out) }));
   };
   const calls = [];
   // What every `put` asked for, in order (settings-rows-check.cjs).
@@ -119,7 +123,9 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys, 
     const old = welcome.earlier;
     if (old?.calls.includes(name)) return toCore({ t: 'reply', id, err: { code: 'unknown', message: `no call ${name}` } });
     if (old && name === 'put' && args.c === 'prefs' && old.prefs.includes(args.id)) return toCore({ t: 'reply', id, err: { code: 'invalid', message: `unknown variant \`${args.id}\`` } });
+    if (name === 'agents.detect') return reply(id, {agents: records.agents || []});
     if (name === 'agents.usage') return reply(id, records.usage ?? []);
+    if (name === 'project.origin') return reply(id, records.origins?.[args.id] ?? null);
     if (name === 'project.startup') {
       if (records.startup !== undefined) return reply(id, records.startup);
       const folders = (records.projects || []).filter((p) => p.open !== false && p.kind === 'folder');
@@ -134,13 +140,13 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys, 
       return reply(id, null);
     }
     const refuse = (code, message) => toCore({ t: 'reply', id, err: { code, message } });
-    if (name === 'pages.give') {
+    if (name === 'pages.give' && !(args.target && window.__projectFixture)) {
       const session=records.sessions.find(s=>s.id===args.session_id && s.project_id===args.project_id && s.state!=='ended');
       if(!session) return refuse('gone','The session has closed.');
       terminalInput.push({term:session.terminal_id,text:args.text+'\r'});
       return reply(id,null);
     }
-    if (window.__projectFixture && (/^pages\./.test(name) || name === 'usage.read')) return void window.__projectFixture(name,args).then(v => reply(id,v), e => toCore({t:'reply',id,err:{code:'failed',message:String(e)}}));
+    if (window.__projectFixture && (/^pages\./.test(name) || name === 'device.page_run' || name === 'usage.read')) return void window.__projectFixture(name,args).then(v => reply(id,v), e => toCore({t:'reply',id,err:{code:'failed',message:String(e)}}));
     if(name === 'settings.project'){
       if(window.__projectFixture) return void window.__projectFixture(name,args).then(v=>reply(id,v),e=>refuse('failed',String(e)));
       return reply(id,{agents_md:true});
@@ -206,23 +212,6 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys, 
       const match = records.historyPages?.find(p => p.before === (args.before ?? null) && p.after === (args.after ?? null));
       return reply(id, match?.page ?? ((!args.before && records.history) || { thoughts: [], questions: [], results: [] }));
     }
-    // The sign-in with ChatGPT (core chatgpt.rs): the address of OpenAI's page, and the wait for the browser, one at a
-    // time; the check pushes how it ends. Signing out clears the sign-in.
-    if (name === 'chatgpt.sign_in' || name === 'chatgpt.sign_out') {
-      const set = (key, value) => {
-        rev++;
-        records.prefs = (records.prefs || []).filter((p) => p.id !== key).concat(value === undefined ? [] : [{ id: key, value, rev }]);
-        push({ t: 'change', rev, sets: [{ c: 'prefs', ...(value === undefined ? { del: [key] } : { put: [{ id: key, value, rev }] }) }] });
-      };
-      const now = (key) => (records.prefs || []).find((p) => p.id === key)?.value;
-      if (name === 'chatgpt.sign_out') {
-        set('chatgpt', null);
-        return reply(id, null);
-      }
-      if (now('chatgpt')?.state === 'waiting') return toCore({ t: 'reply', id, err: { code: 'conflict', message: 'a sign-in with ChatGPT is waiting for the browser already' } });
-      set('chatgpt', { state: 'waiting', model: null, name: null, error: null });
-      return reply(id, 'https://auth.openai.com/api/accounts/authorize?client_id=dynamic_agent_client&state=fake');
-    }
     if (name === 'speech.terms') return reply(id, terms.speech);
     const pref = (key, value) => {
       rev++;
@@ -231,18 +220,6 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys, 
       push({ t: 'change', rev, sets: [{ c: 'prefs', ...(value === undefined ? { del: [key] } : { put: [{ id: key, value, rev }] }) }] });
     };
     const keys = () => ((records.prefs || []).find((p) => p.id === 'keys') || { value: [] }).value;
-    // The own model (core own.rs): the models a server lists (`records.servers`, by address; one not there does not
-    // answer), setting it up (the preference, a key's address in `keys`, and its row first in the agreement) and taking it away.
-    if (name === 'own_model.list') {
-      (window.__fake.listed ??= []).push(args);
-      const models = (records.servers || {})[args.address];
-      return models ? reply(id, { models }) : refuse('failed', 'the server could not be reached');
-    }
-    if (name === 'own_model.set' || name === 'own_model.remove') {
-      pref('own_model', name === 'own_model.set' ? { address: args.address, model: args.model } : null);
-      if (args.key) pref('keys', [...keys().filter((s) => s !== args.address), args.address]);
-      return reply(id, null);
-    }
     if (name === 'delete' && args.c === 'prefs') return pref(args.id), reply(id, null);
     if (name === 'key.set') return pref('keys', [...keys().filter((s) => s !== args.server), args.server]), reply(id, null);
     if (name === 'key.remove') return pref('keys', keys().filter((s) => s !== args.server)), reply(id, null);
@@ -275,7 +252,11 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys, 
       const local = !Object.values(heard).some((h) => h.id === args.id);
       row({ ...d, phase: 'transcribing', level: 0, local });
       // The recorder's own transcript is waited for; a service's comes by itself.
-      if (!local) setTimeout(() => dictation(args.id) && heardAs(d, said), said.ms || 600);
+      if (!local && said.manual) window.__fake.finishSpeech = () => {
+        delete window.__fake.finishSpeech;
+        if (dictation(args.id)) heardAs(d, said);
+      };
+      else if (!local) setTimeout(() => dictation(args.id) && heardAs(d, said), said.ms || 600);
       return reply(id, null);
     }
     if (name === 'dictation.cancel') return dictation(args.id) && row(dictation(args.id), true), reply(id, null);
@@ -289,13 +270,6 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys, 
       return void setTimeout(() => ((window.__fake.previewedAt ??= []).push(performance.now()), reply(id, { choices: p ? p.choices : [], whole: !(unfinished && key) })), p?.ms || 0);
     }
     // `hints`: where the router would send a text typed, by the text; else nothing is said.
-    if (name === 'models.agents') return reply(id, records.localAgents || []);
-    if (name === 'settings.models') {
-      const defaults = {agents_model:null,disabled_agents:[]};
-      if (args.set) pref('model_choices',args.set);
-      const value = key => (records.prefs || []).find(p=>p.id===key)?.value;
-      return reply(id,{choices:args.set || value('model_choices') || defaults, local:value('own_model') || null, chatgpt:value('chatgpt') || null});
-    }
     // `hold`: a capture is never answered, so the field stays as it is while a thought is on its way.
     if (name === 'thought.capture') window.__fake.sent = args;
     if (name === 'thought.capture' && records.pictureFiles) return void window.__projectFixture(name, args).then(v => reply(id, v), e => refuse('failed', String(e)));
@@ -339,6 +313,9 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys, 
       const row = (records[args.c] || []).find((r) => r.id === args.id);
       if (!row) return toCore({ t: 'reply', id, err: { code: 'gone', message: `no row "${args.id}"` } });
       const next = { ...row, ...Object.fromEntries(Object.entries(args.patch).filter(([, v]) => v !== null && v !== undefined)), rev: ++rev };
+      if (args.c === 'projects' && args.patch.sandbox_image === '') delete next.sandbox_image;
+      Object.assign(row, next);
+      if (args.c === 'projects' && args.patch.sandbox_image === '') delete row.sandbox_image;
       push({ t: 'change', rev, sets: [{ c: args.c, put: [next] }] });
       // Where its agent works: the card's workspace follows, as in the core (records.rs `PutTarget::Cards`).
       const ws = args.c === 'cards' && args.patch.isolate && (records.projects || []).find((p) => p.id === row.project_id || p.folder === row.folder);
@@ -387,7 +364,18 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys, 
     if (name === 'put' && args.c === 'prefs' && args.id === 'talk_key' && args.patch && refused(args.patch)) return toCore({ t: 'reply', id, err: { code: 'invalid', message: refused(args.patch) } });
     if (name === 'put' && args.c === 'prefs') {
       rev++;
-      const row = { id: args.id, value: args.patch, rev };
+      // The service only publishes the names of leading environment assignments.
+      const value = args.id === 'agent_commands' ? args.patch.map(row => {
+        let command = row.command, prefix = '';
+        const assignment = /^\s*([A-Za-z_][A-Za-z0-9_]*)=(?:[^\s'"\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')*(?:\s+|$)/;
+        let match;
+        while ((match = assignment.exec(command))) {
+          prefix += match[1] + '=•••• ';
+          command = command.slice(match[0].length);
+        }
+        return {...row,command:prefix+command};
+      }) : args.patch;
+      const row = { id: args.id, value, rev };
       records.prefs = (records.prefs || []).filter((p) => p.id !== row.id).concat(row);
       push({ t: 'change', rev, sets: [{ c: 'prefs', put: [row] }] });
       return reply(id, { rev });
@@ -430,15 +418,15 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys, 
   const usual = win ? { control: false, alt: true, shift: true, meta: false, code: 'Space' } : { control: true, alt: true, shift: false, meta: false, code: 'Space' };
   let capture = !takes ? null : records.capture === undefined ? ((records.prefs || []).find((p) => p.id === 'capture_key') || { value: usual }).value : records.capture;
   const OWN_KEYS = {
-    question: { control: !win, alt: true, shift: win, meta: false, code: 'KeyJ' }, yes: { control: !win, alt: true, shift: win, meta: false, code: 'KeyY' },
-    no: { control: !win, alt: true, shift: win, meta: false, code: 'KeyN' }, talk: { control: win, alt: !win, shift: false, meta: false, code: 'Space' },
+    question: { control: !win, alt: true, shift: win, meta: false, code: 'KeyJ' },
+    talk: { control: win, alt: !win, shift: false, meta: false, code: 'Space' },
   };
-  const PREF = { capture: 'capture_key', question: 'question_key', yes: 'yes_key', no: 'no_key', talk: 'talk_key' };
-  const DOES = { capture: 'to start a task', question: 'to go to an agent’s question', yes: 'to answer Yes', no: 'to answer No', talk: 'as the key to hold while you talk' };
+  const PREF = { capture: 'capture_key', question: 'question_key', talk: 'talk_key' };
+  const DOES = { capture: 'to start a session', question: 'to go to an agent’s question', talk: 'as the key to hold while you talk' };
   const stored = (w) => ((records.prefs || []).find((p) => p.id === PREF[w]) || {}).value;
   const keyOf = (w) => (w === 'capture' ? capture : w === 'talk' ? stored(w) || OWN_KEYS.talk : takes ? stored(w) || OWN_KEYS[w] : null);
   const same = (x, y) => !!x && !!y && ['control', 'alt', 'shift', 'meta', 'code'].every((k) => x[k] === y[k]);
-  const answers = () => ({ question: keyOf('question'), yes: keyOf('yes'), no: keyOf('no'), takes });
+  const answers = () => ({ question: keyOf('question'), takes });
   /** Why the commands that start Claude Code and Codex cannot be, as the core's `agents::judge` says it, in small: an
    *  argument after the last word that is the agent's program that Align52 sets itself, alone or with its value. */
   const startRefused = (all) => {
@@ -487,10 +475,10 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys, 
     // The page's word that it has drawn, which shows the window: when, and what its status line said then.
     if (name === 'host.show') {
       window.__fake.shown = a;
-      if (label === 'workspace' && a.at && !/[?&]window=/.test(location.search)) window.__fake.emit({do:'focus', at:a.at});
+      if (label === 'workspace' && a.at && !/[?&](?:window=|session-sheet)/.test(location.search)) window.__fake.emit({do:'focus', at:a.at});
       return null;
     }
-    if (name === 'host.ready') return ((window.__fake.ready ??= { at: performance.now(), rail: document.querySelector('.rail-l')?.textContent ?? null }), null);
+    if (name === 'host.ready') return ((window.__fake.ready ??= { at: performance.now(), foot: document.querySelector('.side-foot [role=status]')?.textContent ?? null }), null);
     // What the page asked of its window (host.window): kept in order; `out`, the workspaces that are out, as the records say.
     if (name === 'host.window') return ((window.__fake.windows ??= []).push(a), a.do === 'out' ? (records.out ?? []) : null);
     if (name === 'host.capture_key') return a.key === undefined ? { key: capture, takes } : { key: record('capture', a.key), takes };
@@ -516,7 +504,6 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys, 
     if (name === 'host.pick') return (window.__fake.picked.push(a), records.pick ?? null);
     if (name === 'host.clipboard') return a.text === undefined ? (window.__fake.clipboard ?? null) : ((window.__fake.clipboard = a.text), null);
     // Windows' tab and the updater, as a scene says them (none: a host without the call).
-    if (name === 'host.voice_status') { records.voiceError = a.error ?? null; return null; }
     // What the page asked of the updater is kept (`updates`); the person's own check (`now`) finds what `checked` says.
     // An installed update's restart (host.restart): asked, in order.
     if (name === 'host.restart') return (window.__fake.restarts.push(a), null);
@@ -525,6 +512,14 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys, 
       if (a.look && a.now && records.checked) records.update = records.checked;
       return records.update ?? null;
     }
+    if (window.__remoteHost && (name.startsWith('host.environment') || name.startsWith('host.sandbox_'))) {
+      return window.__remoteHost(name, a);
+    }
+    if (name === 'host.environments_list') return { environments: records.environments ?? [] };
+    if (name === 'host.environments_discover') return { discovered: records.discovered ?? [] };
+    if (name === 'host.environment_commands') return {commands: records.environmentCommands?.[a.target] ?? {}};
+    if (name === 'host.environment_containers') return { containers: [] };
+    if (name === 'host.sandbox_list') return { sandboxes: records.sandboxes ?? [] };
     if (name !== 'host.open') return null;
     const real = /^https?:\/\/[^/\s]/i.test(a.target) ? a.target : (records.files || {})[a.target] || null;
     if (real && !a.probe) opened.push({ ...a, real });
@@ -552,7 +547,7 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys, 
     transformCallback(cb) { const id = nextCb++; callbacks.set(id, cb); return id; },
     unregisterCallback(id) { callbacks.delete(id); },
     convertFileSrc: (p) => p,
-    async invoke(cmd, args) {
+    async invoke(cmd, args, options) {
       if (cmd === 'page_surface' && pageShell) {
         const { run, action } = args;
         const slot = document.querySelector('.page-live-surface');
@@ -592,6 +587,16 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys, 
         return;
       }
       if (cmd === 'bridge_open') {
+        if (args.target) {
+          let index = 0;
+          const send = bytes => callbacks.get(args.frames.id)({ index: index++, message: {
+            target: args.target, generation: args.generation, bytes: Array.from(bytes),
+          } });
+          if (window.__targetFixture) return window.__targetFixture.open(args.target, args.generation, send);
+          secondary.set(args.target+'/'+args.generation, send);
+          send(packet({t:'welcome',v:welcome.v,as:'device',core:'fixture',build:'test',calls:['sub','agents.detect']}));
+          return;
+        }
         channel = args.frames.id;
         // `holdWelcome`: the core has not answered yet (a first start held up, a slow machine) until the check calls
         // window.__fake.welcome(); `welcomeMs`: it answers that many milliseconds after the page connected.
@@ -600,13 +605,32 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys, 
         else setTimeout(hello, records.welcomeMs || 0);
         return null;
       }
-      if (cmd === 'bridge_send') { frames(args instanceof Uint8Array ? args : new Uint8Array(args)); return null; }
+      if (cmd === 'bridge_send') {
+        const t = options?.headers?.['x-align52-target'];
+        if (t && window.__targetFixture?.send(t, Number(options.headers['x-align52-generation']), args)) return;
+        const scope = secondary.get(t+'/'+options?.headers?.['x-align52-generation']);
+        if (scope) {
+          const c = JSON.parse(dec.decode(args.subarray(5)));
+          if (c.name === 'sub') {
+            scope(packet({t:'change',snap:true,rev:1,sets:[]}));
+            scope(packet({t:'reply',id:c.id,ok:{rev:1}}));
+          } else if (c.name === 'agents.detect') {
+            scope(packet({t:'reply',id:c.id,ok:{agents:records.targetAgents?.[t] || []}}));
+          }
+          return;
+        }
+        if (records.remoteRoute && (options?.headers?.['x-align52-target'] !== records.remoteRoute.target ||
+            options?.headers?.['x-align52-generation'] !== String(records.remoteRoute.generation))) throw new Error('Wrong remote page generation');
+        frames(args instanceof Uint8Array ? args : new Uint8Array(args)); return null;
+      }
       if (cmd === 'bridge_host') {
         const { id, name, args: a } = JSON.parse(args.frame);
         try {
           return JSON.stringify({ t: 'reply', id, ok: hostValue(name, a) });
-        } catch (message) {
-          return JSON.stringify({ t: 'reply', id, err: { code: 'unknown', message } });
+        } catch (err) {
+          const code = err && typeof err === 'object' && 'code' in err ? err.code : 'unknown';
+          const message = err && typeof err === 'object' && 'message' in err ? err.message : String(err);
+          return JSON.stringify({ t: 'reply', id, err: { code, message } });
         }
       }
       if (cmd === 'plugin:event|listen') {
@@ -650,13 +674,12 @@ function fakeRuntime({ label, records: records0, welcome, terms, keys: ownKeys, 
 }
 
 const CALLS = ['sub','put','thought.capture','thought.stop','question.answer','terminal.open','thought.changes','thought.settle','history',
-  'settings.project','settings.models','models.agents','agents.usage','project.startup','route.guess','route.preview','placings.count','placings.clear',
-  'chatgpt.sign_in','chatgpt.sign_out','own_model.set','own_model.remove','own_model.list'];
+  'settings.project','agents.usage','project.origin','project.startup','route.guess','route.preview','placings.count','placings.clear'];
 /** What a core of 2.0.0 does not answer, and the preferences it refuses: the core an update keeps using while its
  *  terminals run on (host core.rs). `open(…, { earlier: true })` is a page connected to one. */
 const EARLIER = {
   calls: CALLS.slice(CALLS.indexOf('settings.project')),
-  prefs: ['agent_commands', 'chatgpt', 'own_model'],
+  prefs: ['agent_commands'],
 };
 /** Records as a core of 2.0.0 sends them: an agent names no program and no failing command. */
 const asEarlier = (records) => ({ ...records, agents: (records.agents || []).map(({ program, command_fails, ...a }) => a) });
@@ -680,10 +703,8 @@ const TERMS = {
       'While you write or speak a task, the words so far are sent to find the target before you send the task.',
     ],
     cuts: "How much of each text is sent at most: a name 100 characters, a line about a project 160, an earlier task 80, a request 180, an agent's last answer 160, a recent task 320 and how it ended 160.",
-    // In Align52's order, as core/src/route.rs proposes it (`COSTS`): ChatGPT first, listed whether or not it is signed in.
     terms: 5,
     tools: [
-      { agent: 'chatgpt', model: 'gpt-6.2-sol', pays: 'plan', ms: 4000 },
       { agent: 'claude', model: 'haiku', pays: 'plan', ms: 3700 }, { agent: 'codex', model: 'gpt-6-luna', pays: 'plan', ms: 4700 },
       { agent: 'agy', model: 'gemini-3.8-flash-low', pays: 'plan', ms: 5600 },
     ],
@@ -732,8 +753,8 @@ async function open(browser, { label, records = {}, viewport, dpr = 2, url, vide
   page.on('pageerror', (e) => page.errors.push(String(e)));
   page.on('console', (m) => { if (m.type() === 'error') page.errors.push(m.text()); });
   const welcome = earlier ? { v: VERSION, calls: CALLS.filter((c) => !EARLIER.calls.includes(c)), earlier: EARLIER } : { v: VERSION, calls: projectFixture?.calls || CALLS };
-  // 2.0.0's terms say nothing of what is cut, and list no ChatGPT.
-  const terms = earlier ? { ...TERMS, route: (({ cuts, ...route }) => ({ ...route, tools: route.tools.filter((t) => t.agent !== 'chatgpt') }))(TERMS.route) } : TERMS;
+  // The earlier protocol omits the text limits.
+  const terms = earlier ? { ...TERMS, route: (({ cuts, ...route }) => route)(TERMS.route) } : TERMS;
   const pageShell = records.pageSurfaceFixture
     ? fs.readFileSync(path.join(root, 'ui/src/pages/surface.html'), 'utf8') +
       '<style>' + fs.readFileSync(path.join(root, 'ui/src/tokens.css'), 'utf8') + '</style>' : undefined;

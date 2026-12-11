@@ -9,10 +9,7 @@ const sheet = (s) => `__ws.open(${JSON.stringify(s)})`;
 
 // name, page, scene, flow kind, its options, what to run in the page, what to cut out (a selector's box, padded).
 const SHOTS = [
-  ['settings-models', 'workspace', 'normal', 'off', {}, sheet({ kind: 'settings', at: 'models' }), '.sheet'],
-  ['settings-models-on', 'workspace', 'normal', 'plain', {}, sheet({ kind: 'settings', at: 'models' }), '.sheet'],
   ['settings-off', 'workspace', 'normal', 'no-service', { voice: false }, `(__fake.records.prefs.length = 0, ${sheet({ kind: 'settings', at: 'voice' })})`, '.sheet'],
-  ['settings-on', 'workspace', 'normal', 'plain', {}, sheet({ kind: 'settings', at: 'models' }), '.sheet'],
   ['settings-voice', 'workspace', 'normal', 'plain', {}, sheet({ kind: 'settings', at: 'voice' }), '.sheet'],
   ['terms-speech', 'workspace', 'normal', 'no-service', { voice: false }, sheet({ kind: 'speech' }), '.sheet'],
   ['terms-speech-other', 'workspace', 'normal', 'no-service', { voice: false }, `${sheet({ kind: 'speech' })}; __motion.redraw(); setTimeout(() => { document.querySelectorAll('.terms .seg button')[2].click(); setTimeout(() => { const a = document.querySelector('.terms input'); a.focus(); document.execCommand('insertText', false, 'http://speech.example.lan:8080'); }, 100); }, 300)`, '.sheet'],

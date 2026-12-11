@@ -1,6 +1,25 @@
 //! Where the host installs executables for the service and its terminals.
 use std::path::{Path, PathBuf};
 
+/// Design §3 orders the three release numbers. Two fingerprints of the
+/// same version, or an unfamiliar build name, cannot authorise retirement.
+pub fn is_newer(host: &str, running: &str) -> bool {
+    fn version(build: &str) -> Option<[u64; 3]> {
+        let (version, identity) = build.split_once('+')?;
+        if identity.is_empty() {
+            return None;
+        }
+        let mut fields = version.split('.');
+        let triple = [
+            fields.next()?.parse().ok()?,
+            fields.next()?.parse().ok()?,
+            fields.next()?.parse().ok()?,
+        ];
+        fields.next().is_none().then_some(triple)
+    }
+    matches!((version(host), version(running)), (Some(host), Some(core)) if host > core)
+}
+
 pub fn executable_root(data: &Path) -> PathBuf {
     #[cfg(target_os = "macos")]
     if let Some(home) = std::env::var_os("HOME") {

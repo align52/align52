@@ -4,196 +4,177 @@ import '../../parts.css';
 import '../../draw/draw.css';
 import '../../craft/craft.css';
 import './gallery.css';
-import { render } from 'preact';
+import { options, render, type VNode } from 'preact';
 import { useState } from 'preact/hooks';
-import type { UsageView, UsagePeriod, UsageSession, UsageSource } from '../../../../core/proto/protocol.ts';
-import { Dashboard, RangeKeys, type Selection } from '../statistics-dashboard.tsx';
-import { monthPeriod, sum } from '../statistics-data.ts';
-import { DAY, HOUR, periodDays } from '../statistics-read.ts';
+import type { AgentLimits, ProjectUsage, Tokens, UsageNow, UsageSpent, UsageView } from '../../../../core/proto/protocol.ts';
+import { Dashboard, type Names } from '../statistics-dashboard.tsx';
+import { UsageGroup, UsagePanel } from '../statistics-panels.tsx';
+import {
+  DAY, HOUR, MINUTE, askedOf, daysOf, makerName, periodOf, rowsIn, type DayRow, type LimitWindow, type NowRow,
+  type Period, type Selection, type SessionRow,
+} from '../statistics-usage.ts';
 
-// Invented readings for layout review. No fixture reads a provider or a project.
-const today = '2028-03-19',
-  midnight = Date.parse(today + 'T00:00Z'),
-  at = midnight + (16 * HOUR + 40 * 60_000);
-const ids = ['claude', 'codex', 'agy', 'opencode', 'pi'];
-const params = new URLSearchParams(location.search),
-  scenario = params.get('case') ?? 'week';
-const makers = scenario === 'one' ? ['codex'] : ids;
-const T = (total: number) => ({
-  input: total,
-  output: null,
-  reasoning: null,
-  cache_write: null,
-  cache_read: null,
-  total,
+// Invented readings for layout review, shaped like the chosen draft. No fixture reads a provider or a project.
+const today = '2026-12-09', midnight = Date.parse(today + 'T00:00Z'), at = midnight + 16 * HOUR + 40 * MINUTE;
+const params = new URLSearchParams(location.search), scenario = params.get('case') ?? 'month';
+const empty = scenario === 'empty', sparse = scenario === 'sparse', one = scenario === 'one', large = scenario === 'large';
+const MODELS: Record<string, [string, number][]> = {
+  claude: [['claude-opus-5-5', 0.82], ['claude-fable-5-2', 0.18]],
+  codex: [['gpt-6.2-astra', 0.73], ['gpt-6.2-sol', 0.27]],
+  agy: [['gemini-4-neon', 1]],
+  pi: [['gpt-6.1-sol', 1]],
+  opencode: [['gemini-4-hydrogen', 1]],
+};
+const RATE: Record<string, number> = { claude: 1.13, codex: 1.42, agy: 0.65, pi: 0.4, opencode: 0.36 };
+const SHARE: Record<string, number> = { claude: 0.49, codex: 0.25, agy: 0.1, pi: 0.09, opencode: 0.06 };
+const agents = sparse ? ['claude'] : one ? ['codex'] : ['claude', 'codex', 'agy', 'pi', 'opencode'];
+const PROJECTS: [string, string, string, string[], number][] = [
+  ['p-align52', 'align52', '/Users/sam/projects/align52', ['claude', 'codex', 'pi', 'agy'], 0.58],
+  ['p-site', 'align52-site', '/Users/sam/projects/align52-site', ['claude', 'agy'], 0.14],
+  ['p-scripts', 'work-scripts', '/Users/sam/projects/work-scripts', ['codex', 'claude'], 0.11],
+  ['p-recipes', 'recipes-app', '/Users/sam/code/recipes-app', ['opencode', 'claude'], 0.08],
+  ['p-lab', 'home-lab', '/Users/sam/code/home-lab', ['pi', 'codex'], 0.05],
+  ['p-thesis', 'thesis-notes', '/Users/sam/Documents/thesis-notes', ['claude'], 0.04],
+];
+const projects = sparse ? PROJECTS.slice(0, 1) : PROJECTS;
+const wave = (day: string, k: number) => {
+  const d = Date.parse(day + 'T00:00Z') / DAY, weekday = new Date(Date.parse(day + 'T12:00Z')).getUTCDay();
+  return (0.55 + 0.45 * Math.cos(d * 0.9 + k) ** 2) * (weekday === 0 || weekday === 6 ? 0.42 : 1) * (day === today ? 0.62 : 1);
+};
+function tokens(total: number, input = false): Tokens {
+  total = Math.round(total);
+  if (sparse || input) return { input: total, output: null, reasoning: null, cache_write: null, cache_read: null, total };
+  const i = Math.round(total * 0.015), o = Math.round(total * 0.012), r = Math.round(total * 0.004), w = Math.round(total * 0.034);
+  return { input: i, output: o, reasoning: r, cache_write: w, cache_read: total - i - o - w, total };
+}
+const days: DayRow[] = empty ? [] : daysOf({ from: '2026-11-01', to: today }).flatMap((day) =>
+  projects.flatMap(([id, , , mine, weight], pk) => mine.filter((a) => agents.includes(a)).flatMap((agent, k) =>
+    MODELS[agent]!.map(([model, part]) => {
+      const total = (large ? 41e9 : 300e6) * weight * SHARE[agent]! * part * wave(day, k + pk) * (one ? 4 : 1);
+      return {
+        day, agent, model, project: id, tokens: tokens(total), sub_agents: tokens(total * 0.3), known: 'measured' as const,
+        // One row without a value takes every value away.
+        ...(sparse || (scenario === 'novalue' && day === '2026-12-03' && agent === 'pi') ? {} : { value_usd: Math.round(total * RATE[agent]!) / 1e6 }),
+      };
+    }))));
+const NAMES: Record<string, string> = {
+  s1: 'board order join', s2: 'statistics package', s3: 'landing strand', s4: 'fable review', s5: 'backup rotation', s6: 'recipe import',
+};
+const t = (h: number, m = 0) => midnight + h * HOUR + m * MINUTE;
+const live = (session: string, agent: string, project: string, state: UsageNow['state'], since: number, total: number, spans: [number, number | null][]): NowRow => ({
+  session, agent, agent_session: session, project, terminal: null, state, since, tokens: tokens(total), tokens_at: at, worker: false,
+  spans: spans.map(([start, end]) => ({ start, end })),
 });
-function values(day: string, agent: string) {
-  const d = Date.parse(day + 'T00:00Z') / DAY,
-    k = ids.indexOf(agent);
-  return Array.from({ length: 24 }, (_, h) => {
-    if (scenario === 'empty' || d * DAY + h * HOUR > at || (scenario === 'large' && k > 1)) return 0;
-    const wave = Math.max(0, Math.sin(((h - 4 - (k % 2)) / 19) * Math.PI));
-    const peaks = Math.max(0.08, Math.sin((h + (d % 6)) * 0.8 + k) ** 2);
-    return Math.round(
-      wave ** 2 *
-        (0.18 + 0.82 * peaks) *
-        (0.48 + 0.52 * Math.cos(d * 0.8 + k) ** 2) *
-        [9, 6, 3, 1.5, 1][k]! *
-        (scenario === 'large' ? 48e6 : 9e6),
-    );
+const now: NowRow[] = empty || sparse ? [] : [
+  live('s1', 'claude', 'p-align52', 'working', t(15, 50), 48_218_807, [[t(14, 58), t(15, 25)], [t(15, 28), t(15, 55)], [t(15, 57), null]]),
+  live('s2', 'codex', 'p-align52', 'working', t(16, 2), 12_904_553, [[t(16, 2), t(16, 17)], [t(16, 18), null]]),
+  live('s3', 'agy', 'p-site', 'waiting', t(16, 21), 9_118_240, [[t(15, 45), t(16, 8)], [t(16, 10), t(16, 21)]]),
+  live('s4', 'claude', 'p-align52', 'working', t(16, 28), 3_402_118, [[t(16, 28), null]]),
+  live('s5', 'pi', 'p-lab', 'waiting', t(16, 29), 1_884_902, [[t(16, 16), t(16, 29)]]),
+  live('s6', 'opencode', 'p-recipes', 'working', t(15, 49), 6_204_881, [[t(15, 49), t(16, 9)], [t(16, 11), null]]),
+].filter((n) => agents.includes(n.agent));
+const limit = (kind: 'weekly' | 'five_hour' | 'model', name: string, percent: number, elsewhere: number | undefined, resets: number): LimitWindow => ({
+  kind, name, state: { state: 'used', percent, resets }, read: t(16, 34), source: 'get_usage', ...(elsewhere === undefined ? {} : { elsewhere }),
+});
+const split = !sparse;
+const limits: AgentLimits[] = empty ? [] : ([
+  { agent: 'claude', plan: 'max', limited: true, reading: false, provider: null, windows: [
+    limit('weekly', 'seven_day', 59, split ? 12 : undefined, midnight + 7 * DAY + 40 * MINUTE),
+    limit('five_hour', 'five_hour', 67, split ? 6 : undefined, t(18, 40)),
+    limit('model', 'Fable', 22, split ? 0 : undefined, midnight + 7 * DAY + 40 * MINUTE),
+  ] },
+  { agent: 'codex', plan: 'pro', limited: true, reading: false, provider: null, windows: [
+    limit('weekly', 'codex', 34, 4, midnight + 5 * DAY + 9 * HOUR + 10 * MINUTE), limit('five_hour', 'codex', 42, 0, t(19, 5)),
+    { kind: 'other', name: 'bucket', state: { state: 'unknown', why: 'The agent named no share used.' }, read: t(16, 34), source: 'rollout' },
+  ] },
+  { agent: 'agy', plan: null, limited: null, reading: false, provider: null, windows: [
+    limit('weekly', 'weekly', 21, 12, midnight + 6 * DAY + 2 * HOUR), limit('five_hour', 'five_hour', 29, 0, t(17, 52)),
+  ] },
+] as AgentLimits[]).filter((l) => agents.includes(l.agent));
+const SESSION_NAMES = ['range picker', 'usage table package', 'flake hunt', 'marks audit', 'board order join', 'windows proxy', 'release 4.1 notes', 'statistics package', 'site copy', 'limits probe'];
+function spent(project: string | undefined, p: Period): UsageSpent[] {
+  const mine = rowsIn({ days } as UsageView, p, project);
+  const total = mine.reduce((n, r) => n + r.tokens.total, 0);
+  return SESSION_NAMES.map((_, i) => {
+    const agent = agents[i % agents.length]!, share = total * 0.14 * 0.78 ** i, first = at - (i * 19 + 3) * HOUR;
+    return { agent, session: 'x' + i, terminal: null, worker: false, first, last: first + (5.2 - i * 0.45) * HOUR,
+      tokens: tokens(share), main: tokens(share * 0.69), sub_agents: [{ id: 'a' + i, name: null, models: [], tokens: Math.round(share * 0.31) }], more_sub_agents: 0 };
   });
 }
-function fixture(period: UsagePeriod): UsageView {
-  const dates = periodDays(period),
-    hours = Object.fromEntries(makers.map((a) => [a, dates.flatMap((d) => values(d, a))]));
-  const days = dates.flatMap((day) =>
-    makers.map((agent) => {
-      const total = sum(values(day, agent));
-      return {
-        day,
-        agent,
-        model: null,
-        project: 'sample',
-        tokens: T(total),
-        sub_agents: T(Math.floor(total * 0.53)),
-        known: 'measured' as const,
-      };
-    }),
-  );
-  const sessions: UsageSession[] = dates.filter(day => day <= today && scenario !== 'empty').flatMap(day =>
-    makers.flatMap((agent, k) =>
-      Array.from({ length: k < 2 ? 2 : 1 }, (_, i) => {
-        const start = Date.parse(day + 'T00:00Z') + (6.5 + k * 0.65 + i * 1.1) * HOUR,
-          id = day + '/' + agent + i;
-        const turns = [0, 2.4, 5.1].map((gap, j) => {
-          const time = start + gap * HOUR;
-          return {
-            time,
-            end: time + (1.5 - 0.14 * j) * HOUR,
-            model: null,
-            sub_agent: false,
-            tokens: T(Math.round(sum(values(day, agent)) / ((k < 2 ? 2 : 1) * 3))),
-            writes: [{ time: time + 0.5 * HOUR, part: 'interface', joined: 'session' as const }],
-          };
-        });
-        return {
-          agent,
-          session: id,
-          terminal: null,
-          folder: null,
-          project: 'sample',
-          models: [],
-          first: start,
-          last: turns[2]!.end,
-          tokens: T(sum(turns.map((t) => t.tokens.total))),
-          sub_agents: T(0),
-          known: 'measured',
-          agent_cost_usd: null,
-          note: null,
-          unread: 0,
-          read: at,
-          turns,
-          more_turns: 0,
-          worker: false,
-          waits: i === 0 ? [{ start: turns[0]!.end, end: turns[1]!.time, source: 'question' }] : [],
-        };
-      }),
-    )
-  );
-  const sources: UsageSource[] = makers.map((a) => ({
-    agent: a,
-    tokens: 'measured',
-    turns: true,
-    limits: 'unknown',
-    note: null,
-    sub_agents: a === 'claude' || a === 'codex' ? 'measured' : 'unknown',
-    short: false,
+function view(p: Period, project?: string): UsageView {
+  const shown = days.filter((d) => d.day >= p.from && d.day <= p.to);
+  const hours: Record<string, number[]> = {};
+  if (p.from === p.to) for (const a of agents) {
+    const sumDay = shown.filter((d) => d.agent === a).reduce((n, r) => n + r.tokens.total, 0);
+    hours[a] = Array.from({ length: 24 }, (_, h) => (t(h) > at ? 0 : Math.round(sumDay * Math.max(0, Math.sin(((h - 6) / 17) * Math.PI)) ** 2 / 7.6)));
+  }
+  // The service gives the sessions of the day or range asked for.
+  const sessions: SessionRow[] = empty ? [] : spent(project, p).map((s, i) => ({
+    agent: s.agent, session: s.session, terminal: null, folder: null, project: project ?? projects[i % projects.length]![0], models: [MODELS[s.agent]![0]![0]],
+    first: s.first, last: s.last, tokens: s.tokens, sub_agents: tokens(s.tokens.total * 0.31), agent_cost_usd: null, known: 'measured', note: null, unread: 0,
+    read: at, turns: [], more_turns: 0, waits: [], worker: false,
+    ...(sparse || (scenario === 'novalue' && i === 3) ? {} : { value_usd: Math.round(s.tokens.total * RATE[s.agent]!) / 1e6 }),
   }));
-  const total = sum(days.map((d) => d.tokens.total));
-  const previousDates = dates.length > 7
-    ? periodDays(monthPeriod(period.from, -1))
-    : dates.map(day => new Date(Date.parse(day + 'T00:00Z') - dates.length * DAY).toISOString().slice(0, 10));
-  const previous = sum(previousDates.flatMap(day => makers.map(agent => sum(values(day, agent)))));
-  const names = scenario === 'large' ? [null] : ['interface', 'storage', 'training', null];
-  const areas = names.map((name, i) => {
-    const by_agent = Object.fromEntries(
-      makers.map((a, k) => [a, sum(hours[a]!) * (names.length === 1 ? 1 : [0.46, 0.29, 0.19, 0.06][(i + k) % 4]!)]),
-    );
-    return {
-      name,
-      by_agent,
-      added: Math.round(sum(Object.values(by_agent)) / 310000),
-      removed: Math.round(sum(Object.values(by_agent)) / 830000),
-      commits: total ? i + 2 : 0,
-    };
+  const shares = projects.map(([id]) => {
+    const mine = shown.filter((d) => d.project === id);
+    return { project: id, tokens: tokens(mine.reduce((n, r) => n + r.tokens.total, 0)), sub_agents: tokens(0), sessions: mine.length ? Math.round(mine.length * 1.7) : 0 };
   });
   return {
-    period,
-    days,
-    sessions,
-    sources,
-    read: at,
-    reading: false,
-    now: sessions
-      .filter((s) => s.session === today + '/claude0' || s.session === today + '/codex0')
-      .map((s) => ({
-        agent: s.agent,
-        session: s.session,
-        agent_session: s.session,
-        project: 'sample',
-        terminal: null,
-        state: 'working',
-        since: s.turns[2]!.time,
-        tokens: s.tokens.total,
-        tokens_at: at,
-        worker: false,
-      })),
-    project: null,
-    projects: [{ project: 'sample', tokens: T(total), sub_agents: T(0), sessions: sessions.length }],
-    limits: makers.map((agent, k) => ({
-      agent,
-      limited: k < 3,
-      plan: null,
-      reading: false,
-      provider: null,
-      windows:
-        k < 3
-          ? (['five_hour', 'weekly'] as const).map((kind, i) => ({
-              kind,
-              name: kind,
-              source: 'rollout',
-              read: at - 6 * 60000,
-              state: { state: 'used', percent: ([67, 42, 29][k] ?? 34) - i * 8, resets: at + (i ? 56 : 2) * HOUR },
-            }))
-          : [],
-    })),
-    instrument: {
-      hours,
-      previous,
-      earliest_month: '2027-03-01',
-      areas,
-      page_writes: sum(sessions.flatMap(s => s.turns.map(t => t.writes.length))),
-      lines_incomplete: false,
-    },
+    period: p, days, sessions, read: at, reading: false, now: now as unknown as UsageNow[], limits, projects: shares,
+    sources: agents.map((agent) => ({ agent, tokens: 'measured', turns: true, limits: 'measured', note: null, sub_agents: 'measured', short: false })),
+    project: project ? ({ project, parts: [], lines: [], lines_known: 'measured', lines_note: null, lines_read: null, sessions: spent(project, p), more_sessions: 110, registry: false } as unknown as ProjectUsage) : null,
+    instrument: { hours, previous: 0, earliest_month: '2025-12-01', areas: [], page_writes: 0, lines_incomplete: false },
   };
 }
+const names: Names = {
+  project: (id) => (id === null ? 'Other folders' : PROJECTS.find((p) => p[0] === id)?.[1] ?? 'Removed project'),
+  folder: (id) => PROJECTS.find((p) => p[0] === id)?.[2].replace(/^\/Users\/[^/]+/, '~'),
+  session: (agent, session) => SESSION_NAMES[Number(session.slice(1))] ?? makerName(agent),
+  live: (n) => ({ name: NAMES[n.session] ?? makerName(n.agent), model: MODELS[n.agent]?.[n.session === 's4' ? 1 : 0]?.[0] }),
+};
 function Gallery() {
-  const [selection, change] = useState<Selection>({
-    range: scenario === 'month' ? 'month' : scenario === 'day' ? 'day' : 'week',
-    offset: 0,
-  });
-  const week = fixture({ from: '2028-03-13', to: today });
-  const view =
-    selection.range === 'week'
-      ? week
-      : fixture(selection.range === 'month' ? monthPeriod(today, selection.offset) : { from: today, to: today });
+  const start: Selection = scenario === 'week' ? { range: 'week', offset: 0 } : scenario === 'day' ? { range: 'day', offset: 0 }
+    : scenario === 'range' ? { range: 'range', offset: 0, from: '2026-11-24', to: '2026-12-04' } : { range: 'month', offset: 0 };
+  const [{ sel, picking }, set] = useState({ sel: start, picking: scenario === 'range' || scenario === 'choosing' });
+  const [project, open] = useState<string | undefined>(scenario === 'project' ? 'p-align52' : undefined);
+  const asked = askedOf(periodOf(sel, today), today);
+  const totals = new Map<string, number>();
+  for (const d of days) if (!project || d.project === project) totals.set(d.day, (totals.get(d.day) ?? 0) + d.tokens.total);
+  // The check reads the figures it shows, to sum them itself.
+  const reading = view(asked, project);
+  (window as unknown as { reading: UsageView }).reading = reading;
   return (
-    <main class="statistics">
-      <div class="stat-page">
-        <RangeKeys selection={selection} change={change} today={today} earliest={week.instrument!.earliest_month} />
-        <Dashboard selection={selection} week={week} view={view} at={at} zone={0} project="sample" />
-      </div>
+    <main class="statistics" aria-label="Statistics">
+      <Dashboard view={reading} sel={sel} picking={picking} change={(s, p = false) => set({ sel: s, picking: p })}
+        today={today} zone={0} at={at} project={project} back={project ? () => open(undefined) : undefined} open={open} names={names} totals={totals} />
     </main>
   );
 }
+// The check counts what draws again: which usage rows (with all inside them), the usage table around them, or anything
+// else. Preact names the hook that runs before a component draws `__r`; `diffed` runs once a component and all inside
+// it are drawn or passed over.
+const drawn = { rows: new Set<string>(), table: 0, other: 0 };
+let row: VNode | null = null, table: VNode | null = null;
+const hooks = options as typeof options & { __r?: (v: VNode) => void };
+const before = hooks.__r, after = options.diffed;
+hooks.__r = (v) => {
+  const type: unknown = v.type;
+  if (type === UsageGroup && !row) row = v;
+  if (type === UsagePanel && !table) table = v;
+  if (row) drawn.rows.add((row.props as unknown as { r: { key: string } }).r.key);
+  else if (table) drawn.table++;
+  else drawn.other++;
+  before?.(v);
+};
+options.diffed = (v) => {
+  if (v === row) row = null;
+  if (v === table) table = null;
+  after?.(v);
+};
+(window as unknown as { drawn: () => { rows: string[]; table: number; other: number } }).drawn = () => {
+  const now = { rows: [...drawn.rows].sort(), table: drawn.table, other: drawn.other };
+  drawn.rows.clear();
+  drawn.table = drawn.other = 0;
+  return now;
+};
 render(<Gallery />, document.body);

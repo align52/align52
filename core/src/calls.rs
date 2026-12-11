@@ -15,8 +15,8 @@ use crate::{questions, records, terminal};
 use align52_proto::call::{self, Call, Code, Error, Name};
 use align52_proto::{
     AddProject, Agents, CallId, Control, CoreStatus, DetectAgents, DeviceId, Empty, Identity,
-    Isolate, MAX_LINE, NO_SHARED_VERSION, Outcome, PrefKey, PrefValue, Project, ProjectId,
-    ProjectKind, Ref, Reply, Request, Retire, Rev, TerminalId, When, json_len,
+    Isolate, MAX_LINE, NO_SHARED_VERSION, Outcome, PrefValue, Project, ProjectId, ProjectKind, Ref,
+    Reply, Request, Retire, Rev, TerminalId, When, json_len,
 };
 use serde_json::Value;
 use std::path::PathBuf;
@@ -59,8 +59,67 @@ pub type Handler = fn(&mut Cx, Value) -> Option<Control>;
 /// The calls this build answers.
 fn handler(name: Name) -> Option<Handler> {
     let handler: Handler = match name {
+        Name::RemoteProjectBind => {
+            |cx, args| now::<call::RemoteProjectBind>(cx, args, crate::plan::board::bind)
+        }
+        Name::RemoteBoardApply => {
+            |cx, args| later::<call::RemoteBoardApply>(cx, args, crate::plan::board::apply)
+        }
+        Name::RemoteBoardAnchor => {
+            |cx, args| now::<call::RemoteBoardAnchor>(cx, args, crate::plan::board::check_anchor)
+        }
+        Name::RemoteBoardTransfer => {
+            |cx, args| now::<call::RemoteBoardTransfer>(cx, args, crate::plan::board::transfer)
+        }
+        Name::RemoteBoardPending => {
+            |cx, args| later::<call::RemoteBoardPending>(cx, args, crate::plan::board::pending)
+        }
+        Name::RemoteBoardGive => {
+            |cx, args| later::<call::RemoteBoardGive>(cx, args, crate::plan::board::give)
+        }
+        Name::HostBoardForward => return None,
+        #[cfg(unix)]
+        Name::FsList => |cx, args| later::<call::FsList>(cx, args, crate::remote::folders),
+        #[cfg(unix)]
+        Name::RemoteBind => |cx, args| later::<call::RemoteBind>(cx, args, crate::remote::bind),
+        #[cfg(unix)]
+        Name::RemoteKeyGrant => {
+            |cx, args| now::<call::RemoteKeyGrant>(cx, args, crate::remote::grant)
+        }
+        #[cfg(unix)]
+        Name::RemoteKeyInput => {
+            |cx, args| now::<call::RemoteKeyInput>(cx, args, crate::remote::input)
+        }
+        #[cfg(unix)]
+        Name::RemoteKeyOutput => {
+            |cx, args| now::<call::RemoteKeyOutput>(cx, args, crate::remote::output)
+        }
+        #[cfg(unix)]
+        Name::RemoteOpen => |cx, args| later::<call::RemoteOpen>(cx, args, crate::remote::open),
+        #[cfg(not(unix))]
+        Name::FsList
+        | Name::RemoteBind
+        | Name::RemoteKeyGrant
+        | Name::RemoteKeyInput
+        | Name::RemoteKeyOutput
+        | Name::RemoteOpen => return None,
         Name::Sub => |cx, args| now::<call::Sub>(cx, args, records::sub),
-        Name::Put => |cx, args| now::<call::Put>(cx, args, records::put),
+        Name::Put => |cx, args| {
+            let network = args
+                .get("sandbox_network")
+                .cloned()
+                .map(serde_json::from_value::<align52_proto::SandboxNetwork>)
+                .transpose();
+            now::<call::Put>(cx, args, |cx, put| {
+                records::put(
+                    cx,
+                    put,
+                    network.map_err(|_| {
+                        Error::new(Code::Invalid, "Choose a valid sandbox network.")
+                    })?,
+                )
+            })
+        },
         Name::Delete => |cx, args| now::<call::Delete>(cx, args, records::delete),
         Name::History => |cx, args| now::<call::History>(cx, args, records::history),
         Name::CoreStatus => |cx, args| now::<call::CoreStatus>(cx, args, status),
@@ -69,6 +128,62 @@ fn handler(name: Name) -> Option<Handler> {
         Name::ThoughtCapture => {
             |cx, args| now::<call::ThoughtCapture>(cx, args, |cx, c| capture(cx.core, c))
         }
+        Name::RemoteAgentCapture => |cx, args| {
+            now::<call::RemoteAgentCapture>(cx, args, |cx, start| {
+                let [command] = start.commands.as_slice() else {
+                    return Err(Error::new(
+                        Code::Invalid,
+                        "Choose one agent for the environment command.",
+                    ));
+                };
+                if !crate::secrets::remote()
+                    || !crate::agents::omits_environment()
+                    || start.capture.session_id.is_some()
+                    || start.capture.mode == Some(align52_proto::Mode::Note)
+                    || start.capture.agent.as_ref() != Some(&command.agent)
+                    || command.omitted
+                {
+                    return Err(Error::new(
+                        Code::Invalid,
+                        "Choose a new agent session on this environment.",
+                    ));
+                }
+                let agent = crate::agents::find(&command.agent)
+                    .ok_or_else(|| Error::new(Code::Invalid, "Choose an installed agent."))?;
+                crate::agents::judge(agent, &command.command).map_err(|_| {
+                    Error::new(Code::Invalid, "The environment start command is invalid.")
+                })?;
+                let id = start.capture.id;
+                // Repeating a receipt cannot replace the first command, even during isolation.
+                if effects::read(cx.core, |tx| tx.thought(id))?.is_some() {
+                    return capture(cx.core, start.capture);
+                }
+                cx.core.environment_starts.insert(id, command.clone());
+                let result = capture(cx.core, start.capture);
+                if result.is_err() {
+                    cx.core.environment_starts.remove(&id);
+                }
+                result
+            })
+        },
+        Name::RemoteCapture => |cx, args| {
+            now::<call::RemoteCapture>(cx, args, |cx, start| {
+                validate_launch_commands(&start.commands, start.capture.agent.as_deref())?;
+                capture_with(cx.core, start.capture, start.commands)
+            })
+        },
+        Name::RemoteTerminal => |cx, args| {
+            now::<call::RemoteTerminal>(cx, args, |cx, start| {
+                let selected = start.terminal.start.as_ref().ok_or_else(|| {
+                    Error::new(
+                        Code::Invalid,
+                        "The new terminal is missing its start settings.",
+                    )
+                })?;
+                validate_launch_commands(&start.commands, selected.agent.as_deref())?;
+                terminal::open(cx, start.terminal, &start.commands)
+            })
+        },
         Name::ThoughtStart => return None,
         Name::ThoughtStop => {
             |cx, args| event::<call::ThoughtStop>(cx, args, |r| Event::Stop { thought: r.id })
@@ -104,17 +219,6 @@ fn handler(name: Name) -> Option<Handler> {
         | Name::PlacingsCount
         | Name::PlacingsClear => return None,
         Name::AgentsDetect => |cx, args| later::<call::AgentsDetect>(cx, args, detect),
-        Name::ChatgptSignIn => {
-            |cx, args| now::<call::ChatgptSignIn>(cx, args, crate::chatgpt::sign_in)
-        }
-        Name::ChatgptSignOut => {
-            |cx, args| later::<call::ChatgptSignOut>(cx, args, crate::chatgpt::sign_out)
-        }
-        Name::OwnModelSet => |cx, args| later::<call::OwnModelSet>(cx, args, crate::own::save),
-        Name::OwnModelRemove => {
-            |cx, args| later::<call::OwnModelRemove>(cx, args, crate::own::remove)
-        }
-        Name::OwnModelList => |cx, args| later::<call::OwnModelList>(cx, args, crate::own::list),
         // The core makes this call; it never answers it.
         Name::ShimHold | Name::HostNotify => return None,
         Name::SessionHookPrompt => questions::hook_prompt,
@@ -149,11 +253,15 @@ fn handler(name: Name) -> Option<Handler> {
         }
         Name::AgentsUsage => |cx, args| now::<call::AgentsUsage>(cx, args, crate::usage::usage),
         Name::UsageRead => |cx, args| now::<call::UsageRead>(cx, args, crate::usage::view),
+        Name::ProjectOrigin => |cx, args| later::<call::ProjectOrigin>(cx, args, project_origin),
         Name::ProjectStartup => |cx, args| now::<call::ProjectStartup>(cx, args, startup_project),
         Name::PagesList => {
             |cx, args| later::<call::PagesList>(cx, args, crate::plan::pages::service::list)
         }
         Name::PagesGive => |cx, args| later::<call::PagesGive>(cx, args, crate::shim::give_page),
+        Name::PagesRunReceipt => |cx, args| {
+            now::<call::PagesRunReceipt>(cx, args, crate::plan::pages::service::run_receipt)
+        },
         Name::PagesCell => {
             |cx, args| later::<call::PagesCell>(cx, args, crate::plan::pages::run::cell)
         }
@@ -179,19 +287,15 @@ fn handler(name: Name) -> Option<Handler> {
         Name::SessionTurnUsage => {
             |cx, args| now::<call::SessionTurnUsage>(cx, args, crate::usage::turn)
         }
-        Name::SettingsModels => {
-            |cx, args| now::<call::SettingsModels>(cx, args, crate::helper::settings)
-        }
-        Name::LocalAgents => {
-            |cx, args| later::<call::LocalAgents>(cx, args, crate::local_model::available)
-        }
         Name::SettingsProject => {
             |cx, args| now::<call::SettingsProject>(cx, args, crate::plan::settings)
         }
         Name::LookAdd | Name::ProjectsOffer | Name::ProjectsLook | Name::ProjectsFind => {
             return None;
         }
-        Name::TerminalOpen => |cx, args| now::<call::TerminalOpen>(cx, args, terminal::open),
+        Name::TerminalOpen => {
+            |cx, args| now::<call::TerminalOpen>(cx, args, |cx, open| terminal::open(cx, open, &[]))
+        }
         Name::TerminalResize => |cx, args| now::<call::TerminalResize>(cx, args, terminal::resize),
         Name::TerminalStop => |cx, args| now::<call::TerminalStop>(cx, args, terminal::stop_call),
         Name::TerminalRuns => |cx, args| now::<call::TerminalRuns>(cx, args, terminal::runs_call),
@@ -221,6 +325,20 @@ fn handler(name: Name) -> Option<Handler> {
 const BOOTSTRAP: [Name; 2] = [Name::CoreStatus, Name::CoreRetire];
 
 fn offered(name: Name, v: u32) -> bool {
+    if matches!(
+        name,
+        Name::RemoteProjectBind
+            | Name::RemoteBoardPending
+            | Name::RemoteBoardApply
+            | Name::RemoteBoardGive
+            | Name::RemoteBoardTransfer
+            | Name::RemoteBoardAnchor
+    ) {
+        return v != NO_SHARED_VERSION;
+    }
+    if (name.as_str().starts_with("remote.") || name == Name::FsList) && !crate::secrets::remote() {
+        return false;
+    }
     v != NO_SHARED_VERSION || BOOTSTRAP.contains(&name)
 }
 
@@ -251,6 +369,11 @@ pub fn call(core: &mut Core, link: &Rc<Link>, peer: Peer, request: Request) {
             Code::Denied,
             format!("{name} is not for this caller"),
         )),
+        Some(Name::KeySet | Name::KeyRemove) if crate::secrets::remote() => Some(refuse(
+            id,
+            Code::Denied,
+            "Manage credentials on the connected laptop.".into(),
+        )),
         Some(n) => match handler(n) {
             None => Some(refuse(
                 id,
@@ -259,14 +382,16 @@ pub fn call(core: &mut Core, link: &Rc<Link>, peer: Peer, request: Request) {
             )),
             Some(handler) => {
                 let who = peer.who;
-                handler(
+                crate::plan::board::route(
                     &mut Cx {
                         core,
                         link,
                         who,
                         id,
                     },
+                    n,
                     args,
+                    handler,
                 )
             }
         },
@@ -285,10 +410,91 @@ fn refuse(id: CallId, code: Code, message: String) -> Control {
 fn now<C: Call>(
     cx: &mut Cx,
     args: Value,
-    handler: fn(&mut Cx, C::Args) -> Result<C::Result, Error>,
+    handler: impl FnOnce(&mut Cx, C::Args) -> Result<C::Result, Error>,
 ) -> Option<Control> {
     let result = C::args(args).and_then(|args| handler(cx, args));
     Some(C::reply(cx.id, result))
+}
+
+fn project_origin(cx: &mut Cx, args: Ref<ProjectId>) -> Option<Control> {
+    let project = match effects::read(cx.core, |tx| tx.project(args.id)) {
+        Ok(Some(p)) if p.open && p.git => p,
+        Ok(_) => return Some(call::ProjectOrigin::reply(cx.id, Ok(None))),
+        Err(e) => return Some(call::ProjectOrigin::reply(cx.id, Err(e))),
+    };
+    off_thread::<call::ProjectOrigin, _>(
+        cx,
+        move || checkout_repository(std::path::Path::new(&project.folder)),
+        |_, origin| Ok(origin),
+    )
+}
+
+fn checkout_repository(folder: &std::path::Path) -> Option<String> {
+    if !folder.join(".git").exists() {
+        return None;
+    }
+    let mut git = std::process::Command::new("git");
+    git.current_dir(folder).args([
+        "config",
+        "--local",
+        "--no-includes",
+        "--get",
+        "remote.origin.url",
+    ]);
+    for key in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CONFIG"] {
+        git.env_remove(key);
+    }
+    let output = crate::command::run(
+        git,
+        vec![],
+        std::time::Duration::from_secs(3),
+        4096,
+        std::sync::mpsc::channel(),
+    )
+    .ok()?;
+    if output.code != Some(0) {
+        return None;
+    }
+    repository_name(std::str::from_utf8(&output.out).ok()?.trim())
+}
+
+// Return only a public host and repository path. The raw origin never leaves the checkout.
+fn repository_name(origin: &str) -> Option<String> {
+    let (authority, path, default_port) = if let Some((scheme, rest)) = origin.split_once("://") {
+        let port = match scheme {
+            "https" => ":443",
+            "http" => ":80",
+            "ssh" => ":22",
+            "git" => ":9418",
+            _ => return None,
+        };
+        let (authority, path) = rest.split_once('/')?;
+        (authority, path, port)
+    } else {
+        let (authority, path) = origin.split_once(':')?;
+        (authority, path, "")
+    };
+    let host = authority.rsplit('@').next()?.to_ascii_lowercase();
+    let host = host.strip_suffix(default_port).unwrap_or(&host);
+    let path = path.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    if host.is_empty()
+        || host == "."
+        || !host
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b".-:[]".contains(&c))
+        || path.split('/').any(|p| {
+            p.is_empty()
+                || p == "."
+                || p == ".."
+                || !p
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._-~".contains(&c))
+        })
+    {
+        return None;
+    }
+    Some(format!("{host}/{path}"))
 }
 
 fn startup_project(
@@ -369,53 +575,78 @@ pub fn aside<T: Send + 'static>(
     });
 }
 
+/// The host attaches launch settings only to device calls starting work. Discard
+/// them before decoding the public call or hashing a persisted attempt.
+fn validate_launch_commands(
+    commands: &[crate::store::LaunchCommand],
+    selected: Option<&str>,
+) -> Result<(), Error> {
+    let invalid = || Error::new(Code::Invalid, "The laptop start command is invalid.");
+    if commands.len() > crate::agents::all().len() {
+        return Err(invalid());
+    }
+    for (i, c) in commands.iter().enumerate() {
+        let adapter = crate::agents::find(&c.agent).ok_or_else(invalid)?;
+        let words = crate::agents::judge(adapter, &c.command).map_err(|_| invalid())?;
+        if commands[..i].iter().any(|a| a.agent == c.agent)
+            || selected.is_some_and(|id| id != c.agent)
+            || (!crate::agents::command_parts(&words).0.is_empty()
+                && (crate::agents::omits_environment()
+                    || selected.is_none() && commands.len() != 1))
+        {
+            return Err(invalid());
+        }
+        crate::agents::check_sandbox_command(
+            &words,
+            std::env::var("ALIGN52_SANDBOX_NETWORK").ok().as_deref(),
+        )
+        .map_err(|why| Error::new(Code::Invalid, why))?;
+    }
+    Ok(())
+}
+
 /// `thought.capture`, naming the agent a new run of the thought would use:
 /// the one the capture names, else the one `fixture.script` names in a
-/// fixtures build, else the `agent` preference, else the registry's first.
-/// A preference naming an agent this build lacks is passed over. A
+/// fixtures build, else the last session’s agent, else the registry's first.
+/// An earlier session naming an agent this build lacks is passed over. A
 /// dictation's transcript is captured here too (design §8).
 pub fn capture(core: &mut Core, capture: align52_proto::Capture) -> Result<(), Error> {
-    check(core, &capture)?;
-    if let Some(address) = &capture.local_server {
-        let agent = capture.agent.as_deref().unwrap_or("");
-        let selected = effects::read(core, |tx| {
-            Ok((crate::own::connection(tx)?, crate::helper::choices(tx)?))
-        })?;
-        let Some(to) = selected
-            .0
-            .filter(|c| c.address == *address && crate::local_model::local(address))
-        else {
-            return Err(Error::new(
-                Code::Invalid,
-                "The selected local server is no longer configured.",
-            ));
-        };
-        let model = selected.1.agents_model.unwrap_or(to.model);
-        if !crate::local_model::AGENTS.contains(&agent)
-            || selected.1.disabled_agents.iter().any(|id| id == agent)
-            || capture.model.as_ref() != Some(&model)
-        {
-            return Err(Error::new(
-                Code::Invalid,
-                "The selected local agent or model is unavailable.",
-            ));
-        }
-    }
-    let pref = effects::read(core, |tx| tx.pref(PrefKey::Agent))
-        .ok()
-        .flatten();
-    let preferred = match pref.map(|p| p.value) {
-        Some(PrefValue::Agent(Some(name))) if crate::agents::live(&name).is_some() => Some(name),
-        _ => None,
-    };
+    capture_with(core, capture, vec![])
+}
+
+fn capture_with(
+    core: &mut Core,
+    capture: align52_proto::Capture,
+    commands: Vec<crate::store::LaunchCommand>,
+) -> Result<(), Error> {
+    check_capture(core, &capture, &commands)?;
+    let preferred = effects::read(core, |tx| tx.last_agent())?
+        .filter(|name| crate::agents::live(name).is_some());
     let agent = (capture.agent.clone())
         .or_else(|| core.seams.agent())
         .or(preferred)
         .unwrap_or_else(|| crate::agents::all()[0].id().into());
-    if capture.local_server.is_none() {
-        look(core, &agent);
+    if capture.session_id.is_none()
+        && let Some(effort) = capture.effort.as_deref()
+        && let Some(adapter) = crate::agents::find(&agent)
+    {
+        let choices = core.detected(&agent).and_then(|h| h.choices.as_ref());
+        crate::agents::choices::validate_effort(adapter, choices, capture.model.as_deref(), effort)
+            .map_err(|why| Error::new(Code::Invalid, why))?;
     }
-    effects::call(core, "thought.capture", Event::Capture { capture, agent })
+    look(core, &agent);
+    let id = capture.id;
+    effects::call_with(
+        core,
+        "thought.capture",
+        Event::Capture { capture, agent },
+        |tx| {
+            if !commands.is_empty() && tx.thought(id)?.is_none() {
+                tx.save_launch_commands("thought", id.uuid(), &commands)?;
+            }
+            Ok(())
+        },
+    )
 }
 
 /// Whether a capture names an agent this core has, which is neither
@@ -423,6 +654,14 @@ pub fn capture(core: &mut Core, capture: align52_proto::Capture) -> Result<(), E
 /// can be given. The agent a capture names is the one that runs it or
 /// nobody: it is refused here rather than run by another.
 pub fn check(core: &Core, capture: &align52_proto::Capture) -> Result<(), Error> {
+    check_capture(core, capture, &[])
+}
+
+fn check_capture(
+    core: &Core,
+    capture: &align52_proto::Capture,
+    commands: &[crate::store::LaunchCommand],
+) -> Result<(), Error> {
     let invalid = |why: String| Error::new(Code::Invalid, why);
     if capture.card_id.is_some() {
         return Err(invalid("Choose an open project.".into()));
@@ -431,9 +670,13 @@ pub fn check(core: &Core, capture: &align52_proto::Capture) -> Result<(), Error>
         let agent = crate::agents::find(name)
             .ok_or_else(|| invalid(format!("Align52 has no agent {name}")))?;
         // A follow-up keeps its session's agent, whatever the capture names.
-        if capture.session_id.is_none() && capture.local_server.is_none() {
-            crate::agents::usable(agent, core.detected(name))
-                .map_err(|why| Error::new(Code::Failed, why))?;
+        if capture.session_id.is_none() {
+            crate::agents::usable(
+                agent,
+                core.detected(name)
+                    .filter(|_| !commands.iter().any(|c| &c.agent == name)),
+            )
+            .map_err(|why| Error::new(Code::Failed, why))?;
         }
     }
     if let Some(model) = &capture.model {
@@ -442,6 +685,14 @@ pub fn check(core: &Core, capture: &align52_proto::Capture) -> Result<(), Error>
         if !fits || model.chars().any(char::is_control) {
             return Err(invalid(
                 "a model is 1 to 250 characters, none a control, not starting with -".into(),
+            ));
+        }
+    }
+    if let Some(effort) = &capture.effort {
+        let fits = !effort.is_empty() && effort.len() <= 64 && !effort.starts_with('-');
+        if !fits || effort.chars().any(char::is_control) {
+            return Err(invalid(
+                "an effort is 1 to 64 characters, none a control, not starting with -".into(),
             ));
         }
     }
@@ -610,6 +861,8 @@ fn add_found(
             aliases: Vec::new(),
             git,
             isolate: card.map_or(Isolate::Busy, |c| c.isolate),
+            sandbox_image: None,
+            sandbox_network: None,
             open: true,
             available: true,
         };
@@ -870,18 +1123,22 @@ fn detect(cx: &mut Cx, args: DetectAgents) -> Option<Control> {
     let mut asked = named.clone();
     asked.retain(|a| !(args.unchecked && looked.contains(&a.id())));
     looked.extend(asked.iter().map(|a| a.id()));
+    let refresh_named = named.clone();
     let rows = move |core: &Core| -> Vec<_> {
         let named = |id: &str| named.iter().any(|a| a.id() == id);
         let rows = all.iter().filter_map(|a| core.detected(a.id()));
         rows.filter(|row| named(&row.id)).cloned().collect()
     };
     if asked.is_empty() {
+        crate::agents::choices::refresh(cx.core, &refresh_named, false);
         let agents = rows(cx.core);
         return Some(call::AgentsDetect::reply(cx.id, Ok(Agents { agents })));
     }
+    let force_choices = !args.unchecked;
     let look = move || crate::agents::checks::detect_all(&asked);
     off_thread::<call::AgentsDetect, _>(cx, look, move |core, found| {
         core.set_agents(found).map_err(effects::stored)?;
+        crate::agents::choices::refresh(core, &refresh_named, force_choices);
         Ok(Agents { agents: rows(core) })
     })
 }
@@ -897,8 +1154,9 @@ fn look(core: &mut Core, agent: &str) {
     };
     core.looked.push(agent.id());
     let look = move || crate::agents::checks::detect(agent);
-    aside(core, look, |core, found| {
+    aside(core, look, move |core, found| {
         let _ = core.set_agents(found.into_iter().collect());
+        crate::agents::choices::refresh(core, &[agent], false);
     });
 }
 
@@ -933,18 +1191,14 @@ pub fn own_agents(core: &mut Core) {
 /// agents whose command changed: by their own commands where this core may
 /// run them by itself, else only whether their program is there. As the
 /// core starts, its first look sees them.
-pub fn agent_commands(core: &mut Core, changed: bool) {
-    let kept = effects::read(core, |tx| tx.pref(align52_proto::PrefKey::AgentCommands));
-    let list = match kept.ok().flatten().map(|pref| pref.value) {
-        Some(PrefValue::AgentCommands(list)) => list,
-        _ => Vec::new(),
-    };
+pub fn agent_commands(core: &mut Core, changed: bool) -> Result<(), Error> {
+    let list = effects::read(core, |tx| tx.start_commands())?;
     let agents = crate::agents::set_commands(&list);
-    crate::roles::shim::save_commands(core.terminals.data());
     if !changed || agents.is_empty() {
-        return;
+        return Ok(());
     }
     let (looks, asked) = (core.looks, crate::agents::at_start());
+    let refresh_agents = agents.clone();
     let look = move || {
         let detect = |a: &dyn crate::agents::Agent| looks && asked.iter().any(|b| b.id() == a.id());
         (agents.into_iter())
@@ -954,9 +1208,11 @@ pub fn agent_commands(core: &mut Core, changed: bool) {
             })
             .collect::<Vec<_>>()
     };
-    aside(core, look, |core, found| {
+    aside(core, look, move |core, found| {
         let _ = core.set_agents(found.unwrap_or_default());
+        crate::agents::choices::refresh(core, &refresh_agents, true);
     });
+    Ok(())
 }
 
 /// Lists the agents once as the core starts, off its thread, so the
@@ -985,5 +1241,72 @@ pub fn agents_at_start(core: &Core) {
     // Memory only: a revision not taken leaves the collection as it was.
     aside(core, look, |core, found| {
         let _ = core.put_agents(found.unwrap_or_default(), false);
+        let at_start = crate::agents::at_start();
+        crate::agents::choices::refresh(core, &at_start, false);
     });
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::repository_name;
+
+    #[test]
+    fn only_the_open_checkouts_local_origin_is_read() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path();
+        assert!(super::checkout_repository(repo).is_none());
+        let status = std::process::Command::new("git")
+            .args(["init", "--quiet"])
+            .current_dir(repo)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let include = repo.join("elsewhere");
+        std::fs::write(
+            &include,
+            "[remote \"origin\"]\nurl = git@example.org:elsewhere/project.git\n",
+        )
+        .unwrap();
+        let config = repo.join(".git/config");
+        std::fs::write(
+            &config,
+            format!("[include]\npath = {}\n", include.display()),
+        )
+        .unwrap();
+        assert!(super::checkout_repository(repo).is_none());
+        std::fs::write(
+            config,
+            "[remote \"origin\"]\nurl = git@Example.org:team/project.git\n",
+        )
+        .unwrap();
+        assert_eq!(
+            super::checkout_repository(repo).as_deref(),
+            Some("example.org/team/project")
+        );
+    }
+
+    #[test]
+    fn only_a_public_repository_name_leaves_the_checkout() {
+        for origin in [
+            "git@Code.example:team/Payments.git",
+            "ssh://git@code.example/team/Payments.git",
+            "ssh://git@code.example:22/team/Payments.git",
+            "https://code.example:443/team/Payments",
+            "https://fixture:placeholder@code.example/team/Payments.git/",
+        ] {
+            assert_eq!(
+                repository_name(origin).as_deref(),
+                Some("code.example/team/Payments")
+            );
+        }
+        for origin in [
+            "/var/git/repo",
+            "../checkout",
+            "file:///local/folder",
+            "https://code.example/team/repo?x=y",
+            "ssh://x/a/../b",
+        ] {
+            assert!(repository_name(origin).is_none());
+        }
+    }
 }

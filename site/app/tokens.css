@@ -1,25 +1,41 @@
 /* Instrument: the app's one design-token file (design/ui-directions/NOTES.md §4). Nothing else names a colour, a size,
    a radius or a duration, unless it is truly local to one component. Dark only. */
 :root{
+  /* The other themes mix these materials from their ground, pane and text below. */
+  --light:#fff; --light-rgb:255 255 255; --shade-rgb:0 0 0;
+  --terminal-selection:#30363d; --terminal-selected-text:#f0f3f6; --terminal-cursor-accent:#93dbff;
+  --well:#0e0e11;
+  --board-node:#1b1b1f;
+  --diagram-line:#4b4c53;
+  --diagram-quiet:#34353b;
+  --diagram-tie:#74757d;
+  --popover:#26262b;
+  --panel-top:#151519;
+  --checker-light:#1b1b1e;
+  --checker-dark:#141416;
+  --stat-bar:#c9cad2;
+  --stat-ink:#d4d5db;
+  --key-hover-face:#36363d;
+  --key-face-top:#303037;
+  --key-face-bottom:#28282e;
+  --key-down-bottom:#2b2b31;
+  --key-selected-top:#45454e;
+  --key-selected-bottom:#32323a;
   /* surfaces */
-  --bg:#0a0a0b;        /* window, sidebar, surface, rail: one black */
   --tab-bar:#000;      /* recessed tab bar behind inactive tabs */
   --raised:#111114;    /* nothing floats in the window; kept for host-drawn panels */
   --sheet:#000;        /* sheets */
-  --hover:rgb(255 255 255/.065);     /* a row or control under the pointer */
-  --sel:rgb(255 255 255/.1);       /* selected row, pressed row */
+  --hover:rgb(var(--light-rgb)/.065);     /* a row or control under the pointer */
+  --sel:rgb(var(--light-rgb)/.1);       /* selected row, pressed row */
   --fill:#1d1d22;      /* quiet button, answer under the pointer */
   --fill-hover:#2c2c32;
   --seam:#000;         /* the one-pixel divider between terminals */
-  --scrim:rgb(0 0 0/.5);
+  --scrim:rgb(var(--shade-rgb)/.5);
   --hint:#76777f;
-  --f-reading:400 round(15px*var(--ts),1px)/round(22px*var(--ts),1px) var(--ui);
   --dialog-radius:14px;
-  --dialog-scrim:rgb(0 0 0/.56);
-  --dialog-depth:var(--ring-surface),var(--top-light-surface),0 0 0 1px rgb(0 0 0/.55),0 32px 70px -12px rgb(0 0 0/.8);
+  --dialog-scrim:rgb(var(--shade-rgb)/.56);
+  --dialog-depth:var(--ring-surface),var(--top-light-surface),0 0 0 1px rgb(var(--shade-rgb)/.55),0 32px 70px -12px rgb(var(--shade-rgb)/.8);
   /* text */
-  --fg:#f5f5f7;        /* 17.7 : 1 on --bg */
-  --fg2:#afb0b8;       /*  8.0 : 1 */
   --fg3:var(--fg2);       /*  4.8 : 1; times, hints, disabled */
   --ink:#0d0d0e;       /* text on metal */
   /* The product whose mark is drawn, including marks shipped as artwork. */
@@ -29,26 +45,34 @@
   --agent-chatgpt:#ffffff;
   --agent-opencode:#eeeeee;
   --agent-pi:#4d9abf;
-  --agent-ollama:var(--fg);
-  --agent-own:var(--fg);
+  --agent-ollama:#f5f5f7;
+  --agent-own:#f5f5f7;
   --agent-you:var(--lit-ice);
+  /* Environment makers, in their published colours. */
+  --env-docker:#2496ed;
+  --env-ubuntu:#e95420;
+  --env-debian:#ed4777;
   --writer-new:#b9c3f6;
   --writer-seen:#8b8c93;
   --writer-glow:rgb(174 185 242/.65);
-  --field-fill:rgb(255 255 255/.045);
-  --field-edge:rgb(255 255 255/.06);
+  --r-field:3px 3px 0 0;
+  --field-bottom:rgb(223 228 236/.3);
+  --field-fill:rgb(var(--light-rgb)/.045);
+  --field-edge:rgb(var(--light-rgb)/.06);
   --field-focus:rgb(223 228 236/.3);
   --entry-key:rgb(255 255 255/.05);
-  --flow-fill:rgb(255 255 255/.03);
-  --flow-edge:rgb(255 255 255/.09);
-  /* lines */
-  --line:#222328; --line2:#37383f;
+  --flow-fill:rgb(var(--light-rgb)/.03);
+  --flow-edge:rgb(var(--light-rgb)/.09);
+
   /* meaning */
   --accent:#dfe4ec;    /* keyboard focus ring only */
   --asks:#f7b65c;      /* needs you */
   --fail:#f2706c;      /* failure, or the key that ends running work or discards work */
   --plus:var(--fg2); --minus:var(--fg3);              /* a diffstat's counts */
   --add:rgb(155 203 167/.09); --del:rgb(240 113 110/.09);  /* a diff's lines, under the sign that marks them */
+  /* a find in a terminal: a hairline ring round each match and the current one lit ice on a dark ice cell, a tick for each
+     on the terminal's edge, and the words a found line has round its match (workspace/terminal-find.tsx) */
+  --find-ring:#55565d; --find-lit:#18202c; --find-tick:#5a5b62; --find-dim:#8b8c93;
   /* Materials (NOTES §5): every control is one of four, on the ground above.
      Surface: opaque graphite of the ground's own family with a hairline round it, brighter along its
        top. The room's light stands around it and never shows through it, so it has no colour of its own.
@@ -58,12 +82,12 @@
      Focused writing fields use the quiet field edge. */
   --surface:var(--fill);
   --surface-lit:var(--sel);
-  --surface-edge:inset 0 1px 0 var(--line2),inset 0 0 0 1px var(--line),0 30px 60px -28px rgb(0 0 0/.85);
+  --surface-edge:inset 0 1px 0 var(--line2),inset 0 0 0 1px var(--line),0 30px 60px -28px rgb(var(--shade-rgb)/.85);
   --key:linear-gradient(180deg,#eceef1,#dde0e5);
   --key-edge:inset 0 1px 0 #fff,0 1px 0 #000,0 3px 7px -2px rgb(0 0 0/.75);
   --key-down:inset 0 1px 2px rgb(0 0 0/.28);
   --bloom:#c46f3c,#dc9a52 16%,#dfe4ec 33%,#8fb2d8 50%,#5f7fc0 66%,#a7789a 83%,#c46f3c;
-  --sheet-shadow:0 0 0 1px var(--line),0 30px 70px rgb(0 0 0/.7);
+  --sheet-shadow:0 0 0 1px var(--line),0 30px 70px rgb(var(--shade-rgb)/.7);
   /* Depth by rank (docs/build/same-page.md, “Depth by rank”). Every stroke is a shadow, so it stays crisp and never
      moves a layout. On this dark ground the ring and the top highlight carry the depth; what falls below is tight and
      near black. Nothing is sunk in: no inner well, no inset deeper than one hairline.
@@ -79,25 +103,25 @@
      (cards, panels, the opened entry), and inside a board's zoomable plane --depth-plane (the ring and one tight
      shadow, never blur layered on blur, and no shadow at the far zoom level). Rows, quiet keys and chips are flat: a
      wash under the pointer (--hover), deeper while pressed (--sel). */
-  --tray-depth:0 0 0 .5px rgb(255 255 255/.18),inset 0 .5px 0 rgb(255 255 255/.11),0 1px 2px rgb(0 0 0/.6),0 18px 36px -12px rgb(0 0 0/.92);
+  --tray-depth:0 0 0 .5px rgb(var(--light-rgb)/.18),inset 0 .5px 0 rgb(var(--light-rgb)/.11),0 1px 2px rgb(var(--shade-rgb)/.6),0 18px 36px -12px rgb(var(--shade-rgb)/.92);
   --tray-key-light:inset 0 .5px 0 rgb(255 255 255/.14);
   --tray-hint-fill:#1d1d21;
-  --tray-hint-depth:0 0 0 .5px rgb(255 255 255/.12),0 10px 20px -8px rgb(0 0 0/.8);
+  --tray-hint-depth:0 0 0 .5px rgb(var(--light-rgb)/.12),0 10px 20px -8px rgb(var(--shade-rgb)/.8);
   --tray-ease:cubic-bezier(.22,1,.36,1);
   --ring-key:0 0 0 .5px rgb(255 255 255/.17);
   --ring-key-hover:0 0 0 .5px rgb(255 255 255/.26);
   --ring-main:0 0 0 .5px rgb(0 0 0/.5);
-  --ring-surface:0 0 0 .5px rgb(255 255 255/.15);
-  --ring-plane:0 0 0 1px rgb(255 255 255/.11);
+  --ring-surface:0 0 0 .5px rgb(var(--light-rgb)/.15);
+  --ring-plane:0 0 0 1px rgb(var(--light-rgb)/.11);
   --top-light-key:inset 0 .5px 0 rgb(255 255 255/.16);
   --top-light-main:inset 0 1px 0 rgb(255 255 255/.95);
-  --top-light-surface:inset 0 .5px 0 rgb(255 255 255/.09);
+  --top-light-surface:inset 0 .5px 0 rgb(var(--light-rgb)/.09);
   --bottom-shade-main:inset 0 -1px 0 rgb(13 13 14/.12);
   --contact-key:0 1px 1px rgb(0 0 0/.6),0 2px 5px -2px rgb(0 0 0/.55);
   --contact-main:0 1px 1px rgb(0 0 0/.6);
   --soft-main:0 4px 10px -3px rgb(0 0 0/.6);
-  --soft-surface:0 1px 2px rgb(0 0 0/.5),0 16px 32px -12px rgb(0 0 0/.85);
-  --shadow-plane:0 2px 5px -1px rgb(0 0 0/.6);
+  --soft-surface:0 1px 2px rgb(var(--shade-rgb)/.5),0 16px 32px -12px rgb(var(--shade-rgb)/.85);
+  --shadow-plane:0 2px 5px -1px rgb(var(--shade-rgb)/.6);
   --halo-main:0 0 12px -1px rgb(223 228 236/.22);
   --sheen-main:linear-gradient(180deg,#f2f4f6,#e9ebef 45%,#dcdfe4);
   --sheen-main-hover:linear-gradient(180deg,#f7f8f9,#eff1f3 45%,#e3e6ea);
@@ -131,6 +155,7 @@
   --f-question:500 round(16px*var(--ts),1px)/round(22px*var(--ts),1px) var(--ui);  /* a question, wherever it is asked; a thought in the capture sheet; a find field */
   --f-title:600 round(13px*var(--ts),1px)/round(18px*var(--ts),1px) var(--ui);     /* where you are: the window's and a sheet's title; and the word on a key and on the default answer */
   --f-label:500 round(13px*var(--ts),1px)/round(18px*var(--ts),1px) var(--ui);     /* a row's label: a thought, a workspace, a setting */
+  --f-reading:400 round(15px*var(--ts),1px)/round(22px*var(--ts),1px) var(--ui);   /* words written for an agent: a prompt, a note in Send to agent */
   --f-text:400 round(13px*var(--ts),1px)/round(18px*var(--ts),1px) var(--ui);      /* running text: a brief, an answer, a summary */
   --f-small:400 round(12px*var(--ts),1px)/round(16px*var(--ts),1px) var(--ui);     /* secondary text: a session, a tab, a fact, a quiet button */
   --f-section:600 round(11px*var(--ts),1px)/round(14px*var(--ts),1px) var(--ui);   /* a section's label: Workspaces, Running, Results, Terminal */
@@ -158,6 +183,10 @@
   --fact-column-gap:18px; --outline-indent:52px; --outline-entry-indent:60px;
   --doc-column-gap:36px; --doc-chapter-gap:44px; --doc-heading-pad:26px;
   --stat-row-pad:7px; --stat-block-radius:5px;
+  --compact-gap:6px; --compact-inset:10px; --label-gap:20px;
+  --theme-label-gap:7px; --tight-gap:3px; --mark-gap:5px; --mark-inset:22px; --detail-inset:14px;
+  --board-note-top:13px; --board-note-bottom:15px; --bin-label-width:56px;
+  --r-control:4px; --r-segment:8px; --r-panel:12px;
   --hairline:1px; --optical-inset:2px;
   --r-tick:1px; --r-small:2px; --r-round:50%;
   --r-tree:6px;  /* the elbow of a tree line that hangs detail under its row (Depth by rank) */
@@ -195,6 +224,14 @@
   --t-sheet:var(--t-pane-in); --t-fast:var(--t-menu-out); --t-side:var(--t-pane-in);
   --ease:cubic-bezier(.16,1,.3,1); --ease-fold:cubic-bezier(.4,0,1,1);
   --ease-glide:cubic-bezier(.65,0,.35,1);   /* along a path */
+  /* The instrument reveals chart layers and digits in the order they are read. */
+  --t-stat-panel:500ms; --t-stat-row:420ms; --t-stat-digit:900ms; --t-stat-pixel:550ms;
+  --t-stat-stack-delay:240ms; --t-stat-bar-delay:260ms; --t-stat-stack-step:40ms;
+  --t-stat-digit-step:28ms; --t-stat-cell-step:45ms; --t-stat-live:2400ms;
+  --t-stat-sweep-step:370ms; --t-stat-dot-step:150ms;
+  --ease-control:ease; --ease-out:ease-out; --ease-stat-sweep:cubic-bezier(.45,0,.55,1);
+  --ease-pixel:steps(3,end); --ease-pixel-pair:steps(2,end);
+  --ease-pixel-edge:steps(2,jump-none); --ease-pixel-step:steps(1);
   --ease-slide:var(--ease); --ease-linear:linear; --ease-breathe:ease-in-out;
   --spring:linear(0,.039,.134,.258,.393,.524,.644,.748,.833,.901,.952,.989,1.013,1.028,1.036,1.038,1.037,1.034,1.029,1.024,1.019,1.014,1.01,1.007,1);  /* growing: 4 % past the end */
   --spring-drop:linear(0,.055,.192,.372,.564,.744,.897,1.016,1.097,1.144,1.162,1.158,1.139,1.111,1.08,1.049,1.023,1.002,.987,.978,.974,.974,.976,.981,.986,.991,.995,.999,1.002,1.003,1.004,1.004,1);  /* landing: 16 % past the end and back */
@@ -204,3 +241,190 @@
 :root[data-text=large]{--ts:1.15}
 /* The picture panel, board 10. The person names each ink. */
 :root{--sketch-violet:#b79cf2;--sketch-green:#7fd3a0;--sketch-pink:#f08db4;--sketch-blue:#7fb4f5}
+
+/* The root owns the active palette. Each miniature samples the same palette locally. */
+:where([data-theme="graphite"]), :root {
+  --bg: #0a0a0b;
+  --pane: #1a1a1f;
+  --line: #222328;
+  --line2: #37383f;
+  --fg: #f5f5f7;
+  --fg2: #afb0b8;
+  --terminal-text: #c9d1d9;
+  --ansi-black: #717a85;
+  --ansi-red: #f47067;
+  --ansi-green: #57ab5a;
+  --ansi-yellow: #c69026;
+  --ansi-blue: #539bf5;
+  --ansi-magenta: #b083f0;
+  --ansi-cyan: #39c5cf;
+  --ansi-white: #909dab;
+  --ansi-bright-black: #768390;
+  --ansi-bright-red: #ff938a;
+  --ansi-bright-green: #6bc46d;
+  --ansi-bright-yellow: #daaa3f;
+  --ansi-bright-blue: #6cb6ff;
+  --ansi-bright-magenta: #dcbdfb;
+  --ansi-bright-cyan: #56d4dd;
+  --ansi-bright-white: #cdd9e5;
+}
+[data-theme="black"] {
+  --bg: #000000;
+  --pane: #141416;
+  --line: #1b1b1e;
+  --line2: #303036;
+  --fg: #f5f5f7;
+  --fg2: #a9aab2;
+  --terminal-text: #c9d1d9;
+  --ansi-black: #6d7580;
+  --ansi-red: #f47067;
+  --ansi-green: #57ab5a;
+  --ansi-yellow: #c69026;
+  --ansi-blue: #539bf5;
+  --ansi-magenta: #b083f0;
+  --ansi-cyan: #39c5cf;
+  --ansi-white: #a2acb8;
+  --ansi-bright-black: #6e7884;
+  --ansi-bright-red: #ff938a;
+  --ansi-bright-green: #6bc46d;
+  --ansi-bright-yellow: #daaa3f;
+  --ansi-bright-blue: #6cb6ff;
+  --ansi-bright-magenta: #dcbdfb;
+  --ansi-bright-cyan: #56d4dd;
+  --ansi-bright-white: #e6edf3;
+  --light-rgb:245 245 247; --shade-rgb:0 0 0;
+}
+[data-theme="slate"] {
+  --bg: #0f1319;
+  --pane: #1a1f28;
+  --line: #232a35;
+  --line2: #384253;
+  --fg: #eef2f7;
+  --fg2: #a9b3c2;
+  --terminal-text: #c8d1dd;
+  --ansi-black: #747e91;
+  --ansi-red: #ee7b7d;
+  --ansi-green: #7fbf8e;
+  --ansi-yellow: #dcb76a;
+  --ansi-blue: #79a8e8;
+  --ansi-magenta: #b99be3;
+  --ansi-cyan: #6cc3cf;
+  --ansi-white: #a9b4c4;
+  --ansi-bright-black: #7a879c;
+  --ansi-bright-red: #f69a9b;
+  --ansi-bright-green: #9ad1a6;
+  --ansi-bright-yellow: #ebcb86;
+  --ansi-bright-blue: #9cc4f8;
+  --ansi-bright-magenta: #cfb6ee;
+  --ansi-bright-cyan: #8fd5de;
+  --ansi-bright-white: #e3e9f1;
+  --light-rgb:238 242 247; --shade-rgb:7 9 11;
+}
+[data-theme="umber"] {
+  --bg: #12100e;
+  --pane: #1f1b18;
+  --line: #2a2521;
+  --line2: #423a33;
+  --fg: #f5efe7;
+  --fg2: #b9afa3;
+  --terminal-text: #d8cfc3;
+  --ansi-black: #837a72;
+  --ansi-red: #e8736b;
+  --ansi-green: #a3b46a;
+  --ansi-yellow: #d9a55a;
+  --ansi-blue: #84a9c0;
+  --ansi-magenta: #cf8aa0;
+  --ansi-cyan: #86b59b;
+  --ansi-white: #b5a99a;
+  --ansi-bright-black: #8f8377;
+  --ansi-bright-red: #f2918a;
+  --ansi-bright-green: #b9c983;
+  --ansi-bright-yellow: #e8bb74;
+  --ansi-bright-blue: #a0c0d4;
+  --ansi-bright-magenta: #e0a5b8;
+  --ansi-bright-cyan: #a0c9b2;
+  --ansi-bright-white: #ece2d5;
+  --light-rgb:245 239 231; --shade-rgb:8 7 6;
+}
+
+:root:is([data-theme="black"],[data-theme="slate"],[data-theme="umber"]) {
+  --well:color-mix(in srgb,var(--bg),var(--pane) 44%);
+  --board-node:var(--pane);
+  --diagram-line:color-mix(in srgb,var(--line2),var(--fg2) 19%);
+  --diagram-quiet:color-mix(in srgb,var(--line),var(--line2) 85%);
+  --diagram-tie:color-mix(in srgb,var(--line2),var(--fg2) 51%);
+  --popover:color-mix(in srgb,var(--pane),var(--line2) 44%);
+  --panel-top:color-mix(in srgb,var(--bg),var(--pane) 70%);
+  --checker-light:var(--pane);
+  --checker-dark:color-mix(in srgb,var(--bg),var(--pane) 60%);
+  --stat-bar:color-mix(in srgb,var(--fg2),var(--fg) 38%);
+  --stat-ink:color-mix(in srgb,var(--fg2),var(--fg) 54%);
+  --light:var(--fg);
+  --seam:color-mix(in srgb,var(--bg) 42%,black);
+  --tab-bar:var(--seam);
+  --raised:color-mix(in srgb,var(--bg),var(--pane) 48%);
+  --sheet:var(--pane);
+  --fill:color-mix(in srgb,var(--pane),var(--line) 27%);
+  --fill-hover:color-mix(in srgb,var(--pane),var(--line2) 59%);
+  --hint:color-mix(in srgb,var(--fg2),var(--line2) 44%);
+  --writer-seen:color-mix(in srgb,var(--fg2),var(--line2) 30%);
+  --find-ring:color-mix(in srgb,var(--line2),var(--fg2) 26%);
+  --find-tick:color-mix(in srgb,var(--line2),var(--fg2) 31%);
+  --find-dim:var(--writer-seen);
+  --find-lit:color-mix(in srgb,var(--bg),var(--lit-ice) 13%);
+  --tray-hint-fill:var(--fill);
+  --terminal-selection:var(--line2);
+  --terminal-selected-text:var(--fg);
+}
+
+/* Pressable materials are recomputed at each theme boundary, including the miniature windows. */
+:root, [data-theme] {
+  /* radius system */
+  --r-key:7px;--t-run-request:2.4s;--ease-run-request:ease-in-out;--action-h:28px;--pad-tight:5px;
+  --r-panel:calc(var(--r-key) + var(--pad-tight));
+  --r-sheet:var(--r-panel);
+  --r-card:var(--r-panel);--inset-card:6px;--r-card-picture:calc(var(--r-card) - var(--inset-card));
+  --r-menu:var(--r-panel);--pad-menu:var(--pad-tight);--r-menu-item:calc(var(--r-menu) - var(--pad-menu));
+  --r-tray:var(--r-panel);--pad-tray:var(--pad-tight);--r-tool:calc(var(--r-tray) - var(--pad-tray));
+  --r-segment:var(--r-key);--pad-track:2px;--r-track:calc(var(--r-segment) + var(--pad-track));
+  --cap-h:18px;--r-cap:calc(var(--r-key) - (var(--action-h) - var(--cap-h)) / 2);
+  --switch-h:20px;--pad-switch:2px;--r-switch:calc(var(--switch-h) / 2);--r-knob:calc(var(--r-switch) - var(--pad-switch));
+  --r-tile:8px;--r-hint:var(--r-key);--r-stage:16px;
+  /* key padding and glyph rule: one for every key, measured ink to edge and ink to ink */
+  --key-font:500 13px/18px var(--ui);--commit-font:600 13px/18px var(--ui);--cap-font:500 12px/18px var(--ui);
+  --key-ink-pad:10px;--key-gap:6px;
+  /* the words' own side bearings (SF at 13 px) come out of the padding and the gaps, so the space is ink to ink */
+  --bearing-in:.9px;--bearing-out:.7px;--session-ring-inset:.33px;
+  /* the line box sits .42 px low against the cap height: the words are lifted by it; glyphs sit on the x-height centre */
+  --text-lift:.84px;--glyph-drop:1.6px;
+  --glyph-stroke:1.5px;--glyph-tone:.7;
+
+  /* faces, mixed from the pane */
+  --key-face:color-mix(in srgb,var(--pane),#fff 8%);--key-face-hover:color-mix(in srgb,var(--pane),#fff 12%);
+  --key-face-down:color-mix(in srgb,var(--pane),#fff 5%);--key-off:color-mix(in srgb,var(--pane),#fff 3%);
+  --key-disabled-ink:color-mix(in srgb,var(--fg2) 60%,var(--pane));
+  /* one edge: a border whose colour runs from the top light down the sides to the lower edge */
+  --edge-w:1px;--edge-box:1px;
+  --action-edge:linear-gradient(180deg,rgb(255 255 255/.17),rgb(255 255 255/.085) 42%,rgb(255 255 255/.06) 64%,rgb(0 0 0/.24));
+  --key-edge-hover:linear-gradient(180deg,rgb(255 255 255/.25),rgb(255 255 255/.13) 42%,rgb(255 255 255/.09) 64%,rgb(0 0 0/.24));
+  --key-edge-down:linear-gradient(180deg,rgb(0 0 0/.38),rgb(255 255 255/.04) 55%,rgb(255 255 255/.07));
+  --key-edge-off:linear-gradient(rgb(255 255 255/.035),rgb(255 255 255/.035));
+  --key-shadow:0 1px 1px rgb(0 0 0/.4),0 1px 2px -1px rgb(0 0 0/.4);
+  --commit-face:linear-gradient(180deg,#f2f4f6,#e9ebef 45%,#dcdfe4);--commit-face-hover:linear-gradient(180deg,#f7f8f9,#eff1f3 45%,#e3e6ea);
+  --commit-face-down:linear-gradient(180deg,#d9dce1,#e2e5e9);
+  --commit-edge:linear-gradient(180deg,#ffffff,#e6e8ec 40%,#c4c7cd);
+  --commit-edge-down:linear-gradient(180deg,#b9bcc2,#dcdfe4 50%,#e4e6ea);
+  --commit-shadow:0 1px 1px rgb(0 0 0/.55),0 2px 5px -2px rgb(0 0 0/.5);--commit-glow:0 0 12px -1px rgb(223 228 236/.22);
+  --quiet-hover:rgb(255 255 255/.065);--quiet-down:rgb(255 255 255/.1);--track:rgb(255 255 255/.04);
+  --action-surface-edge:linear-gradient(180deg,rgb(255 255 255/.15),rgb(255 255 255/.075) 24%,rgb(255 255 255/.06));
+  --surface-edge-hover:linear-gradient(180deg,rgb(255 255 255/.24),rgb(255 255 255/.12) 24%,rgb(255 255 255/.1));
+  --surface-shadow:0 1px 2px rgb(0 0 0/.5),0 10px 20px -12px rgb(0 0 0/.85);
+  --sheet-shadow:0 0 0 1px rgb(0 0 0/.55),0 24px 48px -16px rgb(0 0 0/.8);
+  --ice:#9cc4f8;--selection-edge:linear-gradient(rgb(156 196 248/.92),rgb(156 196 248/.92));
+  --selection-glow:0 0 0 3px rgb(156 196 248/.18),0 0 36px -6px rgb(156 196 248/.4);--focus:#dfe4ec;
+}
+@media (min-resolution:2dppx){:root, [data-theme]{--edge-w:.5px;
+  --action-edge:linear-gradient(180deg,rgb(255 255 255/.24),rgb(255 255 255/.13) 42%,rgb(255 255 255/.1) 64%,rgb(0 0 0/.45));
+  --key-edge-hover:linear-gradient(180deg,rgb(255 255 255/.32),rgb(255 255 255/.19) 42%,rgb(255 255 255/.14) 64%,rgb(0 0 0/.45));
+  --action-surface-edge:linear-gradient(180deg,rgb(255 255 255/.22),rgb(255 255 255/.12) 24%,rgb(255 255 255/.1));
+  --surface-edge-hover:linear-gradient(180deg,rgb(255 255 255/.32),rgb(255 255 255/.18) 24%,rgb(255 255 255/.15))}}

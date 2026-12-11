@@ -124,7 +124,15 @@ fn a_run_is_the_direct_child_of_a_new_terminal_and_has_its_sessions_token() {
     assert_eq!(row.agent.as_deref(), Some("fixture"));
     assert_eq!(row.cwd, s.w.model.projects[&s.project].folder);
     let guide = std::fs::read_to_string(Path::new(&row.cwd).join(".align52/guide.md")).unwrap();
-    for command in ["show", "built", "read", "still-true", "bin"] {
+    for command in [
+        "show",
+        "chosen",
+        "built",
+        "read",
+        "still-true",
+        "bin",
+        "note",
+    ] {
         assert!(guide.contains(&format!("align52 {command} ")));
     }
     // The adapter's command line, its program found on the PATH: no shell.
@@ -135,7 +143,7 @@ fn a_run_is_the_direct_child_of_a_new_terminal_and_has_its_sessions_token() {
     let canonical = |p: &str| std::fs::canonicalize(p).unwrap();
     assert_eq!(canonical(&row.argv[2]), canonical(EXE));
     assert_eq!(row.argv.len(), 4);
-    assert!(row.argv[3].eq("fix the build"));
+    assert_eq!(row.argv[3], "[prompt]");
     // It runs, and its hooks reach its own session with its token.
     let mut agent = screen(&s, terminal);
     agent.until("fix the build");
@@ -171,6 +179,127 @@ fn an_agent_not_installed_fails_its_run_says_why_and_leaves_nothing_running() {
     assert_eq!(running(&mut s), 0);
 }
 
+#[cfg(unix)]
+#[test]
+fn queued_sheet_prompt_reaches_only_the_ready_agent_on_each_target() {
+    for (remote, initial) in [(false, ""), (true, ""), (true, "hello")] {
+        let data = Folder::new("startup-gate");
+        use std::os::unix::fs::PermissionsExt;
+        agents(&data.0);
+        let bin = data.0.join("startup-agent");
+        std::fs::create_dir(&bin).unwrap();
+        let wrapper = bin.join("fixture-agent");
+        std::fs::write(
+            &wrapper,
+            r#"#!/bin/sh
+agent="$(dirname "$0")/../agents/fixture-agent"
+for arg do case "$arg" in *hello*) exit 7;; esac; done
+case " $* " in
+  *" --hook "*) exec "$agent" "$@" startup-gate:. ;;
+  *) exec "$agent" "$@" ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if remote {
+            // The Linux remote service reads a login shell. System profiles
+            // may replace the inherited PATH before the user's profile runs.
+            let home = data.0.join("home");
+            std::fs::create_dir_all(&home).unwrap();
+            std::fs::write(
+                home.join(".profile"),
+                "export PATH=\"$HOME/../startup-agent:$PATH\"\n",
+            )
+            .unwrap();
+        }
+        let path = path_with(&bin);
+        let core = Core::start_env(
+            &data.0,
+            &[],
+            &[
+                ("PATH", &path),
+                ("ALIGN52_REMOTE_SERVICE", if remote { "1" } else { "0" }),
+            ],
+        );
+        let mut scene = Scene::on(core, data).running("fixture");
+        let capture = ThoughtId::mint();
+        scene.w.ok::<call::ThoughtCapture>(&Capture {
+            project_id: Some(scene.project),
+            agent: Some("fixture".into()),
+            ..typed(capture, initial)
+        });
+        launched(&mut scene, capture);
+        let id = scene.w.model.thought(capture).session_id.unwrap();
+        let session = scene.w.model.session(id);
+        let term = session.terminal_id.unwrap_or_else(|| {
+            panic!(
+                "startup fixture did not launch (remote={remote}): {:?}",
+                session.error
+            )
+        });
+        assert!(
+            !scene.w.model.terminals[&term]
+                .argv
+                .iter()
+                .any(|arg| arg.contains("hello"))
+        );
+        let q = scene.shown();
+        let mut client = scene.core.device();
+        let project_id = scene.project;
+        let send = initial.is_empty().then(|| {
+            std::thread::spawn(move || {
+                client
+                    .call::<call::PagesGive>(&align52_proto::GivePage {
+                        target: None,
+                        page: None,
+                        version: None,
+                        project_id,
+                        session_id: id,
+                        text: "hello".into(),
+                        bracketed: false,
+                    })
+                    .unwrap()
+                    .unwrap();
+            })
+        });
+        scene.w.until("core queued the prompt", |m| {
+            m.session(id).activity.iter().any(|a| a == "Prompt waiting")
+        });
+        let dir = scene.data.0.join("app");
+        std::fs::write(dir.join("send-ready"), []).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !dir.join("before-ready").is_file() {
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(std::fs::read(dir.join("before-ready")).unwrap().is_empty());
+        scene.w.sync();
+        assert_eq!(scene.w.model.question(q).state, QuestionState::Open);
+        std::fs::write(dir.join("close-menu"), []).unwrap();
+        if let Some(send) = send {
+            send.join().unwrap();
+        }
+        let mut screen = Screen::open(&scene.core, term);
+        screen.until("fixture received the line");
+        std::fs::write(dir.join("delivered"), []).unwrap();
+        scene.w.until("fixture received its line and exited", |m| {
+            m.sessions
+                .get(&id)
+                .is_none_or(|s| s.state == SessionState::Ended)
+        });
+        assert!(std::fs::read(dir.join("before-close")).unwrap().is_empty());
+        let bytes = std::fs::read(dir.join("after-ready")).unwrap();
+        if initial.is_empty() {
+            assert_eq!(bytes, b"hello\r");
+        } else {
+            assert!(bytes.starts_with(b"\x1b[200~hello"));
+            assert!(bytes.ends_with(b"\x1b[201~\r"));
+            assert_eq!(bytes.windows(5).filter(|word| *word == b"hello").count(), 1);
+        }
+    }
+}
+
 #[test]
 fn what_an_agent_waits_on_in_its_terminal_before_it_is_ready_asks_to_be_answered_there() {
     // As Claude Code's folder-trust dialog: shown before any hook runs, so
@@ -194,7 +323,8 @@ fn what_an_agent_waits_on_in_its_terminal_before_it_is_ready_asks_to_be_answered
     assert_eq!(s.w.model.session(session).state, SessionState::Starting);
     // Drawn again, it is the same question.
     agent.line("print:Do you trust the files in this folder?");
-    // Answered in the terminal: the agent goes on and is ready.
+    // Answered in the terminal: the agent clears its menu and goes on.
+    agent.line(r"emit:\e[2J\e[Hfixture ready");
     agent.line("event:ready");
     s.w.until("answered in the terminal", |m| {
         m.question(q).state == QuestionState::Answered
@@ -988,7 +1118,7 @@ fn a_client_attached_answers_what_a_run_asks_and_the_core_does_not() {
 
 #[cfg(unix)]
 #[test]
-fn silent_at_start_agent_leaves_starting_when_running_and_works_on_first_prompt() {
+fn silent_agent_waits_for_a_person_to_start_its_first_turn() {
     // 1. Adopted by the shim: a stand-in agent that never sends a startup event
     //    leaves "starting" as soon as its process runs, turns to "working" on
     //    its first prompt, and returns its tab to a plain shell if it exits early.
@@ -1012,7 +1142,7 @@ fn silent_at_start_agent_leaves_starting_when_running_and_works_on_first_prompt(
     s.w.until("adopted session waits at prompt without hooks", |m| {
         m.sessions
             .values()
-            .any(|x| x.adopted && x.state == SessionState::Idle)
+            .any(|x| x.adopted && x.state == SessionState::Starting)
     });
     let adopted =
         s.w.model
@@ -1023,7 +1153,7 @@ fn silent_at_start_agent_leaves_starting_when_running_and_works_on_first_prompt(
             .clone();
     assert_eq!(
         (adopted.state, adopted.turn, adopted.thought_id),
-        (SessionState::Idle, 0, None)
+        (SessionState::Starting, 0, None)
     );
     assert_eq!(
         s.w.model.terminals[&shell].agent.as_deref(),
@@ -1049,7 +1179,7 @@ fn silent_at_start_agent_leaves_starting_when_running_and_works_on_first_prompt(
     s.w.until("second adopted session waits at prompt", |m| {
         m.sessions
             .values()
-            .any(|x| x.adopted && x.id != adopted.id && x.state == SessionState::Idle)
+            .any(|x| x.adopted && x.id != adopted.id && x.state == SessionState::Starting)
     });
     let early =
         s.w.model
@@ -1081,7 +1211,7 @@ fn silent_at_start_agent_leaves_starting_when_running_and_works_on_first_prompt(
             .get(&empty_id)
             .and_then(|t| t.session_id)
             .and_then(|id| m.sessions.get(&id))
-            .is_some_and(|x| x.terminal_id.is_some() && x.state == SessionState::Idle)
+            .is_some_and(|x| x.terminal_id.is_some() && x.state == SessionState::Starting)
     });
     let sid = s2.w.model.thought(empty_id).session_id.unwrap();
     let term = s2.w.model.session(sid).terminal_id.unwrap();
@@ -1091,7 +1221,7 @@ fn silent_at_start_agent_leaves_starting_when_running_and_works_on_first_prompt(
             s2.w.model.session(sid).turn,
             s2.w.model.session(sid).thought_id
         ),
-        (SessionState::Idle, 0, None)
+        (SessionState::Starting, 0, None)
     );
     assert_eq!(
         s2.w.model.thought(empty_id).phase,
@@ -1153,8 +1283,8 @@ fn sending_to_an_ended_session_with_a_resume_handle_starts_a_session_carrying_ha
         row.argv
     );
     assert!(
-        row.argv.iter().any(|arg| arg == text),
-        "expected send text in argv: {:?}",
+        row.argv.last().is_some_and(|arg| arg == "[prompt]"),
+        "expected a redacted prompt in argv: {:?}",
         row.argv
     );
 

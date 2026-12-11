@@ -1,0 +1,74 @@
+/* The host imports this sheet. The core also appends it to the board's self-contained kit. */
+.kit-key {
+  --face:linear-gradient(var(--key-face),var(--key-face));
+  --edge:var(--action-edge);
+  --shadow:var(--key-shadow);
+  display:inline-flex; align-items:center; justify-content:center; flex:0 0 auto;
+  box-sizing:border-box; width:fit-content; min-width:0; max-width:100%; height:var(--action-h);
+  padding:0 calc(var(--key-ink-pad) - var(--edge-box) - var(--bearing-out)) var(--text-lift)
+    calc(var(--key-ink-pad) - var(--edge-box) - var(--bearing-in));
+  gap:calc(var(--key-gap) - var(--bearing-in) - var(--bearing-out));
+  border:var(--edge-w) solid transparent; border-radius:var(--r-key);
+  color:var(--fg); font:var(--key-font); white-space:nowrap; text-decoration:none;
+  background:var(--face) padding-box,var(--edge) border-box; box-shadow:var(--shadow);
+  -webkit-user-select:none; user-select:none;
+}
+.kit-key:is(:hover,[data-show=hover]) {
+  --face:linear-gradient(var(--key-face-hover),var(--key-face-hover)); --edge:var(--key-edge-hover);
+}
+.kit-key:is(:active,[data-show=pressed]) {
+  transform:scale(.97); --face:linear-gradient(var(--key-face-down),var(--key-face-down)); --edge:var(--key-edge-down); --shadow:none;
+}
+.kit-key[data-rank=primary] {
+  --face:var(--commit-face); --edge:var(--commit-edge); --shadow:var(--commit-shadow),var(--commit-glow);
+  font:var(--commit-font); color:var(--ink);
+}
+.kit-key[data-rank=primary]:is(:hover,[data-show=hover]) { --face:var(--commit-face-hover); }
+.kit-key[data-rank=primary]:is(:active,[data-show=pressed]) { --face:var(--commit-face-down); --edge:var(--commit-edge-down); --shadow:none; }
+.kit-key[data-rank=quiet] { color:var(--fg2); background:transparent; box-shadow:none; }
+.kit-key[data-rank=quiet]:is(:hover,[data-show=hover]) { background:var(--quiet-hover); color:var(--fg); }
+.kit-key[data-rank=quiet]:is(:active,[data-show=pressed]) { transform:none; background:var(--quiet-down); color:var(--fg); }
+.kit-key[data-tone=gone], .kit-key.danger { color:var(--fail); }
+.kit-key:is(:focus-visible,[data-show=focus]) { outline:2px solid var(--focus); outline-offset:2px; }
+.kit-key:disabled { opacity:1; transform:none; --face:linear-gradient(var(--key-off),var(--key-off)); --edge:var(--key-edge-off); --shadow:none; color:var(--key-disabled-ink); }
+.kit-key[data-square] { width:var(--action-h); padding:0; }
+.kit-key kbd { display:inline; min-width:0; height:auto; padding:0; background:none; box-shadow:none;
+  font:var(--cap-font); color:inherit; opacity:.72; }
+.kit-key>.i { display:block; flex:none; width:14px; height:14px; fill:none; stroke:currentColor;
+  stroke-width:1.5px; stroke-linejoin:round; stroke-linecap:round; opacity:var(--glyph-tone); }
+.kit-key:not([data-square])>.i { position:relative; top:var(--glyph-drop); }
+.kit-key>.i[data-icon=plus] { width:8px; height:8px; }
+.kit-key>.i[data-icon=chev] { width:5px; height:8px; }
+.kit-key>.i[data-icon=play] { width:7px; height:8px; }
+.kit-key>.i[data-icon=chev-down] { width:8px; height:5px; }
+/* A tight glyph has no typographic side bearing. Only the word beside it does. */
+.kit-key:not([data-square]):has(>svg:first-child) { padding-left:calc(var(--key-ink-pad) - var(--edge-box)); }
+.kit-key:not([data-square]):has(>svg:last-child) { padding-right:calc(var(--key-ink-pad) - var(--edge-box)); }
+.kit-key:not([data-square])>svg:first-child { margin-right:var(--bearing-out); }
+.kit-key:not([data-square])>svg:last-child { margin-left:var(--bearing-in); }
+.kit-key:not([data-square])>.i:not([data-icon]) { top:0; }
+.kit-key[data-optical]:not([data-square]) {
+  padding-inline:calc(var(--key-ink-pad) - var(--edge-box)); gap:var(--key-gap);
+}
+.kit-key[data-optical]:not([data-square]) > :is(svg,span,b,strong,kbd) {
+  margin-inline:var(--ink-before,0px) var(--ink-after,0px);
+}
+.kit-key[data-optical] > .i:is([data-icon=chart],[data-icon=board]) {
+  --ink-before:-1.1px; --ink-after:-1.1px; top:0;
+}
+.kit-key[data-optical] > .amark { --ink-before:-1.5px; --ink-after:-1.5px; }
+.kit-key[data-optical] > .i[data-icon=copy] {
+  --ink-before:-2px; --ink-after:-1.75px; top:0;
+}
+.kit-key[aria-busy=true] { pointer-events:none; }
+
+:is(.seg,.st-seg,.kit-view-switch) { display:inline-flex; align-items:center; gap:2px; padding:var(--pad-track); border-radius:var(--r-track); background:var(--track); }
+:is(.seg,.st-seg,.kit-view-switch) .kit-key { height:calc(var(--action-h) - 2 * var(--pad-track)); }
+.switch { position:relative; flex:none; width:32px; height:var(--switch-h); border-radius:var(--r-switch);
+  background:var(--track); box-shadow:inset 0 0 0 1px rgb(255 255 255/.06); }
+.switch span { position:absolute; box-sizing:border-box; top:var(--pad-switch); left:var(--pad-switch); width:16px; height:16px;
+  border:var(--edge-w) solid transparent; border-radius:var(--r-knob); box-shadow:0 1px 2px rgb(0 0 0/.55);
+  background:linear-gradient(var(--key-face-hover),var(--key-face-hover)) padding-box,var(--action-edge) border-box; }
+.switch[aria-checked=true] { background:#cfd3da; box-shadow:none; }
+.switch[aria-checked=true] span { left:14px; background:linear-gradient(#f7f8fa,#e6e8ec) padding-box,linear-gradient(#fff,#b9bdc4) border-box; }
+.switch:disabled { opacity:.4; }

@@ -19,15 +19,17 @@ mod login;
 mod native;
 mod open;
 mod presence;
+mod sandbox;
 mod speech;
 #[rustfmt::skip] // The core owns this shared file and formats it with its rules.
 #[path = "../../core/src/move_gate.rs"]
 mod move_gate;
+mod targets;
 mod tray;
 mod update;
 mod workspace;
 
-use crate::core::{Core, Link, Stream};
+use crate::core::{Connection, Core, Link};
 use align52_proto::{QuestionId, Role};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -48,9 +50,27 @@ struct Host {
     core: OnceLock<Arc<Core>>,
     link: OnceLock<Arc<Link>>,
     /// Each page's connection to the core, by window label.
-    pages: Mutex<Pages<Stream>>,
+    pages: Mutex<Pages<Arc<PageWriter>>>,
+    targets: Arc<targets::Manager>,
+    sandboxes: Arc<sandbox::HostSandboxes>,
+    local_status: Mutex<tray::Status>,
     /// The question `glance` names, which affirm and deny act on.
     question: Mutex<Option<QuestionId>>,
+}
+
+struct PageWriter {
+    received: std::sync::mpsc::SyncSender<(u64, bool)>,
+    board_subscription: align52_proto::Uuid,
+    board_group: Mutex<align52_proto::Uuid>,
+    route: Option<(align52_proto::Uuid, u64)>,
+    stream: Mutex<Connection>,
+    stop: Mutex<Connection>,
+}
+impl PageWriter {
+    fn shutdown(&self, how: Shutdown) -> std::io::Result<()> {
+        let _ = self.received.try_send((0, false));
+        self.stop.lock().unwrap().shutdown(how)
+    }
 }
 
 /// Which app this is. A build with the `review` feature (only `scripts/build-review.sh` sets it, with
@@ -126,6 +146,13 @@ impl<T> Pages<T> {
         self.held.remove(label)
     }
 
+    fn forget_window(&mut self, label: &str) -> Vec<T> {
+        let prefix = format!("{label}/");
+        let keys: Vec<_> =
+            self.asked.keys().filter(|k| k.as_str() == label || k.starts_with(&prefix)).cloned().collect();
+        keys.iter().filter_map(|k| self.forget(k)).collect()
+    }
+
     fn get_mut(&mut self, label: &str) -> Option<&mut T> {
         self.held.get_mut(label)
     }
@@ -135,13 +162,41 @@ impl<T> Pages<T> {
 /// whole frames or not. An empty message means the connection ended. Made on a thread of its own once the core is
 /// there, which at a start may be a while: the page waits for its welcome, and the app does not.
 #[tauri::command]
-fn bridge_open(webview: tauri::Webview, frames: Channel<InvokeResponseBody>, app: AppHandle) -> Result<(), String> {
+fn bridge_open(
+    webview: tauri::Webview,
+    frames: Channel<InvokeResponseBody>,
+    app: AppHandle,
+    target: Option<align52_proto::Uuid>,
+    generation: Option<u64>,
+    secondary: Option<bool>,
+) -> Result<(), String> {
     let label = webview.label().to_owned();
-    let asked = app.state::<Host>().pages.lock().unwrap().ask(&label);
+    let primary = app.state::<Host>().targets.target(&label);
+    if target.is_some() && !workspace::is_window(&label) {
+        return Err("Only a workspace window can subscribe to environments.".into());
+    }
+    if target.is_some() != generation.is_some() || target.is_some_and(|id| id.is_nil()) && generation != Some(0) {
+        return Err("The environment page has an invalid connection address.".into());
+    }
+    let slot = match (secondary == Some(true), target) {
+        (true, Some(id)) if id != primary.unwrap_or_default() => format!("{label}/{id}"),
+        (false, Some(id)) if Some(id) == primary => label.clone(),
+        (false, None) => label.clone(),
+        _ => return Err("The selected environment has changed.".into()),
+    };
+    if target.is_none() {
+        reset_page(&app, &label);
+    }
+    let asked = app.state::<Host>().pages.lock().unwrap().ask(&slot);
     std::thread::spawn(move || {
         let host = app.state::<Host>();
-        let opened = host.core.wait().connect(Role::Page, &format!("align52-app {label}"));
-        let Ok((stream, first)) = opened else {
+        let core = host.core.wait();
+        let destination = target.or(primary).filter(|id| !id.is_nil());
+        let opened = destination.map(|id| host.targets.page_for(core, &label, id, generation)).unwrap_or_else(|| {
+            core.connect(Role::Page, &format!("align52-app {label}"))
+                .map(|(s, b)| (Connection::Local(s), b, target.map(|id| (id, 0))))
+        });
+        let Ok((stream, first, route)) = opened else {
             // As a refused connection always ended: the page starts over a moment later.
             let _ = frames.send(InvokeResponseBody::Raw(Vec::new()));
             return;
@@ -153,7 +208,17 @@ fn bridge_open(webview: tauri::Webview, frames: Channel<InvokeResponseBody>, app
         // Held first, then the window looked at: a window closed before the hold is found gone, one closed after it
         // lets go of it as its page is forgotten. Either way no connection the core would keep streams for is held
         // for a window that is gone.
-        let held = host.pages.lock().unwrap().hold(&label, asked, stream);
+        let Ok(stop) = reader.try_clone() else { return };
+        let (received, acknowledgements) = std::sync::mpsc::sync_channel(1);
+        let writer = Arc::new(PageWriter {
+            received,
+            board_subscription: align52_proto::Uuid::new_v4(),
+            board_group: Mutex::new(align52_proto::Uuid::new_v4()),
+            route,
+            stop: Mutex::new(stop),
+            stream: Mutex::new(stream),
+        });
+        let held = host.pages.lock().unwrap().hold(&slot, asked, writer);
         let replaced = match held {
             Ok(replaced) => replaced,
             // A page that asked since holds the label's connection: this one is no one's.
@@ -166,21 +231,71 @@ fn bridge_open(webview: tauri::Webview, frames: Channel<InvokeResponseBody>, app
             let _ = old.shutdown(Shutdown::Both);
         }
         if app.get_webview_window(&label).is_none() {
-            if let Some(stream) = host.pages.lock().unwrap().gone(&label, asked) {
+            if let Some(stream) = host.pages.lock().unwrap().gone(&slot, asked) {
                 let _ = stream.shutdown(Shutdown::Both);
             }
             return;
         }
-        let mut receiving = frames.send(InvokeResponseBody::Raw(first)).is_ok();
-        let mut buf = vec![0u8; 64 << 10];
-        while receiving {
-            let Ok(n @ 1..) = reader.read(&mut buf) else { break };
-            receiving = frames.send(InvokeResponseBody::Raw(buf[..n].to_vec())).is_ok();
+        let mut sequence = 0u64;
+        let mut deliver = |bytes: Vec<u8>| {
+            let Some((target, generation)) = route else {
+                return frames.send(InvokeResponseBody::Raw(bytes)).is_ok();
+            };
+            let ended = bytes.is_empty();
+            sequence += 1;
+            let envelope =
+                json!({"target":target,"generation":generation,"connection":asked,"sequence":sequence,"bytes":bytes});
+            if frames.send(InvokeResponseBody::Json(envelope.to_string())).is_err() {
+                return false;
+            }
+            if ended {
+                return true;
+            }
+            match acknowledgements.recv_timeout(std::time::Duration::from_secs(30)) {
+                Ok((n, true)) if n == sequence => true,
+                Ok((n, false)) if n == sequence => {
+                    host.targets.invalid_frame(target, generation);
+                    false
+                }
+                _ => false,
+            }
+        };
+        if deliver(first) {
+            match &mut reader {
+                Connection::Remote(channel) => {
+                    // Keep the inner frame bounded across outer mux chunks. Its payload stays opaque here.
+                    loop {
+                        match core::read_frame(channel) {
+                            Ok(frame) => {
+                                if !deliver(frame) {
+                                    break;
+                                }
+                            }
+                            Err(e) => {
+                                if e.kind() == std::io::ErrorKind::InvalidData {
+                                    if let Some((id, generation)) = route {
+                                        host.targets.invalid_frame(id, generation);
+                                    }
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+                Connection::Local(stream) => {
+                    let mut buf = vec![0u8; 64 << 10];
+                    while let Ok(n @ 1..) = stream.read(&mut buf) {
+                        if !deliver(buf[..n].to_vec()) {
+                            break;
+                        }
+                    }
+                }
+            }
         }
-        if let Some(stream) = host.pages.lock().unwrap().gone(&label, asked) {
+        if let Some(stream) = host.pages.lock().unwrap().gone(&slot, asked) {
             let _ = stream.shutdown(Shutdown::Both);
         }
-        let _ = frames.send(InvokeResponseBody::Raw(Vec::new()));
+        let _ = deliver(Vec::new());
     });
     Ok(())
 }
@@ -189,41 +304,115 @@ fn bridge_open(webview: tauri::Webview, frames: Channel<InvokeResponseBody>, app
 /// for it and answers its terminals' questions again while no window is attached (design §9).
 fn forget_page(app: &AppHandle, label: &str) {
     live_page::forget(label);
-    if let Some(stream) = app.state::<Host>().pages.lock().unwrap().forget(label) {
+    app.state::<Host>().targets.close_window(app, label);
+    reset_page(app, label);
+}
+fn reset_page(app: &AppHandle, label: &str) {
+    let host = app.state::<Host>();
+    let mut pages = host.pages.lock().unwrap();
+    let streams = pages.forget_window(label);
+    drop(pages);
+    for stream in streams {
         let _ = stream.shutdown(Shutdown::Both);
+    }
+}
+
+/// A selection changes the webview's primary connection, including when its
+/// old transport is already gone and can no longer wake the page reader.
+fn switch_page(app: &AppHandle, label: &str) {
+    reset_page(app, label);
+    if let Some(window) = app.get_webview_window(label) {
+        let _ = window.reload();
+    }
+}
+
+/// A remote reader can have one unconsumed IPC delivery per window. A late
+/// acknowledgement from a previous page cannot release the replacement.
+#[tauri::command]
+fn bridge_received(
+    webview: tauri::Webview,
+    host: tauri::State<Host>,
+    connection: u64,
+    sequence: u64,
+    valid: bool,
+    secondary: Option<align52_proto::Uuid>,
+) {
+    let pages = host.pages.lock().unwrap();
+    let slot = secondary.map(|id| format!("{}/{id}", webview.label()));
+    let page = slot.as_deref().unwrap_or(webview.label());
+    if pages.asked.get(page) == Some(&connection) {
+        if let Some(writer) = pages.held.get(page).filter(|w| w.route.is_some()) {
+            let _ = writer.received.try_send((sequence, valid));
+        }
     }
 }
 
 /// Frames from the page to the core, already encoded; the host does not read them.
 #[tauri::command]
-fn bridge_send(webview: tauri::Webview, request: tauri::ipc::Request, host: tauri::State<Host>) -> Result<(), String> {
+fn bridge_send(
+    webview: tauri::Webview,
+    request: tauri::ipc::Request,
+    host: tauri::State<Host>,
+) -> Result<Vec<Value>, String> {
     let InvokeBody::Raw(bytes) = request.body() else { return Err("frames travel as bytes".into()) };
+    let target = request.headers().get("x-align52-target");
+    let generation = request.headers().get("x-align52-generation");
+    let route = match (target, generation) {
+        (None, None) => None,
+        (Some(t), Some(g)) => Some((
+            t.to_str().ok().and_then(|v| v.parse().ok()).ok_or("invalid target")?,
+            g.to_str().ok().and_then(|v| v.parse().ok()).ok_or("invalid generation")?,
+        )),
+        _ => return Err("incomplete environment address".into()),
+    };
+    let label = webview.label();
     let mut pages = host.pages.lock().unwrap();
-    let stream = pages.get_mut(webview.label()).ok_or("no connection")?;
-    stream.write_all(bytes).map_err(|e| e.to_string())
+    let slot = if request.headers().contains_key("x-align52-secondary") {
+        let (id, _) = route.ok_or("The environment address is missing.")?;
+        format!("{label}/{id}")
+    } else {
+        label.to_owned()
+    };
+    let writer = pages.get_mut(&slot).cloned().ok_or("The environment page is disconnected.")?;
+    drop(pages);
+    if route != writer.route {
+        return Err("The page connection has changed.".into());
+    }
+    let mut refused = Vec::new();
+    let marked = if workspace::is_window(webview.label()) {
+        host.targets.board_frame(
+            route.map(|r| r.0).unwrap_or_default(),
+            writer.board_subscription,
+            &writer.board_group,
+            bytes,
+            &mut refused,
+        )?
+    } else {
+        None
+    };
+    let result = writer.stream.lock().unwrap().write_all(marked.as_deref().unwrap_or(bytes));
+    result.map(|()| refused).map_err(|e| e.to_string())
 }
 
-/// A `host.*` call from the page, answered here: the reply frame.
-#[cfg(not(windows))]
-#[tauri::command]
-fn bridge_host(webview: tauri::Webview, app: AppHandle, frame: String) -> String {
-    host_call(&app, webview.label(), &frame)
-}
-
-/// On Windows a call is answered from the event loop, not from inside the web view's own callback, where Tauri
-/// would run it: the folder dialog runs a message loop of its own until it is closed, and WebView2 allows none
-/// inside one of its callbacks.
-#[cfg(windows)]
+/// Native pickers run on the event loop. Remote requests can wait for mux
+/// credit or another process, so the webview stays available for sign-in.
 #[tauri::command]
 async fn bridge_host(webview: tauri::Webview, app: AppHandle, frame: String) -> String {
+    let page = webview.label().to_owned();
+    let call = serde_json::from_str::<Value>(&frame).unwrap_or_default();
+    let name = call["name"].as_str().unwrap_or("");
+    if name.starts_with("host.environment")
+        || name.starts_with("host.sandbox_")
+        || matches!(name, "host.open" | "host.frame") && app.state::<Host>().targets.target(&page).is_some()
+    {
+        return tauri::async_runtime::spawn_blocking(move || host_call(&app, &page, &frame)).await.unwrap_or_default();
+    }
     let (answer, mut answered) = tauri::async_runtime::channel(1);
-    let (to, page) = (app.clone(), webview.label().to_owned());
+    let to = app.clone();
     let asked = app.run_on_main_thread(move || drop(answer.try_send(host_call(&to, &page, &frame))));
     match (asked, answered.recv().await) {
         (Ok(()), Some(reply)) => reply,
-        _ => {
-            json!({"t": "reply", "id": null, "err": {"code": "unknown", "message": "the app is quitting"}}).to_string()
-        }
+        _ => json!({"t":"reply","id":call["id"],"err":{"code":"unknown","message":"The app is quitting."}}).to_string(),
     }
 }
 
@@ -232,9 +421,24 @@ fn host_call(app: &AppHandle, page: &str, frame: &str) -> String {
     let call: Value = serde_json::from_str(frame).unwrap_or_default();
     let (id, args) = (call["id"].clone(), &call["args"]);
     let outcome = match call["name"].as_str().unwrap_or_default() {
-        "host.voice_status" => {
-            tray::capture_status(app, args["error"].as_str());
-            Ok(Value::Null)
+        name if name.starts_with("host.environment") => app.state::<Host>().targets.call(app, page, name, args),
+        name if name.starts_with("host.sandbox_") => {
+            return reply_frame(&id, app.state::<Host>().sandboxes.call(app, page, name, args));
+        }
+        "host.pick" if app.state::<Host>().targets.target(page).is_some() => {
+            Err("Choose a folder in the environment.".into())
+        }
+        "host.open"
+            if app.state::<Host>().targets.target(page).is_some()
+                && align52_proto::web(args["target"].as_str().unwrap_or("")) != align52_proto::Web::Remote =>
+        {
+            let host = app.state::<Host>();
+            host.targets.open(page, args)
+        }
+        "host.show"
+            if page == workspace::PROMPT && args["at"].as_str().is_some_and(|at| at.starts_with("sheet-start:")) =>
+        {
+            show_target(app, align52_proto::Uuid::nil(), args["at"].as_str().unwrap()).map(|_| Value::Null)
         }
         "host.show" => workspace::show(app, args["at"].as_str()).map(|_| Value::Null).map_err(|e| e.to_string()),
         "host.ready" => {
@@ -298,6 +502,13 @@ fn host_call(app: &AppHandle, page: &str, frame: &str) -> String {
         // Where a preview's frame loads a file from (frames.rs): given only once the web view is held to this
         // machine's own addresses.
         "host.frame" if !workspace::confined(page) => Err("The preview frame is unavailable.".into()),
+        "host.frame" if app.state::<Host>().targets.target(page).is_some() => {
+            let host = app.state::<Host>();
+            host.core
+                .get()
+                .ok_or_else(|| STARTING.to_string())
+                .and_then(|core| host.targets.preview(core.clone(), page, args))
+        }
         "host.frame" => {
             let Some((core, link)) = started(app) else { return reply_to(&id, Err(STARTING.into())) };
             let worktrees = core.data.join("worktrees");
@@ -347,21 +558,40 @@ const STARTING: &str = "Align52's core is still starting";
 /// Affirm and deny act on the question `glance` names, from any app.
 fn input(app: &AppHandle, action: &str) {
     let host = app.state::<Host>();
-    let Some(question) = *host.question.lock().unwrap() else { return };
-    let Some(link) = host.link.get() else { return };
+    let Some(selected) = selected(&host) else { return };
+    answer(selected, action);
+}
+type Selected = (align52_proto::Uuid, QuestionId, Arc<Link>);
+fn answer((target, question, link): Selected, action: &str) {
     let action = action.to_owned();
     link.call("input", json!({"action": action, "question": question}), move |outcome| {
-        log(json!({"event": "input", "action": action, "outcome": outcome}))
+        if target.is_nil() {
+            log(json!({"event": "input", "action": action, "outcome": outcome}));
+        } else {
+            log(json!({"event":"input","action":action,"ok":matches!(outcome,align52_proto::Outcome::Ok(_))}));
+        }
     });
 }
 
 /// The question the answer keys act on, as the rule needs it. One the host has not heard the row of yet is
 /// answered as before: the core says whether the answer fits.
+fn selected(host: &Host) -> Option<Selected> {
+    if let Some(id) = *host.question.lock().unwrap() {
+        Some((align52_proto::Uuid::nil(), id, host.link.get()?.clone()))
+    } else {
+        host.targets.question()
+    }
+}
 fn asks(app: &AppHandle) -> Option<presence::Asks> {
     let host = app.state::<Host>();
-    let id = (*host.question.lock().unwrap())?;
-    let questions = host.link.get()?.questions.lock().unwrap();
-    questions.get(&id).cloned()
+    let (target, id, link) = selected(&host)?;
+    let questions = link.questions.lock().unwrap();
+    let mut q = questions.get(&id)?.clone();
+    if !target.is_nil() {
+        q.target = Some(target);
+        q.session = q.session.map(|s| format!("{target}/{s}"));
+    }
+    Some(q)
 }
 
 /// What the host's own connection heard besides `glance`: the open questions changed, or a question opened.
@@ -370,7 +600,13 @@ fn heard(app: &AppHandle, heard: core::Heard) {
         core::Heard::Questions => {
             presence::question(app, asks(app));
         }
-        core::Heard::Status(state) => tray::update(app, state),
+        core::Heard::Status(state) => {
+            let host = app.state::<Host>();
+            *host.local_status.lock().unwrap() = state.clone();
+            tray::update(app, host.targets.status(state));
+        }
+        core::Heard::Snapshot => app.state::<Host>().targets.restore_boards(app, align52_proto::Uuid::nil()),
+        core::Heard::Previews(..) => {}
     }
 }
 
@@ -379,14 +615,30 @@ fn heard(app: &AppHandle, heard: core::Heard) {
 fn glance(app: &AppHandle, g: align52_proto::Glance) {
     let question = g.question;
     let host = app.state::<Host>();
-    let before = std::mem::replace(&mut *host.question.lock().unwrap(), question);
+    let before = selected(&host).is_some();
+    *host.question.lock().unwrap() = question;
     presence::question(app, asks(app));
     // A review build has none of them (keys.rs `TAKES`): they are the person's own Align52's.
-    if before.is_some() != question.is_some() {
-        keys::asking(app, question.is_some());
+    if before != selected(&host).is_some() {
+        keys::asking(app, selected(&host).is_some());
     }
 }
 
+fn refresh_questions(app: &AppHandle) {
+    let host = app.state::<Host>();
+    tray::update(app, host.targets.status(host.local_status.lock().unwrap().clone()));
+    presence::question(app, asks(app));
+    keys::asking(app, selected(&host).is_some());
+}
+fn show_target(app: &AppHandle, id: align52_proto::Uuid, at: &str) -> Result<(), String> {
+    let host = app.state::<Host>();
+    if host.targets.target(workspace::LABEL).unwrap_or_default() != id {
+        workspace::after_reload(workspace::LABEL, at);
+        host.targets.call(app, workspace::LABEL, "host.environment_connect", &json!({"target":id}))?;
+        return workspace::show(app, None).map_err(|error| error.to_string());
+    }
+    workspace::show(app, Some(at)).map_err(|error| error.to_string())
+}
 fn passive_run() -> bool {
     std::env::var_os("ALIGN52_PASSIVE").is_some()
 }
@@ -397,48 +649,91 @@ fn pressed(app: &AppHandle, key: presence::Key) {
     if key == presence::Key::Capture {
         update::daily(app);
     }
-    let goes = presence::situation().key(key);
+    let selected = selected(&app.state::<Host>());
+    let mut situation = presence::situation();
+    situation.question = selected.as_ref().and_then(|(_, id, link)| link.questions.lock().unwrap().get(id).cloned());
+    let goes = situation.key(key);
     log(json!({"event": "key", "key": format!("{key:?}"), "goes": format!("{goes:?}")}));
     match goes {
         presence::Goes::NewTask => workspace::capture(app),
-        presence::Goes::Question(id) => drop(workspace::show(app, Some(&format!("question:{id}")))),
-        presence::Goes::Core(action) => input(app, action),
+        presence::Goes::Question(id) => {
+            if let Some((target, _, _)) = selected {
+                let _ = show_target(app, target, &format!("question:{id}"));
+            }
+        }
         presence::Goes::Nothing => {}
     }
 }
 
-// “Terminals first”: the workspace records a held shortcut without taking focus.
-static BACKGROUND_KEY: Mutex<Option<(Shortcut, bool)>> = Mutex::new(None);
+// Keep the background talk registration until its own release, even after the
+// session sheet takes focus or the person cancels with Escape.
+static BACKGROUND_KEY: Mutex<Option<Shortcut>> = Mutex::new(None);
 
 pub fn background_held() -> bool {
     BACKGROUND_KEY.lock().unwrap().is_some()
 }
 
-fn shortcut_event(app: &AppHandle, key: &Shortcut, state: ShortcutState) {
+#[derive(Debug, PartialEq, Eq)]
+enum KeyEdge {
+    TalkDown,
+    TalkUp,
+    Command,
+    Ignore,
+}
+
+fn key_edge(held: &mut Option<Shortcut>, key: Shortcut, talk: bool, front: bool, state: ShortcutState) -> KeyEdge {
     if state == ShortcutState::Released {
-        let held = {
-            let mut held = BACKGROUND_KEY.lock().unwrap();
-            held.take_if(|(pressed, _)| pressed == key)
-        };
-        if let Some((_, talk)) = held {
-            workspace::background_key(app, false, talk);
+        return if held.take_if(|pressed| *pressed == key).is_some() { KeyEdge::TalkUp } else { KeyEdge::Ignore };
+    }
+    if !talk {
+        return KeyEdge::Command;
+    }
+    if front || held.is_some() {
+        return KeyEdge::Ignore;
+    }
+    *held = Some(key);
+    KeyEdge::TalkDown
+}
+
+fn shortcut_event(app: &AppHandle, key: &Shortcut, state: ShortcutState) {
+    let talk = keys::background_talk(key);
+    let front = presence::status_front();
+    let edge = key_edge(&mut BACKGROUND_KEY.lock().unwrap(), *key, talk, front, state);
+    match edge {
+        KeyEdge::TalkDown => workspace::talk_down(app),
+        KeyEdge::TalkUp => {
+            workspace::talk_up(app);
             keys::sync_talk(app, presence::status_front());
         }
-        return;
+        KeyEdge::Command => shortcut(app, key),
+        KeyEdge::Ignore => {}
     }
-    let talk = keys::background_talk(key);
-    let capture = keys::CAPTURE.lock().unwrap().as_ref().and_then(keys::system).as_ref() == Some(key);
-    if (talk || capture) && !presence::status_front() {
-        if background_held() {
-            return;
+}
+
+#[cfg(test)]
+mod speech_keys {
+    use super::*;
+    #[test]
+    fn mac_and_windows_separate_session_press_from_speech_and_keep_the_release() {
+        for mac in [true, false] {
+            let talk = keys::system(&align52_proto::Shortcut::talk(mac)).unwrap();
+            let start = keys::system(&align52_proto::Shortcut::capture(mac)).unwrap();
+            let waiting =
+                keys::system(&align52_proto::Shortcut::answer(mac, align52_proto::AnswerKey::Question)).unwrap();
+            let mut held = None;
+            use ShortcutState::{Pressed, Released};
+            for key in [start, waiting] {
+                assert_ne!(key, talk);
+                assert_eq!(key_edge(&mut held, key, key == talk, false, Pressed), KeyEdge::Command);
+                assert_eq!(key_edge(&mut held, key, key == talk, false, Released), KeyEdge::Ignore);
+            }
+            assert_eq!(key_edge(&mut held, talk, true, false, Pressed), KeyEdge::TalkDown);
+            assert_eq!(key_edge(&mut held, talk, true, true, Pressed), KeyEdge::Ignore);
+            assert_eq!(key_edge(&mut held, start, false, true, Released), KeyEdge::Ignore);
+            assert_eq!(key_edge(&mut held, talk, true, true, Released), KeyEdge::TalkUp);
+            assert!(held.is_none());
+            assert_eq!(key_edge(&mut held, talk, true, true, Pressed), KeyEdge::Ignore);
         }
-        *BACKGROUND_KEY.lock().unwrap() = Some((*key, talk));
-        update::daily(app);
-        workspace::background_key(app, true, talk);
-        return;
-    }
-    if state == ShortcutState::Pressed {
-        shortcut(app, key);
     }
 }
 
@@ -447,11 +742,8 @@ fn shortcut(app: &AppHandle, shortcut: &Shortcut) {
     if capture_key.as_ref() == Some(shortcut) {
         return pressed(app, presence::Key::Capture);
     }
-    match keys::answering(shortcut) {
-        Some(align52_proto::AnswerKey::Question) => pressed(app, presence::Key::Answer),
-        Some(align52_proto::AnswerKey::Yes) => pressed(app, presence::Key::Yes),
-        Some(align52_proto::AnswerKey::No) => pressed(app, presence::Key::No),
-        None => {}
+    if keys::question_pressed(shortcut) {
+        pressed(app, presence::Key::Answer);
     }
 }
 
@@ -466,7 +758,9 @@ fn command(app: &AppHandle, line: &str) {
     };
     // The value of an expression, awaited when it is a promise (a measurement), as one report.
     let report = |expr: String| {
-        eval(format!("(async()=>{{try{{return await ({expr})}}catch(e){{return 'error: '+e}}}})().then(data=>window.__TAURI_INTERNALS__.invoke('debug_report',{{label:{label:?},data:data??null}}))"))
+        eval(format!(
+            "(async()=>{{try{{return await ({expr})}}catch(e){{return 'error: '+e}}}})().then(data=>window.__TAURI_INTERNALS__.invoke('debug_report',{{label:{label:?},data:data??null}}))"
+        ))
     };
     match verb {
         #[cfg(all(debug_assertions, feature = "review", target_os = "macos"))]
@@ -494,18 +788,10 @@ fn command(app: &AppHandle, line: &str) {
             }
         }
         "capture" => pressed(app, presence::Key::Capture),
-        "capture-down" => workspace::background_key(app, true, false),
-        "capture-up" => workspace::background_key(app, false, false),
-        "talk-down" | "talk-up" => {
-            let key = keys::TALK.lock().unwrap().as_ref().and_then(keys::system);
-            if let Some(key) = key {
-                shortcut_event(
-                    app,
-                    &key,
-                    if verb == "talk-down" { ShortcutState::Pressed } else { ShortcutState::Released },
-                );
-            }
-        }
+        "capture-down" => pressed(app, presence::Key::Capture),
+        "capture-up" => {}
+        "talk-down" => workspace::talk_down(app),
+        "talk-up" => workspace::talk_up(app),
         "answer" => pressed(app, presence::Key::Answer),
         "affirm" => input(app, "answer.affirm"),
         "deny" => input(app, "answer.deny"),
@@ -539,14 +825,13 @@ fn command(app: &AppHandle, line: &str) {
             ("system", _) => presence::tell(app, None),
             _ => log(json!({"event": "where", "state": presence::state()})),
         },
-        // `hotkey <capture|j|y|n>`: a key from any app, as the system tells of it.
+        // `hotkey <capture|j>`: a key from any app, as the system tells of it.
         "hotkey" => pressed(
             app,
             match rest {
                 "j" => presence::Key::Answer,
-                "y" => presence::Key::Yes,
-                "n" => presence::Key::No,
-                _ => presence::Key::Capture,
+                "capture" => presence::Key::Capture,
+                _ => return,
             },
         ),
         "menu" => tray::menu_event(app, rest),
@@ -631,7 +916,9 @@ fn command(app: &AppHandle, line: &str) {
                 "ArrowDown" => 40,
                 _ => arg.chars().next().map_or(0, |c| c.to_ascii_uppercase() as u32),
             };
-            report(format!("(()=>{{const t=document.activeElement||document.body;for(const type of ['keydown','keyup']){{const e=new KeyboardEvent(type,{{key:{arg:?},bubbles:true,cancelable:true}});Object.defineProperty(e,'keyCode',{{get:()=>{code}}});t.dispatchEvent(e)}}return t.id||t.className||t.tagName}})()"))
+            report(format!(
+                "(()=>{{const t=document.activeElement||document.body;for(const type of ['keydown','keyup']){{const e=new KeyboardEvent(type,{{key:{arg:?},bubbles:true,cancelable:true}});Object.defineProperty(e,'keyCode',{{get:()=>{code}}});t.dispatchEvent(e)}}return t.id||t.className||t.tagName}})()"
+            ))
         }
         "click" => report(format!("(()=>{{const e=document.querySelector({arg:?});e?.click();return !!e}})()")),
         "call" => {
@@ -656,6 +943,9 @@ fn command(app: &AppHandle, line: &str) {
 
 #[cfg(target_os = "macos")]
 fn tell_power(app: &AppHandle) {
+    if let Some(host) = app.try_state::<Host>() {
+        host.targets.wake();
+    }
     let _ = app.emit("ui", json!({"do": "power", "low": native::low_power()}));
 }
 
@@ -687,6 +977,9 @@ fn granted(passive: bool, kind: PermissionKind) -> bool {
 }
 
 fn main() {
+    if let Some(ok) = targets::askpass::helper() {
+        std::process::exit(if ok { 0 } else { 1 });
+    }
     if std::env::var_os("ALIGN52_PAGE_FIXTURE").is_some()
         && !(REVIEW && cfg!(debug_assertions) && std::env::var_os("ALIGN52_PASSIVE").is_some())
     {
@@ -707,6 +1000,7 @@ fn main() {
         };
     // The core starts while the app and its windows are made: macOS takes a tenth of a second over the first run of
     // a new copy of it, and nothing needs it before a page asks.
+    let sandbox_watcher = exe.clone();
     let starting = std::thread::spawn(move || -> std::io::Result<(Arc<Core>, Arc<Link>)> {
         let core = Arc::new(Core::prepare(data_folder(), &exe, build)?);
         let link = Link::start(
@@ -724,9 +1018,10 @@ fn main() {
                 update::allow(prefs.checks);
                 keys::talk(prefs.talk);
                 let _ = app.run_on_main_thread(move || {
+                    workspace::set_theme(app, prefs.theme);
                     keys::sync_talk(app, presence::status_front());
                     keys::prefer(app, prefs.capture);
-                    keys::answers(app, prefs.answers);
+                    keys::question_key(app, prefs.question_key);
                 });
             },
             |told| {
@@ -753,6 +1048,7 @@ fn main() {
         )
         .invoke_handler(tauri::generate_handler![
             bridge_open,
+            bridge_received,
             bridge_send,
             bridge_host,
             live_page::page_surface,
@@ -809,12 +1105,17 @@ fn main() {
                 });
             }
             // The app's state, there before any window: the core and the link join it once the core has started.
+            let sandboxes = Arc::new(sandbox::HostSandboxes::new(data_folder(), sandbox_watcher));
             app.manage(Host {
                 core: OnceLock::new(),
                 link: OnceLock::new(),
                 pages: Mutex::default(),
+                targets: Arc::new(targets::Manager::new(data_folder())),
+                sandboxes: sandboxes.clone(),
+                local_status: Mutex::default(),
                 question: Mutex::default(),
             });
+            sandboxes.startup_sweep(app.handle());
             let _ = APP.set(app.handle().clone());
             if login::started_at_login() {
                 workspace::prepare_background(app.handle())?;
@@ -831,7 +1132,9 @@ fn main() {
                     log(json!({"event": "ready", "data": core.data}));
                     // The link first: a page connects once the core is there, and finds the link there too.
                     let host = handle.state::<Host>();
+                    host.targets.listen_board(align52_proto::Uuid::nil(), &link);
                     let _ = host.link.set(link);
+                    host.targets.restore_boards(&handle, align52_proto::Uuid::nil());
                     let _ = host.core.set(core);
                 }
                 // Why, and then out through the app's own exit, as a quit goes: the window's frame is kept and, on
@@ -855,10 +1158,16 @@ fn main() {
     app.run(|app, event| match event {
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => drop(workspace::show(app, None)),
+        RunEvent::Resumed => {
+            if let Some(host) = app.try_state::<Host>() {
+                host.targets.wake();
+            }
+        }
         RunEvent::ExitRequested { code: None, api, .. } => api.prevent_exit(),
         RunEvent::ExitRequested { .. } => {
             // A core still starting is ended: none starts after the app that asked for it has gone. Here already,
             // and not only at the end, since over SSH (no desktop) the event loop is never seen to end.
+            app.state::<Host>().targets.stop();
             core::abandon();
             workspace::quit();
             log(json!({"event": "quitting"}))
@@ -884,6 +1193,21 @@ mod tests {
         assert_eq!(pages.hold("workspace", asked, 1), Err(1));
         assert_eq!(pages.gone("workspace", asked), None);
         assert_eq!(pages.get_mut("workspace"), None);
+    }
+
+    #[test]
+    fn closing_a_window_retires_each_page_link_and_pending_open_for_that_window() {
+        let mut pages = Pages::default();
+        for (i, slot) in ["work", "work/dev", "work2/dev"].iter().enumerate() {
+            let asked = pages.ask(slot);
+            assert_eq!(pages.hold(slot, asked, i), Ok(None));
+        }
+        let pending = pages.ask("work/other");
+        let mut closed = pages.forget_window("work");
+        closed.sort();
+        assert_eq!(closed, vec![0, 1]);
+        assert_eq!(pages.hold("work/other", pending, 3), Err(3));
+        assert_eq!(pages.get_mut("work2/dev"), Some(&mut 2));
     }
 
     #[test]

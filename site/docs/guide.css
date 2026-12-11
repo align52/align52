@@ -4,7 +4,7 @@
   --f-sub:600 20px/28px var(--ui);                                             /* a chapter; a guide's chapter */
   --f-prose:400 16px/25px var(--ui);                                           /* running text read as a page */
   --site-w:1440px;                 /* the page's column */
-  --gut:clamp(20px,5vw,48px);
+  --gut:clamp(20px,3vw,48px);
   --gap:clamp(88px,11vw,152px);    /* between sections */
   --bar:64px;                      /* the bar's height, which anchors scroll clear of */
 }
@@ -53,8 +53,8 @@ h2{color:var(--fg);text-wrap:balance}
 .doc-head .lead{max-width:48ch}
 .doc-in{
   display:grid;
-  grid-template-columns:clamp(200px,17vw,272px) minmax(0,1fr);
-  column-gap:clamp(32px,5vw,96px);
+  grid-template-columns:clamp(176px,15.5vw,232px) minmax(0,1fr);
+  column-gap:clamp(24px,3.5vw,64px);
   margin-top:clamp(48px,5vw,80px);
 }
 .contents{
@@ -64,7 +64,7 @@ h2{color:var(--fg);text-wrap:balance}
 }
 .section-links{position:relative;display:grid;isolation:isolate}
 .contents a{
-  display:flex;align-items:center;min-height:var(--settings-row);padding:var(--sp1) var(--sp3);
+  display:flex;align-items:center;min-height:var(--settings-row);padding:var(--sp1) var(--sp2);
   color:var(--fg2);font:var(--f-text);
 }
 .section-mark{
@@ -79,26 +79,28 @@ h2{color:var(--fg);text-wrap:balance}
 .contents a:focus-visible{outline-offset:-2px}
 .doc article>section{padding:var(--sp5) 0 clamp(40px,5vw,72px);border-top:1px solid var(--line)}
 .doc article>section:last-child{padding-bottom:0}
+.anchor{display:block;height:0;overflow:hidden}
 .doc article h2{font:var(--f-sub);letter-spacing:var(--ls-thought)}
 .doc article p{max-width:70ch;margin-top:var(--sp4);text-wrap:pretty}
 .doc article b{font-weight:550;color:var(--fg)}
 .doc article :not(pre)>code{white-space:normal;overflow-wrap:anywhere}
-.rows,.shortcuts{margin-top:var(--sp5)}
+.rows,.table-wrap{margin-top:var(--sp5)}
 .rows>div{
   display:grid;grid-template-columns:minmax(160px,24%) minmax(0,1fr);
   column-gap:var(--sp5);border-top:1px solid var(--line);padding:var(--sp3) 0;
 }
-.rows dt,.shortcuts tbody th{color:var(--fg);font-weight:550}
-.rows dd,.shortcuts td:last-child{max-width:74ch}
+.rows dt,.table-wrap tbody th{color:var(--fg);font-weight:550}
+.rows dd{max-width:74ch}
 .rows samp{display:block;margin-top:var(--sp1);font:var(--f-code);color:var(--fg);overflow-wrap:anywhere}
-.shortcuts{width:100%;border-collapse:collapse;text-align:left}
-.shortcuts th,.shortcuts td{vertical-align:baseline;padding:var(--sp3) var(--sp4) var(--sp3) 0}
-.shortcuts thead th{padding-top:0;font:var(--f-small)}
-.shortcuts tbody tr{border-top:1px solid var(--line)}
-.shortcuts th:first-child{width:16%}
-.shortcuts th:nth-child(2){width:20%}
-.shortcuts :last-child{padding-right:0}
-.shortcuts kbd{white-space:nowrap;vertical-align:baseline;margin:0}
+.table-wrap{max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
+.table-wrap table{width:100%;border-collapse:collapse;text-align:left;font:var(--f-text)}
+.table-wrap th,.table-wrap td{vertical-align:baseline;padding:var(--sp3) var(--sp4) var(--sp3) 0;white-space:nowrap}
+.table-wrap thead th{padding-top:0;font:var(--f-small)}
+.table-wrap tbody tr{border-top:1px solid var(--line)}
+.table-wrap :last-child{padding-right:0}
+.table-wrap kbd{white-space:nowrap;vertical-align:baseline;margin:0}
+.doc article .table-wrap code{white-space:nowrap;overflow-wrap:normal}
+.table-wrap .unverified{color:var(--asks)}
 @media(max-width:999px){
   :root{--section-bar:var(--sp7)}
   html{scroll-padding-top:calc(var(--bar) + var(--section-bar) + var(--sp2))}
@@ -118,9 +120,7 @@ h2{color:var(--fg);text-wrap:balance}
   .bar-nav a.key{padding:6px 13px}
   .lead{font:var(--f-prose);font-size:17px;line-height:26px}
   .doc .rows>div{grid-template-columns:minmax(0,1fr);row-gap:var(--sp1)}
-  .shortcuts th,.shortcuts td{padding-right:var(--sp2)}
-  .shortcuts tbody{font:var(--f-reading)}
-  .shortcuts th:nth-child(2){width:24%}
+  .table-wrap th,.table-wrap td{padding-right:var(--sp3)}
 }
 @media(hover:none),(pointer:coarse){
   .foot nav a{height:36px}

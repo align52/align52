@@ -2,18 +2,14 @@
    of its column; they are balanced, and no word is left alone on the second. */
 .set>.t{text-wrap:balance}
 
-.surface-chip{display:inline-flex;align-items:center;gap:var(--sp2);max-width:100%;min-height:var(--ctl-h);padding:0 var(--sp2);font:var(--f-small);color:var(--fg);background:var(--fill);border-radius:var(--r1)}
-.surface-chip:enabled:hover{background:var(--fill-hover)}
-.surface-chip:enabled:active{background:var(--sel)}
-.surface-chip>.i:last-child{width:12px;height:12px;color:var(--fg3);transform:rotate(90deg)}
-.surface-menu{position:fixed;inset:auto;margin:0;padding:var(--sp1);max-height:min(320px,55vh);max-width:calc(100vw - 8px);overflow:auto;min-width:128px;border:1px solid var(--line2);border-radius:var(--r2);background:var(--raised);box-shadow:var(--floating-edge),var(--floating-shadow);color:var(--fg)}
-.surface-menu button{display:block;width:100%;min-height:var(--row-h);padding:var(--sp1) var(--sp3);text-align:left;font:var(--f-label);border-radius:calc(var(--r2) - var(--sp1))}
+.surface-menu{position:fixed;inset:auto;margin:0;padding:calc(var(--pad-menu) - var(--edge-w));max-height:min(320px,55vh);max-width:calc(100vw - 8px);overflow:auto;min-width:128px;border:var(--edge-w) solid transparent;border-radius:var(--r-menu);background:linear-gradient(var(--pane),var(--pane)) padding-box,var(--action-surface-edge) border-box;box-shadow:var(--surface-shadow);color:var(--fg)}
+.surface-menu button{display:block;width:100%;min-height:var(--row-h);padding:var(--sp1) var(--sp3);text-align:left;font:var(--f-label);border-radius:var(--r-menu-item)}
 /* The item the arrows are on is lit however the menu was opened: WebKit, the Mac's engine, gives no keyboard ring to
    an item the arrows reach in a menu a click opened. */
 .surface-menu button:is(:hover,:focus){background-color:var(--sel)}
 .surface-menu button:enabled:active{background-color:var(--fill-hover)}
 .surface-menu button:focus-visible{outline-offset:-1.5px}
-.surface-menu button[aria-checked=true]{box-shadow:inset 2px 0 var(--fg3)}
+.surface-menu button[aria-checked]{position:relative;padding-right:var(--action-h)}
 /* A palette's colours before its name, in the chip and in its menu as in the choices side by side. */
 :is(.surface-chip,.surface-menu) .sw{display:inline-block;width:12px;height:12px;margin-right:var(--sp2);border-radius:var(--r-round);vertical-align:-2px}
 
@@ -29,3 +25,9 @@
 .choice .seg button{white-space:nowrap}
 .choice-side{display:block}
 .choice.compact>.choice-side{position:absolute;top:0;left:0;width:0;height:0;overflow:hidden;visibility:hidden;pointer-events:none}
+
+.surface-menu button[aria-checked=true]::after { content:""; position:absolute; right:10px; top:50%; width:9px; height:5px; border:solid currentColor; border-width:0 0 1.5px 1.5px; transform:translateY(-65%) rotate(-45deg); }
+
+.surface-menu.command-menu button { display:flex; align-items:center; justify-content:space-between; gap:var(--sp4); }
+.command-menu hr { border:0; border-top:var(--hairline) solid var(--line); margin:var(--sp1) 0; }
+.command-menu .i { width:var(--sp3); height:var(--sp3); }

@@ -23,6 +23,7 @@ macro_rules! words {
 }
 
 mod args;
+pub mod board;
 mod bootstrap;
 pub mod call;
 mod codec;
@@ -31,7 +32,12 @@ mod host_update;
 mod ids;
 pub mod install;
 pub mod keys;
+pub mod mux;
 mod pages;
+pub mod remote;
+pub mod rollout;
+pub mod sandbox;
+pub mod target;
 pub use pages::*;
 mod project;
 mod records;
@@ -53,6 +59,7 @@ pub use keys::{APP_KEYS, AppKey, FIELD_KEYS, FieldKey, WINDOWS_KEYS, every_app, 
 pub use project::*;
 pub use records::*;
 pub use rules::*;
+pub use sandbox::*;
 pub use usage::*;
 pub use uuid::Uuid;
 

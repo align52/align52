@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  REST_LINES, breakLine, joinBackward, joinForward, noteLines, noteText, noteTie, noteTitle, restCap, toggleCheck,
+  REST_LINES, breakLine, joinBackward, joinForward, noteLines, noteText, noteTitle, restCap, toggleCheck,
 } from './note-text.ts';
 
 const kinds = (text: string) => noteLines(text).map(l => l.kind);
@@ -56,14 +56,4 @@ test('a note shows whole up to fourteen lines; a longer one stops at the fourtee
   assert.equal(restCap(wrapped), undefined);
   const spaced = Array.from({length:20}, (_, i) => ({top:i * 32, bottom:i * 32 + 22}));
   assert.equal(restCap(spaced), 13 * 32 + 22);
-});
-
-test('a tie runs straight from the note to the tile, into it on a piece', () => {
-  const tile = {x:406, y:24, w:264, h:237};
-  assert.deepEqual(noteTie({x:718, y:24, w:264, h:120}, tile, false), {x:718, y:48, length:48, angle:Math.PI, end:false});
-  assert.deepEqual(noteTie({x:94, y:86, w:264, h:96}, tile, true), {x:358, y:110, length:66, angle:0, end:true});
-  const below = noteTie({x:406, y:400, w:264, h:80}, tile, false)!;
-  assert.equal(Math.round(below.angle * 180 / Math.PI), -90);
-  assert.equal(Math.round(below.length), 400 - 261);
-  assert.equal(noteTie({x:420, y:40, w:264, h:80}, tile, false), undefined);
 });

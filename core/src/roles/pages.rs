@@ -11,14 +11,15 @@ use std::{
     process::ExitCode,
 };
 
-pub const SHOW: &str = "align52 show <file> [--in <area>] [--as <name>] [--title \"…\"] [--on <name>] [--describes <path[:symbol]>]… [--pieces a,b,c]";
+pub const SHOW: &str = "align52 show <file> [--in <area>] [--as <name>] [--title \"…\"] [--on <name>] [--describes <path[:symbol]>]… [--pieces a,b,c] [--run \"reason\"]";
+pub const CHOSEN: &str = "align52 chosen <name> \"…\"";
 pub const BUILT: &str = "align52 built <name>";
 pub const READ: &str = "align52 read [<name>]";
 pub const STILL: &str = "align52 still-true <name>";
 pub const BIN: &str = "align52 bin <name>… [--why \"…\"]";
 pub const NOTE: &str = "align52 note <name> \"…\"";
 pub const VISUAL: &str = "Show a picture where one exists: a screen as HTML, states and flows as a diagram, data as a schema, options side by side with the chosen one marked, examples drawn. Words only for the reason. `.align52/kit.css` gives HTML the board's look.";
-pub const HELP_NOTE: &str = "Show a picture where one exists: a screen as HTML, states and flows as a diagram, data as a schema, options side by side with the chosen one marked, examples drawn. Words only for the reason. `.align52/kit.css` gives HTML the board's look (examples in `.align52/guide.md`).";
+pub const HELP_NOTE: &str = "Show a picture where one exists: a screen as HTML, states and flows as a diagram, data as a schema, options side by side with the chosen one marked, examples drawn. Words only for the reason. `.align52/kit.css` gives HTML the board's look (examples in `.align52/guide.md`). Use `align52 chosen <name> \"…\"` once the person has decided which direction or approved a draft, before building it, and `align52 built <name>` after.";
 
 #[derive(Debug, PartialEq)]
 enum Command {
@@ -31,6 +32,10 @@ fn parse(verb: &str, args: Vec<OsString>) -> Result<Command, Fail> {
     let command = match (verb, names.as_slice()) {
         ("read", []) => Command::Read(None),
         ("read", [n]) => Command::Read(Some(n.clone())),
+        ("chosen", [name, text @ ..]) if !text.is_empty() => Command::Edit(PageEdit::Chosen {
+            name: name.clone(),
+            text: text.join(" "),
+        }),
         ("built", [name]) => Command::Edit(PageEdit::Built { name: name.clone() }),
         ("still-true", [name]) => Command::Edit(PageEdit::StillTrue { name: name.clone() }),
         ("note", [target, text @ ..]) if !text.is_empty() => Command::Edit(PageEdit::Note {
@@ -51,6 +56,7 @@ fn parse(verb: &str, args: Vec<OsString>) -> Result<Command, Fail> {
                 .map(|s| s.trim().into())
                 .collect();
             Command::Edit(PageEdit::Show(ShowPage {
+                run_reason: flags.take("--run").map(|s| s.trim().to_owned()),
                 fresh_name: None,
                 source_path: None,
                 files: names,
@@ -64,6 +70,10 @@ fn parse(verb: &str, args: Vec<OsString>) -> Result<Command, Fail> {
         }
         _ => return Err(Fail(USAGE, format!("Use align52 {verb} --help."))),
     };
+    if matches!(&command, Command::Edit(PageEdit::Show(show)) if show.run_reason.as_deref() == Some(""))
+    {
+        return Err(Fail(USAGE, "Give --run a reason.".into()));
+    }
     flags.done()?;
     Ok(command)
 }
@@ -200,6 +210,7 @@ impl Board {
                         super::folder::rpc::<call::PagesUpload>(
                             c,
                             &UploadPage {
+                                project_id: None,
                                 name: path.clone(),
                                 offset: Offset::new(at as u64).ok_or_else(|| {
                                     Fail(FAILED, "File size exceeds the protocol range.".into())
@@ -214,13 +225,23 @@ impl Board {
             }
         }
         match self {
-            Self::Service(c) => super::folder::rpc::<call::PagesEdit>(
-                c,
-                &EditPage {
-                    project_id: None,
-                    edit,
-                },
-            ),
+            Self::Service(c) => {
+                let outcome = c
+                    .call_outcome::<call::PagesEdit>(&EditPage {
+                        project_id: None,
+                        edit,
+                    })
+                    .map_err(super::ended)?;
+                if let Outcome::Ok(v) = &outcome
+                    && let Ok(board::BoardReceipt::Queued { request }) =
+                        serde_json::from_value(v.clone())
+                {
+                    return Ok(format!(
+                        "The board’s machine is away. Queued board edit {request}."
+                    ));
+                }
+                call::PagesEdit::result(outcome).map_err(fail)
+            }
             Self::Folder(root) => {
                 let agent = super::folder::outside_agent(None, |key| std::env::var(key).ok())
                     .ok()
@@ -231,6 +252,7 @@ impl Board {
                         edit,
                         input,
                         PageMaker {
+                            target: None,
                             agent,
                             session: None,
                         },
@@ -267,7 +289,8 @@ fn execute(verb: &str, args: Vec<OsString>) -> Result<(), Fail> {
             }
         }
         Command::Read(Some(name)) => {
-            let notes = board.index()?.notes;
+            let index = board.index()?;
+            let notes = index.notes;
             if let Some(note) = notes.iter().find(|n| n.id == name && n.binned.is_none())
                 && board
                     .fetch(FetchPage {
@@ -312,6 +335,14 @@ fn execute(verb: &str, args: Vec<OsString>) -> Result<(), Fail> {
                 content.title,
                 pieces
             );
+            if let Some(reason) = index
+                .pages
+                .iter()
+                .find(|p| p.version == content.version)
+                .and_then(|p| p.run_reason.as_deref())
+            {
+                println!("Run requested: {reason}");
+            }
             for note in board.notes(&content.name, &content.version)? {
                 println!("{note}");
             }
@@ -347,6 +378,7 @@ mod tests {
         let mut board = Board::Folder(root.path().to_owned());
         let show = |path: &Path| {
             PageEdit::Show(ShowPage {
+                run_reason: None,
                 fresh_name: None,
                 source_path: None,
                 files: vec![path.to_string_lossy().into_owned()],
@@ -381,7 +413,7 @@ mod tests {
         );
     }
     #[test]
-    fn four_forms() {
+    fn seven_forms() {
         let parse = |verb, args: &[&str]| {
             super::parse(verb, args.iter().map(OsString::from).collect())
                 .map_err(|e| e.1)
@@ -403,6 +435,8 @@ mod tests {
                 "name",
                 "--title",
                 "Card",
+                "--run",
+                "The timeline plays only when run",
                 "--pieces",
                 "a,b",
             ],
@@ -410,11 +444,30 @@ mod tests {
             panic!()
         };
         assert_eq!(s.anchors, ["x:f", "y"]);
+        assert_eq!(
+            s.run_reason.as_deref(),
+            Some("The timeline plays only when run")
+        );
         assert_eq!(s.pieces, ["a", "b"]);
         assert_eq!(s.name.as_deref(), Some("name"));
         assert_eq!(s.threads, ["old"]);
         assert_eq!(parse("read", &[]), Command::Read(None));
         assert_eq!(parse("read", &["x"]), Command::Read(Some("x".into())));
+        assert_eq!(
+            parse("chosen", &["x", "Use option A"]),
+            Command::Edit(PageEdit::Chosen {
+                name: "x".into(),
+                text: "Use option A".into(),
+            })
+        );
+        assert_eq!(
+            parse("chosen", &["x", "Use", "option", "A"]),
+            Command::Edit(PageEdit::Chosen {
+                name: "x".into(),
+                text: "Use option A".into(),
+            })
+        );
+        assert!(super::parse("chosen", vec!["x".into()]).is_err());
         assert!(matches!(
             parse("built", &["x"]),
             Command::Edit(PageEdit::Built { .. })

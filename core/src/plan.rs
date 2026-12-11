@@ -1,6 +1,8 @@
 //! Portable page contents, shared placement and reversible edits.
 mod agreement;
+pub(crate) mod board;
 pub(crate) mod files;
+mod outbox;
 pub(crate) mod pages;
 pub(crate) mod record;
 mod service;
@@ -29,6 +31,8 @@ pub(crate) struct Writer {
 pub(crate) struct Plan {
     root: PathBuf,
     writer: Option<Writer>,
+    remote_edit: Option<board::RemoteEdit>,
+    member_quota: Option<PathBuf>,
 }
 impl Plan {
     pub(crate) fn writing(mut self, writer: Option<Writer>) -> Self {
@@ -76,10 +80,22 @@ pub(crate) fn locked<T>(root: &Path, f: impl FnOnce(Plan) -> Result<T, Error>) -
         f(Plan {
             root: root.into(),
             writer: None,
+            remote_edit: None,
+            member_quota: None,
         })
     })
 }
 pub(crate) fn with_lock<T>(
+    root: &Path,
+    f: impl FnOnce(&Path) -> Result<T, Error>,
+) -> Result<T, Error> {
+    folder_lock(root, |root| {
+        board::guard(root)?;
+        transaction::recover(root, root)?;
+        f(root)
+    })
+}
+pub(crate) fn folder_lock<T>(
     root: &Path,
     f: impl FnOnce(&Path) -> Result<T, Error>,
 ) -> Result<T, Error> {
@@ -102,6 +118,5 @@ pub(crate) fn with_lock<T>(
             .map_err(files::write_err)?
     };
     lock.lock().map_err(files::write_err)?;
-    transaction::recover(&root, &root)?;
     f(&root)
 }

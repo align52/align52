@@ -344,6 +344,7 @@ fn a_launch_that_cannot_be_stored_stops_the_core_and_never_runs_again() {
         unrecordable: true,
         pause: false,
         agent: None,
+        record_as: None,
     };
     s.w.ok::<call::FixtureScript>(&script);
     let t = align52_proto::ThoughtId::mint();

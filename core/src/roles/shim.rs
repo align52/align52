@@ -29,44 +29,6 @@ use crate::sys;
 /// The shim folder of a data folder: `<data>/shims`.
 pub const SHIMS: &str = "shims";
 
-/// Configured start commands saved by the core for shims to read on adoption.
-const COMMANDS_FILE: &str = "agent-commands.json";
-
-/// Persists each agent's valid configured start command (from `agent_commands`)
-/// to `<data>/agent-commands.json` so shims adopt with the same command.
-pub fn save_commands(data: &Path) {
-    let mut map = std::collections::BTreeMap::<String, Vec<String>>::new();
-    for agent in agents::all() {
-        let words = agents::command(agent);
-        if !words.is_empty() {
-            map.insert(agent.id().to_owned(), words);
-        }
-    }
-    let Ok(bytes) = serde_json::to_vec(&map) else {
-        return;
-    };
-    let path = data.join(COMMANDS_FILE);
-    let tmp = data.join(format!("{COMMANDS_FILE}.{}.tmp", std::process::id()));
-    if std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, &path).is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-}
-
-fn load_command(data: &Path, agent: &str) -> Vec<String> {
-    if data.as_os_str().is_empty() {
-        return Vec::new();
-    }
-    let Ok(bytes) = std::fs::read(data.join(COMMANDS_FILE)) else {
-        return Vec::new();
-    };
-    let Ok(mut map) =
-        serde_json::from_slice::<std::collections::BTreeMap<String, Vec<String>>>(&bytes)
-    else {
-        return Vec::new();
-    };
-    map.remove(agent).unwrap_or_default()
-}
-
 /// Makes `<data>/shims` hold this program under each agent's name and as
 /// `align52`, which hooks run; a link where the system
 /// allows one. The core's shells put the folder first on their PATH.
@@ -163,44 +125,48 @@ pub fn run(rules: &'static Rules, args: Vec<OsString>) -> ExitCode {
         return pass_or_missing(rules.agent, real_bin.as_deref(), args);
     };
     let data = data_dir();
-    let configured = load_command(&data, agent.id());
-    if real_bin.is_none() && configured.is_empty() {
-        let _ = writeln!(
-            io::stderr(),
-            "align52: {} is not installed on this shell's PATH",
-            rules.agent
-        );
-        return ExitCode::from(127);
+    if !data.is_absolute() {
+        return pass_or_missing(rules.agent, real_bin.as_deref(), args);
     }
     // A core that does not answer never keeps the person from their agent.
-    let (adopted, waited) = mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = adopted.send(adopt(agent));
-    });
-    let adopted = waited.recv_timeout(WAIT).unwrap_or_else(|_| {
-        let why = format!("the core did not answer within {} s", WAIT.as_secs());
-        Err(Some(Fail(FAILED, why)))
-    });
+    let adopted = observe_start(agent);
     match adopted {
-        Ok((_id, link)) => observe(
-            agent,
-            rules,
-            real_bin.as_deref(),
-            &data,
-            &configured,
-            args,
-            &words,
-            link,
-        ),
+        Ok((session, link)) => {
+            let configured = match crate::store::Store::adopted_command(&data, session, agent.id())
+            {
+                Ok(Some(command)) => match agents::judge(agent, &command.command) {
+                    Ok(words) => words,
+                    Err(why) => {
+                        eprintln!("align52: {why}");
+                        return ExitCode::FAILURE;
+                    }
+                },
+                Ok(None) => Vec::new(),
+                Err(_) => {
+                    eprintln!("align52: The agent’s saved start command could not be read.");
+                    return ExitCode::FAILURE;
+                }
+            };
+            observe(
+                agent,
+                rules,
+                real_bin.as_deref(),
+                &data,
+                &configured,
+                args,
+                &words,
+                link,
+            )
+        }
         // The terminal has an observed agent already: this one runs inside it.
         Err(None) => pass_or_missing(rules.agent, real_bin.as_deref(), args),
         Err(Some(Fail(_, why))) => {
             let _ = writeln!(
                 io::stderr(),
-                "align52: {} runs unobserved: {why}",
+                "align52: {} could not be observed: {why}",
                 rules.agent
             );
-            pass_or_missing(rules.agent, real_bin.as_deref(), args)
+            ExitCode::FAILURE
         }
     }
 }
@@ -326,6 +292,30 @@ fn pass(real: &Path, args: Vec<OsString>) -> ExitCode {
     }
 }
 
+/// The interactive command has a wall-clock budget. The fixture burst measures
+/// admission itself, including time queued behind a cold core's startup lock.
+fn observe_start(
+    agent: &'static dyn Agent,
+) -> Result<(align52_proto::SessionId, Client), Option<Fail>> {
+    #[cfg(feature = "fixtures")]
+    if agent.id() == super::fixture::AGENT
+        && std::env::var_os("ALIGN52_FIXTURE_ADMISSION_TIME").is_some()
+    {
+        let start = Instant::now();
+        let reply = adopt(agent);
+        eprintln!("admission_us={}", start.elapsed().as_micros());
+        return reply;
+    }
+    let (adopted, waited) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = adopted.send(adopt(agent));
+    });
+    waited.recv_timeout(WAIT).unwrap_or_else(|_| {
+        let why = format!("the core did not answer within {} s", WAIT.as_secs());
+        Err(Some(Fail(FAILED, why)))
+    })
+}
+
 /// `session.adopt` on a connection that offers `shim.hold`. `Err(None)` when
 /// the terminal already has a live session.
 fn adopt(agent: &'static dyn Agent) -> Result<(align52_proto::SessionId, Client), Option<Fail>> {
@@ -419,10 +409,22 @@ fn observe(
     mut link: Client,
 ) -> ExitCode {
     let exe = super::program().unwrap_or_else(|_| "align52".into());
+    let env = match agents::session_environment(configured) {
+        Ok(env) => env,
+        Err(why) => {
+            eprintln!("align52: {why}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let (_, configured) = agents::command_parts(configured);
     let Some((start_exe, lead, theirs)) = resolve_start(agent.program(), real_bin, configured)
     else {
+        eprintln!(
+            "align52: The start program for {} could not be found.",
+            agent.name()
+        );
         drop(link);
-        return pass_or_missing(rules.agent, real_bin, args);
+        return ExitCode::from(127);
     };
     let (_, config_args) = agents::split_command(agent.program(), configured);
     let kept_config = agents::rules::merge_configured(config_args, words);
@@ -430,7 +432,7 @@ fn observe(
     combined_words.extend(words.iter().cloned());
 
     let mut run = Command::new(&start_exe);
-    run.args(&lead);
+    run.envs(env).args(&lead);
     run.env("ALIGN52_PAGES_EXE", &exe);
     // Its files, where it reads its hooks from one, in its folder of the
     // data folder; one that cannot be written leaves it to run untouched.
@@ -439,11 +441,11 @@ fn observe(
     if let Err(why) = agents::checks::keep(&home, &files) {
         let _ = writeln!(
             io::stderr(),
-            "align52: {} runs unobserved: {why}",
+            "align52: {} could not be observed: {why}",
             rules.agent
         );
         drop(link);
-        return pass_or_missing(rules.agent, real_bin, args);
+        return ExitCode::FAILURE;
     }
     // The server-side plan hook belongs to this run, including when adopted.
     if agent.id() == "opencode"
@@ -458,11 +460,9 @@ fn observe(
     }
     run.args(agent.attach(&exe, &home));
     run.envs(agent.environment(&exe, &home));
-    // The check its hooks need, with the agent the shim found. One that
-    // fails leaves the agent to run untouched, its session ended with this
-    // connection.
+    // Verify the hooks with the agent the shim found before starting it.
     let cwd = std::env::current_dir().unwrap_or_default();
-    if let Some(mut probe) = agent.probe(&exe, &cwd) {
+    if let Some(mut probe) = agent.probe(&exe, &cwd, Some(data)) {
         if theirs {
             let mut prefix_words = vec![start_exe.to_string_lossy().into_owned()];
             prefix_words.extend(lead.iter().map(|a| a.to_string_lossy().into_owned()));
@@ -478,11 +478,11 @@ fn observe(
             Err(why) => {
                 let _ = writeln!(
                     io::stderr(),
-                    "align52: {} runs unobserved: {why}",
+                    "align52: {} could not be observed: {why}",
                     rules.agent
                 );
                 drop(link);
-                return pass_or_missing(rules.agent, real_bin, args);
+                return ExitCode::FAILURE;
             }
         }
     }
@@ -508,16 +508,6 @@ fn observe(
             return ExitCode::from(126);
         }
     };
-    if !rules.has_prompt(&combined_words) {
-        let ready = SessionEvent {
-            id: format!("started {}", Uuid::now_v7()),
-            turn: None,
-            subagent: false,
-            resume: None,
-            event: Event::Ready,
-        };
-        let _ = link.call::<call::SessionEvent>(&ready);
-    }
     let hold = Arc::new(Hold::default());
     let tty = io::stdin().is_terminal();
     let agent = child.id();

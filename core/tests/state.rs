@@ -66,6 +66,8 @@ fn project(folder: &str) -> Project {
         aliases: Vec::new(),
         git: true,
         isolate: Isolate::Never,
+        sandbox_image: None,
+        sandbox_network: None,
         open: true,
         available: true,
     }
@@ -73,7 +75,6 @@ fn project(folder: &str) -> Project {
 
 fn capture(id: ThoughtId, text: &str) -> Capture {
     Capture {
-        local_server: None,
         card_id: None,
         id,
         text: text.into(),
@@ -84,6 +85,7 @@ fn capture(id: ThoughtId, text: &str) -> Capture {
         session_id: None,
         agent: None,
         model: None,
+        effort: None,
         current: None,
         view: None,
         auto: false,
@@ -535,7 +537,7 @@ fn a_follow_up_to_an_ended_session_continues_it_in_a_new_one() {
     };
     let session = SessionId::try_from(attempt.uuid()).unwrap();
     let launch = Launch {
-        local_server: None,
+        sheet_prompt: false,
         attempt,
         thought: f,
         session,
@@ -543,6 +545,7 @@ fn a_follow_up_to_an_ended_session_continues_it_in_a_new_one() {
         cwd: FOLDER.into(),
         agent: AGENT.into(),
         model: None,
+        effort: None,
         prompt: "one more thing".into(),
         resume: Some("conversation-1".into()),
         worktree: None,
@@ -578,6 +581,56 @@ fn a_continued_session_keeps_what_it_runs_on() {
     };
     assert_eq!(launch.resume.as_deref(), Some("conversation-1"));
     assert_eq!(launch.model.as_deref(), Some("sonnet"));
+    assert_eq!(launch.effort, None);
+}
+
+#[test]
+fn a_new_session_carries_its_captures_model_and_effort_and_a_resume_drops_effort() {
+    let mut w = World::new("effort-launch");
+    let t = ThoughtId::mint();
+    let effects = w.ok(captured(Capture {
+        project_id: Some(w.project),
+        model: Some("gpt-6.2-sol".into()),
+        effort: Some("high".into()),
+        ..capture(t, "ship it")
+    }));
+    let Effect::Launch(launch) = &effects[0] else {
+        panic!("expected Launch, got {effects:?}");
+    };
+    assert_eq!(launch.model.as_deref(), Some("gpt-6.2-sol"));
+    assert_eq!(launch.effort.as_deref(), Some("high"));
+    assert_eq!(w.thought(t).effort.as_deref(), Some("high"));
+
+    // A follow-up to the ended session keeps its model and never carries a new effort.
+    let s = launch.session;
+    assert!(w.carry(&effects).is_empty());
+    w.say(s, Said::Ready).unwrap();
+    w.say(s, Said::TurnStarted { prompt: None }).unwrap();
+    w.write(|tx| {
+        let mut session = tx.session(s).unwrap().unwrap();
+        session.resume = Some("conv-42".into());
+        tx.update_session(&session).unwrap();
+    });
+    w.say(s, Said::TurnFinished { answer: None }).unwrap();
+    w.ok(Event::Exited {
+        session: s,
+        code: Some(0),
+        silent: false,
+    });
+    let follow = ThoughtId::mint();
+    let effects = w.ok(captured(Capture {
+        session_id: Some(s),
+        model: Some("other-model".into()),
+        effort: Some("ultra".into()),
+        ..capture(follow, "continue")
+    }));
+    let Effect::Launch(resumed) = &effects[0] else {
+        panic!("expected Launch, got {effects:?}");
+    };
+    assert_eq!(resumed.resume.as_deref(), Some("conv-42"));
+    assert_eq!(resumed.model.as_deref(), Some("gpt-6.2-sol"));
+    assert_eq!(resumed.effort, None);
+    assert_eq!(w.thought(follow).effort, None);
 }
 
 #[test]
@@ -641,7 +694,7 @@ fn row_launch_fails_fails_the_thought_says_why_and_ends_its_session() {
 }
 
 #[test]
-fn empty_task_launch_becomes_idle_when_launched_and_works_on_first_turn() {
+fn empty_task_launch_waits_for_ready_and_works_on_first_turn() {
     let mut w = World::new("empty-launch");
     let t = ThoughtId::mint();
     let effects = w.ok(captured(Capture {
@@ -657,7 +710,7 @@ fn empty_task_launch_becomes_idle_when_launched_and_works_on_first_turn() {
     assert_eq!(w.session(s).thought_id, Some(t));
     // Once launched without a task text, the session waits at its prompt.
     assert!(w.carry(&effects).is_empty());
-    assert_eq!(w.session(s).state, SessionState::Idle);
+    assert_eq!(w.session(s).state, SessionState::Starting);
     assert_eq!(w.session(s).thought_id, None);
     assert_eq!(w.session(s).turn, 0);
     assert_eq!(w.thought(t).phase, Phase::Done);
@@ -1467,7 +1520,6 @@ const DAY: u64 = state::DAY;
 /// A thought that is finished, last changed at `updated`: done and read.
 fn finished(project: ProjectId, updated: u64) -> Thought {
     Thought {
-        local_server: None,
         card_id: None,
         id: ThoughtId::mint(),
         rev: Rev::ZERO,
@@ -1486,6 +1538,7 @@ fn finished(project: ProjectId, updated: u64) -> Thought {
         placed: None,
         agent: Some(AGENT.into()),
         model: None,
+        effort: None,
         workdir: None,
         hold_until: None,
         read: true,
@@ -1506,7 +1559,6 @@ fn session_in(
     (t.kind, t.state) = (kind, TerminalState::Exited);
     tx.update_terminal(&t).unwrap();
     let s = Session {
-        local_server: None,
         id: SessionId::mint(),
         rev: Rev::ZERO,
         project_id: project,
@@ -1782,7 +1834,6 @@ fn row_pruned_goes_in_steps_of_fifty_oldest_first_and_says_when_more_is_left() {
     let p = w.project;
     let all: Vec<Thought> = (0..state::PRUNE_STEP as u64 + 3)
         .map(|n| Thought {
-            local_server: None,
             id: uuid_at(START + n),
             ..finished(p, START + n)
         })
@@ -3092,7 +3143,6 @@ mod dictations {
 
     fn thought() -> DictationTarget {
         DictationTarget::Thought(Box::new(Capture {
-            local_server: None,
             card_id: None,
             id: ThoughtId::mint(),
             text: String::new(),
@@ -3103,6 +3153,7 @@ mod dictations {
             session_id: None,
             agent: None,
             model: None,
+            effort: None,
             current: None,
             view: None,
             auto: false,

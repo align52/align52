@@ -1,3 +1,4 @@
+import { Key as ActionKey } from '../kit/key.tsx';
 import { past } from './past.ts';
 import { cycleTab, departingFace, topPicker } from '../picker.ts';
 import { dragWords } from './board-drag.ts';
@@ -19,6 +20,7 @@ import {
 } from './model.ts';
 import { SpeechSheet } from './consent.tsx';
 import { SessionSheet } from './session.tsx';
+import { RemoteFolderSheet } from './remote-folder.tsx';
 import { RestartSheet } from './restart.tsx';
 import { footing, room } from './form.tsx';
 import { Settings } from './settings.tsx';
@@ -80,7 +82,7 @@ export function Frame({ title: name, aside, children, choices = [], acts = [], s
         <span class="sh-r">
           {!one && answer(out)}
           {main && (main.kind !== 'primary' ? answer(main)
-            : <button type="button" class="key" onClick={main.do}>{main.k === '↩' && <I n="ret" />}<span>{main.label}</span>{main.k !== '↩' && <Key k={main.k} />}</button>)}
+            : <ActionKey rank="primary" type="button" class="key" onClick={main.do}><span>{main.label}</span><Key k={main.k} /></ActionKey>)}
         </span>
       </footer>
     </div>
@@ -123,8 +125,8 @@ function ResultContents({thought}: {thought:Thought}) {
     <header><h1 title={thought.text}>{title(thought)}</h1>
       {thought.workdir && <Diffstat w={thought.workdir}/>}</header>
     {failed && <div class="task-failure"><Failed>{why(thought)}.</Failed>
-      {terminal ? <button class="btn" onClick={()=>focusSession(session.id)}>Open terminal</button> :
-        <button class="btn" onClick={()=>void call('thought.retry',{id:thought.id}).catch(fail)}>Try again</button>}
+      {terminal ? <ActionKey class="btn" onClick={()=>focusSession(session.id)}>Open terminal</ActionKey> :
+        <ActionKey class="btn" onClick={()=>void call('thought.retry',{id:thought.id}).catch(fail)}>Try again</ActionKey>}
     </div>}
     {thought.workdir ? <ChangeReview t={thought}/> :
       (answer || !failed) && <p class="task-result" draggable={!!answer} onDragStart={e => answer && dragWords(e,answer,speaker)}>{answer ?? records.sessions.get(thought.session_id ?? '')?.activity.at(-1)}</p>}
@@ -149,7 +151,7 @@ function ChangeReview({ t }: {t:Thought}) {
     <>
       <div class="review">
         {changes && <><Status t={changes}/><Told t={changes}/></>}
-        {error && <Failed class="said">Align52 could not read changes for {title(t)}. {error} <button class="btn" onClick={() => retry(n => n + 1)}>Read changes again</button></Failed>}
+        {error && <Failed class="said">Align52 could not read changes for {title(t)}. {error} <ActionKey class="btn" onClick={() => retry(n => n + 1)}>Read changes again</ActionKey></Failed>}
         {!r && !error && <Loading label="Reading the changes" />}
         {r && (
           <>
@@ -186,7 +188,7 @@ function ChangeReview({ t }: {t:Thought}) {
         )}
       </div>
       <footer class="plan-actions">
-        {acts.map((action) => <button type="button" class={action.kind === 'danger' ? 'btn danger' : 'btn'} onClick={action.do}>{action.label}</button>)}
+        {acts.map((action) => <ActionKey type="button" class={action.kind === 'danger' ? 'btn danger' : 'btn'} onClick={action.do}>{action.label}</ActionKey>)}
       </footer>
     </>
   );
@@ -208,7 +210,9 @@ function Body({ d }: { d: NonNullable<typeof ui.sheet> }) {
       );
     }
     case 'settings':
-      return <Frame size="lg" title="Settings" hint={footing()} acts={[{k:'esc',label:'Close',do:dismiss}]}><Settings at={d.at ?? 'thoughts'} /></Frame>;
+      return <Frame size="lg" title="Settings" hint={footing()} acts={[{k:'esc',label:'Close',do:dismiss}]}><Settings at={d.at ?? 'general'} /></Frame>;
+    case 'remote-folder':
+      return <RemoteFolderSheet target={d.target} onPick={d.onPick} />;
     case 'speech':
       return <SpeechSheet />;
     case 'session':

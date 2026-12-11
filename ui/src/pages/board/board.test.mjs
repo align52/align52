@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchPageSnapshot, watchPageIndex } from './feed.ts';
-import { computeBoardLayout, includeEmptyAreas, nextDetailLevel } from './layout.ts';
+import { computeBoardLayout, includeEmptyAreas, nextDetailLevel, topicsOf, TILE_W, TILE_H, NOTE_LINE } from './layout.ts';
 import {
   pageAddress,
   boardCounts,
@@ -13,11 +13,13 @@ import {
   formatBytes,
   formatDigestPath,
   findBoardPage,
+  cardNotes,
+  cardLinks,
 } from './model.ts';
+import { dropOrder, orderOf, ranksFor } from './order.ts';
 import { beginPlacement, confirmPlacement, reconcilePlacement, revertPlacement } from './placement.ts';
 import { reconcileLeaving, visibleStateMap } from './leaving.ts';
-import { CELL } from '../../kit/dither.ts';
-import { FIBRES, fibrePath, routedCourse } from '../../kit/thread.ts';
+import { overlaps } from '../../workspace/part-canvas.ts';
 
 function page(name, area, more = {}) {
   return { name, area, title:name, state:'truth', pieces:[], threads:[], anchors:[], files:[],
@@ -26,22 +28,6 @@ function page(name, area, more = {}) {
 const arch = page('schema','store',{pieces:[{name:'lap',state:'truth'},{name:'old',state:'idea_bin'}]});
 const pool = page('poolside','interface',{threads:['store/schema/lap','store/schema','store/schema/missing']});
 const draft = page('pool','interface',{state:'draft',threads:['store/schema','interface/poolside']});
-test('place a new draft beside its dependency and gather cross-area edges at overview scale', () => {
-  const project = [arch,pool,draft,page('overview',null,{threads:['interface/poolside']})];
-  const layout = computeBoardLayout(project);
-  assert.equal(layout.areas.length,2);
-  assert.deepEqual(layout.topLevel.map(p => p.address),['overview']);
-  assert.equal(layout.threads.length,4);
-  const gathered = layout.bundles.find(b => b.toId === 'area:store');
-  assert.deepEqual([gathered.count,gathered.truthCount,gathered.draftCount],[2,1,1]);
-  const stored = Object.fromEntries(layout.positions);
-  stored['interface/poolside'] = {x:-720,y:288};
-  const moved = computeBoardLayout([arch,pool,draft,page('child','interface',{threads:['interface/poolside']})],stored);
-  assert.deepEqual(moved.positions.get('interface/poolside'),stored['interface/poolside']);
-  assert.equal(moved.positions.get('interface/child').x,-360);
-  assert.equal(nextDetailLevel('overview',.47),'overview');
-  assert.equal(nextDetailLevel('near',.47),'near');
-});
 test('optimistic board placements stay put across stale snapshots, settle after confirm, and revert once on refusal', () => {
   const start = page('streaks', 'data-model', { place: { x: 48, y: 72 } });
   const moved = { ...start, place: { x: 120, y: 96 } };
@@ -66,8 +52,8 @@ test('optimistic board placements stay put across stale snapshots, settle after 
   assert.deepEqual(refused.restored, { 'data-model/streaks': { x: 48, y: 72 } });
   assert.equal(findBoardPage([arch], 'store/schema/lap'), arch);
 });
-test('unresolved and retired pieces never create phantom edges', () => {
-  assert.equal(computeBoardLayout([arch,page('note',null,{threads:['store/schema/old','store/schema/missing']})]).threads.length,0);
+test('unresolved and retired pieces never join a topic', () => {
+  assert.equal(topicsOf([arch,page('note','store',{threads:['store/schema/old','store/schema/missing']})]).size,0);
   assert.ok(Number.isFinite(computeBoardLayout([page('constructor',null)]).bounds.w));
 });
 test('count whole retired pages once and retained pieces by their assigned address', () => {
@@ -189,50 +175,229 @@ test('an area reported by the index keeps its region when only a retired page re
   assert.deepEqual(layout.areas.map(a=>[a.name,a.total,a.box.x,a.box.y]),[['store',0,72,96]]);
 });
 
-test('a new cross-area page joins the side of its area nearest the dependency', () => {
-  const members = [page('west','work'),page('east','work'),page('target','other')];
-  const positions = {'work/west':{x:0,y:0},'work/east':{x:1200,y:0},'other/target':{x:2400,y:0}};
-  const layout = computeBoardLayout([...members,page('new','work',{threads:['other/target']})],positions);
-  const added = layout.positions.get('work/new');
-  assert.deepEqual(added,{x:1560,y:0});
-  assert.ok(layout.areas.find(a=>a.name==='work').box.w < 2400);
+const at = (layout, addr) => layout.positions.get(addr);
+const headsOf = (layout, area) => layout.heads.filter(h => h.area === area).map(h => h.bucket);
+const STATE = {wait:'draft', building:'chosen', built:'truth'};
+
+test('an area draws only the buckets it has, in order, and a lone bucket without its heading', () => {
+  const kinds = ['wait','building','built'];
+  for (let mask = 1; mask < 8; mask++) {
+    const present = kinds.filter((_, i) => mask & (1 << i));
+    const pages = present.map((kind, i) => page(kind, 'app', {state:STATE[kind], time:10 + i}));
+    const layout = computeBoardLayout(pages);
+    assert.deepEqual(headsOf(layout, 'app'), present.length > 1 ? present : [], present.join('+'));
+    for (const head of layout.heads) assert.equal(head.count, 1);
+    // Each bucket's card stands after the one before it: below it, or beside it on a shared line.
+    const cards = present.map(kind => at(layout, 'app/' + kind));
+    for (let i = 1; i < cards.length; i++) assert.ok(cards[i].y > cards[i-1].y || cards[i].x > cards[i-1].x, present.join('+'));
+  }
 });
 
-test('threads leave and land on edges and clear every intervening tile and foreign area', async () => {
-  const {threadRoute} = await import('./route.ts');
-  for (const count of [12,30]) {
-    const pages = Array.from({length:count}, (_,i) => {
-      const area = Math.floor(i/(count/3)), index = i%(count/3);
-      const target = index ? i-1 : i ? 0 : count-1;
-      return page('p'+i, 'area'+area, {threads:['area'+Math.floor(target/(count/3))+'/p'+target]});
-    });
-    const layout = computeBoardLayout(pages);
-    assert.equal(layout.threads.length, count);
-    for(const thread of layout.threads) {
-      const {from,to,fromBox,toBox} = thread;
-      const obstacles = [...layout.boxes].filter(([key]) => key !== from && key !== to).map(([,box])=>box);
-      obstacles.push(...layout.areas.filter(a=>![from.split('/')[0],to.split('/')[0]].includes(a.name)).map(a=>a.box));
-      const path=threadRoute(fromBox,toBox,obstacles);
-      assert.ok(path.length>=2, thread.key);
-      const onEdge=(p,b)=>(p.x===b.x || p.x===b.x+b.w) && p.y>=b.y && p.y<=b.y+b.h ||
-        (p.y===b.y || p.y===b.y+b.h) && p.x>=b.x && p.x<=b.x+b.w;
-      assert.ok(onEdge(path[0],fromBox) && onEdge(path.at(-1),toBox),thread.key);
-      const strand = routedCourse(path, CELL / 2);
-      const drawn = FIBRES.map(fibre => [...fibrePath(strand, fibre).matchAll(/[ML](-?[\d.]+) (-?[\d.]+)/g)]
-        .map(([,x,y]) => ({x:Number(x), y:Number(y)})));
-      assert.equal(new Set(drawn.map(fibre => JSON.stringify(fibre[0]))).size, 5);
-      assert.equal(new Set(drawn.map(fibre => JSON.stringify(fibre.at(-1)))).size, 1);
-      const end = drawn[0].at(-1), port = path.at(-1);
-      assert.equal(Math.hypot(end.x-port.x, end.y-port.y), CELL/2);
-      for (const p of drawn.flat()) {
-        assert.ok(obstacles.every(b => p.x <= b.x || p.x >= b.x+b.w || p.y <= b.y || p.y >= b.y+b.h), thread.key);
-      }
-      for(let i=1;i<path.length;i++){
-        const a=path[i-1],b=path[i];
-        assert.ok(a.x===b.x || a.y===b.y);
-        for(const box of obstacles) assert.ok(Math.max(a.x,b.x)<box.x || Math.min(a.x,b.x)>box.x+box.w ||
-          Math.max(a.y,b.y)<box.y || Math.min(a.y,b.y)>box.y+box.h,thread.key);
-      }
+test('newest first in a bucket, and two buckets that fit share a line as drawn', () => {
+  const pages = [
+    ...[1,2,3,4].map(i => page('w'+i, 'app', {state:'draft', time:i})),
+    page('b1', 'app', {state:'chosen', time:5}),
+    ...[1,2,3,4,5,6,7].map(i => page('t'+i, 'app', {time:10 + i})),
+  ];
+  const layout = computeBoardLayout(pages);
+  assert.deepEqual(headsOf(layout, 'app'), ['wait','building','built']);
+  const [wait, building, built] = layout.heads;
+  assert.deepEqual([wait.count, building.count, built.count], [4, 1, 7]);
+  assert.equal(building.box.y, built.box.y, 'Being built and Built share a line');
+  assert.ok(building.box.y > wait.box.y);
+  assert.ok(built.box.x > building.box.x);
+  assert.deepEqual(['w4','w3','w2','w1'].map(n => at(layout, 'app/' + n).x), [0,1,2,3].map(i => at(layout, 'app/w4').x + i * (TILE_W + 24)));
+  assert.ok(['w4','w3','w2','w1'].every(n => at(layout, 'app/' + n).y === at(layout, 'app/w4').y));
+  // Too wide to share: a second line.
+  const wide = computeBoardLayout([...pages.slice(0, 4), ...[1,2,3,4].map(i => page('c'+i, 'app', {state:'chosen', time:5 + i}))]);
+  assert.ok(wide.heads[1].box.y > wide.heads[0].box.y && wide.heads[1].box.x === wide.heads[0].box.x);
+});
+
+test('Built keeps its two newest pages as cards and folds the rest into one row that opens in place', () => {
+  const pages = [1,2,3,4,5,6,7].map(i => page('t'+i, 'app', {time:i}));
+  const folded = computeBoardLayout([...pages, page('d', 'app', {state:'draft'})]);
+  assert.deepEqual([...folded.positions.keys()].filter(k => k.startsWith('app/t')).sort(), ['app/t6','app/t7']);
+  assert.deepEqual([...folded.folded].sort(), ['app/t1','app/t2','app/t3','app/t4','app/t5']);
+  const [fold] = folded.folds;
+  assert.deepEqual([fold.open, fold.pages], [false, ['app/t5','app/t4','app/t3','app/t2','app/t1']]);
+  assert.equal(fold.minis.length, 5);
+  assert.ok(fold.minis.every(m => m.box.y > at(folded, 'app/t7').y + TILE_H));
+  assert.ok(fold.key.x > fold.minis.at(-1).box.x);
+  const open = computeBoardLayout([...pages, page('d', 'app', {state:'draft'})], {}, {open:new Set(['app'])});
+  assert.equal(open.folded.size, 0);
+  assert.equal(open.positions.size, 8);
+  assert.equal(open.folds[0].open, true);
+  assert.ok(open.folds[0].key.y >= Math.max(...[...open.boxes.values()].map(b => b.y + b.h)));
+  // Two built pages fold nothing; pages outside an area never fold.
+  assert.equal(computeBoardLayout(pages.slice(0, 2)).folds.length, 0);
+  assert.equal(computeBoardLayout(pages.map(p => ({...p, area:null}))).folds.length, 0);
+});
+
+test('a topic is a page shown on another with --on and that page, never a similar name', () => {
+  const root = page('remote-targets', 'app', {state:'draft', time:3});
+  const build = page('remote-targets-build', 'app', {state:'draft', time:5, threads:['app/remote-targets']});
+  const screens = page('remote-targets-screens', 'app', {state:'draft', time:4, threads:['app/remote-targets/lanes']});
+  const paid = page('paid-cloud-ideas', 'app', {state:'draft', time:6});
+  const lone = page('remote-targets-notes', 'app', {state:'draft', time:1});
+  const other = page('elsewhere', 'site', {state:'draft', threads:['app/remote-targets']});
+  root.pieces = [{name:'lanes', state:'truth'}];
+  const pages = [root, build, screens, paid, lone, other];
+  assert.deepEqual([...topicsOf(pages)].sort(), [['app/remote-targets','app/remote-targets'],
+    ['app/remote-targets-build','app/remote-targets'],['app/remote-targets-screens','app/remote-targets']]);
+  const layout = computeBoardLayout(pages);
+  assert.deepEqual(layout.topics.map(t => t.name), ['remote-targets']);
+  // Paid cloud ideas is newest and stands first; the topic follows at the place of its newest, side by side and 48
+  // apart from the cards beside it.
+  const xs = ['paid-cloud-ideas','remote-targets-build','remote-targets-screens','remote-targets','remote-targets-notes'].map(n => at(layout, 'app/' + n));
+  assert.ok(xs.slice(0, 4).every(p => p.y === xs[0].y));
+  assert.deepEqual(xs.slice(1, 4).map(p => p.x - xs[0].x), [1, 2, 3].map(i => i * (TILE_W + 24) + 24));
+  assert.equal(layout.topics[0].box.x, xs[1].x);
+  // Chosen, the build plan takes the topic's name into Being built.
+  const chosen = computeBoardLayout([root, {...build, state:'chosen'}, screens, paid]);
+  assert.deepEqual(chosen.topics.map(t => t.name), ['remote-targets', 'remote-targets']);
+  assert.deepEqual(chosen.topics.map(t => t.box.x), [at(chosen, 'app/remote-targets-screens').x, at(chosen, 'app/remote-targets-build').x]);
+  assert.equal(chosen.heads[1].bucket, 'building');
+});
+
+test('a dragged card takes its place in the order of its bucket and never leaves the bucket', () => {
+  const pages = [...[1,2,3,4,5].map(i => page('w'+i, 'app', {state:'draft', time:i})), page('b1', 'app', {time:9}), page('b2', 'app', {time:8})];
+  const order = (layout, bucket) => layout.orders.find(o => o.bucket === bucket).items.flatMap(i => i.pages);
+  const rest = computeBoardLayout(pages);
+  assert.deepEqual(order(rest, 'wait'), ['app/w5','app/w4','app/w3','app/w2','app/w1']);
+  const bucket = orderOf(rest.orders, 'app/w1');
+  const left = (name) => { const b = rest.boxes.get(name); return {x:b.x + b.w / 4, y:b.y + b.h / 2}; };
+  // Over the left half of the first card, the last card goes to the front; the others make room.
+  const front = dropOrder(bucket, 'app/w1', left('app/w5'), rest.boxes);
+  assert.deepEqual(front, ['app/w1','app/w5','app/w4','app/w3','app/w2']);
+  const ranks = ranksFor(pages, front);
+  const after = computeBoardLayout(pages, {}, {ranks});
+  assert.deepEqual(order(after, 'wait'), front);
+  assert.deepEqual(after.positions.get('app/w1'), rest.positions.get('app/w5'));
+  assert.deepEqual(order(after, 'built'), order(rest, 'built'), 'no card of another bucket moves');
+  // Over a Built card, or far from its bucket, the card goes back to its own place.
+  const built = rest.boxes.get('app/b2');
+  assert.deepEqual(dropOrder(bucket, 'app/w1', {x:built.x + built.w / 2, y:built.y + 400}, rest.boxes), order(rest, 'wait'));
+  assert.deepEqual(dropOrder(bucket, 'app/w1', {x:-5000, y:-5000}, rest.boxes), order(rest, 'wait'));
+  // The service keeps the order as ranks: equal times still take it, and a page that comes later arrives in front.
+  const same = ['a','b','c'].map(n => page(n, null, {state:'draft', time:100}));
+  assert.deepEqual([...ranksFor(same, ['c','b','a'])], [['b', 99], ['a', 98]]);
+  const kept = pages.map(p => ranks.has('app/' + p.name) ? {...p, rank:ranks.get('app/' + p.name)} : p);
+  assert.deepEqual(order(computeBoardLayout(kept), 'wait'), front, 'the order survives a reload');
+  const later = computeBoardLayout([...kept, page('w6', 'app', {state:'draft', time:50})]);
+  assert.deepEqual(order(later, 'wait'), ['app/w6', ...front]);
+});
+
+test('a card in a topic moves among its topic, a card outside it around the topic as a whole', () => {
+  const pages = [page('root', 'app', {state:'draft', time:5}), page('one', 'app', {state:'draft', time:4, threads:['app/root']}),
+    page('two', 'app', {state:'draft', time:3, threads:['app/root']}), page('solo', 'app', {state:'draft', time:1})];
+  const rest = computeBoardLayout(pages);
+  const bucket = orderOf(rest.orders, 'app/solo');
+  assert.deepEqual(bucket.items.map(i => i.pages), [['app/root','app/one','app/two'], ['app/solo']]);
+  const box = (name) => rest.boxes.get(name);
+  const solo = dropOrder(bucket, 'app/solo', {x:box('app/one').x + 10, y:box('app/one').y + 40}, rest.boxes);
+  assert.deepEqual(solo, ['app/solo','app/root','app/one','app/two'], 'before the topic, never into it');
+  const inside = dropOrder(bucket, 'app/two', {x:box('app/root').x + 10, y:box('app/root').y + 40}, rest.boxes);
+  assert.deepEqual(inside, ['app/two','app/root','app/one','app/solo']);
+  const moved = computeBoardLayout(pages, {}, {ranks:ranksFor(pages, inside)});
+  assert.equal(moved.topics.length, 1);
+  assert.equal(moved.topics[0].box.x, moved.boxes.get('app/two').x, 'the topic stays together under its name');
+});
+
+test('an area moved as a whole starts its order at the place its pages share', () => {
+  const pages = [1,2,3,4,5].map(i => page('w'+i, 'app', {state:'draft', time:i}));
+  const start = {x:2400, y:1200};
+  const whole = computeBoardLayout(pages, Object.fromEntries(pages.map(p => ['app/' + p.name, start])));
+  assert.deepEqual(at(whole, 'app/w5'), start);
+  assert.deepEqual(whole.areas[0].origin, start);
+  // While a move is under way, the place most of its pages hold is the area's.
+  const partial = computeBoardLayout(pages, {'app/w1':{x:0, y:0}, 'app/w2':start, 'app/w3':start});
+  assert.deepEqual(partial.areas[0].origin, start);
+  // A page outside any area has no place of its own.
+  const loose = computeBoardLayout([page('free', null, {state:'draft'})], {free:{x:999, y:999}});
+  assert.deepEqual(at(loose, 'free'), {x:0, y:0});
+});
+
+test('a card shown on another names that page, and either card lights the other', () => {
+  const pages = [page('remote-targets', 'app', {state:'draft', pieces:[{name:'byo', state:'draft'}]}),
+    page('build', 'app', {state:'chosen', threads:['app/remote-targets/byo', 'app/screens']}),
+    page('screens', 'app', {state:'draft', threads:['app/session-model']}), page('session-model', 'app', {}),
+    page('gone', 'app', {state:'idea_bin', threads:['app/remote-targets']}), page('lost', 'app', {state:'draft', threads:['app/gone']})];
+  const {on, linked} = cardLinks(pages);
+  assert.deepEqual([...on], [['app/build','app/remote-targets'], ['app/screens','app/session-model']]);
+  assert.deepEqual([...linked.get('app/build')].sort(), ['app/remote-targets','app/screens']);
+  assert.deepEqual([...linked.get('app/remote-targets')], ['app/build']);
+  assert.deepEqual([...linked.get('app/session-model')], ['app/screens']);
+  assert.ok(!linked.has('app/gone') && !linked.has('app/lost'), 'a page in the idea bin links nothing');
+  // Unmeasured, a card with its line is laid out one line taller.
+  const layout = computeBoardLayout(pages.filter(p => p.state !== 'idea_bin'), {}, {links:new Set(on.keys())});
+  assert.equal(layout.boxes.get('app/build').h, TILE_H + NOTE_LINE);
+});
+
+test('a card holds its notes: the newest first, notes on its pieces too, never a note in the bin or one standing free', () => {
+  const card = page('session-model', 'app', {pieces:[{name:'slider', state:'truth'}]});
+  const note = (id, on, time, more = {}) => ({id, text:id, maker:{agent:'claude'}, time, version:'v', on, ...more});
+  const notes = [note('a', 'app/session-model', 1), note('b', 'app/session-model/slider', 3), note('c', 'app/session-model', 2),
+    note('d', 'app/session-model', 4, {binned:{by:{agent:'you'}, at:5}}), note('e', null, 6), note('f', 'app/missing', 7)];
+  const held = cardNotes(notes, [card]);
+  assert.deepEqual([...held.keys()], ['app/session-model']);
+  assert.deepEqual(held.get('app/session-model').map(n => n.id), ['b','c','a']);
+  // Unmeasured, a card with notes is laid out one line taller; measured, at its size, and the row below moves down.
+  const pages = [1,2,3,4,5].map(i => page('p'+i, 'app', {state:'draft', time:i}));
+  const plain = computeBoardLayout(pages);
+  const lined = computeBoardLayout(pages, {}, {notes:new Map([['app/p5', 3]])});
+  assert.equal(lined.boxes.get('app/p5').h, TILE_H + NOTE_LINE);
+  const opened = computeBoardLayout(pages, {}, {sizes:{'app/p5':{w:TILE_W, h:520}}});
+  assert.equal(opened.boxes.get('app/p5').h, 520);
+  assert.ok(at(opened, 'app/p1').y >= at(plain, 'app/p1').y + 520 - TILE_H);
+  assert.ok(!overlaps(opened.boxes.get('app/p5'), opened.boxes.get('app/p1')));
+});
+
+test('on generated boards of 1 to 60 pages no two cards, headings, topics or folds overlap and moved areas hold', () => {
+  let seed = 7;
+  const random = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+  const states = ['draft','chosen','truth','truth'];
+  for (let n = 1; n <= 60; n++) for (let round = 0; round < 3; round++) {
+    const areas = ['app','site','core'].slice(0, 1 + Math.floor(random() * 3));
+    const pages = Array.from({length:n}, (_, i) => {
+      const area = random() < .1 ? null : areas[Math.floor(random() * areas.length)];
+      const earlier = i && random() < .4 ? Math.floor(random() * i) : -1;
+      return {i, area, earlier};
+    }).map(({i, area, earlier}, _, all) => page('p' + i, area, {state:states[Math.floor(random() * 4)], time:Math.floor(random() * 50),
+      rank:random() < .2 ? Math.floor(random() * 50) : undefined,
+      threads:earlier >= 0 ? [(all[earlier].area ? all[earlier].area + '/' : '') + 'p' + earlier] : []}));
+    const stored = {}, sizes = {}, notes = new Map(), moved = new Map();
+    for (const area of areas) if (random() < .3) moved.set(area, {x:Math.floor(random() * 120) * 24 - 600, y:Math.floor(random() * 80) * 24 + 4000 * moved.size});
+    for (const p of pages) {
+      const address = (p.area ? p.area + '/' : '') + p.name;
+      if (moved.has(p.area)) stored[address] = moved.get(p.area);
+      if (random() < .3) notes.set(address, 1 + Math.floor(random() * 3));
+      if (random() < .1) sizes[address] = {w:TILE_W, h:TILE_H + 24 + Math.floor(random() * 240)};
+    }
+    const open = new Set(areas.filter(() => random() < .5));
+    const layout = computeBoardLayout(pages, stored, {sizes, notes, open});
+    const label = n + '/' + round;
+    for (const area of layout.areas) if (moved.has(area.name)) assert.deepEqual(area.origin, moved.get(area.name), label);
+    const cards = [...layout.boxes];
+    assert.equal(cards.length + layout.folded.size, n, label);
+    for (const [address, box] of cards) {
+      const size = sizes[address] ?? {w:TILE_W, h:TILE_H + (notes.get(address) ? NOTE_LINE : 0)};
+      assert.deepEqual([box.w, box.h], [size.w, size.h], 'the card holds its notes ' + label);
+    }
+    // Every bucket lists its cards highest rank first, a topic at the place of its highest.
+    const keyOf = new Map(pages.map(p => [(p.area ? p.area + '/' : '') + p.name, p.rank ?? p.time]));
+    const descending = (list) => list.every((a, i) => !i || keyOf.get(list[i - 1]) >= keyOf.get(a));
+    for (const o of layout.orders) {
+      assert.ok(o.items.every(i => descending(i.pages)) && descending(o.items.map(i => i.pages[0])), label);
+      assert.ok(descending(o.folded), label);
+    }
+    const marks = [...layout.heads.map(h => h.box), ...layout.topics.map(t => t.box),
+      ...layout.folds.flatMap(f => [f.key, ...f.minis.map(m => m.box)])];
+    const all = [...cards.map(([key, box]) => [key, box]), ...marks.map((box, i) => ['mark' + i, box])];
+    for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++)
+      assert.ok(!overlaps(all[i][1], all[j][1]), label + ' ' + all[i][0] + ' ' + all[j][0]);
+    if (!moved.size) {
+      const regions = layout.areas.map(a => a.box);
+      for (let i = 0; i < regions.length; i++) for (let j = i + 1; j < regions.length; j++) assert.ok(!overlaps(regions[i], regions[j]), label);
     }
   }
 });

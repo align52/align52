@@ -78,6 +78,7 @@ export function usePicker(trigger: (menu: HTMLElement) => HTMLElement | null, cl
     const position = (resize = false) => {
       const at = key.getBoundingClientRect();
       if (!at.width) { handler.current(false); return; }
+      menu.style.setProperty('--picker-key-width', at.width + 'px');
       const upper = at.top - gap * 2;
       const lower = innerHeight - at.bottom - gap * 2;
       if (above === undefined || resize) {

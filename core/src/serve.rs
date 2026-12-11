@@ -58,6 +58,7 @@ pub struct Options {
 /// Everything the core's thread owns. Tasks borrow it between awaits, never across one.
 pub struct Core {
     pub store: Store,
+    pub(crate) boards: crate::plan::board::Boards,
     pub links: Vec<Rc<Link>>,
     pub retire: Option<When>,
     pub memory: crate::records::Memory,
@@ -79,6 +80,11 @@ pub struct Core {
     /// What the agents' commands said that is still to be written to the
     /// data folder (`Core::put_agents`).
     pub said: crate::agents::checks::ToKeep,
+    /// Cached per-agent live model and effort choice reads.
+    pub choices: crate::agents::choices::Cache,
+    /// Private command supplied by the initiating laptop, consumed once before spawn.
+    pub(crate) environment_starts:
+        std::collections::HashMap<align52_proto::ThoughtId, crate::store::LaunchCommand>,
     pub terminals: crate::terminal::Terminals,
     pub plan_runs: crate::plan_runs::Runs,
     /// The agents adopted by shims, each with the connection it belongs to.
@@ -89,10 +95,6 @@ pub struct Core {
     pub files: Rc<std::cell::Cell<usize>>,
     /// The dictations under way (design §8).
     pub speech: crate::speech::Speech,
-    /// The sign-in with ChatGPT that waits for the browser (design §8).
-    pub chatgpt: crate::chatgpt::ChatGpt,
-    /// What placing by the model at the person's own address shares.
-    pub own: crate::own::Own,
     /// Where the reading of the agents' usage stands.
     pub(crate) usage: crate::usage::State,
     /// How long each folder check waits first, for tests (design §13).
@@ -114,7 +116,6 @@ impl Core {
             || self.terminals() > 0
             || self.seams.holding()
             || self.speech.busy()
-            || self.chatgpt.busy()
     }
 
     /// Every committed change passes here, in the step that committed it,
@@ -145,6 +146,22 @@ impl Core {
                                 self.plans.signal(s.project_id);
                             }
                             self.plan_runs.forget(*id);
+                        }
+                    }
+                    align52_proto::Set::Thoughts(rows) => {
+                        for id in rows
+                            .put
+                            .iter()
+                            .filter(|t| {
+                                matches!(
+                                    t.phase,
+                                    align52_proto::Phase::Failed | align52_proto::Phase::Done
+                                )
+                            })
+                            .map(|t| &t.id)
+                            .chain(&rows.del)
+                        {
+                            self.environment_starts.remove(id);
                         }
                     }
                     align52_proto::Set::Projects(_) => {
@@ -229,6 +246,13 @@ async fn serve(opts: Options, limit_error: Option<io::Error>) -> io::Result<()> 
     let db = opts.data.join("core.db");
     #[cfg_attr(not(feature = "fixtures"), allow(unused_mut))]
     let (mut store, _) = Store::open(&db, crate::effects::wall()).map_err(io::Error::other)?;
+    store
+        .retire_credentials(&opts.data, crate::secrets::vault().as_ref())
+        .map_err(io::Error::other)?;
+    match std::fs::remove_file(opts.data.join("agent-commands.json")) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
     #[cfg(feature = "fixtures")]
     if let Some(token) = &opts.token {
         let now = crate::effects::wall();
@@ -239,6 +263,8 @@ async fn serve(opts: Options, limit_error: Option<io::Error>) -> io::Result<()> 
     let second = opts.second;
     #[cfg(not(feature = "fixtures"))]
     let second = Duration::from_secs(1);
+    crate::plan::board::service(&opts.data);
+    let boards = crate::plan::board::Boards::open(&opts.data).map_err(io::Error::other)?;
     let mut listener = sys::Listener::bind(&opts.data)?;
     let terminated = sys::terminated()?;
     drop(starting);
@@ -253,6 +279,7 @@ async fn serve(opts: Options, limit_error: Option<io::Error>) -> io::Result<()> 
     let core = Rc::new_cyclic(|me| {
         RefCell::new(Core {
             store,
+            boards,
             links: Vec::new(),
             retire: None,
             memory: Default::default(),
@@ -265,14 +292,14 @@ async fn serve(opts: Options, limit_error: Option<io::Error>) -> io::Result<()> 
             looked: Vec::new(),
             looks: opts.detect,
             said: Default::default(),
+            choices: Default::default(),
             terminals,
+            environment_starts: Default::default(),
             plan_runs: Default::default(),
             shims: Default::default(),
             diffs: Default::default(),
             files: Default::default(),
             speech: crate::speech::Speech::new(second),
-            chatgpt: crate::chatgpt::ChatGpt::new(second),
-            own: Default::default(),
             usage: Default::default(),
 
             #[cfg(feature = "fixtures")]
@@ -285,9 +312,9 @@ async fn serve(opts: Options, limit_error: Option<io::Error>) -> io::Result<()> 
     crate::plan::record::flush_runs(&mut core.borrow_mut());
     crate::plan::watch::start(&mut core.borrow_mut());
     crate::questions::start(&mut core.borrow_mut()).map_err(io::Error::other)?;
-    crate::chatgpt::start(&mut core.borrow_mut()).map_err(io::Error::other)?;
     crate::calls::own_agents(&mut core.borrow_mut());
-    crate::calls::agent_commands(&mut core.borrow_mut(), false);
+    crate::calls::agent_commands(&mut core.borrow_mut(), false)
+        .map_err(|e| io::Error::other(e.message))?;
     // Reopen terminals remembered from an update restart before sweeping
     // worktrees or pruning old sessions, so active copies and resuming
     // sessions stay intact.
@@ -300,6 +327,7 @@ async fn serve(opts: Options, limit_error: Option<io::Error>) -> io::Result<()> 
     if opts.detect {
         crate::calls::agents_at_start(&core.borrow());
     }
+    crate::agents::choices::start(&core.borrow());
     crate::usage::start(&mut core.borrow_mut());
     tokio::pin!(terminated);
     let mut idle = None;
