@@ -186,8 +186,9 @@ export const stopped = (environment: string): PageStrip => ({
   sub: 'They open only when you choose Open in my browser. Settings › Agents turns this back on.',
 });
 
-/** A line that may stand at the foot of a pane: the sandbox ask, the offer to bring a setup, a page's strip. `waits`
- *  for an ask or an offer that waits for a key (or is doing what that key started); `key` names it while it is due. */
+/** A line that may stand at the foot of a pane: the sandbox ask, the offer to sign an agent in on its environment, the
+ *  offer to bring a setup, a page's strip, the Windows-drive notice. `waits` for an ask or an offer that waits for a
+ *  key (or is doing what that key started); `key` names it while it is due. */
 export type FootLine<T> = { key: string; waits: boolean; value: T };
 
 /** When each foot line was first due on screen, in order: of two that wait, the one shown first stays. */
