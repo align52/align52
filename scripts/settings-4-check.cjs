@@ -141,19 +141,26 @@ async function check(browser, url, width, theme, live) {
   if (width<800) await p.getByRole('button',{name:'Show sidebar'}).click();
   const foot = p.locator('.side-foot');
   await foot.waitFor();
-  const buttons = foot.locator('.foot-agent button');
-  const names = await buttons.evaluateAll(els=>els.map(e=>e.title));
-  assert(names.length>=2 && names[0].endsWith('waiting for you') && names.at(-1).endsWith('working'),JSON.stringify(names));
-  assert.equal(Number(await foot.locator('.foot-count').innerText()),names.length);
+  // The foot names the sessions that wait, not each session; working ones have no key of their own.
+  const waitsKey = foot.locator('.foot-waits');
+  const words = await waitsKey.locator('.w-words').textContent();
+  assert.match(words,/^\d+ waits?$/,words);
+  assert.equal(await waitsKey.locator('.w-count').textContent(),words.split(' ')[0]);
+  assert.match(await waitsKey.getAttribute('aria-label'),/wait on you$|waits on you$/);
+  assert(await foot.evaluate(f=>{
+    const b=f.getBoundingClientRect(), keys=[...f.querySelectorAll('.foot-key')].map(k=>k.getBoundingClientRect());
+    return keys.every(k=>k.right<=b.right+.5 && k.top>=b.top && k.bottom<=b.bottom);
+  }),'the foot is one row with nothing cut off');
   assert(await p.locator('.main').evaluate(el=>el.getBoundingClientRect().bottom===innerHeight),'panes use the freed row');
   await shot(p,'mixed');
-  const expected = await buttons.first().evaluate(b=>b.parentElement.dataset.terminal);
-  await buttons.first().click();
+  const expected = await waitsKey.evaluate(b=>b.parentElement.dataset.terminal);
+  await waitsKey.click();
   await p.waitForFunction(id => __ws.current()?.id === id,expected);
   if (!(await foot.count())) await p.getByRole('button',{name:'Show sidebar'}).click();
   await p.evaluate(()=>__fake.emit({do:'update',state:'available',version:'4.1.1',notes:'Fixture release notes'}));
   await p.getByRole('button',{name:'Install Align52 4.1.1'}).waitFor();
-  assert.equal(await p.locator('.side-update button').count(),3);
+  assert.equal(await p.locator('.side-update button').count(),2);
+  assert.equal(await p.locator('.side-foot .foot-settings button').count(),1,'the foot stays under the update notice');
   assert(await p.locator('.side-update').evaluate(foot=>[...foot.querySelectorAll('button')].every(b=>b.getBoundingClientRect().right<=foot.getBoundingClientRect().right)));
   await shot(p,'update');
   await close(p);
@@ -162,16 +169,17 @@ async function check(browser, url, width, theme, live) {
   p = await make({records:quiet});
   await p.emulateMedia({reducedMotion:'reduce'});
   if (width<800) await p.getByRole('button',{name:'Show sidebar'}).click();
-  assert.equal(await p.locator('.side-foot button').count(),1);
-  assert.equal(await p.locator('.side-foot button').getAttribute('title'),'Settings ⌘,');
-  await p.locator('.settings-gear button').hover();
+  assert.equal(await p.locator('.side-foot .foot-limits,.side-foot .foot-waits').count(),0,'no rings and no waits key without readings or waiting sessions');
+  assert.equal(await p.locator('.side-foot .foot-settings button').getAttribute('title'),'Settings ⌘,');
+  await p.locator('.foot-settings button').hover();
   await shot(p,'idle');
   assert.equal(await p.locator('.rail').count(),0);
-  for (const [key,size] of [[p.locator('.settings-gear button'),28],[p.locator('.settings-gear .i'),26]]) {
+  assert.equal(await p.locator('.side [data-icon=gear]').count(),0,'no gear in the sidebar');
+  for (const [key,size] of [[p.locator('.foot-settings button'),28]]) {
     const {width:w,height:h}=await key.boundingBox(); assert.deepEqual([w,h],[size,size]);
   }
   for (const entry of ['gear','shortcut','menu']) {
-    if(entry==='gear') await p.locator('.settings-gear button').click();
+    if(entry==='gear') await p.locator('.foot-settings button').click();
     if(entry==='shortcut') await p.keyboard.press('Meta+,');
     if(entry==='menu') await p.evaluate(()=>__fake.emit({do:'menu',id:'settings'}));
     await p.locator('#set-tab-general[aria-selected=true]').waitFor();
@@ -198,8 +206,9 @@ async function check(browser, url, width, theme, live) {
     rows.questions = rows.questions.filter(q => chosen.some(s => s.id === q.session_id));
     p = await make({records:rows});
     if (width<800) await p.getByRole('button',{name:'Show sidebar'}).click();
-    assert.equal(await p.locator('.foot-agent button').count(),count);
-    assert.equal(await p.locator('.foot-count').innerText(),String(count));
+    // Working sessions alone have no key in the foot; a waiting one has "1 waits".
+    assert.equal(await p.locator('.side-foot .foot-waits').count(),state==='waiting' ? 1 : 0);
+    if (state==='waiting') assert.equal(await p.locator('.side-foot .foot-waits .w-words').textContent(),count+' waits');
     await shot(p,state);
     await close(p);
   }
@@ -243,7 +252,7 @@ async function check(browser, url, width, theme, live) {
   if(width===720) {
     p=await make({system:'windows',records:quiet});
     await p.getByRole('button',{name:'Show sidebar'}).click();
-    assert.equal(await p.locator('.settings-gear button').getAttribute('title'),'Settings Ctrl+,');
+    assert.equal(await p.locator('.foot-settings button').getAttribute('title'),'Settings Ctrl+,');
     await p.getByRole('button',{name:'Hide sidebar'}).click();
     await p.keyboard.press('Control+,'); await p.locator('.settings').waitFor();
     await close(p);

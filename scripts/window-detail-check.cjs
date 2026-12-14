@@ -62,7 +62,7 @@ async function run(browser,url) {
     });
   }
   await at('startup','one',async p => {
-    await p.locator(old ? '.rail-r button' : '.settings-gear button').last().click();
+    await p.locator(old ? '.rail-r button' : '.foot-settings button').last().click();
     await p.getByRole('tab',{name:old ? /About/ : /General/}).click();
     const notes='a'.repeat(399)+'🧭e\u0301 Final line 🎼';
     await p.evaluate(notes=>__fake.emit({do:'update',state:'available',version:'4.3.1',notes}),notes);

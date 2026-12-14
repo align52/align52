@@ -133,7 +133,7 @@ async function check(browser,url,width) {
   try {
     await sidebar();
     await count('.srow',3);
-    await page.waitForFunction(()=>document.querySelectorAll('.foot-agent button[title$=", waiting for you"]').length === 2);
+    await page.waitForFunction(()=>document.querySelector('.side-foot .foot-waits .w-words')?.textContent === '2 wait');
     await page.evaluate(({target,question})=>__fake.emit({do:'where',front:true,window:'workspace',place:'line',target,question}),{target:ENV_UBUNTU,question});
     await page.waitForFunction(()=>document.querySelector('.asks-line')?.textContent.includes('Load test?'));
     assert.match(await page.locator('.asks-line').innerText(),/\+1/);
@@ -161,7 +161,7 @@ async function check(browser,url,width) {
     await sidebar();
     await count('.ws[data-workspace="'+PROJ_ID+'"]',1);
     await page.evaluate(t=>__targetFixture.lose(t),ENV_DEVBOX);
-    await page.waitForFunction(()=>document.querySelectorAll('.foot-agent button[title$=", waiting for you"]').length === 1);
+    await page.waitForFunction(()=>document.querySelector('.side-foot .foot-waits .w-words')?.textContent === '1 waits');
     assert.equal(await row(ENV_DEVBOX).isDisabled(),true);
     assert.equal(await row(ENV_UBUNTU).isEnabled(),true);
     assert.equal(await row(null).isEnabled(),true);
@@ -170,11 +170,11 @@ async function check(browser,url,width) {
     await page.waitForFunction(()=>__targetFixture.held());
     assert.match(await row(ENV_DEVBOX).innerText(),/Check retries/);
     await page.evaluate(t=>{__targetFixture.finish();__targetFixture.late(t);},ENV_DEVBOX);
-    await page.waitForFunction(()=>document.querySelectorAll('.foot-agent button[title$=", waiting for you"]').length === 2);
+    await page.waitForFunction(()=>document.querySelector('.side-foot .foot-waits .w-words')?.textContent === '2 wait');
     assert.match(await row(ENV_DEVBOX).innerText(),/Retries restored/);
     assert.equal(await row(ENV_DEVBOX).isEnabled(),true);
     await page.evaluate(t=>__targetFixture.lose(t,2),ENV_DEVBOX);
-    await page.waitForFunction(()=>document.querySelectorAll('.foot-agent button[title$=", waiting for you"]').length === 1);
+    await page.waitForFunction(()=>document.querySelector('.side-foot .foot-waits .w-words')?.textContent === '1 waits');
     await row(ENV_UBUNTU).click();
     await page.waitForFunction(t=>window.__ws?.records.activeTarget===t && __ws.current()?.id && __ws.text()?.includes('/home/sam/src/payments-api'),ENV_UBUNTU);
     await sidebar();

@@ -336,13 +336,18 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 
 /* The sidebar's foot (sidebar.tsx SidebarFoot): one ring per agent with a weekly reading, filled to the share used and
    marked together while Statistics is the page in front; “1 waits” in the waiting colour only while a session waits on
-   the person; Settings, and a Statistics key while no agent has a reading, at its end. Rings that do not fit beside
-   the rest wrap onto a further row, so none is cut off. A key's hint stands above its group while the pointer or the
-   keyboard is on the key. The update notice stands above the foot. */
-.side-foot{position:relative;margin-top:auto;flex:none;display:flex;align-items:center;gap:var(--compact-gap);min-height:36px;padding:var(--sp1) var(--compact-gap) var(--sp1) var(--sp3);
+   the person; Settings, and a Statistics key while no agent has a reading, at its end. Always one row of one height,
+   never wrapped and nothing cut off: where room is short (sidebar-foot.ts footFit) the rings stand closer and smaller
+   (`data-close`), then the waits key shows its count alone (`data-short`), then the last rings fold into one "+N" key.
+   A key's hint stands above its group while the pointer or the keyboard is on the key. The update notice stands above
+   the foot. */
+.side-foot{position:relative;margin-top:auto;flex:none;display:flex;align-items:center;gap:var(--compact-gap);height:36px;padding:0 var(--compact-gap) 0 var(--sp3);
   border-top:var(--hairline) solid var(--line);font:var(--f-small);color:var(--fg2);white-space:nowrap}
 .side-update+.side-foot{margin-top:0}
-.foot-limits{position:relative;display:flex;flex-wrap:wrap;align-items:center;flex:0 1 auto;min-width:0;border-radius:var(--r-key)}
+.foot-limits{position:relative;display:flex;align-items:center;flex:none;border-radius:var(--r-key)}
+/* Closer and smaller: a 20 px ring on a key of the smallest target's width (sidebar-foot.ts CLOSE_KEY). */
+.side-foot[data-close] .foot-limits .kit-key[data-square]{width:var(--ctl-h)}
+.foot-more .kit-key[data-rank]{min-width:var(--action-h);padding-inline:var(--sp1);font:var(--f-small);color:var(--fg2);font-variant-numeric:tabular-nums}
 .foot-limits:has([aria-current=page]){background:var(--sel)}
 .foot-key{display:inline-flex;flex:none}
 .foot-keys{position:relative;display:flex;align-items:center;gap:var(--sp1);margin-left:auto;flex:none}
@@ -358,7 +363,10 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 /* The waiting session's name may be long: its hint keeps inside the sidebar and ends in an ellipsis. */
 .foot-hint.cut{left:var(--sp2);max-width:calc(100% - 2 * var(--sp2))}
 .foot-hint.cut>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.side-foot .kit-key.foot-waits[data-rank]{padding-inline:var(--sp2);font:var(--f-small);color:var(--asks)}
+.side-foot .kit-key.foot-waits[data-rank]{position:relative;padding-inline:var(--sp1);font:var(--f-small);color:var(--asks);font-variant-numeric:tabular-nums}
+/* Its words, or its count alone where room is short: the other form stands out of the row, unseen, measured. */
+.foot-waits>.w-count,.foot-waits[data-short]>.w-words{position:absolute;left:0;top:0;visibility:hidden}
+.foot-waits[data-short]>.w-count{position:static;visibility:visible}
 .foot-error{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .un-h{height:34px;padding-inline:var(--sp2) var(--compact-gap);gap:var(--sp1)}
 .un-notes{margin-left:auto}

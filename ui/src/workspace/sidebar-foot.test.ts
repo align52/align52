@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { AgentLimits, UsageLimit } from '../../../core/proto/protocol.ts';
-import { footRings, waitHint, waitWords } from './sidebar-foot.ts';
+import { CLOSE_KEY, MORE_KEY, RING_KEY, foldLines, footFit, footRings, waitHint, waitWords } from './sidebar-foot.ts';
 import { DAY, HOUR, MINUTE } from './statistics-usage.ts';
 
 const plain = (s: string) => s.replace(/ /g, ' ');
@@ -64,6 +64,38 @@ test('a ring is never more than full, takes the first of several weekly windows,
     ['Claude Code', 100, ['Weekly 104 % · resets 17:10']],
     ['My agent', 0, ['Weekly 0 % · resets 16 Dec 16:40']],
   ]);
+});
+
+// The narrowest sidebar (tokens.css --side-w 224 px, less its 1 px edge): 223 less the foot's padding (12 + 6), Settings
+// (28) and the gap before it (6) leaves 171 px for the rings and the waits key.
+const ROOM = 223 - 18 - 28 - 6;
+test('the foot keeps to one row: the rings stand closer first, then the waits key shows its count, then the last rings fold', () => {
+  // Two rings and nothing waiting: as they are.
+  assert.deepEqual(footFit(2, ROOM, null), { close: false, short: false, shown: 2 });
+  // All five agents the app knows with "3 wait" (47 px with its gap as Edge draws it): the rings close.
+  assert.deepEqual(footFit(5, ROOM, [47, 21]), { close: true, short: false, shown: 5 });
+  // At the large text size (52 px) or with longer words: the count alone, all five rings, no "+N".
+  assert.deepEqual(footFit(5, ROOM, [52, 22]), { close: true, short: true, shown: 5 });
+  assert.deepEqual(footFit(5, ROOM, [60, 29]), { close: true, short: true, shown: 5 });
+  // Six rings and nothing waiting fit as they are; seven close; eight fold the last three into "+3", never a second row.
+  assert.deepEqual(footFit(6, ROOM, null), { close: false, short: false, shown: 6 });
+  assert.deepEqual(footFit(7, ROOM, null), { close: true, short: false, shown: 7 });
+  assert.deepEqual(footFit(8, ROOM, null), { close: true, short: false, shown: 5 });
+  assert.deepEqual(footFit(8, ROOM, [55, 27]), { close: true, short: true, shown: 4 });
+  // Whatever the count, what is drawn fits the room: the rings shown and the "+N" key; up to five, every ring.
+  for (let n = 1; n <= 12; n++)
+    for (const waits of [null, [55, 27] as const, [66, 37] as const]) {
+      const fit = footFit(n, ROOM, waits);
+      const width = fit.shown * (fit.close ? CLOSE_KEY : RING_KEY) + (fit.shown < n ? MORE_KEY : 0) + (waits ? waits[fit.short ? 1 : 0] : 0);
+      assert.ok(width <= ROOM, `${n} rings ${waits ? 'and waits ' : ''}take ${width} of ${ROOM} px`);
+      if (n <= 5) assert.equal(fit.shown, n, `${n} rings: all of the known agents are drawn, no "+N"`);
+      assert.ok(fit.shown >= 1);
+    }
+});
+
+test('the "+N" key names each folded agent with its weekly reading', () => {
+  const rings = shown([agent('opencode', [used('weekly', 'week', 12, null)]), agent('pi', [used('weekly', 'week', 40.5, null)])]);
+  assert.deepEqual(foldLines(rings).map(plain), ['OpenCode · Weekly 12 %', 'Pi · Weekly 40.5 %']);
 });
 
 test('the foot says how many sessions wait, and its hint names the one or counts them', () => {

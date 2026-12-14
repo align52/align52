@@ -934,12 +934,12 @@ async function main() {
       step(project ? 'project statistics passed' : 'device statistics passed');
     };
     const devicePage=await openPage('');
-    await devicePage.locator('.side .tree > .stat-place').click();
+    await devicePage.locator('.side-foot .foot-limits button').first().click();
     await inspect(devicePage,false);
     // A later open of the Statistics in the same window plays the short build-up.
     await devicePage.locator(`.side [data-workspace="${P}"] .name`).click();
     await devicePage.locator('.statistics').waitFor({ state: 'detached' });
-    await devicePage.locator('.side .tree > .stat-place').click();
+    await devicePage.locator('.side-foot .foot-limits button').first().click();
     await devicePage.locator('.st-tab').waitFor();
     assert.equal(await devicePage.locator('.st-tab.quick').count(), 1, 'a later open of the Statistics builds up in short');
     step('a later open builds up in short');

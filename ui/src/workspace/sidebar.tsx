@@ -24,7 +24,7 @@ import { mac } from '../system.ts';
 import { MenuButton } from './chrome.tsx';
 import { serves } from '../page.ts';
 import type { AgentLimits } from '../../../core/proto/protocol.ts';
-import { footRings, waitHint, waitWords } from './sidebar-foot.ts';
+import { type FootFit, foldLines, footFit, footRings, waitHint, waitWords } from './sidebar-foot.ts';
 import { StatisticsIcon, useUsageView } from './statistics.tsx';
 import { makerName } from './statistics-usage.ts';
 import { notice, UpdateNotice } from './update.tsx';
@@ -292,6 +292,23 @@ const agentName = (agent: string) => {
 // The last readings, so a foot shown again draws its rings at once while the next read is under way.
 let lastLimits: AgentLimits[] | undefined;
 
+/** The foot's one row as its parts measure (sidebar-foot.ts footFit): the width inside its padding less Settings and
+ *  the gap before it, and the waits key with its words and with its count alone, both laid out (the one not shown
+ *  stands out of the row, unseen), so the answer is the same whatever form is drawn. */
+function measureFoot(foot: HTMLElement, rings: number): FootFit {
+  const style = getComputedStyle(foot), gap = parseFloat(style.columnGap) || 0;
+  const keys = foot.querySelector<HTMLElement>(':scope>.foot-keys');
+  const room = foot.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - (keys ? keys.offsetWidth + gap : 0);
+  const key = foot.querySelector<HTMLElement>('.foot-waits');
+  const words = key?.querySelector<HTMLElement>('.w-words'), count = key?.querySelector<HTMLElement>('.w-count');
+  if (!key || !words || !count) return footFit(rings, room, null);
+  // The key as drawn, less the form in its row, plus each form: its padding and the ink's own fitting (key-ink.ts) are
+  // counted whichever form is drawn, and a word's fractions of a pixel too, which offsetWidth rounds away.
+  const width = (e: HTMLElement) => e.getBoundingClientRect().width;
+  const rest = width(key) - width(key.dataset.short ? count : words);
+  return footFit(rings, room, [Math.ceil(rest + width(words) + gap), Math.ceil(rest + width(count) + gap)]);
+}
+
 /** The sidebar's foot: one ring per agent with a weekly reading, filled to the share of its week used, and each the
  *  way into Statistics; “1 waits” only while a session waits on the person, the way to it; Settings. A bar-chart key
  *  opens Statistics while no agent has a reading. A new version's notice stands above the foot, never in its place. */
@@ -308,20 +325,45 @@ export function SidebarFoot() {
   const first = waits[0], waitsHint = waitHint(waits.map(w => w.name));
   // The rings are marked together while Statistics is the page in front, the way a selected row is.
   const shown = ui.view === 'statistics' ? 'page' as const : undefined;
+  // One row at every width and count: measured before the first paint, and again when a part's width changes (the
+  // person's text size).
+  const foot = useRef<HTMLElement>(null);
+  const [fit, setFit] = useState<FootFit | null>(null);
+  const parts = rings.map(r => r.agent).join(' ') + '|' + (first ? waits.length : '');
+  useLayoutEffect(() => {
+    const el = foot.current;
+    if (!el) return;
+    const measure = () => setFit(was => {
+      const next = measureFoot(el, rings.length);
+      return was && was.close === next.close && was.short === next.short && was.shown === next.shown ? was : next;
+    });
+    measure();
+    const watch = new ResizeObserver(measure);
+    for (const part of el.querySelectorAll(':scope>.foot-keys,.foot-waits>span')) watch.observe(part);
+    return () => watch.disconnect();
+  }, [parts]);
+  const size = fit?.close ? 20 : 22, drawn = fit ? rings.slice(0, fit.shown) : rings, folded = rings.slice(drawn.length);
   return <>
     {!page.error && core.in && notice() && <UpdateNotice/>}
-    <footer class="side-foot">
+    <footer class="side-foot" ref={foot} data-close={fit?.close || undefined}>
       {page.error ? <span class="foot-error" title={page.error}><Failed as="span">{page.error}</Failed></span> :
         !core.in ? <span role="status">Starting…</span> : <>
-          {rings.length > 0 && <div class="foot-limits">{rings.map(r =>
+          {rings.length > 0 && <div class="foot-limits">{drawn.map(r =>
             <span class="foot-key" data-agent={r.agent} data-used={r.used === null ? undefined : Math.round(r.used)} key={r.agent}>
               <ActionKey square rank="quiet" aria-label={[r.name, ...r.lines].join(', ')} aria-current={shown} onClick={() => show('statistics')}>
-                <Ring agent={r.agent} s="" size={22} used={r.used}/>
+                <Ring agent={r.agent} s="" size={size} used={r.used}/>
               </ActionKey>
               <span class="foot-hint lines" aria-hidden="true"><b>{r.name}</b>{r.lines.map(line => <span key={line}>{line}</span>)}</span>
-            </span>)}</div>}
-          {first && <span class="foot-key">
-            <ActionKey rank="quiet" class="foot-waits" aria-label={waitsHint} onClick={() => rowAction(first.target,first.project,first.id,'open')}>{waitWords(waits.length)}</ActionKey>
+            </span>)}
+            {folded.length > 0 && <span class="foot-key foot-more">
+              <ActionKey rank="quiet" aria-label={foldLines(folded).join(', ')} aria-current={shown} onClick={() => show('statistics')}>{'+' + folded.length}</ActionKey>
+              <span class="foot-hint lines" aria-hidden="true">{foldLines(folded).map(line => <span key={line}>{line}</span>)}</span>
+            </span>}
+          </div>}
+          {first && <span class="foot-key" data-terminal={first.id}>
+            <ActionKey rank="quiet" class="foot-waits" data-short={fit?.short || undefined} aria-label={waitsHint} onClick={() => rowAction(first.target,first.project,first.id,'open')}>
+              <span class="w-words">{waitWords(waits.length)}</span><span class="w-count">{waits.length}</span>
+            </ActionKey>
             <span class="foot-hint cut" aria-hidden="true"><span>{waitsHint}</span></span>
           </span>}
         </>}
