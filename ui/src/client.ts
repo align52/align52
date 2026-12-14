@@ -6,7 +6,7 @@ import type {
   Look, Pref, Preview,
   Project, Question, SandboxNetwork, Session, SessionId, Set as RowSet, Shortcut, Terminal, Thought, TurnResult, Welcome,
 } from '../../core/proto/protocol.ts';
-import type { SandboxDiffResponse, SandboxSettleResponse, SandboxSummary } from './workspace/sandbox.ts';
+import type { SandboxDiffResponse, SandboxPreparing, SandboxSettleResponse, SandboxSummary } from './workspace/sandbox.ts';
 import { MAX_DATA, MAX_FRAME, VERSION } from '../../core/proto/protocol.ts';
 
 /** What the host gives each page (design §12). */
@@ -247,8 +247,11 @@ export type HostCalls = HostUpdateCalls & {
   'host.sandbox_list': { args: { project_id?: string }; result: { sandboxes: SandboxSummary[] } };
   'host.sandbox_start': {
     args: { project_id: string; project_name: string; repo: string; image: string; network?: SandboxNetwork; runtime?: Runtime; agent?: string };
-    result: { environment: Environment; sandbox: SandboxSummary };
+    /** `preparing`: the agent whose shared install is filled before the page connects (core/src/sandbox/agents.rs). */
+    result: { environment: Environment; sandbox: SandboxSummary; preparing?: SandboxPreparing | null };
   };
+  /** Fills or refreshes that install; `said` is the one sentence when it failed, and the start goes on. */
+  'host.sandbox_prepare': { args: { sandbox: TargetId }; result: { said: string | null } };
   'host.sandbox_end': { args: { sandbox: TargetId }; result: { sandbox: SandboxSummary | null } };
   'host.sandbox_diff': { args: { sandbox: TargetId; path?: string }; result: SandboxDiffResponse };
   'host.sandbox_settle': { args: { sandbox: TargetId; keep: boolean }; result: SandboxSettleResponse };

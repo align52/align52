@@ -1131,9 +1131,14 @@ export function resumeEnvironmentLaunch() {
 }
 
 export async function startSandboxSession(project: Project, agent: string, pick?: SessionPick, prompt?: string) {
-  const { tabId } = await startSandboxRequest(project, agent, pick, prompt);
-  show(project.id);
-  showPendingTab(project.id, tabId);
+  let shown = false;
+  const reveal = (tabId: string) => {
+    shown = true;
+    show(project.id);
+    showPendingTab(project.id, tabId);
+  };
+  const { tabId } = await startSandboxRequest(project, agent, pick, prompt, reveal);
+  if (!shown) reveal(tabId);
 }
 
 /** The sandbox requests (`align52 sandbox`) seen by this page, each answered once. */

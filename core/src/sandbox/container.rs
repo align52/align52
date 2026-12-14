@@ -165,6 +165,8 @@ pub struct WorkspaceRunSpec {
     pub network: SandboxNetwork,
     /// Only the verified companion supplies network access.
     pub provider_proxy: Option<ProxyRoute>,
+    /// The shared installs of the person's agents, each mounted read-only (`agents.rs`).
+    pub agents: Vec<super::agents::Mount>,
 }
 
 #[derive(Clone, Debug)]
@@ -330,6 +332,9 @@ pub fn build_workspace_run_args(spec: &WorkspaceRunSpec) -> Result<Vec<String>, 
         format!("{worktree}:/work"),
         "-v".into(),
         format!("{git_mask}:/work/.git:ro"),
+    ]);
+    args.extend(super::agents::mount_args(&spec.agents));
+    args.extend([
         "-w".into(),
         "/work".into(),
         "--entrypoint".into(),
@@ -342,7 +347,7 @@ mkdir -p "$HOME/.local/share"
 ln -s "$1" "$HOME/.local/share/align52"
 if [ -d "$2/.local/bin" ]; then ln -s "$2/.local/bin" "$HOME/.local/bin"; fi
 if [ -d "$2/.opencode/bin" ]; then mkdir "$HOME/.opencode"; ln -s "$2/.opencode/bin" "$HOME/.opencode/bin"; fi
-{KEEP_ALIVE_SH}"#),
+{agents}{KEEP_ALIVE_SH}"#, agents = super::agents::start_lines(&spec.agents)),
         "workspace".into(),
         spec.user.data_tmpfs_target(),
         spec.user.home.clone(),
@@ -468,12 +473,12 @@ struct ImageConfig {
 }
 
 /// Verifies `image` exists locally (never pulls from the network) and probes
-/// its non-root user and home directory.
+/// its non-root user and home directory, and which of the agents it already has.
 pub fn resolve_image_user(
     runtime: Runtime,
     image: &str,
     app_tag: &str,
-) -> Result<ResolvedUser, String> {
+) -> Result<(ResolvedUser, super::agents::ImageAgents), String> {
     validate_sandbox_image(image).map_err(str::to_owned)?;
     let prog = runtime_program(runtime);
     let out = run_cmd(
@@ -518,6 +523,7 @@ uid=$(id -u)
 gid=$(id -g)
 home="${HOME:-}"
 if [ "$uid" != "0" ]; then
+    has "$home"
     printf 'IMG %s %s %s\n' "$uid" "$gid" "$home"
     exit 0
 fi
@@ -528,14 +534,17 @@ if [ -r /etc/passwd ]; then
             case "$ushell" in *nologin|*false|'') continue;; esac
             case "$uhome" in ''|'/'|'/nonexistent'|'/dev/null') continue;; esac
             if [ -d "$uhome" ]; then
+                has "$uhome"
                 printf 'PASSWD %s %s %s\n' "$u" "$g" "$uhome"
                 exit 0
             fi
         fi
     done < /etc/passwd
 fi
+has "${home:-/root}"
 printf 'ROOT %s %s %s\n' "$uid" "$gid" "${home:-/root}"
 "#;
+    let probe_script = format!("{}{probe_script}", super::agents::PROBE_SH);
 
     let probe_out = run_cmd(
         prog,
@@ -564,19 +573,22 @@ printf 'ROOT %s %s %s\n' "$uid" "$gid" "${home:-/root}"
             "sh",
             image,
             "-c",
-            probe_script,
+            &probe_script,
         ],
         CMD_TIMEOUT,
     )
     .map_err(|e| format!("The sandbox image {image} could not run POSIX sh: {e}"))?;
 
-    let line = String::from_utf8_lossy(&probe_out)
+    let probe_out = String::from_utf8_lossy(&probe_out);
+    let agents = super::agents::ImageAgents::parse(&probe_out);
+    let line = probe_out
         .lines()
         .map(str::trim)
         .find(|l| l.starts_with("IMG ") || l.starts_with("PASSWD ") || l.starts_with("ROOT "))
         .ok_or_else(|| format!("Could not inspect user settings in sandbox image {image}."))?
         .to_owned();
-    parse_probe_user(&line, image_sets_non_root, config_home.as_deref())
+    let user = parse_probe_user(&line, image_sets_non_root, config_home.as_deref())?;
+    Ok((user, agents))
 }
 
 fn is_non_root_user_spec(user: &str) -> bool {
@@ -1312,6 +1324,7 @@ mod tests {
             },
             network: SandboxNetwork::None,
             provider_proxy: None,
+            agents: Vec::new(),
         };
         let args = build_workspace_run_args(&spec).unwrap();
         let mounted = |tail: &str| {
@@ -1353,6 +1366,7 @@ mod tests {
                 },
                 network: SandboxNetwork::None,
                 provider_proxy: None,
+                agents: Vec::new(),
             };
             let args = build_workspace_run_args(&spec).unwrap();
             assert_eq!(args[0], runtime_program(runtime));
@@ -1424,6 +1438,7 @@ mod tests {
                 network: "a52rt-sb-net-aabbccddeeff".into(),
                 ip: "172.28.0.2".into(),
             }),
+            agents: Vec::new(),
         };
         let args = build_workspace_run_args(&spec).unwrap();
         assert!(
@@ -1443,6 +1458,83 @@ mod tests {
         assert!(args.contains(&"--network=none".into()));
         assert!(args.contains(&"fixture:/run/align52-egress:ro".into()));
         assert!(args.contains(&"HTTPS_PROXY=http://127.0.0.1:3128".into()));
+    }
+
+    /// A sandbox with the person's agents differs from one without only by read-only volumes
+    /// and by links in its throwaway home: the walls and the network stay as they were.
+    #[test]
+    fn shared_agents_add_read_only_mounts_and_links_and_nothing_else() {
+        use crate::sandbox::agents::{Family, Mount};
+        let mut spec = WorkspaceRunSpec {
+            limits: WorkspaceLimits::from_capacity(8 << 30, 8).unwrap(),
+            runtime: Runtime::Docker,
+            id: Uuid::nil(),
+            app_tag: "0123456789abcdef".into(),
+            container_name: "a52rt-sb-0123456789ab".into(),
+            image: "debian:bookworm".into(),
+            worktree: PathBuf::from("/tmp/data/worktrees/0123456789ab"),
+            git_mask: PathBuf::from("/tmp/data/sandbox/.git-mask"),
+            user: ResolvedUser {
+                uid: 1000,
+                gid: 1000,
+                home: "/home/node".into(),
+                explicit_user: Some("1000:1000".into()),
+                override_home: false,
+            },
+            network: SandboxNetwork::None,
+            provider_proxy: None,
+            agents: Vec::new(),
+        };
+        let plain = build_workspace_run_args(&spec).unwrap();
+        assert!(!plain.iter().any(|a| a.contains("/opt/align52/agents")));
+        spec.agents = Family::ALL
+            .map(|family| Mount {
+                family,
+                volume: family.volume("a52rt-sb-"),
+            })
+            .to_vec();
+        let args = build_workspace_run_args(&spec).unwrap();
+        let mounts = [
+            "a52rt-sb-agent-claude:/opt/align52/agents/claude:ro,nocopy",
+            "a52rt-sb-agent-codex:/opt/align52/agents/codex:ro,nocopy",
+            "a52rt-sb-agent-opencode:/opt/align52/agents/opencode:ro,nocopy",
+        ];
+        // The three mounts stand together, each behind its own `-v`.
+        let at = args.iter().position(|a| a == mounts[0]).unwrap() - 1;
+        let mut rest = args.clone();
+        let added: Vec<String> = rest.drain(at..at + 6).collect();
+        assert_eq!(added, ["-v", mounts[0], "-v", mounts[1], "-v", mounts[2]]);
+        // Everything else is the same, argument for argument, but the start script.
+        let script = args.iter().find(|a| a.starts_with("set -eu")).unwrap();
+        let before = plain.iter().find(|a| a.starts_with("set -eu")).unwrap();
+        assert_eq!(rest.len(), plain.len());
+        for (with, without) in rest.iter().zip(&plain) {
+            assert!(with == without || with == script, "{with}");
+        }
+        for wall in ["--network=none", "--cap-drop=ALL", "--read-only"] {
+            assert!(args.contains(&wall.to_owned()));
+        }
+        // The script still does what it did, then links each agent into the throwaway home.
+        let (old_head, keep_alive) = before.split_once(KEEP_ALIVE_SH).unwrap();
+        assert!(script.starts_with(old_head) && script.ends_with(KEEP_ALIVE_SH));
+        assert!(keep_alive.is_empty());
+        for link in [
+            r#"ln -s /opt/align52/agents/claude/.local/bin/claude "$HOME/.local/bin/claude""#,
+            r#"ln -s /opt/align52/agents/codex/.codex/packages/standalone/current/bin/codex "$HOME/.local/bin/codex""#,
+            r#"ln -s /opt/align52/agents/opencode/.opencode/bin "$HOME/.opencode/bin""#,
+        ] {
+            assert!(script.contains(link), "{link}");
+        }
+        // An agent the image has, on its PATH or in its home, is never replaced.
+        assert!(script.contains(
+            r#"command -v claude >/dev/null 2>&1 || [ -e "$HOME/.local/bin/claude" ] || [ -L "$HOME/.local/bin/claude" ] || ln -s"#
+        ));
+        assert!(script.contains(r#"if ! command -v opencode >/dev/null 2>&1 && [ ! -e"#));
+        // OpenCode alone leaves the image's ~/.local/bin as the script linked it.
+        spec.agents.retain(|m| m.family == Family::OpenCode);
+        let args = build_workspace_run_args(&spec).unwrap();
+        let script = args.iter().find(|a| a.starts_with("set -eu")).unwrap();
+        assert!(!script.contains(r#"rm "$HOME/.local/bin""#));
     }
 
     #[test]

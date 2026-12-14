@@ -281,6 +281,8 @@ export class EnvironmentStore {
   readonly generations = new Map<TargetId, number>();
   /** Active or recently finished rollout state per target. */
   readonly rollouts = new Map<TargetId, RolloutView>();
+  /** A new sandbox whose agent is made ready before it connects: one more row among its start stages. */
+  readonly preparing = new Map<TargetId, { name: string; refresh: boolean; done: boolean; said?: string | null }>();
   /** Active sign-in prompt per target (metadata only — never holds typed secrets). */
   readonly prompts = new Map<TargetId, EnvironmentPrompt>();
   /** Prompt IDs already answered or cancelled so each prompt is consumed at most once. */
@@ -371,6 +373,7 @@ export class EnvironmentStore {
     }
     // Drop transient state for removed environments.
     for (const id of [...this.rollouts.keys()]) if (!ids.has(id)) this.rollouts.delete(id);
+    for (const id of [...this.preparing.keys()]) if (!ids.has(id)) this.preparing.delete(id);
     for (const id of [...this.prompts.keys()]) if (!ids.has(id)) this.prompts.delete(id);
     for (const id of [...this.lost.keys()]) if (!ids.has(id)) this.lost.delete(id);
     this.onchange();
@@ -450,6 +453,7 @@ export class EnvironmentStore {
         done.push = true;
         done.ready = true;
         this.markRolledOut(payload.target);
+        this.preparing.delete(payload.target);
         this.prompts.delete(payload.target);
         break;
       case 'failed':

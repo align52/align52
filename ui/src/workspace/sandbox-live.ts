@@ -40,11 +40,13 @@ export async function loadSandboxes(): Promise<SandboxSummary[]> {
   }
 }
 
+/** `shown` is called once the session's tab exists: before its agent is made ready, so the tab shows that stage. */
 export async function startSandboxRequest(
   project: Project,
   agent: string,
   pick?: SessionPick,
   prompt?: string,
+  shown?: (tabId: string) => void,
 ): Promise<{ target: string; tabId: string; attempt: string; sandbox: SandboxSummary }> {
   return enterSandbox(project, agent, await openSandbox(project, agent), pick, prompt);
 }
@@ -101,6 +103,23 @@ export async function enterSandbox(
     title: agent ? agentName(agent) : 'Terminal',
     connecting: true,
   });
+  const preparing = res.preparing;
+  if (preparing) {
+    // The start stages show at once, with one more row while the agent's install is filled.
+    const row = { name: preparing.name, refresh: preparing.refresh };
+    envStore.preparing.set(env.id, { ...row, done: false });
+    envStore.beginConnect(env.id, `prepare-${sandbox.id}`);
+    shown?.(tabId);
+    let said: string | null = null;
+    try {
+      said = (await call('host.sandbox_prepare', { sandbox: sandbox.id }))?.said ?? null;
+    } catch (e) {
+      // An app without the call has nothing to fill; the start goes on either way.
+      if (!(e instanceof CallError && e.code === 'unknown')) said = e instanceof Error ? e.message : String(e);
+    }
+    envStore.preparing.set(env.id, { ...row, done: true, said });
+    redraw();
+  }
   let attempt: string;
   try {
     attempt = await connectEnvironment(env.id);

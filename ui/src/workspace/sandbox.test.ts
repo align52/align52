@@ -6,6 +6,7 @@ import {
   SandboxStore,
   hasSandboxImage,
   isSandboxDiffTab,
+  preparingStage,
   sandboxChoiceForProject,
   sandboxDiffTab,
   sandboxIdFromDiffTab,
@@ -20,6 +21,29 @@ test('sandbox helpers offer Sandbox only for git projects with a configured imag
   assert.equal(hasSandboxImage({ git: true, sandbox_image: '   ' }), false);
   assert.equal(hasSandboxImage({ git: false, sandbox_image: 'debian:bookworm' }), false);
   assert.equal(hasSandboxImage({ git: true, sandbox_image: 'debian:bookworm' }), true);
+});
+
+test('a sandbox that makes its agent ready shows one stage for it, and a failed fill in one sentence', () => {
+  const first = preparingStage({ name: 'Claude Code', refresh: false, done: false });
+  assert.deepEqual(first, { name: 'Getting Claude Code ready for sandboxes', detail: 'Once, for every sandbox', said: '', done: false, active: true });
+  const weekly = preparingStage({ name: 'Codex', refresh: true, done: true });
+  assert.deepEqual(weekly, { name: 'Getting Codex ready for sandboxes', detail: 'Its weekly refresh', said: '', done: true, active: false });
+  const said = 'Claude Code could not be made ready for sandboxes, so this sandbox starts without it.';
+  const failed = preparingStage({ name: 'Claude Code', refresh: false, done: true, said });
+  assert.deepEqual(failed, { name: 'Getting Claude Code ready for sandboxes', detail: 'Once, for every sandbox', said, done: false, active: false });
+});
+
+test('the preparing row leaves with the environment and once the sandbox is connected', () => {
+  const store = new EnvironmentStore();
+  const env = { id: '0190f5c8-0000-7000-8000-00000000abcd', name: 'Sandbox', hops: [], state: 'offline', offline: true, sandbox: true } as never;
+  store.setEnvironments([env]);
+  store.preparing.set('0190f5c8-0000-7000-8000-00000000abcd', { name: 'Claude Code', refresh: false, done: true });
+  store.beginConnect('0190f5c8-0000-7000-8000-00000000abcd', 'a1');
+  store.onProgress({ target: '0190f5c8-0000-7000-8000-00000000abcd', attempt: 'a1', generation: 0, phase: 'ready' } as never);
+  assert.equal(store.preparing.size, 0);
+  store.preparing.set('0190f5c8-0000-7000-8000-00000000abcd', { name: 'Claude Code', refresh: false, done: false });
+  store.setEnvironments([]);
+  assert.equal(store.preparing.size, 0);
 });
 
 test('validateSandboxImage accepts OCI image references and rejects flags or shell syntax', () => {

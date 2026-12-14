@@ -3,6 +3,7 @@
 //! Keep / Discard settlement backed by `core/src/isolate.rs`.
 
 mod address_policy;
+pub mod agents;
 pub(crate) mod ask;
 pub(crate) mod disk;
 pub use disk::watch;
@@ -264,9 +265,32 @@ pub struct Manager {
     app_tag: String,
     store: Mutex<Store>,
     address_links: Mutex<HashMap<Uuid, address_policy::Link>>,
+    agents: agents::Shared,
 }
 
 impl Manager {
+    /// Whether new sandboxes get the person's agents from the shared installs (`agents.rs`).
+    /// Off until the app turns it on, so a manager made by a test asks the runtime for nothing more.
+    pub fn share_agents(&self, on: bool) {
+        self.agents.set(on);
+    }
+
+    /// The agent a running sandbox still waits for: its shared install must be filled or refreshed.
+    pub fn agent_waiting(&self, id: Uuid) -> Option<agents::Waiting> {
+        self.agents.waiting(id)
+    }
+
+    /// Fills or refreshes the shared install a sandbox waits for, with the maker's installer in
+    /// a helper container. A failure is one sentence for the person; the sandbox goes on without.
+    pub fn prepare_agent(&self, id: Uuid) -> Result<(), agents::FillError> {
+        let Some(record) = self.get(id) else {
+            self.agents.forget(id);
+            return Ok(());
+        };
+        self.agents
+            .prepare(record.runtime, &self.data, &self.app_tag, id)
+    }
+
     pub fn new(data: PathBuf, watcher: PathBuf) -> Result<Self, String> {
         fs::create_dir_all(&data)
             .map_err(|e| format!("Could not prepare Align52 data folder: {e}"))?;
@@ -278,6 +302,7 @@ impl Manager {
             watcher,
             store: Mutex::new(store),
             address_links: Mutex::default(),
+            agents: agents::Shared::default(),
         })
     }
 
@@ -383,7 +408,11 @@ impl Manager {
         let setup = (|| -> Result<SandboxRecord, String> {
             disk::check_start(Path::new(&workdir.path), &self.data)?;
             let limits = container::WorkspaceLimits::read(runtime)?;
-            let user = container::resolve_image_user(runtime, &req.image, &self.app_tag)?;
+            let (user, image_agents) =
+                container::resolve_image_user(runtime, &req.image, &self.app_tag)?;
+            let shared = self
+                .agents
+                .plan(runtime, &self.data, &image_agents, req.agent.as_deref());
             let git_mask = container::ensure_git_mask(&self.data)?;
 
             let provider_proxy = if req.network != SandboxNetwork::None {
@@ -425,6 +454,7 @@ impl Manager {
                 user,
                 network: req.network,
                 provider_proxy,
+                agents: shared.mounts,
             };
             let run_args = container::build_workspace_run_args(&run_spec)?;
             let arg_refs: Vec<&str> = run_args[1..].iter().map(String::as_str).collect();
@@ -477,6 +507,9 @@ impl Manager {
                 store.save(&self.data)?;
                 return Err(why);
             }
+            if let Some(wait) = shared.wait {
+                self.agents.wait(id, wait);
+            }
             Ok(record)
         })();
 
@@ -510,6 +543,7 @@ impl Manager {
         teardown_runtime_resources(&record)?;
         disk::finish_recovery(Path::new(&record.workdir.path))?;
         self.address_links.lock().unwrap().remove(&id);
+        self.agents.forget(id);
         let git = Git::sandbox(&self.data, &record.repo, &record.workdir.base);
         let found = git
             .as_ref()

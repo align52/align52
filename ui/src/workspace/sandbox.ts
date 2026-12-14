@@ -16,6 +16,25 @@ export const sandboxIdFromDiffTab = (id: string): string => id.slice(SANDBOX_DIF
 
 export type SandboxState = 'running' | 'awaiting_settle';
 
+/** The agent a new sandbox waits for: its one install for all sandboxes is filled, or refreshed weekly, first. */
+export interface SandboxPreparing {
+  agent: string;
+  name: string;
+  refresh: boolean;
+}
+
+/** The start stage for it, in the words of the other stages. `said` is the sentence of a fill that failed: it
+ *  stands under the stages, and the row gets no check. */
+export function preparingStage(p: { name: string; refresh: boolean; done: boolean; said?: string | null }) {
+  return {
+    name: `Getting ${p.name} ready for sandboxes`,
+    detail: p.refresh ? 'Its weekly refresh' : 'Once, for every sandbox',
+    said: p.said || '',
+    done: p.done && !p.said,
+    active: !p.done,
+  };
+}
+
 export interface SandboxSummary {
   stop_reason?: string;
   low_disk_discard_bytes?: number;

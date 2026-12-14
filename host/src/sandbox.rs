@@ -22,7 +22,13 @@ pub struct HostSandboxes {
 
 impl HostSandboxes {
     pub fn new(data: PathBuf, watcher: PathBuf) -> Self {
-        Self { inner: sandbox::Manager::new(data, watcher).map(Arc::new) }
+        let inner = sandbox::Manager::new(data, watcher).map(Arc::new);
+        // The app's sandboxes have the person's agents from one shared install each
+        // (`core/src/sandbox/agents.rs`); a manager made elsewhere leaves them out.
+        if let Ok(manager) = &inner {
+            manager.share_agents(true);
+        }
+        Self { inner }
     }
 
     fn manager(&self) -> Result<&Arc<sandbox::Manager>, Error> {
@@ -108,6 +114,16 @@ impl HostSandboxes {
                 Ok(json!({ "sandboxes": sandboxes }))
             }
             "host.sandbox_start" => self.start(app, page, manager, args),
+            // Fills or refreshes the shared install a new sandbox's agent waits for, before the
+            // page connects. A fill that fails is one sentence; the start goes on either way.
+            "host.sandbox_prepare" => {
+                let id = parse_uuid(args, "sandbox")?;
+                let said = manager.prepare_agent(id).err().map(|failed| {
+                    eprintln!("align52-app: sandbox agent fill: {}", failed.detail);
+                    failed.said
+                });
+                Ok(json!({ "said": said }))
+            }
             "host.sandbox_end" => {
                 let id = parse_uuid(args, "sandbox")?;
                 let host = app.state::<Host>();
@@ -237,8 +253,15 @@ impl HostSandboxes {
         Ok(json!({
             "environment": environment,
             "sandbox": summary,
+            "preparing": preparing(manager.agent_waiting(rec.id)),
         }))
     }
+}
+
+/// The agent a new sandbox waits for, as its start shows it: its shared install is filled
+/// (or refreshed) by `host.sandbox_prepare` before the page connects. Nothing waits: null.
+fn preparing(waiting: Option<sandbox::agents::Waiting>) -> Value {
+    waiting.map_or(Value::Null, |w| json!({ "agent": w.family.id(), "name": w.family.name(), "refresh": w.refresh }))
 }
 
 fn parse_uuid(args: &Value, name: &str) -> Result<Uuid, Error> {
@@ -266,6 +289,20 @@ mod tests {
         assert_eq!(parse_uuid(&json!({ "sandbox": "not-a-uuid" }), "sandbox").unwrap_err().code, Code::Invalid);
         let id = Uuid::new_v4();
         assert_eq!(parse_uuid(&json!({ "sandbox": id }), "sandbox").unwrap(), id);
+    }
+
+    #[test]
+    fn a_start_names_the_agent_it_makes_ready_first() {
+        use sandbox::agents::{Family, Waiting};
+        assert_eq!(preparing(None), Value::Null);
+        assert_eq!(
+            preparing(Some(Waiting { family: Family::Claude, refresh: false })),
+            json!({ "agent": "claude", "name": "Claude Code", "refresh": false })
+        );
+        assert_eq!(
+            preparing(Some(Waiting { family: Family::OpenCode, refresh: true })),
+            json!({ "agent": "opencode", "name": "OpenCode", "refresh": true })
+        );
     }
 
     #[test]

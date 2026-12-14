@@ -19,7 +19,7 @@ import {
   rolloutErrorMessage,
 } from './environments.ts';
 import { answerEnvironmentPrompt, cancelEnvironment } from './environments-live.ts';
-import { sandboxNetworkLabel } from './sandbox.ts';
+import { preparingStage, sandboxNetworkLabel } from './sandbox.ts';
 import { Mark } from '../kit/index.ts';
 import { type SetupView, setupStrip, setupWords } from './agent-setup.ts';
 
@@ -66,14 +66,19 @@ export function RolloutPane({
     : 0;
 
   const firstDetail = env.sandbox && env.sandbox_image ? env.sandbox_image : addr;
+  // A new sandbox that makes its agent ready has started by then: that row follows its start.
+  const preparing = env.sandbox ? envStore.preparing.get(rollout.target) : undefined;
+  const prep = preparing && preparingStage(preparing);
   const stages: Array<{ num: string; name: string; detail: string; done: boolean; active: boolean }> = [
-    { num: '01', name: env.sandbox ? 'Start sandbox' : 'Sign in', detail: firstDetail, done: rollout.done.auth, active: activeStep === 1 },
-    { num: '02', name: `Probe ${env.name}`, detail: machine, done: rollout.done.probe, active: activeStep === 2 },
-    { num: '03', name: 'Push Align52', detail: pushDetail, done: rollout.done.push, active: activeStep === 3 },
-    { num: '04', name: 'Connected', detail: env.name, done: rollout.done.ready, active: activeStep === 4 },
-  ];
+    { name: env.sandbox ? 'Start sandbox' : 'Sign in', detail: firstDetail, done: rollout.done.auth || !!preparing, active: activeStep === 1 && !preparing },
+    ...(prep ? [prep] : []),
+    { name: `Probe ${env.name}`, detail: machine, done: rollout.done.probe, active: activeStep === 2 },
+    { name: 'Push Align52', detail: pushDetail, done: rollout.done.push, active: activeStep === 3 },
+    { name: 'Connected', detail: env.name, done: rollout.done.ready, active: activeStep === 4 },
+  ].map((s, i) => ({ ...s, num: String(i + 1).padStart(2, '0') }));
 
-  const connecting = rollout.phase !== 'ready' && rollout.phase !== 'failed';
+  // A fill has no attempt to cancel; the connection after it has.
+  const connecting = rollout.phase !== 'ready' && rollout.phase !== 'failed' && !prep?.active;
 
   return (
     <section class="rt-pane" data-rollout={rollout.target} data-phase={rollout.phase} aria-label={`Connecting to ${env.name}`}>
@@ -92,6 +97,7 @@ export function RolloutPane({
           ))}
         </div>
       )}
+      {prep?.said && rollout.phase !== 'failed' && <div class="rt-fail-body"><Failed>{prep.said}</Failed></div>}
       {connecting && (
         <div class="rt-pane-foot">
           <ActionKey rank="quiet"

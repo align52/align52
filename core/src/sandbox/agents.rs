@@ -1,0 +1,786 @@
+//! The person's agents in sandboxes without installing them there: one install per agent
+//! family, kept in a volume Align52 owns, filled with the maker's own installer in a helper
+//! container and mounted read-only into every sandbox (design/agent-setup/NOTES.md, section 7;
+//! the recipe is design/agent-setup/proofs/sandbox-agents/RESULT.md).
+//!
+//! The helper has the network and nothing of the person's: no project folder, no home, no key.
+//! A sandbox gets the volumes read-only and no more network than its setting. What is fresh is
+//! decided on this computer, from a record kept in the data folder; the stamp file in the
+//! volume says the same to whoever looks inside.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use align52_proto::Uuid;
+use align52_proto::target::Runtime;
+use serde::{Deserialize, Serialize};
+
+use super::container::{self, LABEL_APP, LABEL_ROLE, LABEL_SANDBOX};
+
+pub const LABEL_AGENT: &str = "com.align52.sandbox.agent";
+const ROLE: &str = "agents";
+/// Debian 12 with curl and its certificates: what the makers' installers ask for.
+pub const HELPER_IMAGE: &str = "docker.io/library/buildpack-deps:bookworm-curl";
+/// A shared install older than this is refreshed before the next sandbox that needs it: in a
+/// sandbox an agent cannot write next to itself, so its own update is off there.
+pub const REFRESH_AFTER: u64 = 7 * 24 * 60 * 60;
+/// The installers download 260 to 480 MB.
+const FILL_TIMEOUT: Duration = Duration::from_secs(600);
+const CMD_TIMEOUT: Duration = Duration::from_secs(30);
+const STAMP_FILE: &str = ".align52-stamp";
+const STAMP_MARK: &str = "A52 STAMP";
+
+/// The agents a shared install was proven for. Antigravity keeps its sign-in in a keyring and
+/// Pi needs a terminal to install, so they are left to the image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Family {
+    Claude,
+    Codex,
+    OpenCode,
+}
+
+impl Family {
+    pub const ALL: [Self; 3] = [Self::Claude, Self::Codex, Self::OpenCode];
+
+    /// The family of an agent as the app names it (`core/src/agents.rs`), which is also the
+    /// name of its program.
+    pub fn of(agent: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|family| family.id() == agent)
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::OpenCode => "opencode",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude Code",
+            Self::Codex => "Codex",
+            Self::OpenCode => "OpenCode",
+        }
+    }
+
+    /// The volume's name: the app's sandbox prefix, so a test's volumes carry the test's.
+    pub fn volume(self, prefix: &str) -> String {
+        format!("{prefix}agent-{}", self.id())
+    }
+
+    /// Where the volume is mounted, in the helper and in every sandbox alike: the installers
+    /// leave links that name the full path.
+    pub fn mount(self) -> String {
+        format!("/opt/align52/agents/{}", self.id())
+    }
+
+    /// The maker's own installer, as its pages give it.
+    fn installer(self) -> &'static str {
+        match self {
+            Self::Claude => "curl -fsSL https://claude.ai/install.sh | bash",
+            Self::Codex => "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+            Self::OpenCode => "curl -fsSL https://opencode.ai/v2/install | bash",
+        }
+    }
+
+    /// The installed program, below the mount.
+    fn program(self) -> &'static str {
+        match self {
+            Self::Claude => ".local/bin/claude",
+            Self::Codex => ".codex/packages/standalone/current/bin/codex",
+            Self::OpenCode => ".opencode/bin/opencode",
+        }
+    }
+
+    /// The line of a sandbox's start script that puts this agent where a session looks for
+    /// programs (`terminal::process::path`). It never replaces what the image brought: one on
+    /// the image's PATH, or in its home, which the lines before have linked.
+    fn link(self) -> String {
+        let mount = self.mount();
+        let id = self.id();
+        match self {
+            Self::Claude | Self::Codex => format!(
+                "command -v {id} >/dev/null 2>&1 || [ -e \"$HOME/.local/bin/{id}\" ] || [ -L \"$HOME/.local/bin/{id}\" ] || ln -s {mount}/{program} \"$HOME/.local/bin/{id}\"\n",
+                program = self.program(),
+            ),
+            Self::OpenCode => format!(
+                "if ! command -v {id} >/dev/null 2>&1 && [ ! -e \"$HOME/.opencode/bin\" ] && [ ! -L \"$HOME/.opencode/bin\" ]; then mkdir -p \"$HOME/.opencode\"; ln -s {mount}/.opencode/bin \"$HOME/.opencode/bin\"; fi\n"
+            ),
+        }
+    }
+}
+
+/// One shared install mounted into a sandbox.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mount {
+    pub family: Family,
+    pub volume: String,
+}
+
+/// The `-v` flags of a sandbox's shared installs: always read-only, and `nocopy`. A runtime
+/// copies what an image holds at a mount's path into an empty volume the first time it is
+/// mounted; without `nocopy` a sandbox image could put its own files into the install every
+/// other sandbox then runs.
+pub(super) fn mount_args(mounts: &[Mount]) -> Vec<String> {
+    mounts
+        .iter()
+        .flat_map(|m| {
+            [
+                "-v".to_owned(),
+                format!("{}:{}:ro,nocopy", m.volume, m.family.mount()),
+            ]
+        })
+        .collect()
+}
+
+/// The lines a sandbox's start script runs after its own, with the image's home as `$2`.
+/// The script links the image's `~/.local/bin` as a whole; an agent beside it needs a folder
+/// of its own, holding a link to each program the image had there.
+pub(super) fn start_lines(mounts: &[Mount]) -> String {
+    let mut lines = String::new();
+    if mounts.iter().any(|m| m.family != Family::OpenCode) {
+        lines.push_str(
+            r#"if [ -L "$HOME/.local/bin" ]; then
+rm "$HOME/.local/bin"
+mkdir "$HOME/.local/bin"
+for f in "$2/.local/bin"/* "$2/.local/bin"/.[!.]*; do
+if [ -e "$f" ] || [ -L "$f" ]; then ln -s "$f" "$HOME/.local/bin/" 2>/dev/null || :; fi
+done
+else mkdir -p "$HOME/.local/bin"; fi
+"#,
+        );
+    }
+    for m in mounts {
+        lines.push_str(&m.family.link());
+    }
+    lines
+}
+
+/// What a sandbox image already has, as its probe printed it. The image speaks for itself
+/// here and can only lose by it: an agent it claims is not mounted, one it hides is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImageAgents {
+    /// The makers' builds in the volumes need glibc. An Alpine image would need a fill of
+    /// its own, which is not built: it gets no shared installs and keeps what it has.
+    pub glibc: bool,
+    pub has: Vec<Family>,
+}
+
+/// The probe's part for agents: `has <home>` prints one line, `HAS <libc> <agent>…`.
+pub(super) const PROBE_SH: &str = r#"
+has() {
+    found=
+    for name in claude codex opencode; do
+        if command -v "$name" >/dev/null 2>&1 || [ -x "$1/.local/bin/$name" ] || [ -x "$1/.opencode/bin/$name" ] || [ -x "/usr/local/bin/$name" ]; then
+            found="$found $name"
+        fi
+    done
+    libc=other
+    for f in /lib64/ld-linux-* /lib/ld-linux-*; do if [ -e "$f" ]; then libc=glibc; fi; done
+    for f in /lib/ld-musl-*; do if [ -e "$f" ]; then libc=musl; fi; done
+    printf 'HAS %s%s\n' "$libc" "$found"
+}
+"#;
+
+impl ImageAgents {
+    pub(super) fn parse(probe: &str) -> Self {
+        let Some(line) = probe.lines().find_map(|l| l.trim().strip_prefix("HAS ")) else {
+            return Self::default();
+        };
+        let mut words = line.split_whitespace();
+        Self {
+            glibc: words.next() == Some("glibc"),
+            has: words.filter_map(Family::of).collect(),
+        }
+    }
+}
+
+/// What a filled volume holds: written into the volume as `.align52-stamp`, and kept on this
+/// computer, where it is read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stamp {
+    pub agent: String,
+    pub version: String,
+    /// Seconds since 1970, by this computer's clock.
+    pub filled: u64,
+}
+
+impl Stamp {
+    /// Reads the stamp the helper printed after its mark. It must name the agent and the time
+    /// this computer gave it, so nothing an installer prints can pass for one.
+    fn read(output: &str, family: Family, now: u64) -> Option<Self> {
+        let mut lines = output
+            .lines()
+            .skip_while(|l| l.trim() != STAMP_MARK)
+            .skip(1);
+        let mut field = |key: &str| {
+            let line = lines.next()?.trim();
+            Some(line.strip_prefix(key)?.strip_prefix('=')?.to_owned())
+        };
+        let (agent, version, filled) = (field("agent")?, field("version")?, field("filled")?);
+        let plain = !version.is_empty()
+            && version.len() <= 64
+            && version
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b" ._()+-".contains(&b));
+        (agent == family.id() && plain && filled.parse() == Ok(now)).then_some(Self {
+            agent,
+            version,
+            filled: now,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fill {
+    /// The image has the agent, or the shared install is fresh.
+    No,
+    /// There is no shared install yet.
+    First,
+    /// There is one, filled more than seven days ago.
+    Refresh,
+}
+
+/// Whether a session's agent needs its shared install filled before the sandbox is used.
+pub fn decide(image_has: bool, volume: bool, stamp: Option<&Stamp>, now: u64) -> Fill {
+    if image_has {
+        return Fill::No;
+    }
+    match stamp {
+        Some(stamp) if volume => {
+            if now.saturating_sub(stamp.filled) > REFRESH_AFTER {
+                Fill::Refresh
+            } else {
+                Fill::No
+            }
+        }
+        _ => Fill::First,
+    }
+}
+
+/// A sandbox whose agent is not ready yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Waiting {
+    pub family: Family,
+    pub refresh: bool,
+}
+
+impl Waiting {
+    /// The one sentence a person reads when the fill failed. The start goes on either way.
+    pub fn failed(self) -> String {
+        let name = self.family.name();
+        if self.refresh {
+            format!(
+                "{name} for sandboxes could not be refreshed, so this sandbox uses the copy it already had."
+            )
+        } else {
+            format!(
+                "{name} could not be made ready for sandboxes, so this sandbox starts without it."
+            )
+        }
+    }
+}
+
+/// A fill that failed: the sentence for the person, and what the runtime said for the log.
+#[derive(Clone, Debug)]
+pub struct FillError {
+    pub said: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct Plan {
+    pub mounts: Vec<Mount>,
+    pub wait: Option<Waiting>,
+}
+
+/// The manager's part: whether sandboxes get shared installs at all, which sandboxes wait for
+/// one, and one fill at a time.
+#[derive(Default)]
+pub(super) struct Shared {
+    on: AtomicBool,
+    waiting: Mutex<HashMap<Uuid, Waiting>>,
+    filling: Mutex<()>,
+}
+
+impl Shared {
+    pub fn set(&self, on: bool) {
+        self.on.store(on, Ordering::Relaxed);
+    }
+
+    pub fn wait(&self, id: Uuid, waiting: Waiting) {
+        self.waiting.lock().unwrap().insert(id, waiting);
+    }
+
+    pub fn waiting(&self, id: Uuid) -> Option<Waiting> {
+        self.waiting.lock().unwrap().get(&id).copied()
+    }
+
+    pub fn forget(&self, id: Uuid) {
+        self.waiting.lock().unwrap().remove(&id);
+    }
+
+    /// Which volumes a new sandbox mounts, and whether its session's agent must be filled
+    /// first. The session's volume is created here when it is missing, so that the sandbox
+    /// can mount it; the others are mounted only when they exist.
+    pub fn plan(
+        &self,
+        runtime: Runtime,
+        data: &Path,
+        image: &ImageAgents,
+        agent: Option<&str>,
+    ) -> Plan {
+        let mut plan = Plan::default();
+        if !self.on.load(Ordering::Relaxed) || !image.glibc {
+            return plan;
+        }
+        let prefix = container::name_prefix();
+        let wanted = agent.and_then(Family::of);
+        let stamps = Stamps::load(data);
+        for family in Family::ALL {
+            if image.has.contains(&family) {
+                continue;
+            }
+            let volume = family.volume(&prefix);
+            let state = volume_state(runtime, &volume);
+            if Some(family) == wanted && state != Volume::Other {
+                let fill = decide(false, state == Volume::Ours, stamps.get(&volume), now());
+                if state == Volume::Missing && create_volume(runtime, family, &volume).is_err() {
+                    continue;
+                }
+                if fill != Fill::No {
+                    plan.wait = Some(Waiting {
+                        family,
+                        refresh: fill == Fill::Refresh,
+                    });
+                }
+            } else if state != Volume::Ours {
+                continue;
+            }
+            plan.mounts.push(Mount { family, volume });
+        }
+        plan
+    }
+
+    /// Fills or refreshes the shared install a sandbox waits for. Nothing to do is no error.
+    pub fn prepare(
+        &self,
+        runtime: Runtime,
+        data: &Path,
+        app_tag: &str,
+        id: Uuid,
+    ) -> Result<(), FillError> {
+        let Some(waiting) = self.waiting.lock().unwrap().remove(&id) else {
+            return Ok(());
+        };
+        let _one = self.filling.lock().unwrap_or_else(PoisonError::into_inner);
+        let volume = waiting.family.volume(&container::name_prefix());
+        let mut stamps = Stamps::load(data);
+        let now = now();
+        // Another sandbox's start may have filled it while this one waited its turn.
+        if decide(false, true, stamps.get(&volume), now) == Fill::No {
+            return Ok(());
+        }
+        let failed = |detail: String| FillError {
+            said: waiting.failed(),
+            detail,
+        };
+        let stamp = fill(runtime, waiting.family, &volume, app_tag, now).map_err(failed)?;
+        stamps.0.insert(volume, stamp);
+        stamps.save(data).map_err(failed)
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Volume {
+    Missing,
+    /// It carries Align52's label.
+    Ours,
+    /// Something else has the name. It is neither filled nor mounted.
+    Other,
+}
+
+fn volume_state(runtime: Runtime, volume: &str) -> Volume {
+    let format = format!("{{{{index .Labels \"{LABEL_ROLE}\"}}}}");
+    match container::run_cmd(
+        container::runtime_program(runtime),
+        &["volume", "inspect", "--format", &format, "--", volume],
+        CMD_TIMEOUT,
+    ) {
+        Ok(out) if String::from_utf8_lossy(&out).trim() == ROLE => Volume::Ours,
+        Ok(_) => Volume::Other,
+        Err(_) => Volume::Missing,
+    }
+}
+
+/// Pure argv builder for creating an agent family's volume.
+pub fn build_volume_args(runtime: Runtime, family: Family, volume: &str) -> Vec<String> {
+    vec![
+        container::runtime_program(runtime).into(),
+        "volume".into(),
+        "create".into(),
+        "--label".into(),
+        format!("{LABEL_SANDBOX}=1"),
+        "--label".into(),
+        format!("{LABEL_ROLE}={ROLE}"),
+        "--label".into(),
+        format!("{LABEL_AGENT}={}", family.id()),
+        volume.into(),
+    ]
+}
+
+fn create_volume(runtime: Runtime, family: Family, volume: &str) -> Result<(), String> {
+    let args = build_volume_args(runtime, family, volume);
+    let rest: Vec<&str> = args[1..].iter().map(String::as_str).collect();
+    container::run_cmd(&args[0], &rest, CMD_TIMEOUT).map(|_| ())
+}
+
+/// What the helper runs, with the mount, the agent and the time as `$1` to `$3`: the maker's
+/// installer with the volume as its home, everything readable by all (a sandbox's root has no
+/// capabilities, and a sandbox may run as any user), then the stamp. What the installer prints
+/// stays in the helper but its last lines when it fails: the core reads only so much of it.
+fn fill_script(family: Family) -> String {
+    format!(
+        r#"set -euo pipefail
+export HOME="$1"
+cd "$HOME"
+if ! ( {installer} ) >/tmp/align52-install.log 2>&1; then tail -n 5 /tmp/align52-install.log >&2; exit 1; fi
+version=$("$HOME/{program}" --version 2>/dev/null | head -n 1 | tr -cd '[:alnum:] ._()+-' | cut -c1-64)
+[ -n "$version" ]
+chmod -R a+rX "$HOME"
+printf 'agent=%s\nversion=%s\nfilled=%s\n' "$2" "$version" "$3" > "$HOME/{STAMP_FILE}"
+chmod a+r "$HOME/{STAMP_FILE}"
+printf '{STAMP_MARK}\n'
+cat "$HOME/{STAMP_FILE}"
+"#,
+        installer = family.installer(),
+        program = family.program(),
+    )
+}
+
+/// Pure argv builder for the helper container that fills a volume. It is the only container
+/// here with the runtime's ordinary network, and it mounts the one volume and nothing else.
+pub fn build_fill_args(
+    runtime: Runtime,
+    family: Family,
+    volume: &str,
+    app_tag: &str,
+    helper: &str,
+    now: u64,
+) -> Vec<String> {
+    let mount = family.mount();
+    vec![
+        container::runtime_program(runtime).into(),
+        "run".into(),
+        "--log-driver=none".into(),
+        "--rm".into(),
+        "--name".into(),
+        helper.into(),
+        "--label".into(),
+        format!("{LABEL_SANDBOX}=1"),
+        "--label".into(),
+        format!("{LABEL_ROLE}={ROLE}"),
+        "--label".into(),
+        format!("{LABEL_APP}={app_tag}"),
+        "--label".into(),
+        format!("{LABEL_AGENT}={}", family.id()),
+        "--cap-drop=ALL".into(),
+        "--security-opt=no-new-privileges:true".into(),
+        "--pids-limit=1024".into(),
+        "-v".into(),
+        format!("{volume}:{mount}"),
+        "-e".into(),
+        format!("HOME={mount}"),
+        "--entrypoint".into(),
+        "bash".into(),
+        HELPER_IMAGE.into(),
+        "-c".into(),
+        fill_script(family),
+        "align52-agents".into(),
+        mount,
+        family.id().into(),
+        now.to_string(),
+    ]
+}
+
+fn fill(
+    runtime: Runtime,
+    family: Family,
+    volume: &str,
+    app_tag: &str,
+    now: u64,
+) -> Result<Stamp, String> {
+    let helper = format!(
+        "{}agent-fill-{}-{}",
+        container::name_prefix(),
+        family.id(),
+        &Uuid::new_v4().simple().to_string()[..8]
+    );
+    let args = build_fill_args(runtime, family, volume, app_tag, &helper, now);
+    let rest: Vec<&str> = args[1..].iter().map(String::as_str).collect();
+    let out = container::run_cmd(&args[0], &rest, FILL_TIMEOUT).inspect_err(|_| {
+        // A helper stopped at its time limit is still running in the runtime.
+        let _ = container::remove_container(runtime, &helper);
+    })?;
+    Stamp::read(&String::from_utf8_lossy(&out), family, now)
+        .ok_or_else(|| "The helper did not report what it installed.".to_owned())
+}
+
+/// This computer's record of the volumes it filled, by volume name.
+#[derive(Default)]
+struct Stamps(HashMap<String, Stamp>);
+
+#[derive(Serialize, Deserialize)]
+struct StampsFile {
+    v: u8,
+    volumes: HashMap<String, Stamp>,
+}
+
+impl Stamps {
+    fn path(data: &Path) -> PathBuf {
+        data.join("sandbox").join("agent-volumes.json")
+    }
+
+    /// A record that is missing or unreadable is an empty one: the volume is filled again.
+    fn load(data: &Path) -> Self {
+        let read = || -> Option<StampsFile> {
+            serde_json::from_reader(fs::File::open(Self::path(data)).ok()?).ok()
+        };
+        Self(
+            read()
+                .filter(|file| file.v == 1)
+                .map(|file| file.volumes)
+                .unwrap_or_default(),
+        )
+    }
+
+    fn get(&self, volume: &str) -> Option<&Stamp> {
+        self.0.get(volume)
+    }
+
+    fn save(&self, data: &Path) -> Result<(), String> {
+        let path = Self::path(data);
+        let dir = path.parent().unwrap_or(data);
+        let write = || -> std::io::Result<()> {
+            fs::create_dir_all(dir)?;
+            let mut next = tempfile::NamedTempFile::new_in(dir)?;
+            let file = StampsFile {
+                v: 1,
+                volumes: self.0.clone(),
+            };
+            serde_json::to_writer(&mut next, &file)?;
+            next.write_all(b"\n")?;
+            next.persist(&path).map_err(|e| e.error)?;
+            Ok(())
+        };
+        write().map_err(|_| "The record of the sandbox agents could not be saved.".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DAY: u64 = 24 * 60 * 60;
+
+    fn stamp(filled: u64) -> Stamp {
+        Stamp {
+            agent: "claude".into(),
+            version: "2.1.346 (Claude Code)".into(),
+            filled,
+        }
+    }
+
+    #[test]
+    fn a_fill_is_due_when_the_volume_is_missing_or_older_than_seven_days() {
+        let now = 100 * DAY;
+        // The image's own agent is left alone, whatever the volume holds.
+        assert_eq!(decide(true, false, None, now), Fill::No);
+        assert_eq!(decide(true, true, Some(&stamp(0)), now), Fill::No);
+        // No volume, or one this computer never finished filling.
+        assert_eq!(decide(false, false, None, now), Fill::First);
+        assert_eq!(decide(false, true, None, now), Fill::First);
+        assert_eq!(decide(false, false, Some(&stamp(now)), now), Fill::First);
+        // Fresh up to seven days, then refreshed.
+        assert_eq!(decide(false, true, Some(&stamp(now)), now), Fill::No);
+        let week = now - REFRESH_AFTER;
+        assert_eq!(decide(false, true, Some(&stamp(week)), now), Fill::No);
+        assert_eq!(
+            decide(false, true, Some(&stamp(week - 1)), now),
+            Fill::Refresh
+        );
+        // A clock set back does not start a download.
+        assert_eq!(decide(false, true, Some(&stamp(now + DAY)), now), Fill::No);
+    }
+
+    #[test]
+    fn the_helper_runs_the_makers_installer_on_the_volume_alone() {
+        for (family, installer) in [
+            (
+                Family::Claude,
+                "curl -fsSL https://claude.ai/install.sh | bash",
+            ),
+            (
+                Family::Codex,
+                "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+            ),
+            (
+                Family::OpenCode,
+                "curl -fsSL https://opencode.ai/v2/install | bash",
+            ),
+        ] {
+            let volume = family.volume("a52rt-sb-");
+            let args = build_fill_args(Runtime::Docker, family, &volume, "0123", "helper", 77);
+            let mount = family.mount();
+            assert_eq!(args[..2], ["docker", "run"]);
+            assert!(args.contains(&"--rm".into()));
+            assert!(args.contains(&"--cap-drop=ALL".into()));
+            assert!(args.contains(&format!("HOME={mount}")));
+            // One mount, writable, at the path every sandbox mounts it at; no folder of this
+            // computer, no socket, and the runtime's own network.
+            let mounts: Vec<_> = args.windows(2).filter(|a| a[0] == "-v").collect();
+            assert_eq!(mounts.len(), 1);
+            assert_eq!(
+                mounts[0][1],
+                format!("a52rt-sb-agent-{}:{mount}", family.id())
+            );
+            assert!(!args.iter().any(|a| a.starts_with("--network")));
+            assert!(!args.iter().any(|a| a.contains(".sock")));
+            let at = args.iter().position(|a| a == HELPER_IMAGE).unwrap();
+            assert_eq!(args[at - 2..at], ["--entrypoint", "bash"]);
+            assert_eq!(args[at + 1], "-c");
+            let script = &args[at + 2];
+            assert!(
+                script
+                    .lines()
+                    .any(|line| line.starts_with(&format!("if ! ( {installer} ) >/tmp/")))
+            );
+            assert!(script.contains("chmod -R a+rX \"$HOME\""));
+            assert!(script.contains(STAMP_FILE));
+            assert_eq!(
+                args[at + 4..],
+                [mount, family.id().to_owned(), "77".to_owned()]
+            );
+        }
+        assert_eq!(
+            build_volume_args(Runtime::Podman, Family::Codex, "align52-sb-agent-codex"),
+            [
+                "podman",
+                "volume",
+                "create",
+                "--label",
+                "com.align52.sandbox=1",
+                "--label",
+                "com.align52.sandbox.role=agents",
+                "--label",
+                "com.align52.sandbox.agent=codex",
+                "align52-sb-agent-codex",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_stamp_is_read_only_after_the_mark_and_only_for_this_fill() {
+        let printed = "installer says agent=codex\nA52 STAMP\nagent=claude\nversion=2.1.346 (Claude Code)\nfilled=77\n";
+        let read = Stamp::read(printed, Family::Claude, 77).unwrap();
+        assert_eq!(
+            (read.agent.as_str(), read.version.as_str(), read.filled),
+            ("claude", "2.1.346 (Claude Code)", 77)
+        );
+        assert_eq!(Stamp::read(printed, Family::Codex, 77), None);
+        assert_eq!(Stamp::read(printed, Family::Claude, 78), None);
+        assert_eq!(
+            Stamp::read("agent=claude\nversion=1\nfilled=77\n", Family::Claude, 77),
+            None
+        );
+        let odd = "A52 STAMP\nagent=claude\nversion=1;rm\nfilled=77\n";
+        assert_eq!(Stamp::read(odd, Family::Claude, 77), None);
+    }
+
+    #[test]
+    fn the_record_of_filled_volumes_survives_a_restart_and_a_broken_file() {
+        let data = tempfile::tempdir().unwrap();
+        assert!(
+            Stamps::load(data.path())
+                .get("align52-sb-agent-claude")
+                .is_none()
+        );
+        let mut stamps = Stamps::default();
+        stamps.0.insert("align52-sb-agent-claude".into(), stamp(5));
+        stamps.save(data.path()).unwrap();
+        let again = Stamps::load(data.path());
+        assert_eq!(again.get("align52-sb-agent-claude"), Some(&stamp(5)));
+        fs::write(Stamps::path(data.path()), b"{").unwrap();
+        assert!(
+            Stamps::load(data.path())
+                .get("align52-sb-agent-claude")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn the_probe_line_names_the_libc_and_the_agents_an_image_has() {
+        let debian = ImageAgents::parse("HAS glibc claude opencode\nIMG 1000 1000 /home/dev\n");
+        assert!(debian.glibc);
+        assert_eq!(debian.has, [Family::Claude, Family::OpenCode]);
+        let alpine = ImageAgents::parse("HAS musl\nROOT 0 0 /root\n");
+        assert!(!alpine.glibc && alpine.has.is_empty());
+        // An image whose probe says nothing gets nothing.
+        assert_eq!(
+            ImageAgents::parse("ROOT 0 0 /root\n"),
+            ImageAgents::default()
+        );
+        assert_eq!(Family::of("agy"), None);
+    }
+
+    #[test]
+    fn a_sandbox_without_shared_installs_plans_nothing() {
+        let data = tempfile::tempdir().unwrap();
+        let shared = Shared::default();
+        let image = ImageAgents {
+            glibc: true,
+            has: Vec::new(),
+        };
+        // Off, as a manager starts: no runtime is asked anything.
+        let plan = shared.plan(Runtime::Docker, data.path(), &image, Some("claude"));
+        assert!(plan.mounts.is_empty() && plan.wait.is_none());
+        // An Alpine image keeps what it has.
+        shared.set(true);
+        let alpine = ImageAgents::default();
+        let plan = shared.plan(Runtime::Docker, data.path(), &alpine, Some("claude"));
+        assert!(plan.mounts.is_empty() && plan.wait.is_none());
+    }
+
+    #[test]
+    fn a_failed_fill_is_said_in_one_sentence() {
+        let first = Waiting {
+            family: Family::Claude,
+            refresh: false,
+        };
+        assert_eq!(
+            first.failed(),
+            "Claude Code could not be made ready for sandboxes, so this sandbox starts without it."
+        );
+        let refresh = Waiting {
+            family: Family::OpenCode,
+            refresh: true,
+        };
+        assert_eq!(
+            refresh.failed(),
+            "OpenCode for sandboxes could not be refreshed, so this sandbox uses the copy it already had."
+        );
+    }
+}
