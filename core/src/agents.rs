@@ -868,11 +868,7 @@ pub(crate) fn folder_word(id: &str) -> Option<(&'static str, PathBuf)> {
 /// [`folder_word`] in `words`, a command for the agent `id`: a whole path
 /// only.
 pub(crate) fn folder_named(id: &str, words: &[String]) -> Option<(&'static str, PathBuf)> {
-    let name = match id {
-        "claude" => "CLAUDE_CONFIG_DIR",
-        "codex" => "CODEX_HOME",
-        _ => return None,
-    };
+    let name = folder_variable(id)?;
     let (env, _) = command_parts(words);
     // The last word of a name is the one the session gets.
     let value = (env.iter().rev().filter_map(|w| w.split_once('=')))
@@ -880,6 +876,48 @@ pub(crate) fn folder_named(id: &str, words: &[String]) -> Option<(&'static str, 
         .1;
     let path = PathBuf::from(value);
     path.is_absolute().then_some((name, path))
+}
+
+/// The variable that moves the agent `id`'s configuration folder.
+fn folder_variable(id: &str) -> Option<&'static str> {
+    match id {
+        "claude" => Some("CLAUDE_CONFIG_DIR"),
+        "codex" => Some("CODEX_HOME"),
+        _ => None,
+    }
+}
+
+/// The words of the person's command for the agent `id` that say how its
+/// sessions sign in, as its sessions get them ([`session_environment`]):
+/// the agent's own variables ([`Agent::variables`]), for Claude Code its
+/// folder, token and key. Its sign-in check and its limits reading run with
+/// them, so that they ask about the sign-in its sessions use. None where
+/// sessions do not get its words.
+pub(crate) fn sign_in_words(id: &str) -> Vec<(String, String)> {
+    if omits_environment() {
+        return Vec::new();
+    }
+    find(id).map_or_else(Vec::new, |agent| sign_in_named(agent, &command(agent)))
+}
+
+/// [`sign_in_words`] in `words`, a command for `agent`: the last word of
+/// each name, which is the one a session gets; its folder only as a whole
+/// path ([`folder_named`]).
+pub(crate) fn sign_in_named(agent: &dyn Agent, words: &[String]) -> Vec<(String, String)> {
+    let (env, _) = command_parts(words);
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (key, value) in env.iter().filter_map(|w| w.split_once('=')) {
+        if agent.variables().contains(&key) {
+            out.retain(|(k, _)| k != key);
+            out.push((key.to_owned(), value.to_owned()));
+        }
+    }
+    if let Some(name) = folder_variable(agent.id())
+        && folder_named(agent.id(), words).is_none()
+    {
+        out.retain(|(k, _)| k != name);
+    }
+    out
 }
 
 pub(crate) fn session_environment(words: &[String]) -> Result<Vec<(String, String)>, String> {

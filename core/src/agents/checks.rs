@@ -54,11 +54,11 @@ pub fn detect(agent: &dyn Agent) -> AgentHealth {
     };
     // A command it has not got is not run: the program alone would start it.
     let checks = agent.detect();
-    // In the configuration folder its sessions run with.
-    let folder: Vec<_> = super::folder_word(agent.id()).into_iter().collect();
+    // With the sign-in its sessions run with: their folder, token and key.
+    let sign_in = super::sign_in_words(agent.id());
     let asked = |args: &'static [&'static str]| match args.is_empty() {
         true => Err(String::new()),
-        false => output_in(&start, args, LIMIT, &folder),
+        false => output_in(&start, args, LIMIT, &sign_in),
     };
     // A version only where it looks like one, with a number in it; through
     // the person's command, only where that ended well.
@@ -348,13 +348,13 @@ pub fn probe(probe: Probe, cwd: &Path, theirs: bool) -> Result<Vec<String>, Stri
     probe_in(probe, cwd, theirs, &[])
 }
 
-/// [`probe`] with `env` beside the checks' environment: the configuration
-/// folder the agent's sessions run with ([`super::folder_word`]).
+/// [`probe`] with `env` beside the checks' environment: the sign-in words
+/// the agent's sessions run with ([`super::sign_in_words`]).
 pub fn probe_in(
     mut probe: Probe,
     cwd: &Path,
     theirs: bool,
-    env: &[(&str, PathBuf)],
+    env: &[(String, String)],
 ) -> Result<Vec<String>, String> {
     let Some((name, args)) = probe.argv.split_first() else {
         return Err("the check names no program".into());
@@ -420,7 +420,7 @@ fn command(
     program: &Path,
     args: &[impl AsRef<std::ffi::OsStr>],
     theirs: bool,
-    env: &[(&str, PathBuf)],
+    env: &[(String, String)],
 ) -> Command {
     let mut command = Command::new(program);
     command
@@ -453,7 +453,7 @@ pub(crate) fn output_in(
     start: &super::Start,
     args: &[&str],
     limit: Duration,
-    env: &[(&str, PathBuf)],
+    env: &[(String, String)],
 ) -> Result<(Option<i32>, [String; 2]), String> {
     let args = start
         .head

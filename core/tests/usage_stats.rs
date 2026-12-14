@@ -2886,3 +2886,71 @@ fn backfills_older_antigravity_opencode_and_codex_histories_without_double_count
         11_000
     );
 }
+
+#[test]
+fn two_accounts_list_each_with_the_one_signed_in_now_marked_and_settings_shows_only_its_limits() {
+    let mut s = Scene::new("tt-st-acct");
+    noon(&mut s);
+    let t0 = s.now;
+    // Made-up accounts. The one signed in now was read first, so that the
+    // account read last does not decide which is current.
+    let account = |key: &str, name: &str| align52_proto::UsageAccount {
+        key: key.into(),
+        name: name.into(),
+    };
+    let first = account("1111111111111111", "first@example.com");
+    let second = account("2222222222222222", "second@example.com");
+    let limits =
+        |who: &align52_proto::UsageAccount, current: bool, read: u64, percent: f64| AgentLimits {
+            account: Some(who.clone()),
+            current,
+            agent: "claude".into(),
+            plan: Some("max".into()),
+            limited: Some(true),
+            windows: vec![UsageLimit {
+                kind: LimitKind::Weekly,
+                name: "seven_day".into(),
+                state: LimitState::Used {
+                    percent,
+                    resets: Some(Time::new(t0 + 600_000).unwrap()),
+                },
+                read: Time::new(read).unwrap(),
+                source: LimitSource::GetUsage,
+                elsewhere: None,
+            }],
+            reading: false,
+            provider: None,
+        };
+    s.w.ok::<call::FixtureUsage>(&FixtureUsage {
+        limits: vec![
+            limits(&first, true, t0 - 2_000, 21.),
+            limits(&second, false, t0 - 1_000, 64.),
+        ],
+        ..Default::default()
+    });
+    let view = s.w.ok::<call::UsageRead>(&ReadUsage {
+        day: None,
+        zone: 0,
+        refresh: false,
+        project: None,
+        from: None,
+        to: None,
+    });
+    let claude: Vec<_> = view.limits.iter().filter(|l| l.agent == "claude").collect();
+    let shown: Vec<_> = (claude.iter())
+        .map(|l| (l.account.as_ref().map(|a| a.name.as_str()), l.current))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (Some("first@example.com"), true),
+            (Some("second@example.com"), false)
+        ]
+    );
+    let settings = s.w.ok::<call::AgentsUsage>(&align52_proto::Empty {});
+    let used: Vec<f64> = (settings.iter())
+        .filter(|r| r.agent == "claude" && r.unit == "percent")
+        .map(|r| r.used)
+        .collect();
+    assert_eq!(used, [21.]);
+}

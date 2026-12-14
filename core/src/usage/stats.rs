@@ -1465,6 +1465,12 @@ pub(crate) fn fixture(cx: &mut Cx, args: align52_proto::FixtureUsage) -> Result<
         }
         for l in &args.limits {
             tx.usage_put_limits(l).map_err(stored)?;
+            // An account given as signed in now is the one its agent's
+            // folder was last answered to be signed in as.
+            if let Some(account) = l.account.as_ref().filter(|_| l.current) {
+                tx.usage_put_account(&l.agent, &super::folder_key(&l.agent), account)
+                    .map_err(stored)?;
+            }
             for w in &l.windows {
                 if let LimitState::Used { percent, resets } = w.state {
                     tx.usage_record_limit_reading(
