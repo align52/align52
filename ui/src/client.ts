@@ -255,7 +255,7 @@ export type HostCalls = HostUpdateCalls & {
   'host.environment_pages': { args: Record<string, never>; result: EnvironmentPages };
   'host.environment_pages_set': { args: { on?: boolean; target?: TargetId; open?: boolean }; result: EnvironmentPages };
   'host.environment_front': { args: { target?: TargetId; terminal?: string }; result: null };
-  'host.environment_page_open': { args: { ask: string }; result: { host: string | null } };
+  'host.environment_page_open': { args: { ask: string }; result: { host: string | null; paste?: { port: number; taken: boolean } | null } };
   /** Package R6 ephemeral container sandbox host calls. */
   'host.sandbox_list': { args: { project_id?: string }; result: { sandboxes: SandboxSummary[] } };
   'host.sandbox_start': {

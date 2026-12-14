@@ -27,7 +27,7 @@ export function wirePageStrips() {
     if (!strip) return;
     const key = stripKey(payload.target, payload.terminal);
     if (strip.ask) pageStrips.ask(key, strip);
-    else pageStrips.tell(key, strip);
+    else pageStrips.tell(key, strip, strip.keep);
   });
   // The person typed in a session: what only tells there leaves (terminal.ts).
   addEventListener('align52-typed', (event) => {
@@ -63,7 +63,12 @@ export function PageStripAt({ terminal }: { terminal: string }) {
   const stop = s.stop;
   const keys = <>
     {s.ask && <ActionKey type="button" title={`Opens ${s.host} in the browser on this computer.`}
-      onClick={() => void call('host.environment_page_open', { ask: s.ask! }).then(done, (e: unknown) => (done(), fail(e)))}>Open in my browser</ActionKey>}
+      onClick={() => void call('host.environment_page_open', { ask: s.ask! }).then(({ paste }) => {
+        // Opened, and its sign-in's answer has to be pasted: the strip says so in the question's place.
+        const opened = paste && s.said && pageStrip({ ...s.said, kind: 'opened', paste });
+        if (opened) pageStrips.tell(key, opened, true);
+        else done();
+      }, (e: unknown) => (done(), fail(e)))}>Open in my browser</ActionKey>}
     {s.address && <ActionKey type="button" title="Copies the address, so you can open it yourself."
       onClick={() => void navigator.clipboard.writeText(s.address!).catch(fail)}>Copy address</ActionKey>}
     {stop && <ActionKey rank="quiet" type="button" title={`Pages from ${stop.environment} then wait in their session until you open them. Settings › Agents turns this back on.`}
@@ -71,8 +76,8 @@ export function PageStripAt({ terminal }: { terminal: string }) {
       Stop opening pages from {stop.environment}
     </ActionKey>}
   </>;
-  return <FootStrip tone={s.tone} title={s.title} sub={s.sub} keys={keys} onClose={shown.asks ? () => pageStrips.close(key) : undefined}
-    closeHint="Close without opening the page. The sign on the session’s row brings this back." />;
+  return <FootStrip tone={s.tone} title={s.title} sub={s.sub} keys={keys} onClose={shown.asks || s.keep ? () => pageStrips.close(key) : undefined}
+    closeHint={shown.asks ? 'Close without opening the page. The sign on the session’s row brings this back.' : 'Close. The page stays open in your browser.'} />;
 }
 
 const PAGES = 'Open pages from environments in my browser';

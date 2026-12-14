@@ -10,6 +10,7 @@
 //! dropped: a tool whose opener seemed to fail calls the next one with it.
 //!
 //! An address carries one-time values. It is written to no log, and kept only while its question waits.
+use super::answer::{Answer, Refused};
 use super::Manager;
 use align52_proto::mux::ErrorCode;
 use align52_proto::{Uuid, Web};
@@ -334,6 +335,15 @@ fn browse(address: &str) -> bool {
     crate::open::open(&json!({ "target": url.as_str() }), &[], crate::passive_run()).is_ok()
 }
 
+/// What the opened strip must say when a sign-in's answer cannot come back by itself (`environment_page`'s `paste`):
+/// the port the page names, and whether another program on this computer has it. Nothing when nothing is left to do.
+fn paste(answer: Answer) -> Value {
+    match answer {
+        Answer::PasteOnly(port, why) => json!({ "port": port, "taken": why == Refused::Taken }),
+        Answer::NotCarried | Answer::Carried(_) => Value::Null,
+    }
+}
+
 impl Manager {
     /// The environment's name as this computer has it, and whether it is a sandbox this computer made.
     fn named(&self, id: Uuid) -> Option<(String, bool)> {
@@ -419,7 +429,7 @@ impl Manager {
             }
         }
         if opened {
-            self.page_opened(id, terminal, &address);
+            said["paste"] = paste(self.page_opened(id, terminal, &address));
         }
         Self::emit(app, "environment_page", said, id, attempt, generation);
         Ok(())
@@ -427,8 +437,19 @@ impl Manager {
 
     /// A page a program on the environment `target` asked for opened in the browser on this computer, by itself or by
     /// the person's “Open”. This is the one place that knows: what a sign-in's page needs carried back to its
-    /// environment starts here (`design/agent-setup/NOTES.md` §1). The address is not kept or written anywhere.
-    fn page_opened(&self, _target: Uuid, _terminal: Uuid, _address: &str) {}
+    /// environment starts here (`design/agent-setup/NOTES.md` §1, `answer.rs`), only where the browser cannot reach
+    /// the environment's loopback by itself. The address is not kept or written anywhere.
+    fn page_opened(&self, target: Uuid, _terminal: Uuid, address: &str) -> Answer {
+        let mut s = self.inner.lock().unwrap();
+        let hops = match s.sandboxes.get(&target) {
+            Some(sandbox) => sandbox.target.hops.clone(),
+            None => match s.saved.as_ref().ok().and_then(|saved| saved.environments.iter().find(|t| t.id == target)) {
+                Some(saved) => saved.hops.clone(),
+                None => return Answer::NotCarried,
+            },
+        };
+        s.active.get_mut(&target).map_or(Answer::NotCarried, |active| active.page_opened(&hops, address))
+    }
 
     /// The page's calls: the switch as it stands or changed, the session in front, and the key of a page that waits.
     pub(super) fn pages_call(&self, app: &AppHandle, page: &str, name: &str, args: &Value) -> Result<Value, String> {
@@ -471,13 +492,13 @@ impl Manager {
                 if !browse(&waiting.address) {
                     return Err("This computer could not open the page.".into());
                 }
-                self.page_opened(waiting.target, waiting.terminal, &waiting.address);
+                let paste = paste(self.page_opened(waiting.target, waiting.terminal, &waiting.address));
                 let said =
                     json!({"kind": "settled", "ask": ask, "target": waiting.target, "terminal": waiting.terminal});
                 for label in tauri::Manager::webview_windows(app).keys().filter(|l| crate::workspace::is_window(l)) {
                     let _ = tauri::Emitter::emit_to(app, label.as_str(), "environment_page", &said);
                 }
-                Ok(json!({ "host": shown }))
+                Ok(json!({ "host": shown, "paste": paste }))
             }
             _ => Err("The environment command is unavailable.".into()),
         }
@@ -697,5 +718,13 @@ mod tests {
         assert!(!opener.shows("main", target, terminal));
         opener.front.insert("main".into(), (target, terminal));
         assert!(opener.shows("main", target, terminal) && !opener.shows("other", target, terminal));
+    }
+
+    #[test]
+    fn the_opened_strip_hears_of_an_answer_that_cannot_come_back_by_itself() {
+        assert_eq!(paste(Answer::PasteOnly(8976, Refused::Taken)), json!({"port": 8976, "taken": true}));
+        assert_eq!(paste(Answer::PasteOnly(9005, Refused::Unsupported)), json!({"port": 9005, "taken": false}));
+        assert_eq!(paste(Answer::Carried(8976)), Value::Null);
+        assert_eq!(paste(Answer::NotCarried), Value::Null);
     }
 }

@@ -24,9 +24,10 @@ export class Strips<T> {
     this.now = now;
   }
 
-  /** Shows a strip that only tells; it leaves by itself. */
-  tell(key: string, value: T) {
-    this.items.set(key, { value, asks: false, closed: false, until: this.now() + TELL_MS });
+  /** Shows a strip that only tells; it leaves by itself, unless `keep`: then it stays until the person types in the
+   *  session or closes it, for a line that says what they have to do. */
+  tell(key: string, value: T, keep = false) {
+    this.items.set(key, { value, asks: false, closed: false, until: keep ? Infinity : this.now() + TELL_MS });
     this.wake();
     this.onchange();
   }
@@ -115,7 +116,12 @@ export type PageSaid = {
   failed?: boolean;
   /** Only for a page that was not opened: what “Copy address” copies. */
   address?: string;
+  /** Only for a page that opened: its sign-in's answer cannot come back by itself to the port it names, because another
+   *  program on this computer has that port (`taken`) or the environment cannot take it (host answer.rs). */
+  paste?: PastePort | null;
 };
+
+export type PastePort = { port: number; taken: boolean };
 
 /** A page strip as the pane draws it. */
 export type PageStrip = {
@@ -129,7 +135,16 @@ export type PageStrip = {
   address?: string;
   /** “Stop opening pages from {environment}” is offered. */
   stop?: { target: string; environment: string };
+  /** It says what the person has to do: it stays until they type in the session or close it. */
+  keep?: boolean;
+  /** For a page that waits: what the host said, so that the strip can say what became of it once opened. */
+  said?: PageSaid;
 };
+
+/** The second line of an opened page whose sign-in's answer has to be pasted. */
+const pasteWords = (paste: PastePort, where: string) => (paste.taken
+  ? `Port ${paste.port} is in use on this computer, so the sign-in’s answer cannot come back by itself.`
+  : `The sign-in’s answer cannot come back to ${where} by itself.`) + ' Paste the code the page shows into the session.';
 
 const why = (said: PageSaid, where: string) => {
   switch (said.why) {
@@ -148,11 +163,12 @@ export function pageStrip(said: PageSaid): PageStrip | undefined {
   const program = said.program || 'A program';
   if (said.kind === 'opened') {
     const who = said.program ? `${said.program} asked for it` : 'A program asked for it';
-    return { tone: 'done', title: `Opened ${host} in your browser`, sub: `${who} in this session on ${where}.`,
-      stop: { target: said.target, environment: where } };
+    const stop = { target: said.target, environment: where };
+    if (said.paste) return { tone: 'done', title: `Opened ${host} in your browser`, sub: pasteWords(said.paste, where), stop, keep: true };
+    return { tone: 'done', title: `Opened ${host} in your browser`, sub: `${who} in this session on ${where}.`, stop };
   }
   if (said.kind === 'asks' && said.ask) {
-    return { tone: 'asks', title: `${program} on ${where} wants to open ${host}`, sub: why(said, where), ask: said.ask, host };
+    return { tone: 'asks', title: `${program} on ${where} wants to open ${host}`, sub: why(said, where), ask: said.ask, host, said };
   }
   if (said.kind === 'held' && said.address) {
     const reason = said.failed ? 'this computer could not open it.'

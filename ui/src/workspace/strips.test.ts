@@ -80,3 +80,29 @@ test('the words of a page strip are the mockup’s', () => {
   assert.equal(pageStrip({ ...base, kind: 'settled' }), undefined);
   assert.equal(stripKey('t1', 'x1'), 't1/x1');
 });
+
+test('an opened sign-in whose answer cannot come back says to paste the code, and stays until the person types', () => {
+  const taken = pageStrip({ ...base, paste: { port: 8976, taken: true } });
+  assert.equal(taken?.title, 'Opened github.com in your browser');
+  assert.equal(taken?.sub, 'Port 8976 is in use on this computer, so the sign-in’s answer cannot come back by itself. Paste the code the page shows into the session.');
+  assert.equal(taken?.keep, true);
+  assert.equal(pageStrip({ ...base, paste: { port: 9005, taken: false } })?.sub,
+    'The sign-in’s answer cannot come back to build-box by itself. Paste the code the page shows into the session.');
+  assert.equal(pageStrip({ ...base, paste: null })?.keep, undefined, 'a carried or plain page leaves as before');
+  // An ask keeps what the host said, so that “Open in my browser” can say what became of it.
+  const ask = pageStrip({ ...base, kind: 'asks', why: 'behind', ask: 'q1' });
+  assert.equal(pageStrip({ ...ask!.said!, kind: 'opened', paste: { port: 8976, taken: true } })?.keep, true);
+
+  const c = clock();
+  const strips = new Strips<string>(c.now);
+  strips.tell('a', 'Paste the code', true);
+  c.pass(TELL_MS * 10);
+  strips.expire();
+  assert.equal(strips.shown('a')?.value, 'Paste the code', 'time does not take it away');
+  assert.equal(strips.waits('a'), false, 'it puts no sign on the row');
+  strips.typed('a');
+  assert.equal(strips.shown('a'), undefined, 'typing the code does');
+  strips.tell('b', 'Paste the code', true);
+  strips.close('b');
+  assert.equal(strips.shown('b'), undefined, 'and so does its close key');
+});

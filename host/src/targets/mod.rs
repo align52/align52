@@ -78,6 +78,8 @@ struct Active {
     status: crate::tray::Status,
     previews: HashMap<PreviewId, String>,
     tunnels: HashMap<(String, PreviewId), preview::Tunnel>,
+    /// The answer of a sign-in whose page opened from here, carried back while it is due (answer.rs).
+    answers: answer::Answers,
 }
 impl Active {
     fn new(attempt: Uuid, generation: u64, page: &str, wake: mpsc::SyncSender<()>) -> Self {
@@ -103,6 +105,15 @@ impl Active {
             question: None,
             previews: Default::default(),
             tunnels: Default::default(),
+            answers: Default::default(),
+        }
+    }
+    /// A page a session here asked for opened in the browser on this computer: its sign-in's answer is carried back
+    /// when the route `hops` needs it, and a newer page takes the place of an older one (answer.rs).
+    fn page_opened(&mut self, hops: &[Hop], address: &str) -> answer::Answer {
+        match &self.mux {
+            Some(mux) => self.answers.opened(mux, hops, address, |_| {}),
+            None => answer::Answer::NotCarried,
         }
     }
     fn detach(&mut self, page: &str, app: &AppHandle) {
@@ -131,6 +142,7 @@ impl Active {
         }
         self.tunnels.clear();
         self.previews.clear();
+        self.answers.clear();
         self.link.take();
         self.bound = false;
         self.snapshot = false;

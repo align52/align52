@@ -13,8 +13,6 @@
 //! For the caller: keep one [`Answers`] with each connection to an environment. Call
 //! [`Answers::opened`] when a page was opened for a session there, and [`Answers::clear`] when the
 //! connection ends.
-// Called from the path that opens a page, which another package builds. Remove with that call.
-#![allow(dead_code)]
 use super::mux::{Channel, Mux};
 use align52_proto::target::Hop;
 use align52_proto::{web, Web};
@@ -157,6 +155,7 @@ struct Shared {
 /// It ends by itself a few seconds after the first connection with an answer has closed, or after
 /// ten minutes. Letting go of it ends it too, and the port is free again when that returns.
 pub struct Carry {
+    #[cfg(test)]
     port: u16,
     shared: Arc<Shared>,
 }
@@ -200,15 +199,21 @@ impl Carry {
         let watched = shared.clone();
         let deadline = Instant::now() + limit;
         std::thread::spawn(move || watch(watched, acceptors, deadline, grace, ended));
-        Ok(Self { port, shared })
+        Ok(Self {
+            #[cfg(test)]
+            port,
+            shared,
+        })
     }
 
     /// The port carried, on this computer and on the environment.
+    #[cfg(test)]
     pub fn port(&self) -> u16 {
         self.port
     }
 
     /// Why it ended, once it has.
+    #[cfg(test)]
     pub fn ended(&self) -> Option<Ended> {
         self.shared.state.lock().unwrap().ended
     }
@@ -467,6 +472,7 @@ impl Answers {
     }
 
     /// The port being carried at this moment, if any.
+    #[cfg(test)]
     pub fn carrying(&self) -> Option<u16> {
         self.carry.as_ref().filter(|carry| carry.ended().is_none()).map(Carry::port)
     }
