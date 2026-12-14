@@ -19,6 +19,7 @@ import { isRemoteTab, tabTargetOf } from './environments-live.ts';
 import { pageWaits, reopenPage } from './page-strips.tsx';
 import { BrandMark, Glyph, I, Key, Ring, Seat, madeAt, when } from '../ui.tsx';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
+import type { ComponentChildren } from 'preact';
 import { Clock, Shimmer, fontOf, roomBeside, wholeWords } from '../craft/index.tsx';
 import { spell, tip } from '../keys.ts';
 import { mac } from '../system.ts';
@@ -286,25 +287,57 @@ function measureFoot(foot: HTMLElement, rings: number): FootFit {
   return footFit(rings, foot.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - (keys ? keys.offsetWidth + gap : 0));
 }
 
-/** A limit's meter in a card: the one Statistics' Limits panel draws (meter.tsx), in the agent's colour. */
-const CardMeter = ({ l, cls }: { l: FootLimit; cls: string }) => <LimitMeter here={l.here ?? l.used} elsewhere={l.elsewhere} class={cls}/>;
+/** One row of a card, a row of Statistics' Limits panel (statistics.css .st-l3row, its cells .st-ell and .st-num, the
+ *  meter of meter.tsx): the window's name, its meter, the share used, the reset; each in its own column. The week is
+ *  the row the ring shows: its words stand in a heavier weight, the row keeps the same form. */
+function CardRow({ l, name, week, agent }: { l: FootLimit; name?: ComponentChildren; week?: boolean; agent?: string }) {
+  return <div class={'st-l3row fc-row' + (week ? ' fc-week' : '')} style={agent ? { '--c': ink(agent) } : undefined}>
+    <span class="st-ell">{name ?? l.label}</span>
+    <LimitMeter here={l.here ?? l.used} elsewhere={l.elsewhere}/>
+    <span class="st-num">{l.percent}</span>
+    <span class="st-num">{l.resets ?? ''}</span>
+  </div>;
+}
 
-/** A ring's card, above its key while the pointer or the keyboard is on it, a small piece of Statistics' Limits panel:
- *  the maker's mark and the agent's name; the week, its share in figures and along its meter, and when it resets; each
- *  other limit the service knows a figure for, under its own name with a smaller meter; and where the key leads. The
- *  meters stand still: the card starts no motion. */
-function RingCard({ r }: { r: FootRing }) {
-  return <span class="foot-card" aria-hidden="true" style={{ '--c': ink(r.agent) }}>
+/** A card over the workspace while the pointer or the keyboard is on its key: in the top layer (a manual popover, as
+ *  the app's menus), so neither the sidebar's edge nor a pane, a terminal or a sheet drawn after it covers it. It stands
+ *  above the foot at the foot's left inset, never over the ring it tells of, and inside the window at every width. Its
+ *  width is the same for every agent, so it does not jump along the rings. It starts no motion beyond its own entry. */
+function FootCard({ anchor, class: cls, style, children }: { anchor: () => HTMLElement | null; class: string; style?: Record<string, string>; children: ComponentChildren }) {
+  const card = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = card.current, at = anchor();
+    if (!el || !at) return;
+    try { el.showPopover(); } catch { /* An engine without popovers keeps it in place. */ }
+    const a = at.getBoundingClientRect(), gap = parseFloat(getComputedStyle(el).getPropertyValue('--sp2')) || 8;
+    el.style.left = Math.round(Math.max(gap, Math.min(a.left, innerWidth - el.offsetWidth - gap))) + 'px';
+    el.style.top = Math.round(Math.max(gap, a.top - gap - el.offsetHeight)) + 'px';
+  });
+  return <div ref={card} popover="manual" class={'foot-card ' + cls} aria-hidden="true" style={style}>{children}</div>;
+}
+
+/** A ring's card, a small piece of Statistics' Limits panel: the maker's mark and the agent's name; one row for the week,
+ *  then one for each other limit the service knows a figure for; and where the key leads. The rows stand in a group of
+ *  their own, so an agent with more than one account can later give each account its group under a quiet line. */
+function RingCard({ r, anchor }: { r: FootRing; anchor: () => HTMLElement | null }) {
+  return <FootCard anchor={anchor} class="fc-lim" style={{ '--c': ink(r.agent) }}>
     <span class="fc-who"><Glyph agent={r.agent} size={16}/><b>{r.name}</b></span>
-    <span class="fc-week"><span>{r.week.label}</span><span class="fc-pc">{r.week.percent}</span></span>
-    <CardMeter l={r.week} cls="fc-mt"/>
-    {r.week.resets && <span class="fc-q">Resets {r.week.resets}</span>}
-    {r.others.map(o => <span class="fc-other" key={o.label}>
-      <span class="fc-q"><span>{o.label}</span><span class="fc-n">{o.percent}{o.resets ? ' · resets ' + o.resets : ''}</span></span>
-      <CardMeter l={o} cls="fc-mt small"/>
-    </span>)}
+    <div class="st-l3 fc-rows">
+      <CardRow l={r.week} week/>
+      {r.others.map(o => <CardRow l={o} key={o.label}/>)}
+    </div>
     <span class="fc-go">Opens Statistics</span>
-  </span>;
+  </FootCard>;
+}
+
+/** The "+N" key's card: one row per folded agent, its mark and name, its week's meter, share and reset. */
+function MoreCard({ folded, anchor }: { folded: FootRing[]; anchor: () => HTMLElement | null }) {
+  return <FootCard anchor={anchor} class="fc-lim fc-more">
+    <div class="st-l3 fc-rows">
+      {folded.map(r => <CardRow l={r.week} agent={r.agent} key={r.agent} name={<span class="fc-who"><Glyph agent={r.agent} size={14}/><span>{r.name}</span></span>}/>)}
+    </div>
+    <span class="fc-go">Opens Statistics</span>
+  </FootCard>;
 }
 
 /** The sidebar's foot: one ring per agent with a weekly reading, filled to the share of its week used, and each the
@@ -341,24 +374,30 @@ export function SidebarFoot() {
     return () => watch.disconnect();
   }, [parts]);
   const size = fit?.close ? 20 : 22, drawn = fit ? rings.slice(0, fit.shown) : rings, folded = rings.slice(drawn.length);
+  // A key's card is there while the pointer is on the key, or the keyboard's focus (not a click's) is in it.
+  const [card, setCard] = useState<string | null>(null);
+  const cardOn = (id: string) => ({
+    onPointerEnter: () => setCard(id),
+    onPointerLeave: () => setCard(was => was === id ? null : was),
+    onFocusIn: (e: FocusEvent) => { if ((e.target as HTMLElement).matches(':focus-visible')) setCard(id); },
+    onFocusOut: () => setCard(was => was === id ? null : was),
+  });
+  const limitsAt = () => foot.current?.querySelector<HTMLElement>(':scope>.foot-limits') ?? null;
   return <>
     {!page.error && core.in && notice() && <UpdateNotice/>}
     <footer class="side-foot" ref={foot} data-close={fit?.close || undefined}>
       {page.error ? <span class="foot-error" title={page.error}><Failed as="span">{page.error}</Failed></span> :
         !core.in ? <span role="status">Starting…</span> : <>
           {rings.length > 0 && <div class="foot-limits">{drawn.map(r =>
-            <span class="foot-key" data-agent={r.agent} data-used={Math.round(r.used)} key={r.agent}>
+            <span class="foot-key" data-agent={r.agent} data-used={Math.round(r.used)} key={r.agent} {...cardOn(r.agent)}>
               <ActionKey square rank="quiet" aria-label={ringWords(r)} aria-current={shown} onClick={() => show('statistics')}>
                 <Ring agent={r.agent} s="" size={size} used={r.used}/>
               </ActionKey>
-              <RingCard r={r}/>
+              {card === r.agent && <RingCard r={r} anchor={limitsAt}/>}
             </span>)}
-            {folded.length > 0 && <span class="foot-key foot-more">
+            {folded.length > 0 && <span class="foot-key foot-more" {...cardOn('+')}>
               <ActionKey rank="quiet" aria-label={foldLines(folded).join('; ') + '. Opens Statistics.'} aria-current={shown} onClick={() => show('statistics')}>{'+' + folded.length}</ActionKey>
-              <span class="foot-card" aria-hidden="true">{folded.map(r => <span class="fc-agent" key={r.agent} style={{ '--c': ink(r.agent) }}>
-                <span class="fc-row"><span class="fc-who"><Glyph agent={r.agent} size={14}/><span>{r.name}</span></span><span class="fc-pc">{r.week.percent}</span></span>
-                <CardMeter l={r.week} cls="fc-mt small"/>
-              </span>)}<span class="fc-go">Opens Statistics</span></span>
+              {card === '+' && <MoreCard folded={folded} anchor={limitsAt}/>}
             </span>}
           </div>}
         </>}

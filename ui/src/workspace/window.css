@@ -377,31 +377,32 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 .foot-hint.lines{flex-direction:column;align-items:flex-start;gap:0}
 .foot-hint.lines b{font:var(--f-label)}
 .foot-hint.lines span{color:var(--fg2);font-variant-numeric:tabular-nums}
-/* A ring's card (sidebar.tsx RingCard) and the "+N" key's: a floating surface (docs/ui-rules.md Depth) above the rings,
-   at the foot's left inset, never over the ring it tells of. It grows from its key as a menu does and is there only while
-   the pointer or the keyboard is on the key: a click leaves nothing standing. */
-.foot-card{position:absolute;z-index:var(--layer-menu);bottom:calc(100% + var(--sp2));left:0;display:none;flex-direction:column;gap:var(--sp1);
-  width:max-content;min-width:184px;padding:var(--sp2) var(--sp3);border-radius:var(--r-menu);background:var(--raised);
-  box-shadow:var(--floating-edge),var(--floating-shadow);color:var(--fg);font:var(--f-small);white-space:nowrap;pointer-events:none;transform-origin:left bottom}
-.foot-key:is(:hover,:has(:focus-visible))>.foot-card{display:flex}
-@media (prefers-reduced-motion:no-preference){.foot-key:is(:hover,:has(:focus-visible))>.foot-card{animation:foot-card-in var(--t-menu-in) var(--ease)}}
+/* A ring's card (sidebar.tsx RingCard) and the "+N" key's: a floating surface (docs/ui-rules.md Depth) in the top layer
+   (a manual popover, as the app's menus), so it may reach over the workspace beside the sidebar and nothing drawn
+   there covers it. The page sets its place: above the rings at the foot's left inset, never over the ring it tells of,
+   inside the window. It is there only while the pointer or the keyboard is on the key: a click leaves nothing standing.
+   Its rows are the rows of Statistics' Limits panel (statistics.css .st-l3row, .st-ell, .st-num; meter.css), their
+   columns and type scaled with the text size; every card is as wide as those columns, so it does not jump along the
+   rings. A later account's group line stands above its own .fc-rows. */
+.foot-card{position:fixed;inset:auto;margin:0;border:0;overflow:visible;display:flex;flex-direction:column;gap:var(--sp1);
+  padding:var(--sp2) var(--sp3);border-radius:var(--r-menu);background:var(--raised);
+  box-shadow:var(--floating-edge),var(--floating-shadow);color:var(--fg);font:var(--f-small);white-space:nowrap;pointer-events:none;transform-origin:left bottom;
+  --fc-name:round(72px*var(--ts),1px);--fc-meter:round(96px*var(--ts),1px);--fc-used:round(46px*var(--ts),1px);--fc-resets:round(92px*var(--ts),1px);
+  width:calc(var(--fc-name) + var(--fc-meter) + var(--fc-used) + var(--fc-resets) + 3 * var(--compact-inset) + 2 * var(--sp3))}
+@media (prefers-reduced-motion:no-preference){.foot-card{animation:foot-card-in var(--t-menu-in) var(--ease)}}
 @keyframes foot-card-in{from{opacity:0;transform:translateY(var(--sp1)) scale(.97)}}
-.fc-who{display:flex;align-items:center;gap:var(--sp2);margin-bottom:var(--sp1)}
+.fc-who{display:flex;align-items:center;gap:var(--sp2);min-width:0}
 .fc-who b{font:var(--f-label)}
-.fc-week{display:flex;justify-content:space-between;gap:var(--sp4);font:var(--f-label)}
-.fc-pc{font-variant-numeric:tabular-nums}
-/* The meters are Statistics' own (meter.css), in the agent's colour (--c on the card or the folded agent's row): the
-   week at Statistics' height, three rows of the dot grid; each other limit and each folded agent one row, so the card
-   reads as a small Limits panel. They stand still. */
-.foot-card .fc-mt.small{height:4px}
-.fc-q{display:flex;justify-content:space-between;gap:var(--sp4);color:var(--fg2)}
-.fc-n{font-variant-numeric:tabular-nums}
-.fc-other{display:flex;flex-direction:column;gap:var(--optical-inset);margin-top:var(--sp1)}
+.fc-who>span{overflow:hidden;text-overflow:ellipsis}
+.fc-rows{display:flex;flex-direction:column;font-variant-numeric:tabular-nums}
+.foot-card .st-l3row{grid-template-columns:var(--fc-name) var(--fc-meter) var(--fc-used) var(--fc-resets);font:400 round(13px*var(--ts),1px)/round(18px*var(--ts),1px) var(--ui)}
+.foot-card .st-num{font:400 round(12px*var(--ts),1px)/round(16px*var(--ts),1px) var(--mono);color:var(--fg2)}
+/* The week, the row the ring shows: the same form, its words heavier and brighter. */
+.foot-card .fc-week{color:var(--fg)}
+.foot-card .fc-week :is(.st-ell,.st-num){font-weight:600;color:var(--fg)}
+/* The "+N" card names each agent with its mark: a wider name, a shorter meter, the same width. */
+.fc-more{--fc-name:round(116px*var(--ts),1px);--fc-meter:round(52px*var(--ts),1px)}
 .fc-go{margin-top:var(--sp1);padding-top:var(--sp2);border-top:var(--hairline) solid var(--line);color:var(--fg3)}
-.fc-agent{display:flex;flex-direction:column;gap:var(--optical-inset)}
-.fc-row{display:flex;align-items:center;justify-content:space-between;gap:var(--sp4)}
-.fc-agent .fc-who{margin:0}
-.fc-agent .fc-pc{color:var(--fg2)}
 .foot-error{min-width:0;overflow:hidden;text-overflow:ellipsis}
 
 .room{position:relative;min-height:0;display:grid;background:var(--bg);overflow:hidden;container-type:inline-size}
