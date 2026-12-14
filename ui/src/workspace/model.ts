@@ -4,11 +4,12 @@
 import { sessionChoice, type SessionPick } from './session-choice.ts';
 import { discardChanges } from '../changes.tsx';
 import { past } from './past.ts';
-import type { AgentCommand, Project, Runs, Session, StartTerminal, Thought } from '../../../core/proto/protocol.ts';
+import type { AgentCommand, AgentHealth, Project, Runs, Session, StartTerminal, Thought } from '../../../core/proto/protocol.ts';
 import { CallError, LOCAL_TARGET, type TargetId, recordKey, uuid7 } from '../client.ts';
 import { groupOf } from './project-members.ts';
 import { pageLive, laptopSettingsReady } from './target-pages.ts';
-import { envStore } from './environments.ts';
+import { envStore, type MissingAgentView } from './environments.ts';
+import { offersSetup, setupReason, setupStopped, setupWords, type SetupView } from './agent-setup.ts';
 import { cancelEnvironment, connectEnvironment, isRemoteTab, tabTargetOf } from './environments-live.ts';
 import { isSandboxDiffTab, sandboxIdFromDiffTab, sandboxStore } from './sandbox.ts';
 import { enterSandbox, openSandbox, startSandboxRequest } from './sandbox-live.ts';
@@ -334,9 +335,10 @@ export function workspaces() {
 const running = (project: string) =>
   [...records.terminals.values()].filter((t) => (t.project_id ?? LOOSE) === project && t.state === 'running' && !ui.stopping.has(t.id));
 
-const agentTabs = new Map<string,{project: string; pane?: string}>();
-export function awaitAgentTab(request: string, project: string, pane?: string) {
-  agentTabs.set(request, {project,pane});
+const agentTabs = new Map<string,{project: string; pane?: string; placed?: () => void}>();
+/** `placed` runs once the session's tab has its place in the pane. */
+export function awaitAgentTab(request: string, project: string, pane?: string, placed?: () => void) {
+  agentTabs.set(request, {project,pane,placed});
   return () => agentTabs.delete(request);
 }
 
@@ -378,6 +380,8 @@ export function reconcile(widening?: boolean) {
         placements.push({ terminal, pane: target.pane });
         agentTabs.delete(id);
         focusTerminal(terminal);
+        // After this pass has given the tab its place: what follows may close the tab it stands beside.
+        if (target.placed) setTimeout(target.placed, 0);
       } else if (thought?.phase === 'failed') {
         agentTabs.delete(id);
         fail(why(thought));
@@ -404,6 +408,7 @@ export function reconcile(widening?: boolean) {
     ui.full.delete(id);
     ui.openErrors.delete(id);
   }
+  followSetups();
 }
 
 // ——— What a terminal is doing ———
@@ -844,6 +849,8 @@ export async function closeTerminal(project: string, id: string, kind: 'stop' | 
  *  tab now in front. */
 function closed(project: string, id: string) {
   const wasActive = project === ui.view && L.selectedPane(layout(project))?.active === id;
+  // An installer whose tab the person closed is let go: its end brings no offer back (followSetups).
+  envStore.setups.delete(id);
   ui.starting.delete(id);
   ui.typing.delete(id);
   ui.openErrors.delete(id);
@@ -1031,17 +1038,21 @@ export function laptopCommands(): AgentCommand[] {
   return (records.forTarget(LOCAL_TARGET).prefs.get('agent_commands')?.value ?? []) as AgentCommand[];
 }
 
-export function startAgent(project: string, agent: string, into?: string, pick?: SessionPick, prompt = '') {
+export function startAgent(project: string, agent: string, into?: string, pick?: SessionPick, prompt = '', placed?: () => void) {
   localStorage.setItem('align52.lastSessionAgent', agent);
   localStorage.setItem('align52.lastSessionTime', String(Date.now()));
   const health = records.agents.get(agent);
   const managed = records.activeTarget !== LOCAL_TARGET || health?.shell_observer === false || health?.own || laptopCommands().some(c => c.agent === agent);
   const options = pick ?? sessionChoice(health?.choices, pref('session_defaults').find(row => row.agent === agent)).args;
-  if (!prompt && !Object.keys(options).length && (!managed || project === LOOSE)) return newTerminal(project, { into, title: agentName(agent), type: !managed ? agent : health?.program || agent, agent });
+  if (!prompt && !Object.keys(options).length && (!managed || project === LOOSE)) {
+    const terminal = newTerminal(project, { into, title: agentName(agent), type: !managed ? agent : health?.program || agent, agent });
+    placed?.();
+    return terminal;
+  }
   // The core attaches the adapter when the shell cannot observe this command.
   show(project);
   const id = uuid7();
-  const cancel = awaitAgentTab(id, project, into ?? L.selectedPane(layout(project))?.id);
+  const cancel = awaitAgentTab(id, project, into ?? L.selectedPane(layout(project))?.id, placed);
   return call('thought.capture', {
     id, source: prompt ? 'sheet' : 'typed', text: prompt, strokes: [], project_id: project, agent, ...options,
   }).catch(error => { cancel(); fail(error); });
@@ -1052,6 +1063,25 @@ export function startAgent(project: string, agent: string, into?: string, pick?:
 // agent inventory. Nothing may launch on the departing page.
 const launchKey = 'align52.environment.launch';
 type Launch = { target: TargetId; id: string; agent: string; source: TargetId; project: string; prompt?: string; pick?: SessionPick };
+/** Starts the agent of `launch` in `project` on the environment in front, with what the person picked where they
+ *  asked for the session, as far as the agent offers it there. */
+async function startLaunched(project: string, launch: Launch, agent: AgentHealth | undefined, into?: string, placed?: () => void) {
+  envStore.clearRollout(launch.target);
+  let pick = launch.pick;
+  if (launch.source !== launch.target && pick) {
+    const saved = pref('session_defaults').find(row => row.agent === launch.agent);
+    const choice = sessionChoice(agent?.choices, saved, pick);
+    const place = envStore.environmentById(launch.target)?.name ?? 'the selected environment';
+    if (pick.model && choice.model !== pick.model) {
+      throw Error(`${agentName(launch.agent)} has not offered the selected model on ${place}. Choose a model in New session.`);
+    }
+    if (pick.effort && choice.effort !== pick.effort) {
+      throw Error(`${agentName(launch.agent)} has not offered the selected effort on ${place}. Choose an effort in New session.`);
+    }
+    pick = choice.args;
+  }
+  await startAgent(project, launch.agent, into, pick, launch.prompt, placed);
+}
 export function resumeEnvironmentLaunch() {
   const saved = sessionStorage.getItem(launchKey);
   if (!saved) return;
@@ -1067,26 +1097,16 @@ export function resumeEnvironmentLaunch() {
       agent = inventory.agents.find(item => item.id === launch.agent) ?? records.agents.get(launch.agent);
     }
     if (runs(agent)) {
-      envStore.clearRollout(launch.target);
-      let pick = launch.pick;
-      if (launch.source !== launch.target && pick) {
-        const saved = pref('session_defaults').find(row => row.agent === launch.agent);
-        const choice = sessionChoice(agent?.choices, saved, pick);
-        const place = envStore.environmentById(launch.target)?.name ?? 'the selected environment';
-        if (pick.model && choice.model !== pick.model) {
-          throw Error(`${agentName(launch.agent)} has not offered the selected model on ${place}. Choose a model in New session.`);
-        }
-        if (pick.effort && choice.effort !== pick.effort) {
-          throw Error(`${agentName(launch.agent)} has not offered the selected effort on ${place}. Choose an effort in New session.`);
-        }
-        pick = choice.args;
-      }
-      await startAgent(project, launch.agent, undefined, pick, launch.prompt);
+      await startLaunched(project, launch, agent);
     } else if (launch.target === LOCAL_TARGET) {
       fail(new Error('The selected agent is unavailable on this computer.'));
     } else {
+      // Where the offer to set the agent up is decided: this computer says whether it has an installer for it there
+      // (host.environment_agent_setup), and the environment only whether the agent's program was found.
+      const setup = await setupOfferFor(launch.target, launch.agent, agent);
+      const asked = { source: launch.source, pick: launch.pick, prompt: launch.prompt };
       envStore.registerRemoteTab({ ...launch, project, connecting: false, title: 'Start session' });
-      envStore.setMissingAgent({ ...launch, project });
+      envStore.setMissingAgent({ target: launch.target, id: launch.id, agent: launch.agent, project, ...(setup ? { setup, launch: asked } : {}) });
       showPendingTab(project, launch.id);
     }
   };
@@ -1278,6 +1298,116 @@ export function openRemoteShell(target: TargetId, tabId: string, projectId: stri
   setLayout(projectId, (l) => L.open(l, tabId));
   focusTerminal(tabId);
   redraw();
+}
+
+// ——— Setting an agent up on an environment (design/agent-setup, “Bring my agents”, first half) ———
+
+/** What this computer offers to run to set `agent` up on `target`: nothing where it has no installer for it there, or
+ *  where the agent's program is there. Asked of the host on this computer, never of the environment. */
+async function setupOfferFor(target: TargetId, agent: string, found: AgentHealth | undefined) {
+  if (target === LOCAL_TARGET || !found || found.installed) return undefined;
+  const offer = await call('host.environment_agent_setup', { target, agent }).then((r) => r.setup, () => null);
+  return offersSetup(found, offer) ? offer : undefined;
+}
+
+/** “Set up”: the notice's tab becomes the terminal the maker's installer runs in, on the environment, as the person. */
+export function setUpAgent(info: MissingAgentView) {
+  if (!info.setup) return;
+  envStore.clearMissingAgent(info.target, info.id);
+  envStore.remoteTabs.delete(recordKey(info.target, info.id));
+  envStore.tabTarget.set(info.id, info.target);
+  runInstaller({ target: info.target, id: info.id, project: info.project, offer: info.setup, phase: 'installing', launch: info.launch ?? {} });
+}
+
+function runInstaller(setup: SetupView, into?: string) {
+  envStore.setups.set(setup.id, setup);
+  ui.starting.set(setup.id, { project: setup.project === LOOSE ? null : setup.project, argv: setup.offer.argv, title: setupWords.tab(setup.offer.name) });
+  setLayout(setup.project, (l) => L.open(l, setup.id, into));
+  focusTerminal(setup.id);
+  redraw();
+}
+
+/** “Try again”: the installer once more, in a terminal of its own beside the one that failed, which then leaves. */
+export function setUpAgain(id: string) {
+  const setup = envStore.setups.get(id);
+  if (!setup || setup.phase !== 'failed') return;
+  const pane = L.paneOf(layout(setup.project), id)?.id;
+  envStore.setups.delete(id);
+  const again = uuid7();
+  envStore.tabTarget.set(again, setup.target);
+  runInstaller({ target: setup.target, id: again, project: setup.project, offer: setup.offer, phase: 'installing', launch: setup.launch }, pane);
+  closed(setup.project, id);
+}
+
+/** “Stop”: ends the installer as any running terminal is ended, with its ten seconds to undo. The offer returns once
+ *  it has ended (`followSetups`). */
+export function stopSetup(id: string) {
+  const setup = envStore.setups.get(id);
+  if (setup?.phase === 'installing') void closeTerminal(setup.project, id, 'stop');
+}
+
+/** The installer's last lines, as its terminal shows them. */
+function lastLines(id: string, most = 40): string[] {
+  const buffer = engines.get(id)?.term.buffer.active;
+  if (!buffer) return [];
+  const lines: string[] = [];
+  for (let y = Math.max(0, buffer.length - most); y < buffer.length; y++) lines.push(buffer.getLine(y)?.translateToString(true) ?? '');
+  return lines.filter((line) => line.trim());
+}
+
+const settling = new Set<string>();
+/** Follows the installers' terminals: one that has ended is read once, a moment later, when its last lines are drawn. */
+function followSetups() {
+  for (const setup of envStore.setups.values()) {
+    if (setup.target !== records.activeTarget || setup.phase !== 'installing' || settling.has(setup.id)) continue;
+    const t = records.terminals.get(setup.id);
+    if (!t || t.state === 'running') continue;
+    const { state, exit } = t;
+    settling.add(setup.id);
+    setTimeout(() => void setupEnded(setup, state, exit).catch(fail).finally(() => settling.delete(setup.id)), 250);
+  }
+}
+
+/** What an installer's end leads to. Stopped by the person: the offer again. Ended well: the agent is looked for
+ *  again, and when it is there it starts in this pane with what the session was asked with, and the installer's tab
+ *  leaves. Anything else: the failure, with its reason, under the installer's last lines.
+ *
+ *  The seam for the second half of “Bring my agents”: signing the agent in and bringing the person's setup go
+ *  between the look and the start, and are not built here. */
+async function setupEnded(setup: SetupView, state: 'exited' | 'lost', exit: number | null) {
+  const { id, project, offer } = setup;
+  if (!envStore.setups.has(id)) return;
+  const env = envStore.environmentById(setup.target)?.name ?? 'the environment';
+  const lines = lastLines(id);
+  const pane = L.paneOf(layout(project), id)?.id;
+  if (setupStopped({ state, exit })) {
+    envStore.setups.delete(id);
+    const notice = uuid7();
+    envStore.registerRemoteTab({ target: setup.target, id: notice, project, agent: offer.agent, connecting: false, title: 'Start session' });
+    envStore.setMissingAgent({ target: setup.target, id: notice, project, agent: offer.agent, setup: offer, launch: setup.launch });
+    showPendingTab(project, notice);
+    closed(project, id);
+    return;
+  }
+  let found: AgentHealth | undefined;
+  if (state === 'exited' && exit === 0) {
+    envStore.setups.set(id, { ...setup, phase: 'checking' });
+    redraw();
+    // Only looks: the agent's program where its installer puts it, then its own version and account commands.
+    found = await call('agents.detect', { agents: [offer.agent], unchecked: false }).then((r) => r.agents.find((a) => a.id === offer.agent), () => undefined);
+    if (!envStore.setups.has(id)) return;
+  }
+  const reason = setupReason(offer, env, { state, exit, lines, found });
+  if (reason) {
+    envStore.setups.set(id, { ...setup, phase: 'failed', reason });
+    redraw();
+    return;
+  }
+  envStore.setups.delete(id);
+  redraw();
+  const launch: Launch = { target: setup.target, id: uuid7(), agent: offer.agent, source: setup.launch.source ?? setup.target, project,
+    pick: setup.launch.pick as SessionPick | undefined, prompt: setup.launch.prompt };
+  await startLaunched(project, launch, found, pane, () => closed(project, id));
 }
 
 export function textSizeBy(id: string, change: 1 | -1 | 0) {

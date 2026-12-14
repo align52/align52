@@ -75,6 +75,17 @@ export interface Environment {
   machine?: EnvironmentMachine | null;
 }
 
+/** What this computer would run to set an agent up on an environment: the maker's installer from the table this
+ *  build ships. `command` is what the person reads, `argv` what the terminal there runs, and `refusal` the line the
+ *  installer gets when it asks for administrator rights. */
+export interface AgentSetupOffer {
+  agent: string;
+  name: string;
+  command: string;
+  argv: string[];
+  refusal: string;
+}
+
 export type DiscoverySource = 'ssh_config' | 'wsl' | 'container';
 
 export interface DiscoveredEnvironment {
@@ -224,6 +235,8 @@ export type HostCalls = HostUpdateCalls & {
   'host.environment_remove': { args: { target: TargetId }; result: Record<string, never> };
   'host.environment_commands': { args: { target: TargetId }; result: { commands: Record<string, string> } };
   'host.environment_command_set': { args: { target: TargetId; agent: string; command: string }; result: { commands: Record<string, string> } };
+  /** Whether this computer sets `agent` up on the environment, and with which command (its maker's installer). */
+  'host.environment_agent_setup': { args: { target: TargetId; agent: string }; result: { setup: AgentSetupOffer | null } };
   'host.environment_connect': { args: { target: TargetId; background?: boolean }; result: { attempt: string } };
   'host.environment_cancel': { args: { target: TargetId; attempt: string }; result: Record<string, never> };
   'host.environment_key_use': { args: { target: TargetId; usage: 'speech_transcription' }; result: Record<string, never> };

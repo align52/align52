@@ -18,6 +18,7 @@ pub mod checks;
 pub mod choices;
 pub mod claude;
 pub mod codex;
+pub mod install;
 pub(crate) mod instructions;
 pub mod opencode;
 pub(crate) mod page_hooks;
@@ -1013,11 +1014,14 @@ pub fn windows(name: &str, program: &str, first: &str) -> Option<String> {
 }
 
 /// What starts `agent` as the core runs and asks it: the person's command
-/// for it, its first word found on the PATH of the terminals.
+/// for it, its first word found on the PATH of the terminals, or else where
+/// the agent's installer puts it ([`install::placed`]): an agent installed
+/// since this core started is there before any PATH names its folder.
 pub fn started(agent: &dyn Agent) -> Result<Start, String> {
     crate::terminal::login::snapshot().map_err(|e| e.to_string())?;
     let words = command(agent);
-    start(agent.name(), agent.program(), &words, crate::terminal::find)
+    let find = |name: &str| crate::terminal::find(name).or_else(|| install::placed(name));
+    start(agent.name(), agent.program(), &words, find)
 }
 
 /// The agents a core lists as it starts and looks at by itself, the first

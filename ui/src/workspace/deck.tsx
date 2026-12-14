@@ -5,7 +5,7 @@ import { dragWords } from './board-drag.ts';
 import { LOCAL_TARGET } from '../client.ts';
 import { envStore } from './environments.ts';
 import { isRemoteTab, tabTargetOf } from './environments-live.ts';
-import { MissingAgentPane, RolloutPane, SignInPane } from './remote-pane.tsx';
+import { MissingAgentPane, RolloutPane, SetupStrip, SignInPane } from './remote-pane.tsx';
 import { isSandboxDiffTab, sandboxIdFromDiffTab } from './sandbox.ts';
 import { PendingSandboxStrip, SandboxBar, SandboxDiffPane } from './sandbox-pane.tsx';
 import { SandboxTold } from './sandbox-told.tsx';
@@ -26,7 +26,7 @@ import { type Item, popup } from './menu.ts';
 import {
   LOOSE, projectWindowLabel, agentName, attach, call, closeTerminal, closeTab, projectName, copy, cue, details, fail, focusBoardArea, focusTerminal, keepInBackground, knownPageMeta, label, layout, newTerminal, offersResume, openPageTab, open, openRemoteShell, openSandboxDiff, paste, questionOf,
   endedSays, readSoon, records, redraw, rememberProjectPages, resultOf, resumeSession, retryRemoteTab, runs, sessionOf, setLayout, show, store, startAgent, textSize, textSizeBy, thoughtOf, ui, unheard,
-  homeLabel, moveToOpenWindow, moveToWindow, putBack, tabWindow,
+  homeLabel, moveToOpenWindow, moveToWindow, putBack, tabWindow, setUpAgent, setUpAgain, stopSetup,
 } from './model.ts';
 import { COMMANDS } from '../keys.ts';
 import { EndingRows } from './countdown.tsx';
@@ -229,6 +229,7 @@ function Pane({ project, pane, index, sizes, focused, boardPages }: { boardPages
   const style = rect ? { left: rect.x + 'px', top: rect.y + 'px', width: rect.w + 'px', height: rect.h + 'px' } : undefined;
   const q = questionOf(s);
   const full = id ? ui.full.get(id) : undefined, refused = id ? ui.refused.get(id) : undefined;
+  const setup = id ? envStore.setups.get(id) : undefined;
   const isSpecialTab = !!shows || id === L.PROJECT || !!id?.startsWith('result:') || (!!id && (isSandboxDiffTab(id) || L.isPageTab(id)));
   const activeTarget = id && !isSpecialTab ? tabTargetOf(id) : LOCAL_TARGET;
   const remoteTab = id && !isSpecialTab ? envStore.remoteTabById(id) : undefined;
@@ -270,9 +271,11 @@ function Pane({ project, pane, index, sizes, focused, boardPages }: { boardPages
       {showPrompt && activePrompt && <SignInPane prompt={activePrompt} />}
       {showMissing && activeMissing && (
         <MissingAgentPane
+          key={activeMissing.id}
           info={activeMissing}
           onOpenShell={() => openRemoteShell(activeMissing.target, activeMissing.id, activeMissing.project)}
           onChooseEnvironment={openEnvChooser}
+          onSetUp={() => setUpAgent(activeMissing)}
         />
       )}
       {showRollout && activeRollout && id && (
@@ -306,7 +309,11 @@ function Pane({ project, pane, index, sizes, focused, boardPages }: { boardPages
         <Failed>Align52 could not open a terminal in {projectName(project)}.</Failed>
         <p class="said">{ui.openErrors.get(id)}</p>
         <ActionKey type="button" class="btn" onClick={() => void attach(id, true)}>Open terminal again</ActionKey>
-      </div> : refused && id ? (
+      </div> : setup ? (
+        // An agent's installer runs in this terminal (Bring my agents): its state and its way on, under its lines.
+        <SetupStrip setup={setup} onStop={() => stopSetup(setup.id)} onAgain={() => setUpAgain(setup.id)}
+          onShell={() => newTerminal(project, { into: pane.id })} />
+      ) : refused && id ? (
         // What the core would not show beside this terminal: said here, in its words, with the way it can be opened.
         <div class="strip" role="status" data-refused={id}>
           <p class="meta"><b>Align52 could not preview {refused.target}.</b></p>

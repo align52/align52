@@ -8,6 +8,7 @@ pub mod mux;
 mod preview;
 pub(crate) mod preview_proxy;
 mod rollout;
+mod setup;
 mod store;
 mod stream;
 use crate::{
@@ -733,6 +734,16 @@ impl Manager {
                     )?;
                 }
                 Ok(json!({"commands":store.masked_commands(id)?}))
+            }
+            // Whether an agent missing on an environment is set up there, and with
+            // which command: answered from this computer's files and this build's table.
+            "host.environment_agent_setup" => {
+                let id = arg(args, "target")?;
+                let agent = args["agent"].as_str().ok_or("Choose an agent.")?;
+                let s = self.inner.lock().unwrap();
+                let store = s.saved.as_ref().map_err(|e| e.clone())?;
+                let saved = store.environments.iter().find(|t| t.id == id);
+                Ok(setup::offer(saved.map(|t| t.hops.as_slice()), false, agent))
             }
             "host.environments_list" => self.list_for_window(app),
             "host.environment_wake" => {

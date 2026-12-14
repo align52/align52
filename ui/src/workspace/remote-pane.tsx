@@ -20,6 +20,8 @@ import {
 } from './environments.ts';
 import { answerEnvironmentPrompt, cancelEnvironment } from './environments-live.ts';
 import { sandboxNetworkLabel } from './sandbox.ts';
+import { Mark } from '../kit/index.ts';
+import { type SetupView, setupStrip, setupWords } from './agent-setup.ts';
 
 function PaneHead({ target }: { target: string }) {
   const env = envStore.environmentById(target);
@@ -225,18 +227,79 @@ export function SignInPane({ prompt }: { prompt: EnvironmentPrompt }) {
   );
 }
 
-/** Container or remote environment without an installed agent: said at the session with its two actions. */
+/** Under the terminal an agent's installer runs in: what is happening and where, and its one way on (setupStrip). */
+export function SetupStrip({
+  setup,
+  onStop,
+  onAgain,
+  onShell,
+}: {
+  setup: SetupView;
+  onStop: () => void;
+  onAgain: () => void;
+  onShell: () => void;
+}) {
+  const env = envStore.environmentById(setup.target)?.name ?? 'the environment';
+  const says = setupStrip(setup, env);
+  return (
+    <div class="strip rt-setup" role={says.failed ? undefined : 'status'} data-agent-setup={setup.id} data-phase={setup.phase}>
+      {says.failed
+        ? <Failed>{says.title}</Failed>
+        : <p class="meta"><b>{says.title}</b><Loading local label={says.title} /></p>}
+      {says.means && <p class="said">{says.means}</p>}
+      {says.keys.length > 0 && (
+        <div class="qa">
+          {says.keys.map((k) => k === 'stop'
+            ? <ActionKey key={k} rank="quiet" tone="gone" type="button" onClick={onStop}>{setupWords.stop}</ActionKey>
+            : k === 'again'
+              ? <ActionKey key={k} type="button" class="btn" onClick={onAgain}>{setupWords.again}</ActionKey>
+              : <ActionKey key={k} rank="quiet" type="button" onClick={onShell}>{setupWords.shell(env)}</ActionKey>)}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Container or remote environment without an installed agent: said at the session with its two actions. Where this
+ *  computer has the agent's installer for the environment (`info.setup`), the offer to set it up instead: one key, the
+ *  command behind a quiet disclosure, and a shell for a person who would rather do it by hand. */
 export function MissingAgentPane({
   info,
   onOpenShell,
   onChooseEnvironment,
+  onSetUp,
 }: {
   info: MissingAgentView;
   onOpenShell: () => void;
   onChooseEnvironment: () => void;
+  onSetUp: () => void;
 }) {
   const env = envStore.environmentById(info.target);
+  const [shown, setShown] = useState(false);
   if (!env) return null;
+  const offer = info.setup;
+  if (offer) {
+    return (
+      <section class="rt-pane rt-missing" data-agent-setup={info.target} aria-label={setupWords.missing(offer.name, env.name)}>
+        <span class="rt-missing-mark"><Mark maker={offer.agent} size={20} /></span>
+        <div class="rt-missing-body">
+          <div class="rt-missing-title">{setupWords.missing(offer.name, env.name)}</div>
+          <div class="rt-missing-sub">{setupWords.does}</div>
+          <div class="rt-actions">
+            <ActionKey rank="primary" type="button" class="key" onClick={onSetUp}>{setupWords.setUp}</ActionKey>
+            <ActionKey rank="quiet" type="button" class="rt-quiet" aria-expanded={shown} onClick={() => setShown(!shown)}>{setupWords.show}</ActionKey>
+            <ActionKey rank="quiet" type="button" class="rt-quiet" title={setupWords.terminalTitle(env.name)} onClick={onOpenShell}>{setupWords.terminal}</ActionKey>
+          </div>
+          {shown && (
+            <>
+              <pre class="rt-cmd mono"><span class="rt-cmd-p" aria-hidden="true">$</span><span>{offer.command}</span></pre>
+              <p class="rt-meaning">{setupWords.runs}</p>
+            </>
+          )}
+        </div>
+      </section>
+    );
+  }
   const note = isContainerEnvironment(env)
     ? 'Align52 leaves the container unchanged.'
     : `Align52 leaves ${env.name} unchanged.`;

@@ -3,6 +3,7 @@
 // Typed secrets never enter this module: EnvironmentPrompt stores only the host's challenge metadata.
 import {
   LOCAL_TARGET,
+  type AgentSetupOffer,
   type DiscoveredEnvironment,
   type Environment,
   type EnvironmentBack,
@@ -16,6 +17,7 @@ import {
   recordKey,
 } from '../client.ts';
 import type { State } from '../ui.tsx';
+import type { SetupLaunch, SetupView } from './agent-setup.ts';
 
 export const LOCAL_ENVIRONMENT: Environment = {
   id: LOCAL_TARGET,
@@ -59,6 +61,10 @@ export interface MissingAgentView {
   project: string;
   agent: string;
   pane?: string;
+  /** What this computer offers to run to set the agent up there; left out where it offers nothing. */
+  setup?: AgentSetupOffer;
+  /** What the session was started with, kept for when the agent is there. */
+  launch?: SetupLaunch;
 }
 
 export interface RemoteTabView {
@@ -285,6 +291,8 @@ export class EnvironmentStore {
   readonly lastSeen = new Map<string, { s: State; words: string }>();
   /** Sessions started on a container/remote without an installed agent, keyed by `(target, id)`. */
   readonly missingAgents = new Map<string, MissingAgentView>();
+  /** Agents being set up on an environment, keyed by the tab of the terminal their installer runs in. */
+  readonly setups = new Map<string, SetupView>();
   /** Remote session placeholder tabs (connecting/rollout/sign-in/missing-agent), keyed by `(target, id)`. */
   readonly remoteTabs = new Map<string, RemoteTabView>();
   /** Fast stage-1 lookup from tab/terminal ID to its owning target ID. */

@@ -132,6 +132,14 @@
 .rt-missing-body{display:flex;flex-direction:column;min-width:0}
 .rt-missing-title{font:var(--f-title);color:var(--fg)}
 .rt-missing-sub{margin-top:var(--sp1);font:var(--f-small);color:var(--fg2)}
+/* Setting an agent up: its mark at the offer, the command behind “Show what will run”, and the strip under the
+   installer's terminal. */
+.rt-missing-mark{display:inline-grid;place-items:center;flex:none;width:24px;height:24px}
+.rt-missing-mark .amark{width:20px;height:20px}
+.rt-cmd{display:flex;align-items:center;gap:var(--sp2);max-width:min(100%,640px);margin-top:var(--sp3);padding:var(--sp3);background:var(--well);border-radius:var(--r2);box-shadow:inset 0 0 0 var(--hairline) var(--line);font:var(--f-code);color:var(--fg);white-space:pre;overflow-x:auto;-webkit-user-select:text;user-select:text}
+.rt-cmd-p{color:var(--fg2);-webkit-user-select:none;user-select:none}
+.rt-cmd+.rt-meaning{margin-top:var(--sp2)}
+.rt-setup .meta .loading-spinner{flex:none}
 .rt-connecting{display:flex;align-items:center;padding:var(--sp5) var(--sp4)}
 
 /* ── Remote folder picker sheet ─────────────────────────────────────────────────────────────────────────────────── */
