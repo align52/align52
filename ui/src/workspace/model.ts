@@ -7,9 +7,10 @@ import { past } from './past.ts';
 import type { AgentCommand, AgentHealth, Project, Runs, Session, StartTerminal, Thought } from '../../../core/proto/protocol.ts';
 import { CallError, LOCAL_TARGET, type TargetId, recordKey, uuid7 } from '../client.ts';
 import { groupOf } from './project-members.ts';
-import { pageLive, laptopSettingsReady } from './target-pages.ts';
+import { pageClient, pageLive, laptopSettingsReady } from './target-pages.ts';
 import { envStore, type MissingAgentView } from './environments.ts';
 import { offersSetup, setupReason, setupStopped, setupWords, type SetupView } from './agent-setup.ts';
+import { bringEnded, bringSetup, bringsTo, offersBring, planHolds, type BringPlace, type BringStep } from './agent-bring.ts';
 import { cancelEnvironment, connectEnvironment, isRemoteTab, tabTargetOf } from './environments-live.ts';
 import { isSandboxDiffTab, sandboxIdFromDiffTab, sandboxStore } from './sandbox.ts';
 import { startSandboxRequest } from './sandbox-live.ts';
@@ -1381,8 +1382,8 @@ function followSetups() {
  *  again, and when it is there it starts in this pane with what the session was asked with, and the installer's tab
  *  leaves. Anything else: the failure, with its reason, under the installer's last lines.
  *
- *  The seam for the second half of “Bring my agents”: signing the agent in and bringing the person's setup go
- *  between the look and the start, and are not built here. */
+ *  The second half of “Bring my agents”: once the agent has started, the foot of its pane may offer to bring the
+ *  person's setup (`offerBring`), which waits for the person's key. Signing the agent in is not built here. */
 async function setupEnded(setup: SetupView, state: 'exited' | 'lost', exit: number | null) {
   const { id, project, offer } = setup;
   if (!envStore.setups.has(id)) return;
@@ -1417,6 +1418,81 @@ async function setupEnded(setup: SetupView, state: 'exited' | 'lost', exit: numb
   const launch: Launch = { target: setup.target, id: uuid7(), agent: offer.agent, source: setup.launch.source ?? setup.target, project,
     pick: setup.launch.pick as SessionPick | undefined, prompt: setup.launch.prompt };
   await startLaunched(project, launch, found, pane, () => closed(project, id));
+  // The agent has started where it was just installed: the foot of its pane may offer to bring the person's setup.
+  if (pane) await offerBring(setup.target, project, pane, offer.agent).catch(() => undefined);
+}
+
+// ——— Bringing the person's setup there (design/agent-setup, “Bring my setup”; agent-bring.ts) ———
+
+/** A strip that offers or brings the setup, at the foot of the pane where its agent was just set up. */
+export interface Bring { target: TargetId; project: string; step: BringStep; parts: number }
+/** The strips, by the pane they stand in. Nothing in them has been written to the environment before Bring my setup. */
+export const brings = new Map<string, Bring>();
+
+/** Reads the whole plan from this computer's core, part by part; it only reads. */
+async function readPlan(here: NonNullable<ReturnType<typeof pageClient>>) {
+  const first = await here.call('setup.plan', { part: 0 });
+  const parts = [first.plan];
+  const count = Math.max(1, Math.min(first.parts, 1000));
+  for (let part = 1; part < count; part++) parts.push((await here.call('setup.plan', { part })).plan);
+  return parts;
+}
+
+function bringPlace(target: TargetId, agent: string): BringPlace {
+  const env = envStore.environmentById(target);
+  const live = target !== LOCAL_TARGET && !!pageClient(LOCAL_TARGET) && !!pageClient(target) && pageLive(LOCAL_TARGET) && pageLive(target);
+  return { agent, hop: env?.hops.at(-1)?.kind, sandbox: !!env?.sandbox, live };
+}
+
+/** Offers to bring this computer's Claude Code setup at the foot of `pane`, when agent-bring.ts says so and this
+ *  computer has something to bring. Reading the plan only reads; nothing goes to the environment here. */
+async function offerBring(target: TargetId, project: string, pane: string, agent: string) {
+  if (!bringsTo(bringPlace(target, agent))) return;
+  const here = pageClient(LOCAL_TARGET);
+  if (!here) return;
+  const plan = await readPlan(here);
+  const holds = planHolds(plan);
+  if (!offersBring(bringPlace(target, agent), holds)) return;
+  brings.set(pane, { target, project, step: { phase: 'offer', holds }, parts: plan.length });
+  redraw();
+}
+
+/** “Bring my setup”, and “Try again” after a failure: this computer's plan, applied by the environment's core, with
+ *  the parts done shown as they are done. What was brought then leaves by itself; a failure stays with another try.
+ *  `shared` is false: the switch for an environment other people use is not built yet. */
+export async function bringMySetup(pane: string) {
+  const bring = brings.get(pane);
+  if (!bring || (bring.step.phase !== 'offer' && bring.step.phase !== 'failed')) return;
+  const env = envStore.environmentById(bring.target)?.name ?? 'the environment';
+  const at = (step: BringStep) => {
+    const now = brings.get(pane);
+    if (now?.target !== bring.target) return false;
+    brings.set(pane, { ...now, step });
+    redraw();
+    return true;
+  };
+  const here = pageClient(LOCAL_TARGET), there = pageClient(bring.target);
+  if (!here || !there || !bringPlace(bring.target, 'claude').live) {
+    at({ phase: 'failed', reason: `Align52 cannot reach ${env} and this computer at the moment, so nothing was brought.` });
+    return;
+  }
+  at({ phase: 'bringing', done: 0, parts: bring.parts });
+  try {
+    const view = await bringSetup(here, there, env, false, (done, parts) => void at({ phase: 'bringing', done, parts }));
+    const step = bringEnded(view);
+    if (at(step) && step.phase === 'done') {
+      setTimeout(() => { if (brings.get(pane)?.step === step) { brings.delete(pane); redraw(); } }, 6000);
+    }
+  } catch (error) {
+    at({ phase: 'failed', reason: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+/** The close key: the strip goes, and nothing (more) is brought. */
+export function closeBring(pane: string) {
+  if (brings.get(pane)?.step.phase === 'bringing') return;
+  brings.delete(pane);
+  redraw();
 }
 
 export function textSizeBy(id: string, change: 1 | -1 | 0) {

@@ -10,6 +10,7 @@ import { isSandboxDiffTab, sandboxIdFromDiffTab } from './sandbox.ts';
 import { PendingSandboxStrip, SandboxBar, SandboxDiffPane } from './sandbox-pane.tsx';
 import { SandboxAskStrip } from './sandbox-ask-strip.tsx';
 import { PageStripAt } from './page-strips.tsx';
+import { BringStrip } from './agent-bring-strip.tsx';
 // A workspace on screen: panes placed from the layout tree, each a tab bar over its terminal, with the question or
 // the result its session has in a strip under the terminal; dividers that resize and balance; tabs that drag onto a
 // terminal to share its space, or onto tabs to join them. Nothing else: no per-pane toolbar, no status strip, no
@@ -28,7 +29,7 @@ import {
   LOOSE, projectWindowLabel, agentName, attach, call, closeTerminal, closeTab, projectName, copy, cue, details, fail, focusBoardArea, focusTerminal, keepInBackground, knownPageMeta, label, layout, newTerminal, offersResume, openPageTab, open, openRemoteShell, openSandboxDiff, paste, questionOf,
   endedSays, readSoon, records, redraw, rememberProjectPages, resultOf, resumeSession, retryRemoteTab, runs, sessionOf, setLayout, show, store, startAgent, textSize, textSizeBy, thoughtOf, ui, unheard,
   homeLabel, moveToOpenWindow, moveToWindow, putBack, tabWindow, setUpAgent, setUpAgain, stopSetup,
-  sandboxAsks, openSandboxAsk, closeSandboxAsk,
+  sandboxAsks, openSandboxAsk, closeSandboxAsk, brings, bringMySetup, closeBring,
 } from './model.ts';
 import { COMMANDS } from '../keys.ts';
 import { EndingRows } from './countdown.tsx';
@@ -247,6 +248,10 @@ function Pane({ project, pane, index, sizes, focused, boardPages }: { boardPages
     && (!!remoteTab?.connecting || activeRollout.phase !== 'ready' || !engines.get(id ?? '')?.attached);
   const showWarmConnecting = !showPrompt && !showMissing && !showRollout && !!remoteTab?.connecting;
   const hasRemotePane = showPrompt || showMissing || showRollout || showWarmConnecting;
+  // The offer to bring the person's setup stands at the foot of the pane its agent was set up in, under that agent's
+  // environment's tabs.
+  const bringHere = brings.get(pane.id);
+  const bring = bringHere && !isSpecialTab && !hasRemotePane && activeTarget === bringHere.target ? bringHere : undefined;
   const activeSandbox = !isSpecialTab && !hasRemotePane && activeTarget !== LOCAL_TARGET && envStore.environmentById(activeTarget)?.sandbox
     ? activeTarget
     : null;
@@ -338,6 +343,8 @@ function Pane({ project, pane, index, sizes, focused, boardPages }: { boardPages
       {sandboxAsk && <SandboxAskStrip agent={agentName(sandboxAsk.agent)} project={projectName(sandboxAsk.project)} network={sandboxAsk.network}
         onOpen={() => openSandboxAsk(sandboxAsk)} onClose={() => closeSandboxAsk(sandboxAsk)} />}
       {id && <PageStripAt terminal={id} />}
+      {bring && <BringStrip step={bring.step} env={envStore.environmentById(bring.target)?.name ?? 'the environment'}
+        onBring={() => void bringMySetup(pane.id)} onClose={() => closeBring(pane.id)} />}
     </section>
   );
 }

@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Brought, Plan, PlanPage } from '../../../core/proto/protocol.ts';
-import { bringSetup, bringView, SHARED, STAYED, type SetupCaller } from './agent-bring.ts';
+import { bringEnded, bringSetup, bringStrip, bringView, bringWords, offersBring, planHolds, SHARED, STAYED, type BringPlace, type SetupCaller } from './agent-bring.ts';
 
 const plan = (files: string[], first = false): Plan => ({
   files: files.map(path => ({ path, text: 'x\n' })),
@@ -84,4 +84,71 @@ test('the lines name only kinds there are, and say how many servers need their k
   const two = { ...none, files: ['CLAUDE.md'], servers: ['a', 'b'], needs_key: ['a', 'b'] };
   assert.deepEqual(bringView(two, 'build-box').rows, [['Instructions', '1 file'], ['MCP servers', '2']]);
   assert.equal(bringView(two, 'build-box').key, '2 MCP servers need their keys on build-box.');
+});
+
+// ——— The offer at the foot of the pane ———
+
+const WSL: BringPlace = { agent: 'claude', hop: 'wsl', sandbox: false, live: true };
+
+test('the offer says what the plan holds in its own counts, and nothing is offered when there is nothing to bring', () => {
+  const steps: Plan['steps'] = [
+    { kind: 'marketplace', name: 'team-tools', source: 'acme/team-tools' },
+    { kind: 'plugin', id: 'review-checklist@team-tools' },
+    { kind: 'server', name: 'poc-echo', definition: { type: 'stdio', command: 'echo' } },
+    { kind: 'server', name: 'poc-http', definition: { type: 'http', url: 'https://mcp.example.invalid' } },
+  ];
+  const first: Plan = { ...plan(['CLAUDE.md', 'skills/a/SKILL.md', 'skills/a/notes.md', 'skills/b/SKILL.md', 'commands/x.md']), steps };
+  const second = plan(['skills/c/SKILL.md', 'commands/y.md']);
+  assert.equal(planHolds([first, second]), 'Instructions, 3 skills, 2 commands, 1 plugin, 2 MCP servers.');
+  assert.equal(planHolds([plan(['agents/r.md', 'keybindings.json'], true)]), '1 subagent, 1 plugin, keybindings, 1 setting.');
+  assert.equal(planHolds([plan([])]), null);
+  assert.equal(offersBring(WSL, null), false);
+  const strip = bringStrip({ phase: 'offer', holds: 'Instructions, 3 skills, 2 commands, 1 plugin, 2 MCP servers.' }, 'build-box');
+  assert.equal(strip.title, 'Bring your Claude Code setup to build-box');
+  assert.deepEqual(strip.lines, ['Instructions, 3 skills, 2 commands, 1 plugin, 2 MCP servers. No sign-in and no key is copied.']);
+  assert.deepEqual(strip.keys, ['bring', 'close']);
+  assert.equal(strip.closeHint, 'Not now. Nothing is brought.');
+  assert.equal(bringWords.bring, 'Bring my setup');
+  assert.equal(strip.leaves, false);
+});
+
+test('only Claude Code on a WSL distribution or an SSH machine is offered, and only while both cores answer', () => {
+  const holds = 'Instructions.';
+  assert.equal(offersBring(WSL, holds), true);
+  assert.equal(offersBring({ ...WSL, hop: 'ssh' }, holds), true);
+  assert.equal(offersBring({ ...WSL, agent: 'codex' }, holds), false);
+  assert.equal(offersBring({ ...WSL, hop: 'docker' }, holds), false);
+  assert.equal(offersBring({ ...WSL, sandbox: true }, holds), false);
+  assert.equal(offersBring({ ...WSL, hop: undefined }, holds), false, 'this computer has no hop');
+  assert.equal(offersBring({ ...WSL, live: false }, holds), false);
+});
+
+test('bringing shows the parts done; what was brought leaves by itself; a failure says what failed and offers another try', () => {
+  const bringing = bringStrip({ phase: 'bringing', done: 1, parts: 3 }, 'build-box');
+  assert.equal(bringing.title, 'Bringing your setup to build-box');
+  assert.deepEqual(bringing.lines, ['1 of 3 parts brought']);
+  assert.deepEqual(bringing.keys, []);
+  assert.deepEqual(bringStrip({ phase: 'bringing', done: 0, parts: 1 }, 'build-box').lines, ['0 of 1 part brought']);
+
+  const none: Brought = { files: [], plugins: [], servers: [], written: [], kept: [], needs_key: [], failed: [], left: [] };
+  const brought = { ...none, files: ['CLAUDE.md', 'skills/a/SKILL.md'], servers: ['poc-http'], kept: ['keybindings.json'], needs_key: ['poc-http'] };
+  const ended = bringEnded(bringView(brought, 'build-box'));
+  assert.equal(ended.phase, 'done');
+  const done = bringStrip(ended, 'build-box');
+  assert.equal(done.title, 'Claude Code is ready on build-box, set up as on this computer');
+  assert.deepEqual(done.rows, [['Instructions', '1 file'], ['Skills', '1'], ['MCP servers', '1']]);
+  assert.deepEqual(done.lines, [STAYED, 'Kept as you have it on build-box: keybindings.json.', 'One MCP server needs its key on build-box.']);
+  assert.equal(done.leaves, true);
+  assert.deepEqual(done.keys, []);
+
+  const refused = bringStrip({ phase: 'failed', reason: 'Align52 brings a setup only to an environment, not to this computer.' }, 'build-box');
+  assert.equal(refused.title, 'Your setup was not brought to build-box');
+  assert.deepEqual(refused.lines, ['Align52 brings a setup only to an environment, not to this computer.']);
+  assert.deepEqual(refused.keys, ['again', 'close']);
+  assert.equal(refused.failed, true);
+  assert.equal(refused.leaves, false);
+
+  const partly = bringEnded(bringView({ ...brought, failed: ['Claude Code could not install the plugin a@b.', 'Claude Code could not install the plugin c@d.'] }, 'build-box'));
+  assert.deepEqual(partly, { phase: 'failed', partly: true, reason: 'Claude Code could not install the plugin a@b. One more step did not work either.' });
+  assert.equal(bringStrip(partly, 'build-box').title, 'Part of your setup was not brought to build-box');
 });

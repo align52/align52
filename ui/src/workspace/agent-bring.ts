@@ -1,7 +1,7 @@
 // Bring my setup (agent-setup notes §3): reads the plan from this computer's core, part by part, has the environment's
 // core apply each part, and says what was brought in the mockup's words (design/agent-setup, viewBring, `ready`).
 // No pane here: the pane that shows it calls `bringSetup` with the two cores it reaches.
-import type { Brought } from '../../../core/proto/protocol.ts';
+import type { Brought, Plan } from '../../../core/proto/protocol.ts';
 import type { Client } from '../client.ts';
 
 /** A core that answers calls: `pageClient(LOCAL_TARGET)` for this computer, `pageClient(environment)` for the other. */
@@ -77,6 +77,112 @@ function rows(brought: Brought): [string, string][] {
     ['MCP servers', brought.servers.length, String(brought.servers.length)],
   ];
   return all.filter(([, count]) => count > 0).map(([kind, , said]) => [kind, said]);
+}
+
+// ——— The offer at the foot of the pane (design/agent-setup, viewBring; NOTES §3 and "What Align52 keeps to" 6 to 10) ———
+
+/** Where a session has just had Claude Code installed and started, as far as the offer needs it. */
+export type BringPlace = {
+  agent: string;
+  /** The environment's last hop: only a WSL distribution or an SSH machine is offered a setup. */
+  hop: string | undefined;
+  sandbox: boolean;
+  /** Both cores answer: this computer's, which reads the plan, and the environment's, which applies it. */
+  live: boolean;
+};
+
+/** The words of the strip, as the mockup has them where it has them. */
+export const bringWords = {
+  offer: (env: string) => `Bring your Claude Code setup to ${env}`,
+  copied: 'No sign-in and no key is copied.',
+  bring: 'Bring my setup',
+  bringHint: (env: string) => `Copies these into Claude Code’s own folder on ${env} and sets up its plugins and MCP servers there with its own commands.`,
+  close: 'Not now. Nothing is brought.',
+  closeFailed: 'Close. Nothing more is brought.',
+  bringing: (env: string) => `Bringing your setup to ${env}`,
+  progress: (done: number, parts: number) => `${done} of ${parts} ${parts === 1 ? 'part' : 'parts'} brought`,
+  failed: (env: string) => `Your setup was not brought to ${env}`,
+  partly: (env: string) => `Part of your setup was not brought to ${env}`,
+  again: 'Try again',
+};
+
+/** What the offer's line says the plan holds, in the inventory's own counts, or `null` when there is nothing to bring:
+ *  then nothing is offered. Every kind the plan writes is named, so the key does no more than its line says. */
+export function planHolds(parts: readonly Plan[]): string | null {
+  const files = parts.flatMap(part => part.files.map(file => file.path));
+  const steps = parts.flatMap(part => part.steps);
+  const settings = new Set(parts.flatMap(part => Object.keys(part.settings)));
+  const under = (folder: string) => files.filter(path => path.startsWith(`${folder}/`));
+  const count = (n: number, one: string, many = `${one}s`) => n ? `${n} ${n === 1 ? one : many}` : '';
+  const said = [
+    files.includes('CLAUDE.md') ? 'instructions' : '',
+    count(new Set(under('skills').map(path => path.split('/')[1])).size, 'skill'),
+    count(under('agents').length, 'subagent'),
+    count(under('commands').length, 'command'),
+    count(steps.filter(step => step.kind === 'plugin').length, 'plugin'),
+    count(steps.filter(step => step.kind === 'server').length, 'MCP server'),
+    files.includes('keybindings.json') ? 'keybindings' : '',
+    count(settings.size, 'setting'),
+  ].filter(Boolean).join(', ');
+  return said ? `${said.charAt(0).toUpperCase()}${said.slice(1)}.` : null;
+}
+
+/** Whether the strip offers to bring the setup: only Claude Code, the one agent whose setup Align52 brings, only on a
+ *  WSL distribution or an SSH machine (never this computer, never a sandbox), only while both cores answer, and only
+ *  when this computer has something to bring (`holds`, from `planHolds`). */
+export function offersBring(place: BringPlace, holds: string | null): holds is string {
+  return bringsTo(place) && !!holds;
+}
+
+/** The part of `offersBring` that needs no plan: asked first, so that a place that is never offered reads nothing. */
+export function bringsTo(place: BringPlace): boolean {
+  return place.agent === 'claude' && !place.sandbox && (place.hop === 'wsl' || place.hop === 'ssh') && place.live;
+}
+
+/** The strip's state: the offer until it is answered or closed; while bringing, the parts done of the parts; then what
+ *  was brought, which leaves by itself; or what failed, with another try. */
+export type BringStep =
+  | { phase: 'offer'; holds: string }
+  | { phase: 'bringing'; done: number; parts: number }
+  | { phase: 'done'; view: BringView }
+  | { phase: 'failed'; reason: string; partly?: boolean };
+
+export type BringKey = 'bring' | 'close' | 'again';
+
+/** What the strip says in each state and its keys: one next step per state, on one row. Only the done state only tells,
+ *  so only it `leaves` by itself. */
+export function bringStrip(step: BringStep, env: string): {
+  title: string;
+  lines: string[];
+  rows?: [kind: string, count: string][];
+  failed: boolean;
+  leaves: boolean;
+  keys: readonly BringKey[];
+  /** What closing means, as the close key's hint. */
+  closeHint?: string;
+} {
+  switch (step.phase) {
+    case 'offer':
+      return { title: bringWords.offer(env), lines: [`${step.holds} ${bringWords.copied}`], failed: false, leaves: false, keys: ['bring', 'close'], closeHint: bringWords.close };
+    case 'bringing':
+      return { title: bringWords.bringing(env), lines: [bringWords.progress(step.done, step.parts)], failed: false, leaves: false, keys: [] };
+    case 'done': {
+      const { view } = step;
+      const lines = [view.stayed, view.kept, view.key].filter((line): line is string => !!line);
+      return { title: view.title, lines, rows: view.rows, failed: false, leaves: true, keys: [] };
+    }
+    case 'failed':
+      return { title: (step.partly ? bringWords.partly : bringWords.failed)(env), lines: [step.reason], failed: true, leaves: false, keys: ['again', 'close'], closeHint: bringWords.closeFailed };
+  }
+}
+
+/** What a finished bring leads to: done, or failed when Claude Code could not do part of it there, with the first
+ *  thing it could not do and how many more. */
+export function bringEnded(view: BringView): BringStep {
+  if (!view.failed.length) return { phase: 'done', view };
+  const more = view.failed.length - 1;
+  const first = view.failed[0]!;
+  return { phase: 'failed', partly: true, reason: more ? `${first} ${more === 1 ? 'One more step' : `${more} more steps`} did not work either.` : first };
 }
 
 function emptyBrought(): Brought {
