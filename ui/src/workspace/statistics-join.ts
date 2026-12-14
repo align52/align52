@@ -154,11 +154,12 @@ export function countedIn(j: Joined, ids: ProjectId[]): Joined['counted'] {
 }
 
 /** The figures one machine picker choice shows: every machine joined, or one machine alone (`key`, empty for this
- *  one). None while the machine looked at alone has not answered. */
+ *  one). None while the machine looked at alone has not answered. The limits stay this machine's whatever is picked:
+ *  they are an account's, joined by account with the other machines' (accounts.ts byAgent), never one machine's. */
 export function shownView(here: MachineView, far: MachineView[], machine?: string): UsageView | undefined {
   if (machine === undefined) return joinViews(here, far).view;
   const one = machine ? far.find((m) => m.key === machine) : here;
-  return one && machineView(one);
+  return one && { ...machineView(one), limits: here.view.limits };
 }
 
 /** The range calendar's day bars: each day's tokens in the months it shows, joined as the total is joined, so a bar

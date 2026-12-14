@@ -131,6 +131,9 @@ test('the calendar\'s day bars add the machines up as the total does: a day with
   assert.deepEqual([...dayTotals(months(true), undefined, 'env-1')].sort(), [['2026-11-20', 5], ['2026-12-10', 300], ['2026-12-13', 40]]);
   assert.deepEqual([...dayTotals(months(true), undefined, '')].sort(), [['2026-11-20', 70], ['2026-12-10', 1000], ['2026-12-11', 500]]);
   assert.equal(totalOf(shownView(HERE(here), [DEV(devbox)], 'env-1')!, DEC).total, 340);
+  // The limits are an account's, not a machine's: picking a machine leaves them as they are.
+  const mine = view({ ...here, limits: [{ agent: 'claude', plan: null, limited: true, reading: false, provider: null, windows: [], current: true }] });
+  assert.equal(shownView(HERE(mine), [DEV(devbox)], 'env-1')!.limits, mine.limits);
   // A month this machine has not answered yet has no bars.
   assert.deepEqual([...dayTotals([{ far: [DEV(devNov)], ...NOV }])], []);
 });
