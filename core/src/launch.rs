@@ -50,6 +50,9 @@ pub struct Prepared {
     files: Vec<(&'static str, String)>,
     /// Variables the run is given beside its terminal's own.
     pub(crate) env: Vec<(&'static str, String)>,
+    /// The throwaway home of the sandbox this core runs in, which is made
+    /// ready for the agent before it starts; none anywhere else.
+    sandbox: Option<agents::sandboxed::Home>,
 }
 
 /// The command line of a run. Its program is found, and the check its
@@ -168,6 +171,10 @@ pub fn prepare(
     }
     let probe = agent.probe(&hook, Path::new(&l.cwd), Some(data));
     let (files, mut env) = (agent.files(&hook), agent.launch_environment(&run));
+    let sandbox = agents::sandboxed::Home::here();
+    if let Some(home) = &sandbox {
+        env.extend(home.environment(agent.id()));
+    }
     if agent.id() == "agy" && channel == Channel::Hook {
         env.push(("ALIGN52_AGY_HOOK", hook.to_string_lossy().into_owned()));
     }
@@ -189,6 +196,7 @@ pub fn prepare(
         home,
         files,
         env,
+        sandbox,
     })
 }
 
@@ -208,10 +216,15 @@ impl Prepared {
         let (probe, cwd) = (self.probe.take(), PathBuf::from(&l.cwd));
         let (home, files) = (self.home.clone(), std::mem::take(&mut self.files));
         let env = std::mem::take(&mut self.env);
+        let sandbox = self.sandbox.take();
         move || {
             terminal::login::snapshot().map_err(|e| e.to_string())?;
             // The files its hooks are read from, before anything reads them.
             agents::checks::keep(&home, &files)?;
+            // In a sandbox, what the agent would otherwise ask at its start.
+            if let Some(sandbox) = &sandbox {
+                sandbox.prepare(agent.id(), &cwd);
+            }
             let (name, program) = (agent.name(), agent.program());
             let overrides = if scoped {
                 agents::command_parts(&command)

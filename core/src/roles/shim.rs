@@ -432,6 +432,13 @@ fn observe(
     combined_words.extend(words.iter().cloned());
 
     let mut run = Command::new(&start_exe);
+    let cwd = std::env::current_dir().unwrap_or_default();
+    // In a sandbox its throwaway home is made ready, as for a run Align52
+    // starts itself; the person's own variables stand over the sandbox's.
+    if let Some(sandbox) = agents::sandboxed::Home::here() {
+        run.envs(sandbox.environment(agent.id()));
+        sandbox.prepare(agent.id(), &cwd);
+    }
     run.envs(env).args(&lead);
     run.env("ALIGN52_PAGES_EXE", &exe);
     // Its files, where it reads its hooks from one, in its folder of the
@@ -461,7 +468,6 @@ fn observe(
     run.args(agent.attach(&exe, &home));
     run.envs(agent.environment(&exe, &home));
     // Verify the hooks with the agent the shim found before starting it.
-    let cwd = std::env::current_dir().unwrap_or_default();
     if let Some(mut probe) = agent.probe(&exe, &cwd, Some(data)) {
         if theirs {
             let mut prefix_words = vec![start_exe.to_string_lossy().into_owned()];

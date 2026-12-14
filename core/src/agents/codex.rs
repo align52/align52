@@ -91,7 +91,7 @@ const QUESTION: &str = "request_user_input";
 
 /// `text` as a TOML basic string: JSON's escapes, and DEL escaped as TOML
 /// requires.
-fn toml(text: &str) -> String {
+pub(super) fn toml(text: &str) -> String {
     serde_json::to_string(text)
         .unwrap_or_default()
         .replace('\u{7f}', "\\u007f")

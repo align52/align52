@@ -84,7 +84,8 @@ export function sandboxNetworkLabel(network: SandboxNetwork | undefined): string
 export function sandboxNetworkHint(network: SandboxNetwork | undefined): string {
   switch (network) {
     case 'none': return 'No network inside the sandbox container.';
-    case 'full': return 'The sandbox proxy can reach public addresses on any port.';
+    case 'full':
+      return 'The sandbox proxy can reach public addresses on any port. A program in the sandbox could then send your sandbox sign-in anywhere.';
     case 'providers':
     default:
       return 'Only model providers’ hosts are reachable from the sandbox container.';

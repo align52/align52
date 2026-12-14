@@ -9,6 +9,7 @@ import {
   sandboxChoiceForProject,
   sandboxDiffTab,
   sandboxIdFromDiffTab,
+  sandboxNetworkHint,
   sandboxNetworkLabel,
   validateSandboxImage,
 } from './sandbox.ts';
@@ -35,6 +36,13 @@ test('sandbox network labels, New session choice, and session tag', () => {
   assert.equal(sandboxNetworkLabel('none'), 'No network');
   assert.equal(sandboxNetworkLabel('providers'), 'Model providers');
   assert.equal(sandboxNetworkLabel('full'), 'Full network');
+  assert.equal(sandboxNetworkHint('none'), 'No network inside the sandbox container.');
+  assert.equal(sandboxNetworkHint('providers'), 'Only model providers’ hosts are reachable from the sandbox container.');
+  // Only the open network says what a program inside could do with the sign-in.
+  assert.equal(
+    sandboxNetworkHint('full'),
+    'The sandbox proxy can reach public addresses on any port. A program in the sandbox could then send your sandbox sign-in anywhere.',
+  );
   const env = sandboxChoiceForProject({ sandbox_image: 'alpine:latest', sandbox_network: 'none' });
   assert.equal(env.id, SANDBOX_TARGET);
   assert.equal(env.name, 'Sandbox');
