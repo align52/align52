@@ -1,0 +1,14 @@
+# libs: Go, Rust, .NET and Java toolchains plus the compiled three-line test programs for each opener library
+FROM a52poc-links-base
+SHELL ["/bin/bash","-c"]
+ENV PATH=/usr/local/go/bin:/root/.cargo/bin:/opt/dotnet:$PATH DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+RUN curl -fsSL https://go.dev/dl/$(curl -fsSL 'https://go.dev/VERSION?m=text' | head -1).linux-amd64.tar.gz | tar xz -C /usr/local
+RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+RUN curl -fsSL https://dot.net/v1/dotnet-install.sh | bash -s -- --channel LTS --install-dir /opt/dotnet
+RUN apt-get update && apt-get install -y --no-install-recommends default-jdk && rm -rf /var/lib/apt/lists/*
+COPY libsrc /opt/libsrc
+RUN mkdir -p /opt/libbin && cd /opt/libsrc && for d in go-pkg go-cli go-skratch; do (cd $d && go mod init t && go mod tidy && go build -o /opt/libbin/$d . && go list -m all | tail -n +2 > /opt/libbin/$d.version) || echo "FAIL $d" >> /install-fail.log; done
+RUN cd /opt/libsrc/rust && (cargo build --release && cp target/release/rust-webbrowser target/release/rust-open /opt/libbin/ && grep -A1 -E '^name = "(webbrowser|open)"' Cargo.lock > /opt/libbin/rust.version) || echo "FAIL rust" >> /install-fail.log
+RUN cd /opt/libsrc/dotnet && (dotnet --version && dotnet publish t.csproj -c Release -p:PublishDir=/opt/libbin/dotnet/) || echo "FAIL dotnet" >> /install-fail.log
+RUN cd /opt/libsrc/node && (npm init -y >/dev/null && npm install --no-fund --no-audit open opener better-opn && npm ls --depth=0 > /opt/libbin/node.version) || echo "FAIL node" >> /install-fail.log
+RUN touch /install-fail.log

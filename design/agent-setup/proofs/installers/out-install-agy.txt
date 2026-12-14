@@ -1,0 +1,62 @@
+http=200 final=https://antigravity.google/cli/install.sh
+fetch_exit=0
+size=7643 lines=242
+#!/bin/bash
+#
+# Antigravity CLI - Unix Bootstrapper Script (Bash/Zsh/Fish)
+--hosts
+      1 https://antigravity-cli-auto-updater-974169037036.us-central1.run.app
+--checksum
+137:sha512=$(parse_json_key "$manifest_json" "sha512")
+139:if [ -z "$url" ] || [ -z "$sha512" ]; then
+146:# 5. Download & SHA512 Checksum Verification
+188:# Compute OS-Specific SHA512 Checksum
+191:    actual_hash=$(shasum -a 512 "$staging_payload" | cut -d' ' -f1 || true)
+193:    actual_hash=$(sha512sum "$staging_payload" | cut -d' ' -f1 || true)
+196:if [ "$actual_hash" != "$sha512" ]; then
+197:    echo "Security Halt: The downloaded payload checksum does not match the manifest. The file may be corrupted or compromised. Installation aborted." >&2
+200:echo "✓ Download complete and checksum verified."
+--sudo
+--tools
+105:if command -v curl >/dev/null 2>&1; then
+107:elif command -v wget >/dev/null 2>&1; then
+== INSTALL exit=0 seconds=14.5
+--log tail
+⠋ Detecting system environment...
+✓ Platform detected: linux_amd64
+⠋ Querying release repository...
+✓ Latest available version: 1.5.30
+⠋ Downloading release package...
+✓ Download complete and checksum verified.
+⠋ Extracting binary from archive...
+⠋ Configuring shell environment...
+✅ Antigravity CLI installed successfully at /home/dev/.local/bin/agy
+Run 'agy' to start the CLI
+--dotfile diff
+CHANGED .bashrc:
+113a114,117
+> 
+> 
+> # Added by Antigravity CLI installer
+> export PATH="/home/dev/.local/bin:$PATH"
+CHANGED .profile:
+27a28,31
+> 
+> 
+> # Added by Antigravity CLI installer
+> export PATH="/home/dev/.local/bin:$PATH"
+--home list diff
+--new top dirs (depth<=3) and sizes
+/home/dev/.bashrc
+/home/dev/.profile
+/home/dev/.cache
+/home/dev/.local/bin
+/home/dev/.local/bin/agy
+--new files total
+329M	total
+--links in ~/.local/bin
+total 336792
+drwxr-xr-x 1 dev dev      4096 Dec 14 16:24 .
+drwxr-xr-x 1 dev dev      4096 Dec 14 16:17 ..
+-rwxr-xr-x 1 dev dev 344859624 Dec 14 16:24 agy
+lrwxrwxrwx 1 dev dev        46 Dec 14 16:17 claude -> /home/dev/.local/share/claude/versions/2.1.346

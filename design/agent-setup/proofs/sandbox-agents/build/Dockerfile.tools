@@ -1,0 +1,8 @@
+# Shows nothing by itself: builds the static pty driver and the screen renderer used by the tests.
+FROM alpine:3.21 AS b
+RUN apk add --no-cache build-base
+COPY ptydrv.c /ptydrv.c
+RUN gcc -O2 -static -o /ptydrv /ptydrv.c
+FROM python:3.12-slim
+RUN pip install --no-cache-dir pyte
+COPY --from=b /ptydrv /ptydrv

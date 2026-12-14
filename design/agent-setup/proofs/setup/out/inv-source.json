@@ -1,0 +1,178 @@
+{
+  "schema": 1,
+  "cli": {
+    "version": "2.1.346",
+    "install_method": "native",
+    "auto_updates": false,
+    "os": "Linux",
+    "arch": "x86_64",
+    "config_dir": "default"
+  },
+  "sign_in": {
+    "signed_in": false,
+    "method": "none",
+    "provider": "firstParty",
+    "source": "cli"
+  },
+  "plugins": {
+    "source": "cli",
+    "installed": [
+      {
+        "id": "commit-commands@claude-code-plugins",
+        "version": "1.0.1",
+        "enabled": true,
+        "scope": "user",
+        "files_present": true
+      }
+    ],
+    "builtin": [
+      {
+        "id": "cc-plugin-agents-md@builtin",
+        "enabled": true
+      },
+      {
+        "id": "cc-plugin-plugin-authoring@builtin",
+        "enabled": true
+      },
+      {
+        "id": "cc-plugin-privacy@builtin",
+        "enabled": true
+      },
+      {
+        "id": "cc-plugin-telemetry@builtin",
+        "enabled": true
+      },
+      {
+        "id": "cc-plugin-verbs@builtin",
+        "enabled": true
+      }
+    ]
+  },
+  "marketplaces": {
+    "source": "cli",
+    "list": [
+      {
+        "name": "claude-code-plugins",
+        "kind": "github",
+        "repo": "anthropics/claude-code",
+        "url_host": null
+      }
+    ]
+  },
+  "mcp_servers": [
+    {
+      "name": "poc-echo",
+      "scope": "user",
+      "transport": "stdio",
+      "command": "cat",
+      "command_hash": "h:a40c74c8",
+      "args_count": 0,
+      "args_hash": null,
+      "url_host": null,
+      "url_hash": null,
+      "headers": {},
+      "env": {
+        "POC_TOKEN": "h:84b3fb77"
+      }
+    },
+    {
+      "name": "poc-http",
+      "scope": "user",
+      "transport": "http",
+      "command": null,
+      "command_hash": null,
+      "args_count": 0,
+      "args_hash": null,
+      "url_host": "mcp.poc.invalid",
+      "url_hash": "h:32080e61",
+      "headers": {
+        "Authorization": "h:83a0ccce"
+      },
+      "env": {}
+    }
+  ],
+  "settings": {
+    "present": true,
+    "keys": [
+      "enabledPlugins",
+      "env",
+      "extraKnownMarketplaces",
+      "model",
+      "permissions"
+    ],
+    "key_hashes": {
+      "env": "4ab72204fd85",
+      "permissions": "267ba0f350bf",
+      "model": "bce59430af88",
+      "extraKnownMarketplaces": "db9ecd91faef",
+      "enabledPlugins": "632f649d4920"
+    },
+    "env_names": [
+      "A52_POC_FLAG"
+    ],
+    "enabledPlugins": {
+      "commit-commands@claude-code-plugins": true
+    },
+    "extraKnownMarketplaces": [
+      "claude-code-plugins"
+    ]
+  },
+  "files": {
+    "settings.json": "860b766bdab5dcb97a868c5c01dd039629a3813551844eb250fca879bc11b95d",
+    "CLAUDE.md": "e65d455210aef4e5f4275ead20d0bdc24412c7df823591afbeaedf6fd4df60e8",
+    "keybindings.json": "7bf491b307e72e117ab6bfdd7b36357deec6bb8e1fb97d68bbb1d425e5caa6ad",
+    "skills/poc-greeter/SKILL.md": "369f14d25daf62802197c49f5413df161fdd840deeb8bb1aceabf6e37066822f",
+    "agents/poc-reviewer.md": "77a0cf730862c075b8164648635d0056bfe4c7d006eb062368766e9001704700",
+    "commands/poc-status.md": "fad3b87170c5b825a0012ea6c825f7afde3c58bb3f2a5b964f8bc49bace43083"
+  },
+  "global_json": {
+    "present": true,
+    "keys": [
+      "autoUpdates",
+      "autoUpdatesProtectedForNative",
+      "firstStartTime",
+      "firstStartVersion",
+      "hasResetAutoModeOptInForDefaultOffer",
+      "installMethod",
+      "machineID",
+      "mcpServers",
+      "migrationVersion",
+      "seenNotifications",
+      "userID"
+    ],
+    "has_account": false,
+    "has_identity_ids": true,
+    "projects_count": 0,
+    "project_scoped_mcp_count": 0
+  },
+  "timings": [
+    {
+      "command": "version",
+      "ms": 7,
+      "rc": 0,
+      "timed_out": false,
+      "fits_limit": true
+    },
+    {
+      "command": "auth",
+      "ms": 49,
+      "rc": 1,
+      "timed_out": false,
+      "fits_limit": true
+    },
+    {
+      "command": "plugins",
+      "ms": 230,
+      "rc": 0,
+      "timed_out": false,
+      "fits_limit": true
+    },
+    {
+      "command": "marketplaces",
+      "ms": 270,
+      "rc": 0,
+      "timed_out": false,
+      "fits_limit": true
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+setup=0
+#!/bin/bash
+#
+# Antigravity CLI - Unix Bootstrapper Script (Bash/Zsh/Fish)
+--hosts
+--checksum
+--sudo
+--tools
+== INSTALL exit=0 seconds=20
+--log tail
+⠋ Detecting system environment...
+✓ Platform detected: linux_amd64_musl
+⠋ Querying release repository...
+✓ Latest available version: 1.5.30
+⠋ Downloading release package...
+✓ Download complete and checksum verified.
+⠋ Extracting binary from archive...
+⠋ Configuring shell environment...
+Warning: /home/dev/.local/bin is not present in your active PATH.
+To use the 'agy' CLI globally, please manually add it to your shell profile:
+  echo 'export PATH="/home/dev/.local/bin:$PATH"' >> ~/.bashrc && source ~/.bashrc
+✅ Antigravity CLI binary placed successfully at /home/dev/.local/bin/agy
+Note: The binary is installed, but it is not in your active PATH. Please follow the instructions above to add it, then restart your terminal session.
+--dotfile diff
+--home list diff
+--- /tmp/before.list
++++ -
+@@ -0,0 +1,2 @@
++.cache
++.local
+--new top dirs (depth<=3) and sizes
+/home/dev/.cache
+/home/dev/.local
+/home/dev/.local/bin
+/home/dev/.local/bin/agy
+--new files total
+--links in ~/.local/bin
+total 303084
+drwxr-sr-x    2 dev      dev           4096 Dec 14 16:35 .
+drwxr-sr-x    3 dev      dev           4096 Dec 14 16:35 ..
+-rwxr-xr-x    1 dev      dev      310346136 Dec 14 16:35 agy

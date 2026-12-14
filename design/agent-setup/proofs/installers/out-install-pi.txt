@@ -1,0 +1,77 @@
+http=200 final=https://pi.dev/install.sh
+fetch_exit=0
+size=59465 lines=1931
+#!/bin/sh
+
+PI_PACKAGE="@earendil-works/pi-coding-agent"
+--hosts
+      1 https://nodejs.org/dist/latest-v22.x
+      1 https://pi.dev/api/installer/releases}
+      4 https://registry.npmjs.org/
+--checksum
+395:  curl -fsSL "$node_dist_base/SHASUMS256.txt" -o "$node_tmp_dir/SHASUMS256.txt"
+398:  ' "$node_tmp_dir/SHASUMS256.txt")
+421:  checksum_dir="$1"
+422:  checksum_file_name="$2"
+423:  awk -v file="$checksum_file_name" '$2 == file { print }' "$checksum_dir/SHASUMS256.txt" > "$checksum_dir/SHASUMS256.selected"
+425:  if command -v sha256sum >/dev/null 2>&1; then
+427:    (cd "$checksum_dir" && sha256sum -c SHASUMS256.selected)
+428:  elif command -v shasum >/dev/null 2>&1; then
+430:    (cd "$checksum_dir" && shasum -a 256 -c SHASUMS256.selected)
+--sudo
+241:      if command -v apt-cache >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1 && apt_node_candidate_is_new_enough; then
+364:  print_sudo_note
+366:    apt-get update
+367:    apt-get install -y nodejs npm
+369:    sudo sh -c 'apt-get update && apt-get install -y nodejs npm'
+374:  print_sudo_note
+375:  run_with_sudo apk add --update-cache nodejs npm
+439:    print_sudo_note
+440:    if command -v apt-get >/dev/null 2>&1; then
+441:      run_with_sudo apt-get update
+442:      run_with_sudo apt-get install -y xz-utils
+444:      run_with_sudo apk add --update-cache xz
+485:print_sudo_note() {
+487:    printf 'This may ask for your sudo password.\n\n'
+491:run_with_sudo() {
+495:    sudo "$@"
+557:  printf '  sudo npm install -g --ignore-scripts %s %s\n\n' "$PI_NPM_INSTALL_MIN_AGE_ARG" "$PI_PACKAGE" >&2
+559:  printf '  sudo npm uninstall -g %s\n\n' "$PI_PACKAGE" >&2
+1308:  printf 'Remove it first with sudo, then run this installer again:\n\n  sudo ' >&2
+--tools
+55:  PI_EXISTING_PATH=$(command -v "$PI_CMD" 2>/dev/null || true)
+56:  # WSL appends the Windows PATH, so command -v can find the Windows Pi. That
+170:  command -v wslpath >/dev/null 2>&1 || return 1
+180:  if command -v node >/dev/null 2>&1; then
+191:  if ! command -v npm >/dev/null 2>&1; then
+234:      if command -v brew >/dev/null 2>&1; then
+241:      if command -v apt-cache >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1 && apt_node_candidate_is_new_enough; then
+243:      elif command -v apk >/dev/null 2>&1 && apk_node_candidate_is_new_enough; then
+425:  if command -v sha256sum >/dev/null 2>&1; then
+428:  elif command -v shasum >/dev/null 2>&1; then
+437:  if [ "$extract_platform" = linux ] && ! command -v xz >/dev/null 2>&1; then
+440:    if command -v apt-get >/dev/null 2>&1; then
+443:    elif command -v apk >/dev/null 2>&1; then
+600:  active_pi_path=$(command -v "$PI_CMD" 2>/dev/null) || return 1
+676:  active_pi_path=$(command -v "$PI_CMD" 2>/dev/null || true)
+1074:  if ! command -v curl >/dev/null 2>&1; then
+1214:  *) pi_launcher=$(command -v "$0") || exit 127 ;;
+== INSTALL exit=1 seconds=0.0
+--log tail
+  ██████
+  ██  ██
+  ████  ██
+  ██    ██
+  Pi Installer
+  There are many agent harnesses but this one is yours
+No terminal detected; install Node.js 22.19.0 or newer and npm, then run this installer again.
+--dotfile diff
+--home list diff
+--new top dirs (depth<=3) and sizes
+--new files total
+0	total
+--links in ~/.local/bin
+total 8
+drwxr-xr-x 2 dev dev 4096 Dec 14 16:17 .
+drwxr-xr-x 5 dev dev 4096 Dec 14 16:17 ..
+lrwxrwxrwx 1 dev dev   46 Dec 14 16:17 claude -> /home/dev/.local/share/claude/versions/2.1.346

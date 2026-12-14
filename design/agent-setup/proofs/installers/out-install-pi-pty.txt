@@ -1,0 +1,43 @@
+== PTYDRIVE exit=0 after 22.4s; answers sent: ['Install them now with[^?]*\\? \\[Y/n\\]', 'Do nothing', 'Start pi now\\? \\[Y/n\\]']
+Installing Pi
+ fetching tarballs (110)
+ fetching tarballs (114)
+ fetching tarballs (116)
+ fetching tarballs (117)
+ fetching tarballs (119)
+ fetching tarballs (121)
+ verifying managed package
+✓
+ install complete
+Pi was installed successfully.
+Update Pi later with: pi update
+Run it with: pi
+Start pi now? [Y/n] n
+--dot
+6a7,8
+> .npm
+> .pi
+169M	/home/dev/.pi
+28M	/home/dev/.npm
+/home/dev/.local/bin:
+total 12
+drwxr-xr-x 1 dev dev 4096 Dec 14 16:32 .
+drwxr-xr-x 1 dev dev 4096 Dec 14 16:17 ..
+lrwxrwxrwx 1 dev dev   46 Dec 14 16:17 claude -> /home/dev/.local/share/claude/versions/2.1.346
+lrwxrwxrwx 1 dev dev   26 Dec 14 16:32 pi -> /home/dev/.pi/agent/bin/pi
+
+/home/dev/.pi/agent:
+total 16
+drwxr-xr-x 4 dev dev 4096 Dec 14 16:32 .
+drwxr-xr-x 3 dev dev 4096 Dec 14 16:32 ..
+drwxr-xr-x 2 dev dev 4096 Dec 14 16:32 bin
+drwxr-xr-x 4 dev dev 4096 Dec 14 16:32 install
+
+/home/dev/.pi/agent/install:
+total 24
+drwxr-xr-x 4 dev dev 4096 Dec 14 16:32 .
+drwxr-xr-x 4 dev dev 4096 Dec 14 16:32 ..
+-rw-r--r-- 1 dev dev    7 Dec 14 16:32 current-version
+-rw-r--r-- 1 dev dev  168 Dec 14 16:32 managed-install.json
+drwxr-xr-x 3 dev dev 4096 Dec 14 16:32 releases
+drwxr-xr-x 2 dev dev 4096 Dec 14 16:32 staging

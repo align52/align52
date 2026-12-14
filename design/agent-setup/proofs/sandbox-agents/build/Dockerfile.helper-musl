@@ -1,0 +1,3 @@
+# Shows nothing by itself: the helper that fills the musl agents volume.
+FROM alpine:3.21
+RUN apk add --no-cache curl bash ca-certificates

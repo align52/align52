@@ -1,0 +1,24 @@
+# tools: the single-binary and npm command-line tools, each installed the way its maker documents; a failed step is logged, not fatal
+FROM a52poc-links-base
+SHELL ["/bin/bash","-c"]
+# gh from GitHub's apt repository
+RUN (mkdir -p -m 755 /etc/apt/keyrings && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli-archive-keyring.gpg && chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg && echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list && apt-get update && apt-get install -y gh) || echo "FAIL gh" >> /install-fail.log
+# docker CLI from Docker's apt repository
+RUN (curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc && echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian bookworm stable" > /etc/apt/sources.list.d/docker.list && apt-get update && apt-get install -y docker-ce-cli) || echo "FAIL docker" >> /install-fail.log
+# terraform from HashiCorp's apt repository
+RUN (curl -fsSL https://apt.releases.hashicorp.com/gpg | gpg --dearmor -o /usr/share/keyrings/hashicorp-archive-keyring.gpg && echo "deb [arch=amd64 signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com bookworm main" > /etc/apt/sources.list.d/hashicorp.list && apt-get update && apt-get install -y terraform) || echo "FAIL terraform" >> /install-fail.log
+# stripe from Stripe's apt repository
+RUN (curl -fsSL https://packages.stripe.dev/api/security/keypair/stripe-cli-gpg/public | gpg --dearmor -o /usr/share/keyrings/stripe.gpg && echo "deb [signed-by=/usr/share/keyrings/stripe.gpg] https://packages.stripe.dev/stripe-cli-debian-local stable main" > /etc/apt/sources.list.d/stripe.list && apt-get update && apt-get install -y stripe) || echo "FAIL stripe" >> /install-fail.log
+# aws v2 from the official zip
+RUN (cd /tmp && curl -fsSL https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip -o awscliv2.zip && unzip -q awscliv2.zip && ./aws/install && rm -rf aws awscliv2.zip) || echo "FAIL aws" >> /install-fail.log
+# release assets from GitHub: git-credential-oauth, Git Credential Manager, supabase, kubelogin
+RUN (cd /tmp && u=$(curl -fsSL https://api.github.com/repos/hickford/git-credential-oauth/releases/latest | jq -r '.assets[].browser_download_url' | grep 'linux_amd64.tar.gz$' | head -1) && curl -fsSL "$u" | tar xz -C /usr/local/bin git-credential-oauth) || echo "FAIL git-credential-oauth" >> /install-fail.log
+RUN (cd /tmp && u=$(curl -fsSL https://api.github.com/repos/git-ecosystem/git-credential-manager/releases/latest | jq -r '.assets[].browser_download_url' | grep -E 'gcm-linux.*(amd64|x64).*\.deb$' | head -1) && curl -fsSL "$u" -o gcm.deb && dpkg -i gcm.deb && rm gcm.deb) || echo "FAIL gcm" >> /install-fail.log
+RUN (cd /tmp && u=$(curl -fsSL https://api.github.com/repos/supabase/cli/releases/latest | jq -r '.assets[].browser_download_url' | grep 'linux_amd64.deb$' | head -1) && curl -fsSL "$u" -o s.deb && dpkg -i s.deb && rm s.deb) || echo "FAIL supabase" >> /install-fail.log
+RUN (cd /tmp && u=$(curl -fsSL https://api.github.com/repos/int128/kubelogin/releases/latest | jq -r '.assets[].browser_download_url' | grep 'kubelogin_linux_amd64.zip$' | head -1) && curl -fsSL "$u" -o k.zip && unzip -q -o k.zip kubelogin -d /usr/local/bin && rm k.zip) || echo "FAIL kubelogin" >> /install-fail.log
+# flyctl and pulumi from their install scripts
+RUN (curl -fsSL https://fly.io/install.sh | FLYCTL_INSTALL=/opt/fly sh && ln -s /opt/fly/bin/flyctl /usr/local/bin/flyctl) || echo "FAIL flyctl" >> /install-fail.log
+RUN (curl -fsSL https://get.pulumi.com | HOME=/opt sh && ln -s /opt/.pulumi/bin/pulumi /usr/local/bin/pulumi) || echo "FAIL pulumi" >> /install-fail.log
+# npm-distributed tools
+RUN for p in vercel wrangler firebase-tools netlify-cli heroku; do npm install -g --no-fund --no-audit $p >/tmp/npm-$p.log 2>&1 || echo "FAIL $p" >> /install-fail.log; done; npm cache clean --force >/dev/null 2>&1; true
+RUN touch /install-fail.log

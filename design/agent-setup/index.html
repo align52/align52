@@ -1,0 +1,1400 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Align52 · Agent setup on environments: mockup</title>
+<meta name="claude:search" content="A design exploration for a desktop app that runs coding agents on remote environments. Screen by screen it shows how a person brings their agents to another machine with one key, signs in through the browser on their own computer, opens pages that programs ask for, and uses agents in sandboxes. Dark interface mockups with a state switcher for each screen, a draft help page, and reference pages on feasibility, fixed behaviours and decisions. A UI mockup or clickable prototype.">
+<style>
+/* Tokens copied from ui/src/tokens.css, the default graphite theme. Dark only. Nothing below names a colour of its own
+   except where the product's own sheets do (the key's faces, the switch). */
+:root{
+  --light-rgb:255 255 255; --shade-rgb:0 0 0;
+  --bg:#0a0a0b; --pane:#1a1a1f; --line:#222328; --line2:#37383f; --fg:#f5f5f7; --fg2:#afb0b8; --fg3:var(--fg2);
+  --terminal-text:#c9d1d9; --ansi-green:#57ab5a; --ansi-yellow:#c69026; --ansi-red:#f47067; --ansi-blue:#539bf5; --ansi-bright-black:#768390;
+  --well:#0e0e11; --popover:#26262b; --tab-bar:#000; --raised:#111114;
+  --hover:rgb(var(--light-rgb)/.065); --sel:rgb(var(--light-rgb)/.1); --fill:#1d1d22; --fill-hover:#2c2c32;
+  --scrim:rgb(var(--shade-rgb)/.5); --hint:#76777f; --ink:#0d0d0e;
+  --agent-claude:#d97757; --agent-agy:#3186ff; --agent-codex:#ffffff; --agent-opencode:#eeeeee;
+  --env-docker:#2496ed; --env-ubuntu:#e95420;
+  --r-field:3px 3px 0 0; --field-bottom:rgb(223 228 236/.3); --field-fill:rgb(var(--light-rgb)/.045);
+  --field-edge:rgb(var(--light-rgb)/.06); --field-focus:rgb(223 228 236/.3);
+  --accent:#dfe4ec; --asks:#f7b65c; --fail:#f2706c; --add:rgb(155 203 167/.09); --del:rgb(240 113 110/.09);
+  --lit-ice:#9cc4f8; --patina:#7fd69c; --arrived:var(--lit-ice);
+  --ui:system-ui,-apple-system,"Segoe UI Variable","Segoe UI",sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,"Cascadia Mono",Consolas,monospace;
+  --f-thought:400 20px/28px var(--ui); --f-question:500 16px/22px var(--ui); --f-title:600 13px/18px var(--ui);
+  --f-label:500 13px/18px var(--ui); --f-text:400 13px/18px var(--ui); --f-small:400 12px/16px var(--ui);
+  --f-section:600 11px/14px var(--ui); --f-cap:400 11px/14px var(--ui); --f-num:400 11px/14px var(--mono);
+  --f-key:500 12px/18px var(--ui); --f-code:400 12px/18px var(--mono); --f-term:400 13px/18px var(--mono);
+  --ls-thought:-.014em; --ls-question:-.008em;
+  --sp1:4px; --sp2:8px; --sp3:12px; --sp4:16px; --sp5:24px; --sp6:32px; --sp7:48px;
+  --side-w:224px; --bar-h:38px; --tab-h:30px; --row-h:28px; --rail-h:26px; --ctl-h:24px; --ctl-l:34px;
+  --settings-row:36px; --sheet-s:480px; --sheet-m:640px; --sheet-l:900px;
+  --r1:3px; --r2:6px; --hairline:1px; --mark-inset:22px; --r-round:50%;
+  --i-w:1.2px;
+  --r-key:7px; --action-h:28px; --pad-tight:5px; --r-panel:calc(var(--r-key) + var(--pad-tight)); --r-sheet:var(--r-panel);
+  --pad-track:2px; --r-track:calc(var(--r-key) + var(--pad-track));
+  --key-font:500 13px/18px var(--ui); --commit-font:600 13px/18px var(--ui);
+  --key-face:color-mix(in srgb,var(--pane),#fff 8%); --key-face-hover:color-mix(in srgb,var(--pane),#fff 12%);
+  --key-face-down:color-mix(in srgb,var(--pane),#fff 5%); --key-off:color-mix(in srgb,var(--pane),#fff 3%);
+  --key-disabled-ink:color-mix(in srgb,var(--fg2) 60%,var(--pane));
+  --edge-w:1px;
+  --action-edge:linear-gradient(180deg,rgb(255 255 255/.17),rgb(255 255 255/.085) 42%,rgb(255 255 255/.06) 64%,rgb(0 0 0/.24));
+  --key-edge-hover:linear-gradient(180deg,rgb(255 255 255/.25),rgb(255 255 255/.13) 42%,rgb(255 255 255/.09) 64%,rgb(0 0 0/.24));
+  --key-edge-down:linear-gradient(180deg,rgb(0 0 0/.38),rgb(255 255 255/.04) 55%,rgb(255 255 255/.07));
+  --key-edge-off:linear-gradient(rgb(255 255 255/.035),rgb(255 255 255/.035));
+  --key-shadow:0 1px 1px rgb(0 0 0/.4),0 1px 2px -1px rgb(0 0 0/.4);
+  --commit-face:linear-gradient(180deg,#f2f4f6,#e9ebef 45%,#dcdfe4); --commit-face-hover:linear-gradient(180deg,#f7f8f9,#eff1f3 45%,#e3e6ea);
+  --commit-face-down:linear-gradient(180deg,#d9dce1,#e2e5e9);
+  --commit-edge:linear-gradient(180deg,#ffffff,#e6e8ec 40%,#c4c7cd);
+  --commit-shadow:0 1px 1px rgb(0 0 0/.55),0 2px 5px -2px rgb(0 0 0/.5); --commit-glow:0 0 12px -1px rgb(223 228 236/.22);
+  --quiet-hover:rgb(255 255 255/.065); --quiet-down:rgb(255 255 255/.1); --track:rgb(255 255 255/.04);
+  --action-surface-edge:linear-gradient(180deg,rgb(255 255 255/.15),rgb(255 255 255/.075) 24%,rgb(255 255 255/.06));
+  --sheet-shadow:0 0 0 1px rgb(0 0 0/.55),0 24px 48px -16px rgb(0 0 0/.8);
+  --focus:#dfe4ec; --t-fast:140ms; --ease:cubic-bezier(.16,1,.3,1); --t-spinner:800ms;
+  color-scheme:dark;
+}
+@media (min-resolution:2dppx){:root{--edge-w:.5px}}
+
+/* ── Base, as ui/src/parts.css ─────────────────────────────────────────────────────────────────────────────────── */
+*,::before,::after{box-sizing:border-box}
+html{background:var(--bg)}
+body{margin:0;font:var(--f-text);color:var(--fg);background:var(--bg);-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+:where(h1,h2,h3,h4,p,ul,ol,dl,dd,pre){margin:0;padding:0;font:inherit}
+:where(button,input){font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;outline:0;text-align:inherit;border-radius:0}
+button{cursor:default}
+a{color:inherit;text-decoration:none}
+i{font-style:normal}
+[hidden]{display:none!important}
+::placeholder{color:var(--fg3);opacity:.7}
+:focus{outline:0}
+:focus-visible{outline:1.5px solid var(--accent);outline-offset:1px;border-radius:var(--r1)}
+input:focus-visible{outline:0}
+code,.mono{font:var(--f-num)}
+.i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--i-w);stroke-linecap:butt;stroke-linejoin:miter}
+.i>*{vector-effect:non-scaling-stroke}
+.amark{width:18px;height:18px;flex:none;overflow:visible}
+.amark[data-tone=quiet]{opacity:.5;filter:grayscale(1)}
+.env-mark{display:inline-flex;align-items:center;justify-content:center;flex:none;width:16px;height:16px;color:var(--fg2)}
+.env-mark.env-docker{color:var(--env-docker)} .env-mark.env-ubuntu{color:var(--env-ubuntu)}
+.env-tag{display:inline-flex;align-items:center;flex:none;white-space:nowrap;padding:0 var(--sp1);background:var(--fill);border:var(--hairline) solid var(--line);border-radius:var(--r1);font:var(--f-num);color:var(--fg2)}
+
+/* The key, as core/src/page-key.css. */
+.kit-key{--face:linear-gradient(var(--key-face),var(--key-face));--edge:var(--action-edge);--shadow:var(--key-shadow);
+  display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:fit-content;min-width:0;max-width:100%;height:var(--action-h);
+  padding:0 9px .84px 9px;gap:5px;border:var(--edge-w) solid transparent;border-radius:var(--r-key);color:var(--fg);font:var(--key-font);white-space:nowrap;
+  background:var(--face) padding-box,var(--edge) border-box;box-shadow:var(--shadow);-webkit-user-select:none;user-select:none}
+.kit-key:hover{--face:linear-gradient(var(--key-face-hover),var(--key-face-hover));--edge:var(--key-edge-hover)}
+.kit-key:active{transform:scale(.97);--face:linear-gradient(var(--key-face-down),var(--key-face-down));--edge:var(--key-edge-down);--shadow:none}
+.kit-key[data-rank=primary]{--face:var(--commit-face);--edge:var(--commit-edge);--shadow:var(--commit-shadow),var(--commit-glow);font:var(--commit-font);color:var(--ink)}
+.kit-key[data-rank=primary]:hover{--face:var(--commit-face-hover)}
+.kit-key[data-rank=primary]:active{--face:var(--commit-face-down);--shadow:none}
+.kit-key[data-rank=quiet]{color:var(--fg2);background:transparent;box-shadow:none}
+.kit-key[data-rank=quiet]:hover{background:var(--quiet-hover);color:var(--fg)}
+.kit-key[data-rank=quiet]:active{transform:none;background:var(--quiet-down);color:var(--fg)}
+.kit-key[data-tone=gone]{color:var(--fail)}
+.kit-key:focus-visible{outline:2px solid var(--focus);outline-offset:2px;border-radius:var(--r-key)}
+.kit-key:disabled{transform:none;--face:linear-gradient(var(--key-off),var(--key-off));--edge:var(--key-edge-off);--shadow:none;color:var(--key-disabled-ink);pointer-events:none}
+.kit-key[data-rank=quiet]:disabled{background:transparent}
+.kit-key[data-square]{width:var(--action-h);padding:0}
+.kit-key>.i{width:14px;height:14px;stroke-width:1.5px;stroke-linejoin:round;stroke-linecap:round;opacity:.7}
+.kit-key kbd{font:var(--f-key);color:inherit;opacity:.72}
+.seg{display:inline-flex;align-items:center;gap:2px;padding:var(--pad-track);border-radius:var(--r-track);background:var(--track)}
+.seg .kit-key{height:calc(var(--action-h) - 2 * var(--pad-track))}
+.seg .kit-key:not([aria-checked=true],[aria-pressed=true]){color:var(--fg2);background:transparent;box-shadow:none}
+.seg .kit-key:not([aria-checked=true],[aria-pressed=true]):hover{background:var(--quiet-hover);color:var(--fg)}
+
+/* Signs: state carried by form (ui/src/kit/state.tsx), the product's spinner (ui/src/signs/signs.css). */
+.sign{display:inline-flex;align-items:center;gap:6px;flex:none;font:var(--f-small);white-space:nowrap;color:var(--fg2)}
+.sign>svg{width:12px;height:12px;flex:none;fill:currentColor}
+.sign[data-k=ok]>svg{color:var(--patina)}
+.sign[data-k=asks]{color:var(--asks)} .sign[data-k=asks]>svg{fill:none;stroke:currentColor;stroke-width:1.4px}
+.sign[data-k=differs]>svg,.sign[data-k=differs-asks]>svg{fill:none;stroke:var(--arrived);stroke-width:var(--i-w)}
+.sign[data-k=differs-asks]>svg{stroke:var(--asks)}
+.sign[data-k=gone]{color:var(--fg2)} .sign[data-k=gone]>svg{opacity:.7}
+.sign[data-k=failed]{color:var(--fail)} .sign[data-k=failed]>svg{fill:none;stroke:currentColor;stroke-width:1.4px}
+.sign[data-k=lock]>svg{fill:none;stroke:currentColor;stroke-width:var(--i-w)}
+.spin{display:inline-block;width:14px;height:14px;flex:none;border-radius:var(--r-round);border:2px solid var(--line2);border-top-color:var(--lit-ice)}
+@media(prefers-reduced-motion:no-preference){.spin{animation:spin var(--t-spinner) linear infinite}}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* ── The page around the mockups ───────────────────────────────────────────────────────────────────────────────── */
+.page{display:grid;grid-template-columns:216px minmax(0,1fr);grid-template-rows:auto 1fr;min-height:100vh}
+.top{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--sp1) var(--sp4);padding:var(--sp3) var(--sp5);border-bottom:1px solid var(--line)}
+.top h1{font:var(--f-title)}
+.top p{font:var(--f-small);color:var(--fg2)}
+.top .draft{margin-left:auto;align-self:center}
+.views{display:flex;flex-direction:column;padding:var(--sp3) 0;border-right:1px solid var(--line)}
+.views h2{padding:var(--sp3) var(--sp4) var(--sp1);font:var(--f-section);color:var(--fg2)}
+.views a{display:grid;grid-template-columns:18px minmax(0,1fr);align-items:center;min-height:var(--row-h);padding:var(--sp1) var(--sp3) var(--sp1) var(--sp4);font:var(--f-label);color:var(--fg2)}
+.views a>i{font:var(--f-num);color:var(--fg3);opacity:.7}
+.views a:hover{background:var(--hover);color:var(--fg)}
+.views a[aria-current=page]{background:var(--sel);color:var(--fg)}
+.views a:focus-visible{outline-offset:-2px}
+main{min-width:0;padding:var(--sp5) var(--sp5) var(--sp7)}
+.view-head{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--sp1) var(--sp3);max-width:1100px}
+.view-head h2{font:var(--f-thought);letter-spacing:var(--ls-thought)}
+.view-head p{font:var(--f-small);color:var(--fg2)}
+.states{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp2) var(--sp3);min-height:44px;padding:var(--sp2) 0}
+.states>span{font:var(--f-section);color:var(--fg2)}
+.states .seg{flex-wrap:wrap}
+.stage{overflow-x:auto;padding:1px 1px var(--sp3);margin:0 -1px}
+.swipe{display:none;font:var(--f-cap);color:var(--fg2);padding-bottom:var(--sp1)}
+.caption{max-width:104ch;margin-top:var(--sp3);font:var(--f-text);color:var(--fg2);text-wrap:pretty}
+.caption b{font:var(--f-label);color:var(--fg)}
+.facts{display:flex;flex-wrap:wrap;gap:var(--sp1) var(--sp2);max-width:1100px;margin-top:var(--sp3);list-style:none}
+.facts li{padding:2px 6px;background:var(--fill);border:var(--hairline) solid var(--line);border-radius:var(--r1);font:var(--f-cap);color:var(--fg2)}
+.facts li code{color:var(--fg)}
+.facts li[data-pending]{display:inline-flex;align-items:center;gap:6px}
+.facts li[data-pending]::before{content:"";width:8px;height:8px;border-radius:50%;border:1.5px solid var(--line2);border-top-color:var(--lit-ice)}
+@media(prefers-reduced-motion:no-preference){.facts li[data-pending]::before{animation:spin var(--t-spinner) linear infinite}}
+.ref{max-width:1100px;margin-top:var(--sp5)}
+.ref>h3{font:var(--f-section);color:var(--fg2);padding-bottom:var(--sp2)}
+.ref-scroll{overflow-x:auto}
+.tbl{display:grid;grid-template-columns:var(--cols);min-width:960px;border-top:1px solid var(--line)}
+.tbl>div{display:grid;grid-template-columns:subgrid;grid-column:1/-1;align-items:center;gap:var(--sp3);min-height:var(--settings-row);padding:var(--sp1) var(--sp3);border-bottom:1px solid var(--line);font:var(--f-small);color:var(--fg2)}
+.tbl>div:nth-child(odd):not(.head){background:var(--field-fill)}
+.tbl>.head{min-height:26px;font:var(--f-section)}
+.tbl b{display:flex;align-items:center;gap:var(--sp2);font:var(--f-label);color:var(--fg)}
+.tbl code{color:var(--fg)}
+.tbl>div>code.line{grid-column:2/-1;font:var(--f-code);padding-bottom:var(--sp1);-webkit-user-select:all;user-select:all}
+.tbl>div:has(>code.line){row-gap:0;padding-top:var(--sp2)}
+.ref>p{max-width:104ch;margin-top:var(--sp3);font:var(--f-small);color:var(--fg2);text-wrap:pretty}
+
+/* ── The mocked window ─────────────────────────────────────────────────────────────────────────────────────────── */
+.win{position:relative;display:grid;grid-template-columns:var(--side-w) minmax(0,1fr);grid-template-rows:minmax(0,1fr);flex:none;width:1100px;height:700px;overflow:hidden;
+  background:var(--bg);border-radius:10px;box-shadow:0 0 0 1px var(--line2),0 24px 48px -20px rgb(0 0 0/.9);-webkit-user-select:none;user-select:none;cursor:default}
+.win *{scrollbar-width:none}
+.side{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--line)}
+.side-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex:none;height:var(--bar-h);padding:0 8px;border-bottom:1px solid var(--line)}
+.side-brand{display:inline-flex;align-items:center;margin-right:auto;color:var(--fg2)} .side-brand>svg{opacity:.85}
+.kw{position:relative;display:inline-flex;flex:none}
+.key-hint{position:absolute;z-index:5;bottom:calc(100% + 4px);right:0;display:none;align-items:center;gap:8px;padding:4px 8px;border-radius:7px;border:1px solid transparent;
+  background:linear-gradient(var(--pane),var(--pane)) padding-box,var(--action-surface-edge) border-box;box-shadow:var(--surface-shadow,var(--sheet-shadow));color:var(--fg);font:var(--f-small);white-space:nowrap;pointer-events:none}
+.key-hint.below{top:calc(100% + 4px);bottom:auto} .key-hint.left{left:0;right:auto}
+.key-hint kbd{font:var(--f-key);opacity:.72}
+.kw:hover>.key-hint,.kw:focus-within>.key-hint{display:flex}
+.ring-o{width:22px;height:22px;flex:none;overflow:visible}
+.ring-o .used{stroke:var(--fg);stroke-width:calc(1.8px*24/22);transform:rotate(-90deg);transform-origin:center}
+.ring-o circle{fill:none;stroke:var(--ring,var(--line2));stroke-width:calc(var(--i-w)*24/22)}
+.side-foot{position:relative;margin-top:auto;flex:none;display:flex;align-items:center;gap:6px;min-height:36px;padding:0 6px 0 12px;border-top:1px solid var(--line);font:var(--f-small);color:var(--fg2);white-space:nowrap}
+.foot-limits{display:flex;align-items:center;flex:none;border-radius:var(--r-key)}
+.kit-key.foot-waits{padding:0 7px;font:var(--f-small);color:var(--asks)} .kit-key.foot-waits:hover{color:var(--asks)}
+.kw.pull>.key-hint{left:-66px}
+.key-hint.two{flex-direction:column;align-items:flex-start;gap:2px;padding:6px 10px 7px} .key-hint.two b{font:var(--f-label)} .key-hint.two span{color:var(--fg2);font-variant-numeric:tabular-nums}
+.foot-keys{display:flex;align-items:center;gap:2px;margin-left:auto;flex:none}
+
+.sec{padding:var(--sp3) var(--sp4) var(--sp1);font:var(--f-section);color:var(--fg2)}
+.row{display:flex;align-items:center;min-height:var(--row-h);min-width:0;white-space:nowrap}
+.row.w{padding:0 var(--sp3) 0 var(--sp1);font:var(--f-label)}
+.row.w>.i{width:14px;height:14px;margin:0 5px;color:var(--fg2);transform:rotate(90deg)}
+.row.s{display:grid;grid-template-columns:16px minmax(0,1fr) max-content;align-items:center;gap:var(--sp1) 6px;padding:0 var(--sp2) 0 28px;font:var(--f-small);color:var(--fg2)}
+.row.s>.amark{width:16px;height:16px}
+.row.s .lbl{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.row.s .where{font:var(--f-num);color:var(--fg3);opacity:.75}
+.row.s.sel{background:var(--sel);color:var(--fg);box-shadow:inset 2px 0 0 var(--lit-ice)}
+.row.s.told{padding-block:5px}
+.row.s .told-facts{grid-column:2/-1;display:grid;grid-template-columns:10px minmax(0,1fr);align-items:start;gap:5px;font:var(--f-cap);color:var(--fg2);white-space:normal}
+.row.s .told-facts svg{width:10px;height:10px;margin-top:2px;fill:none;stroke:var(--arrived);stroke-width:var(--i-w)}
+.ws+.ws{margin-top:var(--sp3)}
+.deck{display:grid;grid-template-rows:var(--tab-h) minmax(0,1fr);min-width:0;min-height:0}
+.tabs{display:flex;align-items:stretch;min-width:0;background:var(--tab-bar);box-shadow:inset 0 -1px 0 var(--line)}
+.tab{display:flex;align-items:center;gap:var(--sp2);padding:0 var(--sp4) 0 var(--sp3);font:var(--f-small);color:var(--fg2);white-space:nowrap;border-right:1px solid var(--line)}
+.tab.on{background:var(--bg);color:var(--fg);box-shadow:inset 0 2px 0 var(--lit-ice)}
+.tab .amark,.tab .i{width:14px;height:14px}
+.wc{display:flex;margin-left:auto}
+.wc span{display:grid;place-items:center;width:44px;color:var(--fg2);opacity:.6}
+.wc svg{width:10px;height:10px;fill:none;stroke:currentColor;stroke-width:1px}
+.pane{position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--bg)}
+.pane.split{flex-direction:row}
+.term{flex:1 1 0;min-width:0;min-height:0;overflow:hidden;padding:12px 14px;font:var(--f-term);color:var(--terminal-text);white-space:pre-wrap;overflow-wrap:anywhere;-webkit-user-select:text;user-select:text}
+.term .p{color:var(--ansi-green)} .term .d{color:var(--ansi-bright-black)} .term .y{color:var(--ansi-yellow)} .term .r{color:var(--ansi-red)} .term .b{color:var(--ansi-blue)}
+.term .cur{display:inline-block;width:8px;height:15px;vertical-align:-3px;background:var(--terminal-text)}
+
+/* Sheets, as workspace/window.css. */
+.popup{position:absolute;inset:0;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto minmax(0,2fr);justify-items:center;padding:var(--sp4)}
+.scrim{position:absolute;inset:0;background:var(--scrim)}
+.sheet{--w:var(--sheet-s);--pad:var(--sp4);position:relative;grid-row:2;display:flex;flex-direction:column;min-height:0;width:min(var(--w),100%);max-height:668px;
+  border:var(--edge-w) solid transparent;background:linear-gradient(var(--pane),var(--pane)) padding-box,var(--action-surface-edge) border-box;border-radius:var(--r-sheet);box-shadow:var(--sheet-shadow)}
+.sheet.md{--w:var(--sheet-m)} .sheet.lg{--w:var(--sheet-l)}
+.sheet.tall{height:660px}
+.sh-h{display:flex;align-items:baseline;justify-content:space-between;gap:var(--sp3);flex:none;padding:var(--sp4) var(--pad) var(--sp3)}
+.sh-h h2{font:var(--f-title)}
+.sh-h span{font:var(--f-small);color:var(--fg2)}
+.sh-b{flex:1 1 auto;min-height:0;overflow:auto}
+.sh-b>p{margin:0 var(--pad) var(--sp4);font:var(--f-small);color:var(--fg2);text-wrap:pretty}
+.sh-f{display:flex;align-items:center;gap:var(--sp1);flex:none;padding:var(--sp2) var(--sp3);border-top:1px solid var(--line)}
+.sh-r{display:flex;align-items:center;justify-content:flex-end;gap:var(--sp1);margin-left:auto;flex:none}
+.sh-say{flex:1 1 0;min-width:0;padding:0 var(--sp2) 0 var(--sp1);font:var(--f-cap);color:var(--fg2);text-wrap:pretty}
+.qp{margin:0 var(--pad) var(--sp4)!important;font:var(--f-question)!important;letter-spacing:var(--ls-question);color:var(--fg)!important;text-wrap:pretty}
+
+/* Settings, as workspace/window.css and settings.css. */
+.sh-b.has-settings{display:flex;overflow:hidden;border-top:1px solid var(--line)}
+.settings{display:grid;grid-template-columns:176px minmax(0,1fr);flex:1;min-width:0;min-height:0}
+.set-nav{display:flex;flex-direction:column;padding:var(--sp2) 0;border-right:1px solid var(--line)}
+.set-nav span{display:flex;align-items:center;height:var(--row-h);padding:0 var(--sp3) 0 var(--sp4);font:var(--f-label);color:var(--fg2)}
+.set-nav span[aria-current]{background:var(--sel);color:var(--fg)}
+.set-pane{min-width:0;min-height:0;overflow:auto;padding-block:var(--sp1) var(--sp3)}
+.set-pane h3{padding:var(--sp3) var(--sp4) var(--sp1);font:var(--f-section);color:var(--fg2)}
+.set{display:grid;grid-template-columns:190px minmax(0,1fr);align-items:start;gap:0 var(--sp3);min-height:33px;padding:var(--sp2) var(--sp4);border-bottom:var(--hairline) solid var(--line)}
+.set .t{display:flex;align-items:center;min-height:var(--ctl-h);font:var(--f-label);color:var(--fg)}
+.set .c{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp2) var(--sp3);min-width:0}
+.set .v{font:var(--f-small);line-height:var(--ctl-h);color:var(--fg2)}
+.set .hint{flex-basis:100%;font:var(--f-cap);color:var(--fg2)}
+.set .to{margin-left:auto}
+input.text{height:var(--ctl-h);padding:0 var(--sp2);font:var(--f-code);color:var(--fg);background:var(--field-fill);border-radius:var(--r-field);box-shadow:inset 0 -1px var(--field-bottom)}
+input.text:focus{background:var(--field-edge);box-shadow:inset 0 -1px var(--lit-ice)}
+
+/* Settings › Environments, as workspace/environments.css. */
+.env-row{display:grid;grid-template-columns:var(--ctl-h) minmax(96px,1fr) 76px minmax(112px,1.3fr) 78px;align-items:center;gap:var(--sp3);height:var(--settings-row);padding:0 var(--sp4);white-space:nowrap}
+.env-row.env-head{height:26px;font:var(--f-section);color:var(--fg2)}
+.env-item+.env-item{border-top:var(--hairline) solid var(--line)}
+.env-item:nth-child(even)>.env-row{background:var(--field-fill)}
+.env-name{font:var(--f-label);color:var(--fg)} .env-kind,.env-state{font:var(--f-small);color:var(--fg2)} .env-addr{font:var(--f-num);color:var(--fg2)}
+.env-row>.kit-key{width:var(--ctl-h);height:var(--ctl-h)} .env-row>.kit-key>.i{width:12px;height:12px}
+.env-row>.kit-key[aria-expanded=true]>.i{transform:rotate(90deg)}
+.env-add{display:flex;align-items:center;min-height:var(--settings-row);margin-top:var(--sp3);padding:var(--sp1) var(--sp4)}
+/* New: an agent's row on an environment. Today it is the name and the start command; the version, the state and one key join it. */
+.env-agent{display:grid;grid-template-columns:142px 58px 172px minmax(0,1fr) 72px;align-items:center;gap:var(--sp2);min-height:var(--settings-row);padding:var(--sp1) var(--sp4);border-top:var(--hairline) solid var(--line);white-space:nowrap}
+.env-agent.arrived{box-shadow:inset 2px 0 0 var(--arrived)}
+.agent-name{display:flex;align-items:center;gap:var(--sp2);min-width:0}
+.agent-name b{font:var(--f-label);color:var(--fg);overflow:hidden;text-overflow:ellipsis}
+.ver{font:var(--f-num);color:var(--fg2);font-variant-numeric:tabular-nums}
+.ver.differs{color:var(--arrived)}
+.agent-command{position:relative;min-width:0}
+.agent-command>.i{position:absolute;inset:6px auto auto 8px;width:14px;height:14px;color:var(--fg2);pointer-events:none}
+.ag-cmd{display:block;width:100%;height:26px;padding:0 var(--sp2) 0 28px;font:var(--f-code);line-height:26px;color:var(--fg);background:var(--field-fill);border-bottom:1px solid var(--line2);border-radius:var(--r1) var(--r1) 0 0;overflow:hidden;text-overflow:ellipsis}
+.ag-cmd:focus{border-bottom-color:var(--lit-ice)}
+.ag-cmd i{color:var(--lit-ice)}
+.env-agent>.kit-key{justify-self:end}
+.env-agents-foot{display:flex;align-items:center;gap:var(--sp2);min-height:44px;padding:var(--sp2) var(--sp4);border-top:var(--hairline) solid var(--line)}
+.env-agents-foot .v{font:var(--f-small);color:var(--fg2);margin-right:auto}
+
+/* In-pane remote views, as environments.css .rt-*. */
+.rt-pane{display:flex;flex-direction:column;flex:none;width:364px;min-height:0;border-left:1px solid var(--line);background:var(--bg)}
+.rt-pane-head{display:flex;align-items:center;gap:var(--sp2);flex:none;height:var(--bar-h);padding:0 var(--sp4);border-bottom:var(--hairline) solid var(--line);white-space:nowrap}
+.rt-pane-name{font:var(--f-title)} .rt-pane-addr{margin-left:auto;font:var(--f-num);color:var(--fg2)}
+.rt-stage{display:grid;grid-template-columns:20px minmax(0,1.7fr) minmax(0,1fr) 16px;align-items:center;gap:var(--sp2);height:var(--settings-row);margin:0 var(--sp4);border-bottom:var(--hairline) solid var(--line);white-space:nowrap}
+.rt-num{font:var(--f-num);color:var(--fg2);opacity:.7}
+.rt-stage-name{font:var(--f-label);overflow:hidden;text-overflow:ellipsis} .rt-stage[data-wait] .rt-stage-name{color:var(--fg2)}
+.rt-stage-detail{font:var(--f-num);color:var(--fg2);overflow:hidden;text-overflow:ellipsis}
+.rt-stage-mark{display:inline-grid;place-items:center;width:16px;height:16px;color:var(--fg2)} .rt-stage-mark .i{width:14px;height:14px}
+.rt-body{display:flex;flex-direction:column;align-items:flex-start;padding:var(--sp4)}
+.rt-label{font:var(--f-label)}
+.rt-meaning{margin-top:var(--sp2);font:var(--f-small);color:var(--fg2);text-wrap:pretty}
+.rt-input{display:block;width:100%;height:var(--ctl-l);margin-top:var(--sp2);padding:var(--sp1) var(--sp2);font:var(--f-code);background:var(--field-fill);border-bottom:var(--hairline) solid var(--fg3);border-radius:var(--r1) var(--r1) 0 0}
+.rt-input:focus{border-bottom-color:var(--lit-ice)}
+.rt-actions{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp2);margin-top:var(--sp4)}
+.rt-missing{display:flex;align-items:flex-start;gap:var(--sp3);padding:var(--sp5) var(--sp4)}
+.rt-missing-title{font:var(--f-title)} .rt-missing-sub{margin-top:var(--sp1);font:var(--f-small);color:var(--fg2)}
+/* A strip under a terminal (the question strip's place): what is going on, in one label and one quiet line, and its keys. */
+.strip{display:flex;align-items:center;gap:var(--sp3);flex:none;height:64px;padding:0 var(--sp4);border-top:var(--hairline) solid var(--line);background:var(--bg)}
+.strip[data-s=asks]{border-top-color:var(--asks)} .strip[data-s=done]{border-top-color:var(--lit-ice)}
+.strip-words{min-width:0;margin-right:auto}
+.strip-words b{display:block;font:var(--f-label);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.strip-words span{display:block;font:var(--f-small);color:var(--fg2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.strip .sign{align-self:center}
+
+/* The quick decision: the address a page would open at. */
+.facts-rows{margin:0 var(--pad) var(--sp4);border-top:1px solid var(--line)}
+.facts-rows>div{display:grid;grid-template-columns:132px minmax(0,1fr);align-items:center;gap:var(--sp3);min-height:33px;border-bottom:1px solid var(--line);font:var(--f-small);color:var(--fg2)}
+.facts-rows>div>span:first-child{font:var(--f-label);color:var(--fg)}
+.facts-rows .host{display:flex;align-items:center;gap:var(--sp2);font:var(--f-code);color:var(--fg)}
+.facts-rows .host em{font:var(--f-small);font-style:normal;color:var(--fg2)}
+pre.cmd{display:flex;align-items:center;gap:var(--sp2);margin:0 var(--pad) var(--sp3);padding:var(--sp3);background:var(--well);border-radius:var(--r2);box-shadow:inset 0 0 0 1px var(--line);font:var(--f-term);color:var(--fg);white-space:pre;overflow-x:auto;-webkit-user-select:text;user-select:text}
+pre.cmd .p{color:var(--fg2);-webkit-user-select:none;user-select:none}
+pre.cmd i{color:var(--lit-ice)}
+.sends{display:grid;gap:var(--sp1);margin:0 var(--pad) var(--sp4);list-style:none;font:var(--f-small);color:var(--fg2)}
+.sends li{display:grid;grid-template-columns:16px minmax(0,1fr)}
+.sends li::before{content:"";width:6px;height:1px;margin-top:var(--sp2);background:var(--fg3)}
+.sheet>.sh-b>.set{border-top:1px solid var(--line);margin-bottom:var(--sp3)}
+
+/* A notice in a session's pane: what is missing and where, what one key does, and the quiet ways beside it. */
+.notice{display:grid;grid-template-columns:20px minmax(0,1fr);gap:var(--sp3);max-width:660px;padding:var(--sp5) var(--sp4)}
+.notice>.amark{width:20px;height:20px} .notice>.sign{margin-top:3px}
+.notice p{margin-top:var(--sp1);font:var(--f-small);color:var(--fg2);text-wrap:pretty}
+.notice pre.cmd{margin:var(--sp3) 0 0}
+.notice pre.cmd+p{margin-top:var(--sp2)}
+.nt-row{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp1) var(--sp2);margin-top:var(--sp4);padding-top:var(--sp2);border-top:var(--hairline) solid var(--line);font:var(--f-small);color:var(--fg2)}
+.picks{display:grid;margin-top:var(--sp3);border-top:var(--hairline) solid var(--line)}
+.picks>div{display:grid;grid-template-columns:16px 18px max-content minmax(0,1fr);align-items:center;gap:var(--sp2);min-height:var(--settings-row);border-bottom:var(--hairline) solid var(--line);font:var(--f-label)}
+.picks em{justify-self:end;font:var(--f-cap);font-style:normal;color:var(--fg2)}
+.places{display:flex;flex-direction:column;flex:1;min-width:0}
+.places>div{display:flex;align-items:center;gap:var(--sp2);min-height:var(--row-h);padding:0 var(--sp2);border-radius:var(--r1);font:var(--f-label);color:var(--fg2)}
+.places>div[aria-checked=true]{background:var(--sel);color:var(--fg)}
+.places>div .env-tag{margin-left:auto}
+.places>div .env-mark{flex:none}
+.check{display:grid;place-items:center;width:16px;height:16px;border-radius:4px;box-shadow:inset 0 0 0 1px var(--line2);background:var(--field-fill)}
+.check svg{width:12px;height:12px;fill:none;stroke:var(--ink);stroke-width:1.8px;opacity:0}
+.check[aria-checked=true]{background:#dfe4ec;box-shadow:none} .check[aria-checked=true] svg{opacity:1}
+/* What comes along: short lines that fill in. */
+.came{display:grid;width:100%;max-width:420px;margin-top:var(--sp3);border-top:var(--hairline) solid var(--line)}
+.came>div{display:grid;grid-template-columns:minmax(0,1fr) max-content 16px;align-items:center;gap:var(--sp2);min-height:26px;border-bottom:var(--hairline) solid var(--line);font:var(--f-small);color:var(--fg2)}
+.came b{font:var(--f-num);color:var(--fg)}
+.came i{display:inline-grid;place-items:center;width:16px;height:16px;color:var(--fg2)} .came i .i{width:12px;height:12px} .came i .spin{width:10px;height:10px;border-width:1.5px}
+.strip-more{flex:none;padding:0 var(--sp4) var(--sp3);border-top:var(--hairline) solid var(--line)}
+.strip-more .came{margin-top:0;border-top:0}
+.strip .sign>span:empty,.notice>.sign>span:empty{display:none}
+.quiet-line{display:flex;align-items:center;gap:var(--sp2);flex:none;min-height:30px;padding:var(--sp1) var(--sp4);border-top:var(--hairline) solid var(--line);font:var(--f-cap);color:var(--fg2)}
+[hidden]{display:none!important}
+[data-tell].leaving{opacity:0}
+@media(prefers-reduced-motion:no-preference){[data-tell]{transition:opacity .4s}}
+.strip>.kit-key[data-square]>.i,.rt-actions>.kit-key[data-square]>.i{width:12px;height:12px}
+.row.s button.told-facts{text-align:left;cursor:pointer;border-radius:var(--r1)} .row.s button.told-facts:hover{color:var(--fg)}
+.term:focus-visible{outline-offset:-2px}
+.quiet-line svg{width:10px;height:10px;flex:none;fill:var(--patina)}
+.run{display:inline-flex;align-items:center;gap:6px;font:var(--f-cap);color:var(--fg2)}
+.run .spin{width:10px;height:10px;border-width:1.5px}
+.row.s>.i{width:14px;height:14px;justify-self:center;fill:none;stroke:currentColor;opacity:.7}
+.row.s .told-facts[data-tone=asks]{color:var(--asks)} .row.s .told-facts[data-tone=asks] svg{stroke:var(--asks)}
+/* The switch, as workspace/window.css. */
+.switch{position:relative;flex:none;width:32px;height:20px;border-radius:10px;background:var(--track);box-shadow:inset 0 0 0 1px var(--line2)}
+.switch>span{position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:var(--fg2)}
+.switch[aria-checked=true]{background:#cfd3da;box-shadow:none} .switch[aria-checked=true]>span{left:14px;background:var(--ink)}
+@media(prefers-reduced-motion:no-preference){.switch>span{transition:left .12s}}
+.set.sw{grid-template-columns:minmax(0,1fr) auto;align-items:center;padding-block:var(--sp3)}
+.set.sw .hint{grid-column:1;max-width:64ch;font:var(--f-small);text-wrap:pretty;white-space:normal}
+.env-item>.set.sw{border-top:var(--hairline) solid var(--line);border-bottom:0}
+
+/* The help page and the decisions. */
+.help{max-width:680px;margin-top:var(--sp4);padding:var(--sp5) var(--sp5) var(--sp6);background:var(--pane);border-radius:var(--r-sheet);box-shadow:0 0 0 1px var(--line)}
+.help-top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--sp2)}
+.help h3{font:var(--f-thought);letter-spacing:var(--ls-thought)}
+.help h4{margin-top:var(--sp4);font:var(--f-title)}
+.help p{margin-top:var(--sp1);font:var(--f-text);color:var(--fg2);text-wrap:pretty}
+.help p.end{margin-top:var(--sp4);padding-top:var(--sp3);border-top:1px solid var(--line)}
+.decs{max-width:1100px;margin-top:var(--sp3);border-top:1px solid var(--line)}
+.decs>div{display:grid;grid-template-columns:240px minmax(0,1.2fr) minmax(0,1fr);gap:var(--sp1) var(--sp5);padding:var(--sp4) var(--sp1);border-bottom:1px solid var(--line);font:var(--f-small);color:var(--fg2);text-wrap:pretty}
+.decs>div>b{font:var(--f-question);letter-spacing:var(--ls-question);color:var(--fg)}
+.decs>div>span:nth-child(2){font:var(--f-text);color:var(--fg)}
+.decs>.head{padding-block:var(--sp2);font:var(--f-section)} .decs>.head>span:nth-child(2){font:var(--f-section);color:var(--fg2)}
+.decs code{color:var(--fg)}
+
+/* Reference pages. */
+.sum-line{display:flex;flex-wrap:wrap;gap:var(--sp2) var(--sp4);padding:var(--sp3) 0}
+.feas{max-width:1100px;border-top:1px solid var(--line)}
+.fz{display:grid;grid-template-columns:190px minmax(0,1.1fr) minmax(0,1fr);gap:var(--sp2) var(--sp5);padding:var(--sp4) var(--sp1);border-bottom:1px solid var(--line)}
+.fz-v{display:flex;flex-direction:column;align-items:flex-start;gap:var(--sp2)}
+.fz-v .sign{font:var(--f-label);color:var(--fg)}
+.fz-v .run{display:inline-flex;align-items:center;gap:6px;font:var(--f-cap);color:var(--fg2)}
+.fz-v .run .spin{width:10px;height:10px;border-width:1.5px}
+.fz h3{font:var(--f-question);letter-spacing:var(--ls-question)}
+.fz .why{margin-top:var(--sp1);font:var(--f-text);color:var(--fg2);text-wrap:pretty}
+.fz h4{font:var(--f-section);color:var(--fg2);padding-bottom:var(--sp1)}
+.fz h4:not(:first-child){padding-top:var(--sp3)}
+.fz ul{display:grid;gap:var(--sp1);list-style:none;font:var(--f-small);color:var(--fg2)}
+.fz ul li{display:grid;grid-template-columns:14px minmax(0,1fr);overflow-wrap:anywhere}
+.fz ul li::before{content:"";width:6px;height:1px;margin-top:var(--sp2);background:var(--fg3)}
+.fz code{color:var(--fg);overflow-wrap:anywhere}
+.fz .paths{display:flex;flex-wrap:wrap;gap:var(--sp1)}
+.fz .paths code{padding:1px 5px;background:var(--fill);border:1px solid var(--line);border-radius:var(--r1);color:var(--fg2)}
+.fz .builds{grid-column:2/-1}
+.words{max-width:860px;border-top:1px solid var(--line);list-style:none}
+.words li{display:grid;grid-template-columns:36px minmax(0,1fr);gap:2px var(--sp2);padding:var(--sp4) var(--sp1);border-bottom:1px solid var(--line)}
+.words li>i{grid-row:1/3;font:var(--f-num);line-height:22px;color:var(--fg2)}
+.words li>b{font:var(--f-question);letter-spacing:var(--ls-question);text-wrap:pretty}
+.words li>span{font:var(--f-small);color:var(--fg2);text-wrap:pretty}
+
+@media (max-width:900px){
+  .page{grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto 1fr}
+  .top{padding:var(--sp3) var(--sp4)} .top .draft{margin-left:0}
+  .views{position:sticky;top:0;z-index:5;flex-direction:row;overflow-x:auto;padding:0 var(--sp2);background:var(--bg);border-right:0;border-bottom:1px solid var(--line)}
+  .views h2{display:none}
+  .views a{flex:none;display:flex;gap:6px;min-height:var(--ctl-l);padding:0 var(--sp2);white-space:nowrap}
+  main{padding:var(--sp4) var(--sp3) var(--sp6)}
+  .swipe{display:block}
+  .fz{grid-template-columns:minmax(0,1fr)} .fz .builds{grid-column:1}
+  .decs>div{grid-template-columns:minmax(0,1fr)} .decs>.head{display:none}
+  .help{padding:var(--sp4)}
+}
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="top">
+    <h1>Agent setup on environments: mockup</h1>
+    <p>How a person brings their agents to a WSL distribution, an SSH machine or a sandbox, and uses them there as on this computer.</p>
+    <span class="sign draft" data-k="draft" id="draft-note"></span>
+  </header>
+  <nav class="views" id="views" aria-label="Views"></nav>
+  <main id="main"></main>
+</div>
+
+<script>
+'use strict';
+
+/* ══ Edit these three arrays: FEASIBILITY, RULES and DECISIONS. They are plain data; views 8, 9 and 10 are drawn from them. ═════════════════════════════════
+   verdict: "Proven" | "Feasible, needs building" | "Needs a decision" | "Not advisable"
+   pending: true marks an entry whose proof is not finished.
+   Text between `backticks` is set as code. */
+const FEASIBILITY = [
+  {
+    idea: "Run each maker's own installer as an ordinary user",
+    verdict: "Proven",
+    why: "All five official installers finished in a fresh Linux container with no administrator rights. Four ran unattended. Pi's needs a terminal, or Node already there.",
+    evidence: [
+      "Claude Code: `curl -fsSL https://claude.ai/install.sh | bash`: exit 0 in 22 s, 292 MB, `~/.local/bin/claude`, checks a SHA-256",
+      "Codex: `curl -fsSL https://chatgpt.com/codex/install.sh | sh`: exit 0 in 18 s, 475 MB, `~/.local/bin/codex`, checks a SHA-256",
+      "OpenCode: `curl -fsSL https://opencode.ai/v2/install | bash`: exit 0 in 14 s, 262 MB, `~/.opencode/bin/opencode`, checks nothing it downloads",
+      "Antigravity: `curl -fsSL https://antigravity.google/cli/install.sh | bash`: exit 0 in 15 s, 329 MB, `~/.local/bin/agy`, checks a SHA-512",
+      "Pi: `curl -fsSL https://pi.dev/install.sh | sh`: exit 1 with no terminal (“No terminal detected”); in a terminal, three questions and exit 0 in 22 s, about 400 MB with its own Node",
+      "On Alpine: Codex, OpenCode and Antigravity install and run. Pi does not",
+    ],
+    builds_on: [],
+    open: ["Tried in containers on x86_64 only: not in a WSL distribution, on an SSH machine, on ARM or on macOS", "OpenCode's installer checks nothing it downloads"],
+  },
+  {
+    idea: "One key that installs an agent, signs it in and brings the setup",
+    verdict: "Feasible, needs building",
+    why: "Each of the three steps is proven or feasible by itself, below. The offer in the session, the steps shown as they run and the look for the agent afterwards are new: Align52 has no install command for any agent today.",
+    evidence: [
+      "No install hint or install command for any agent in the code",
+      "“Sign in” types the agent's sign-in command into a new terminal, on this computer only (`ui/src/workspace/agents.tsx`)",
+      "Three installers add a `PATH` line to a start-up file, which does not reach a shell that is already open",
+      "Pi's installer needs a terminal, so the install step runs in one the person can watch",
+    ],
+    builds_on: ["core/src/agents.rs", "core/src/agents/checks.rs", "ui/src/workspace/agents.tsx", "ui/src/workspace/environments-pane.tsx", "ui/src/workspace/remote-pane.tsx"],
+    open: [
+      "Look for a new agent in the places installers use (`~/.local/bin`, `~/.opencode/bin`) as well as on `PATH`",
+      "How the shipped install commands stay in step with the makers' pages",
+      "“About a minute” is an estimate: installs took 14 to 22 s and a plugin about 2 s; a sign-in was not timed",
+    ],
+  },
+  {
+    idea: "Tell whether an agent is installed and signed in on an environment",
+    verdict: "Proven",
+    why: "Every agent's version and sign-in check answers well inside the four seconds the health check allows, and only looks. The check says a key is present, not that it is good.",
+    evidence: [
+      "`claude auth status --json`: about 65 ms. `codex login status`: 10 ms. `opencode auth list --standalone --format json`: about 1 s. `agy login --status`: 100 ms. `pi auth check --provider <name> --json`: 200 ms",
+      "A made-up key in the environment reads as signed in for Claude Code, OpenCode and Pi",
+      "Two commands are not used because they start things: `claude mcp list` starts every server, and `opencode auth list` without `--standalone` leaves a background service running (about 310 MB)",
+    ],
+    builds_on: ["core/src/agents/checks.rs", "core/src/agents.rs"],
+    open: [],
+  },
+  {
+    idea: "Open an agent's sign-in page in the browser on this computer",
+    verdict: "Feasible, needs building",
+    why: "Every agent hands its page to a program: the one `BROWSER` names, or `xdg-open`. Align52 can already open an https address and already puts a folder of its own programs on an environment's `PATH`. It gives a terminal no opener today.",
+    evidence: [
+      "Claude Code and Codex call the program `BROWSER` names, once, with the address. Claude Code also calls an `xdg-open` found on `PATH`",
+      "OpenCode, Pi, and Antigravity when there is a display, call `xdg-open`",
+      "The opener is started and not waited for. It must be one program with no arguments of its own",
+      "A link a person clicks in a terminal already opens in the browser on this computer, on environments too (`ui/src/workspace/terminal.ts`, `host/src/open.rs`)",
+      "The core never sets `BROWSER`; its `open` role opens a folder, not an address (`core/src/remote.rs`)",
+    ],
+    builds_on: ["core/src/roles/shim.rs", "core/src/remote.rs", "host/src/targets/mod.rs", "host/src/open.rs"],
+    open: ["Which session counts as “in front” when a window shows several panes"],
+  },
+  {
+    idea: "Open any program's page, not only an agent's",
+    verdict: "Feasible, needs building",
+    why: "Tried with 19 common tools in containers: 17 handed their page to a stand-in opener. It takes both `BROWSER` and small programs under the names tools call. The two that start no opener print a link, which a person clicks today. No sign-in was completed.",
+    evidence: [
+      "Caught with `BROWSER` and stand-ins named `xdg-open`, `sensible-browser`, `www-browser` and `x-www-browser`: gh, two git credential helpers, npm, az, aws, docker, vercel, wrangler, firebase, terraform, flyctl, heroku, pulumi, kubelogin",
+      "Caught with one more stand-in each: stripe asks `xdg-settings` first whether a browser exists; supabase on a WSL kernel calls only `wslview`",
+      "Not caught: gcloud starts nothing on a machine with no display and takes a pasted code; netlify starts nothing in a container",
+      "`BROWSER` alone is not enough: seven tools ignore it and call `xdg-open`. Stand-ins alone are not enough: npm on a WSL kernel refuses to open anything without `BROWSER`",
+      "The opener has to take the address from its last argument, exit 0 and return at once: npm fails its login on any other exit, and gh, docker, terraform, flyctl, az and aws wait for it to end",
+      "None of the tools opened a page before its sign-in command was given",
+    ],
+    builds_on: ["core/src/roles/shim.rs", "host/src/open.rs"],
+    open: [
+      "A failing opener is called again under other names, up to eight times with one address: this computer has to drop repeats",
+      "A stand-in named `explorer.exe` changes what some tools call, so that name is left out",
+      "On a real WSL distribution some tools start Windows PowerShell by its full path, which opens the browser by itself. Only imitated here",
+      "kubelogin's page is plain http on the environment's loopback, so it waits behind the key",
+      "Not tried: a machine with a desktop, a completed sign-in",
+    ],
+  },
+  {
+    idea: "Carry the sign-in answer back to the environment",
+    verdict: "Feasible, needs building",
+    why: "Both ways were tried with Claude Code as far as a made-up code goes. A connection carried to the environment's loopback port reaches the agent, and a code typed into its terminal is taken. On WSL the browser reaches that port by itself.",
+    evidence: [
+      "A stream from outside the container to its `127.0.0.1:<port>`, with no published port, reached Claude Code's listener. The right `state` made it try the code with its maker; a wrong one got `400 Invalid state parameter` and ended the attempt",
+      "A whole `code#state` typed into the terminal was taken and tried; half a code was turned back with a hint",
+      "On this laptop Windows reached a listener on the WSL distribution's loopback directly, on `127.0.0.1` and on `localhost`",
+      "The app already carries a stream to a loopback port of an environment, for dev-server previews (`host/src/targets/preview.rs`)",
+      "Return ports: Claude Code a different one each time, Codex always 1455, Pi 53692. Codex, Antigravity and Pi each have a way with no return port at all",
+      "Ten of the common tools tried return the same way (the git helpers, az, aws, wrangler, firebase, terraform, pulumi, kubelogin, and gcloud on a machine with a display). The port is in the opened address for all but pulumi, which names it in another field, and kubelogin, whose page is the loopback address itself",
+      "wrangler listens on IPv6 loopback only (`[::1]:8976`), Claude Code on IPv4 only",
+    ],
+    builds_on: ["host/src/targets/preview.rs", "host/src/targets/mux.rs"],
+    open: [
+      "The port is fixed inside the address: if it is taken on this computer, only the pasted code is left",
+      "Claude Code listens on IPv4 only and waits without end, so the app covers `localhost` both ways and sets its own limit",
+      "No sign-in was completed with a real account",
+    ],
+  },
+  {
+    idea: "Bring instructions, skills, commands and settings to an environment",
+    verdict: "Feasible, needs building",
+    why: "Tried for Claude Code: the files copy and an inventory then shows no difference in them. Settings must be merged key by key, because the agent rewrites that file itself. Align52 has no call that writes a person's files to an environment.",
+    evidence: [
+      "After copying `CLAUDE.md`, skills, subagents, commands and keybindings, the only differences left were plugins and servers",
+      "`settings.json` is rewritten by the agent when a plugin or marketplace changes",
+      "No call writes files to an environment, only the core's own upload (`host/src/targets/rollout.rs`)",
+    ],
+    builds_on: ["host/src/targets/rollout.rs", "host/src/targets/stream.rs", "core/src/agents/checks.rs"],
+    open: ["Tried for Claude Code only"],
+  },
+  {
+    idea: "Set up plugins and MCP servers again on an environment",
+    verdict: "Feasible, needs building",
+    why: "Tried for Claude Code: its own commands do it in seconds, with no sign-in and no terminal. Naming plugins in the settings installs nothing by itself.",
+    evidence: [
+      "`claude plugin marketplace add <source>`: 2.3 to 2.7 s. `claude plugin install <plugin>@<marketplace>`: 1.8 to 2.7 s. Afterwards: no differences",
+      "`enabledPlugins` and `extraKnownMarketplaces` alone: the plugin list stayed empty",
+      "`claude mcp add-json <name> -` takes a server's definition on standard input: 0.25 s",
+    ],
+    builds_on: [],
+    open: ["The same for the other four agents, from their documentation only"],
+  },
+  {
+    idea: "A record of what Align52 brought, so that what a person changed there is kept",
+    verdict: "Feasible, needs building",
+    why: "A record of what was written, with a hash each, was enough to tell a file the person changed from one Align52 may write again.",
+    evidence: [
+      "It told apart: unchanged, changed there (kept), changed here (written again), changed on both sides (kept, the new one offered)",
+    ],
+    builds_on: [],
+    open: ["The record has to be per key for `settings.json`", "Where the record is kept: beside the agent's configuration on the environment, or on this computer"],
+  },
+  {
+    idea: "Bring `~/.claude.json`, or MCP server keys with it",
+    verdict: "Not advisable",
+    why: "That file is the machine's identity, its trust in folders and its servers' keys in clear text.",
+    evidence: [
+      "Copied whole, two machines had one `machineID` and `userID`",
+      "A copied trust entry made the new machine start that folder's server unasked",
+      "Three made-up keys travelled in clear text",
+    ],
+    builds_on: [],
+    open: [],
+  },
+  {
+    idea: "Say once where an agent is set up differently from this computer",
+    verdict: "Feasible, needs building",
+    why: "Tried for Claude Code: an inventory with no secret in it takes 0.6 s, and comparing two gives a short list a person can read.",
+    evidence: [
+      "Inventory: version, how installed, signed in or not, plugins, marketplaces, servers (keys as “set”), a hash for each settings key and file: 0.6 s",
+      "The servers are read from the file: `claude mcp list` starts every server and took 6 s with two servers, up to 30 s with a silent one",
+      "Compared: “MCP server poc-http missing there”, “settings key model differs”",
+    ],
+    builds_on: ["core/src/agents/checks.rs", "core/proto/src/args.rs", "ui/src/workspace/environment-agents.ts"],
+    open: ["Tried for Claude Code only"],
+  },
+  {
+    idea: "A sandbox has the person's agents without installing them",
+    verdict: "Proven",
+    why: "One install kept in a volume and mounted read-only into every sandbox worked for Claude Code, Codex and OpenCode, with made-up keys. A few small files written into the sandbox's throwaway home remove the first-run questions, Claude Code's folder-trust question among them: Align52 made the sandbox, so it answers that one too.",
+    evidence: [
+      "A sandbox's start to `claude --version`: 0.85 to 1.4 s with the volume, against 0.75 to 1.1 s for the same sandbox doing nothing. Installing inside would take 22 s and 292 MB of memory",
+      "Filling the volume once with the makers' installers: Claude Code 24 s, Codex 17 s plus 25 s for a second package, OpenCode 11 s",
+      "Ran on Debian 12, Ubuntu 24.04, `node:22` and `python:3.12`, as root and as other users. Alpine needs its own fill for Claude Code and OpenCode",
+      "Left alone, Claude Code downloaded its newest version (305 MB) into the sandbox's memory within 150 s; with `DISABLE_AUTOUPDATER=1` it downloads nothing",
+      "Claude Code with a token still shows its first-run screens; one line in `~/.claude.json` (`hasCompletedOnboarding`) removes them. Observed: the maker's pages do not name that key",
+      "Codex needs `codex login --with-api-key` at start or a provider block in its configuration; a key in the environment alone is not enough. OpenCode asks nothing",
+      "The person's setup, copied into the throwaway home at start: 4 to 21 ms for 60 kB, and the only way of five in which nothing the agent does fails",
+    ],
+    builds_on: ["core/src/sandbox/container.rs"],
+    open: [
+      "Answering the folder question also covers what the folder itself sets up for the agent, such as hooks and servers: they start inside the sandbox unasked. The wall is the sandbox",
+      "In a sandbox the agent's own update is off, so Align52 keeps the shared install fresh. How often is open",
+      "Not tried: a real account, the provider-only network, ARM",
+      "Antigravity runs from the volume and then asks for a Google sign-in; Pi downloads 9 MB of tools at each start",
+    ],
+  },
+  {
+    idea: "A sandbox is chosen for a session, never the usual place",
+    verdict: "Already in the app",
+    why: "Read in the code: this is how the app works today, and the design keeps it. A sandbox is for software a person does not trust, an agent they do not trust, or an agent that should work without asking.",
+    evidence: [
+      "A new session starts on This computer; a pick of another place lasts for that one session (`ui/src/workspace/environments.ts`)",
+      "“Sandbox” is one entry under Environment in the New session sheet, shown for a Git project that has a sandbox image set (`ui/src/workspace/new-session.tsx`, `sandbox.ts`)",
+      "No setting makes a sandbox the usual place",
+      "The release notes: “Try a change in a disposable sandbox. Choose its network access, review the diff, and keep or discard the result.”",
+    ],
+    builds_on: ["ui/src/workspace/new-session.tsx", "ui/src/workspace/environments.ts"],
+    open: [],
+  },
+  {
+    idea: "In a sandbox the agent works without asking",
+    verdict: "Feasible, needs building",
+    why: "The app already starts every agent in a sandbox with its maker's ask-nothing flag. Tried in a plain container, the flag alone leaves Claude Code with a warning screen whose first answer is “No, exit”, and it will not start as root. Two small things, written by Align52, remove both.",
+    evidence: [
+      "For every sandbox the app turns “Allow every permission without asking” on inside it (`host/src/targets/mod.rs`). That adds `--dangerously-skip-permissions` for Claude Code and Antigravity, `--dangerously-bypass-approvals-and-sandbox` for Codex and `--auto` for OpenCode (`core/src/launch.rs`, `core/src/agents/`)",
+      "As root, Claude Code 2.1.346 answers: “--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons”. With `IS_SANDBOX=1` it starts. The app runs a sandbox as root when its image has no ordinary user (`core/src/sandbox/container.rs`), and does not set that variable",
+      "With the flag, a screen comes first: “WARNING: Claude Code running in Bypass Permissions mode”, with “No, exit” before “Yes, I accept”. With `skipDangerousModePermissionPrompt` in the throwaway home's `settings.json` it goes straight to the prompt",
+      "The flag does not answer the folder-trust question; that needs its own entry",
+      "Both makers say the mode is for a sandbox. Claude Code's screen: “a sandboxed container/VM that has restricted internet access”. Codex's help: “environments that are externally sandboxed”",
+    ],
+    builds_on: ["host/src/targets/mod.rs", "core/src/launch.rs", "core/src/sandbox/container.rs"],
+    open: [
+      "The flag was tried in a plain container and the app's part read from its code. The two together, in the app's own sandbox, were not run",
+      "`IS_SANDBOX` and `skipDangerousModePermissionPrompt` were seen to work. Whether the maker documents them was not checked",
+      "Accepting the maker's warning for the person, inside a sandbox only: confirmed by the owner",
+      "Not tried: a turn that runs a tool in this mode; Codex, OpenCode or Antigravity in it",
+    ],
+  },
+  {
+    idea: "Nothing inside a sandbox can change its walls",
+    verdict: "Already in the app",
+    why: "Read in the code, not tested: a sandbox's image, network and folders are fixed by this computer when it starts, and the sandbox holds nothing of this computer that could move them.",
+    evidence: [
+      "The walls are the options the container is started with: no capabilities, a read-only system, the project folder as the only folder, and the network the project names (`core/src/sandbox/container.rs`)",
+      "No home folder, key file, Docker socket or socket of this computer's core is mounted; a test in the app forbids the Docker socket",
+      "“Only a workspace window can manage sandboxes.” (`host/src/sandbox.rs`)",
+      "A session in a sandbox talks to a core of its own inside the sandbox. The project's sandbox settings are kept in this computer's core",
+      "Also with the network on Full, this computer's own addresses and private networks are refused (`core/src/sandbox/proxy.rs`, `address_policy.rs`)",
+    ],
+    builds_on: ["core/src/sandbox/container.rs", "core/src/sandbox/proxy.rs", "host/src/sandbox.rs"],
+    open: [
+      "Three requests do reach this computer from inside a sandbox: opening a folder in a window, using the speech key after it was granted, and forwarding a linked board. None changes a sandbox. Each deserves a look once sandboxes are for software that is not trusted",
+      "The image the person names is also what the sandbox's network gate runs from",
+    ],
+  },
+  {
+    idea: "An agent outside a sandbox sets one up",
+    verdict: "Feasible, needs building",
+    why: "No command an agent can run starts or changes a sandbox today; only a window of the app can. The pieces are there: every session has the `align52` command, and a sandbox's two settings live in the project's record on this computer. One more word for that command would do what the New session sheet does, and a session inside a sandbox would not have it.",
+    evidence: [
+      "Every session has `align52` on its path, with words such as `show`, `note`, `preview` and `open` (`core/src/main.rs`). None is about sandboxes",
+      "The project's sandbox image and network are fields of its record in this computer's core (`core/proto/src/records.rs`)",
+      "A program running as the person on this computer can already change a project's record through the core's socket (`core/src/handshake.rs`). An agent outside a sandbox gains no power it does not have",
+      "Starting a sandbox is accepted from a window of the app only (`host/src/sandbox.rs`)",
+    ],
+    builds_on: ["core/src/main.rs", "host/src/sandbox.rs", "core/proto/src/records.rs"],
+    open: [
+      "An agent outside can be talked into it by what it reads, also by text that came out of a sandbox. So Align52 says once, in the session, when an agent and not the person set a sandbox up, and with which network",
+      "A change applies to the next sandbox. One that is running keeps the walls it started with",
+    ],
+  },
+  {
+    idea: "One sign-in for every sandbox",
+    verdict: "Feasible, needs building",
+    why: "This is the way Claude Code's maker documents for containers: `claude setup-token` gives a one-year token to put in the environment. Align52 already sends a start command's `NAME=value` to a sandbox. Anything running in the sandbox can read the token.",
+    evidence: [
+      "With only `CLAUDE_CODE_OAUTH_TOKEN` set, `claude auth status --json` reports `\"loggedIn\": true`, `authMethod` `oauth_token`",
+      "In the sandbox, a child process could read the token through `/proc`",
+      "`claude setup-token` starts like a sign-in and asks for inference only (`scope=user:inference`)",
+      "An agent's saved start command with its private `NAME=value` prefix already reaches a sandbox",
+    ],
+    builds_on: ["core/src/secrets.rs", "core/src/store/launch_commands.rs", "ui/src/workspace/sandbox-settings.tsx"],
+    open: ["Keep the token in this computer's vault, in place of a start command", "Not run with a real token", "The same for the other four agents",
+      "That the token can be read inside the sandbox is accepted by the owner. With the network on Full, a program there could also send it away, so that setting says so"],
+  },
+  {
+    idea: "An API key reaches a sandbox through Align52, and never enters it",
+    verdict: "Proven",
+    why: "A proxy that adds the key worked with Claude Code, and the sandbox held only a placeholder. Any process in the sandbox can use the key through the proxy while the sandbox lives; none can take it away.",
+    evidence: [
+      "Sandbox on a network with no way out, `ANTHROPIC_BASE_URL` set to the proxy and a placeholder for a key: `claude -p` finished a turn against a stand-in provider",
+      "The stand-in received the proxy's key and never the placeholder. The key was in no process's environment and in no file in the sandbox",
+      "One request reached the real provider, which refused the made-up key",
+      "The agent sent `POST /v1/messages?beta=true` and `HEAD /api/hello`; with `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` it tried no other host",
+    ],
+    builds_on: ["core/src/sandbox/proxy.rs", "core/src/sandbox/container.rs", "core/proto/src/sandbox.rs", "core/src/secrets.rs"],
+    open: [
+      "Align52's sandbox proxy passes encrypted connections through today and would have to answer plain requests itself",
+      "“The Provider only sandbox network refuses a custom model address.” (`core/src/agents.rs`): the proxy's own address has to be the exception",
+      "Tried with Claude Code only",
+    ],
+  },
+  {
+    idea: "A subscription sign-in added by the proxy",
+    verdict: "Not advisable",
+    why: "Not needed and not tried: a subscription uses its maker's token. Adding a sign-in in a proxy would need one more flag on every request, and the maker's terms read first.",
+    evidence: [
+      "With a token the agent added `oauth-2025-04-20` to its `anthropic-beta` header; with a placeholder key it does not",
+    ],
+    builds_on: [],
+    open: [],
+  },
+  {
+    idea: "Mount or copy the sign-in file into a sandbox",
+    verdict: "Not advisable",
+    why: "It reads as signed in, and then breaks: once it is out of date the agent tries to renew it, cannot write it back, and ends refused. The file is readable by anything in the sandbox.",
+    evidence: [
+      "A made-up `~/.claude/.credentials.json`, mounted read-only: `\"loggedIn\": true` whatever its date",
+      "Out of date: “OAuth refresh failed”, then “backend write failed”, then refused",
+      "Claude Code's maker documents no copying of this file. Codex's documents copying `~/.codex/auth.json`; OpenCode has `opencode auth export`",
+    ],
+    builds_on: [],
+    open: [],
+  },
+  {
+    idea: "Hold an environment on the version this computer has",
+    verdict: "Not advisable",
+    why: "It can be done for three of the five agents, and is left out: agents update themselves as their makers intend, and holding versions would need a pane to manage them.",
+    evidence: [
+      "Claude Code: `curl -fsSL https://claude.ai/install.sh | bash -s 2.1.340` installed 2.1.340 in 28 s. Codex: `CODEX_RELEASE=0.177.3` worked. OpenCode: `VERSION=2.5.0` worked",
+      "Antigravity and Pi: no way to fix a version",
+      "Seen: Claude Code 2.1.332 in one environment and 2.1.346 in another on the same day",
+    ],
+    builds_on: [],
+    open: [],
+  },
+  {
+    idea: "Four switches in place of a table of rules",
+    verdict: "Feasible, needs building",
+    why: "What Align52 does for an agent is fixed, and four switches turn whole parts of it off. They are kept on this computer, where start commands for environments are already kept and judged.",
+    evidence: ["Start commands for an environment are kept in `environments.json` on this computer and judged there (`host/src/targets/store.rs`)"],
+    builds_on: ["host/src/targets/store.rs", "ui/src/workspace/settings.tsx"],
+    open: ["Whether Align52 can learn by itself that other people use a machine"],
+  },
+];
+
+const RULES = [
+  { n: 1, rule: "Align52 installs an agent only with its maker's own installer, as you, with no administrator rights. The command can be read before it runs.", because: "A command that an environment sends could be anything, and it would run as you." },
+  { n: 2, rule: "After installing, Align52 leaves an agent's version alone. Agents update themselves as their makers intend. In a sandbox, where an agent cannot update itself, Align52 keeps the shared install fresh.", because: "Holding versions would need a pane to manage them. Left alone in a sandbox, an agent downloaded its update into memory every time." },
+  { n: 3, rule: "Finding out whether an agent is there and signed in only looks. It starts no server, no hook and no sign-in.", because: "`claude mcp list` starts every server it lists. A check that does that is not a check." },
+  { n: 4, rule: "A page opens by itself only when a program in the session in front asks for it, only if it is https, and the session says which host opened. Anything else waits behind one key.", because: "That is what a terminal on this computer does. A page nobody asked for is how a sign-in is taken." },
+  { n: 5, rule: "An answer is carried back only to the port the opened page names, only for that sign-in, for at most ten minutes.", because: "Anything else would leave a door from this computer into the environment." },
+  { n: 6, rule: "Keys and sign-ins stay on this computer. A sandbox gets a sign-in only the way its maker documents, and a key only through Align52.", because: "Claude Code's maker gives a token made for this. Its sign-in file, copied, breaks when it is renewed." },
+  { n: 7, rule: "Your setup is brought only into the agent's own configuration place, and Align52 keeps a record of what it wrote.", because: "What Align52 put on a machine can be told from what you put there, and taken away again." },
+  { n: 8, rule: "A machine's identity, its trust in folders, its history and its servers' keys are never brought. Only in a sandbox does Align52 answer an agent's folder question itself.", because: "Copied trust made a new machine start a folder's server unasked. A sandbox is Align52's own making, with the one folder it put there, and the wall is the sandbox." },
+  { n: 9, rule: "What you changed on an environment is kept. A difference is said once, and never put right silently.", because: "Two machines may differ on purpose. Only you know which." },
+  { n: 10, rule: "A machine marked as used by other people gets no setup and no help with signing in.", because: "Other people there may be able to read what is kept on it." },
+  { n: 11, rule: "The switches live on this computer. An environment cannot change them.", because: "A machine that could loosen its own rules would have none." },
+  { n: 12, rule: "What Align52 tells you in a session leaves by itself once you have seen it. Only a question waits, and it can be closed.", because: "A line that stays is one more thing in the pane to look after." },
+  { n: 13, rule: "A sandbox is something you choose for a session. Align52 never puts a session into one by itself, and no setting makes it the usual place.", because: "A sandbox is a wall for when you want one: software you do not trust, an agent you do not trust, or an agent that should work without asking. Everything else works the way you are used to." },
+  { n: 14, rule: "A sandbox's walls are set from outside it: by you, or by an agent you run outside it. Nothing inside can change them, and a running sandbox keeps the walls it started with.", because: "A sandbox that could open its own door would not be one." },
+  { n: 15, rule: "When an agent, and not you, set a sandbox up, Align52 says so once, with what the sandbox can reach.", because: "An agent can be talked into things by what it reads. You should know which walls it chose." },
+  { n: 16, rule: "Align52 lets an agent work without asking by itself only inside a sandbox.", because: "The agents' makers say that way of working is for a sandbox. Outside one it stays your own setting, off unless you turn it on." },
+];
+const DECISIONS = [
+  { question: "A home folder on a Windows drive", outcome: "No choice. Align52 says in one sentence why it cannot run there.", why: "Nobody should have to weigh privacy trade-offs to connect. This one is built." },
+  { question: "Pages from environments", outcome: "Any program, not only an agent's sign-in. They open in the default browser when asked from the session in front.", why: "The owner expects a link to open in their browser, `gh auth login` included." },
+  { question: "A key for sandboxes", outcome: "Align52 picks: a key goes through Align52, a subscription uses its maker's token, made once.", why: "A person cannot be asked to choose between two mechanisms." },
+  { question: "What an environment is compared with", outcome: "This computer.", why: "“Use them like I am used to using them.”" },
+  { question: "Agents in sandboxes", outcome: "They are simply there. Align52 keeps one install per agent for all sandboxes.", why: "No decision per sandbox. Tried: it adds about a tenth of a second to a sandbox's start." },
+  { question: "The folder-trust question in a sandbox", outcome: "Align52 answers it. Every sandbox starts with its project folder trusted, and the person is spared the click.", why: "The owner: it is a sandbox, and Align52 made it. Tried: one entry in the sandbox's throwaway home, and nothing is asked." },
+  { question: "A subscription's sign-in inside a sandbox", outcome: "Accepted. Anything running in the sandbox can read it. The help page says so in one sentence, and the sandbox reaches only model providers unless its network is opened.", why: "It is how the maker's documented way works. The owner: “that should be fine.”" },
+  { question: "Where sandboxes stand", outcome: "A capability, not the usual way of working. Chosen for a session, with two settings if needed, set from outside it by the person or by an agent outside. Never from inside.", why: "The owner: a sandbox is for looking at software that is suspect, for an agent you do not trust, or for running one with no guardrails." },
+  { question: "The maker's warning when an agent works without asking", outcome: "Align52 accepts it inside a sandbox, so the agent starts at its prompt.", why: "The app already starts every sandboxed agent that way, and the warning's first answer is “No, exit”. Confirmed by the owner." },
+  { question: "Updates", outcome: "Agents update themselves as their makers intend. Versions are not held and not flagged.", why: "No version management pane." },
+];
+
+/* ══ Views ══════════════════════════════════════════════════════════════════════════════════════════════════════ */
+const VIEWS = [
+  { id: 'bring', n: 1, name: 'Bring my agents', states: [['offer', 'Offer'], ['offer-2', 'Offer, two agents'], ['installing', 'Installing'], ['signing-in', 'Signing in'], ['bringing', 'Bringing'], ['ready', 'Ready'], ['failed', 'Failed']] },
+  { id: 'sign-in', n: 2, name: 'Sign in', states: [['opened', 'Page opened'], ['signed-in', 'Signed in'], ['paste', 'Paste the code'], ['timed-out', 'Timed out']] },
+  { id: 'links', n: 3, name: 'Pages from an environment', states: [['opened', 'Opened'], ['behind', 'From a session behind'], ['held', 'Held'], ['return', 'With an answer back']] },
+  { id: 'sandbox', n: 4, name: 'Sandboxes', states: [['choose', 'Choosing one'], ['first', 'First sandbox'], ['ready', 'Ready'], ['key', 'With an API key'], ['walls', 'Its two settings'], ['agent', 'Set up by an agent']] },
+  { id: 'step', n: 5, name: 'Out of step', states: [['none', 'Nothing differs'], ['setup', 'Setup differs'], ['signed-out', 'Not signed in'], ['account', 'Another account'], ['left', 'After “Leave it”']] },
+  { id: 'settings', n: 6, name: 'Settings', states: [['agents', 'Agents'], ['environment', 'An environment']] },
+  { id: 'help', n: 7, name: 'Help page' },
+  { id: 'feasibility', n: 8, name: 'Feasibility', ref: true },
+  { id: 'words', n: 9, name: 'What Align52 keeps to', ref: true },
+  { id: 'decisions', n: 10, name: 'Decisions', ref: true },
+];
+const UBUNTU = 'Ubuntu (WSL 2)', BOX = 'build-box (SSH)';
+
+/* ── Marks and icons: agents' marks from ui/src/marks.ts and ui/public/marks/, icons from ui/src/ui.tsx,
+      environment marks from ui/src/workspace/environment-mark.tsx. ─────────────────────────────────────────────── */
+const P = {
+  claude: 'm4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z',
+  openai: 'M9.322 8.9V6.734C9.322 6.552 9.39 6.415 9.549 6.324L13.903 3.817C14.496 3.475 15.203 3.315 15.932 3.315C18.667 3.315 20.4 5.435 20.4 7.692C20.4 7.851 20.4 8.034 20.377 8.216L15.863 5.572C15.59 5.412 15.316 5.412 15.043 5.572L9.322 8.9ZM19.488 17.334V12.16C19.488 11.84 19.351 11.612 19.078 11.453L13.356 8.125L15.225 7.054C15.385 6.962 15.522 6.962 15.681 7.054L20.035 9.561C21.289 10.291 22.132 11.84 22.132 13.345C22.132 15.077 21.107 16.673 19.488 17.334V17.334ZM7.977 12.775L6.107 11.681C5.948 11.59 5.879 11.453 5.879 11.271V6.256C5.879 3.817 7.749 1.971 10.279 1.971C11.236 1.971 12.125 2.29 12.878 2.859L8.387 5.458C8.114 5.618 7.977 5.846 7.977 6.165V12.775V12.775ZM12 15.1L9.322 13.596V10.405L12 8.9L14.678 10.405V13.596L12 15.1ZM13.721 22.03C12.764 22.03 11.875 21.711 11.122 21.141L15.613 18.542C15.886 18.383 16.023 18.155 16.023 17.836V11.225L17.915 12.319C18.075 12.41 18.143 12.547 18.143 12.729V17.744C18.143 20.183 16.251 22.03 13.721 22.03V22.03ZM8.318 16.947L3.965 14.439C2.711 13.71 1.867 12.16 1.867 10.655C1.867 8.9 2.916 7.327 4.534 6.666V11.863C4.534 12.183 4.671 12.411 4.945 12.57L10.644 15.875L8.774 16.947C8.615 17.038 8.478 17.038 8.318 16.947ZM8.068 20.685C5.492 20.685 3.6 18.747 3.6 16.354C3.6 16.172 3.623 15.989 3.646 15.807L8.136 18.405C8.41 18.565 8.683 18.565 8.957 18.405L14.678 15.1V17.266C14.678 17.448 14.61 17.585 14.45 17.676L10.096 20.184C9.504 20.526 8.797 20.685 8.068 20.685ZM13.721 23.397C16.479 23.397 18.781 21.437 19.306 18.838C21.859 18.177 23.5 15.784 23.5 13.345C23.5 11.749 22.816 10.199 21.585 9.082C21.699 8.604 21.768 8.125 21.768 7.646C21.768 4.387 19.123 1.947 16.069 1.947C15.453 1.947 14.861 2.039 14.268 2.244C13.242 1.241 11.829 0.603 10.279 0.603C7.521 0.603 5.218 2.563 4.694 5.162C2.141 5.823 0.5 8.216 0.5 10.655C0.5 12.251 1.184 13.801 2.415 14.918C2.301 15.396 2.232 15.875 2.232 16.354C2.232 19.613 4.876 22.052 7.931 22.052C8.546 22.052 9.139 21.961 9.732 21.756C10.757 22.759 12.171 23.397 13.721 23.397Z',
+  ubuntu: 'M1501 1597Q1621 1597 1706.0 1512.0Q1791 1427 1791 1306Q1791 1186 1706.0 1101.0Q1621 1016 1501 1016Q1380 1016 1295.0 1101.0Q1210 1186 1210 1306Q1210 1427 1295.0 1512.0Q1380 1597 1501 1597ZM1103 1567H1172Q1110 1489 1090 1396L1082 1328Q910 1328 759 1247Q610 1167 514 1024Q448 1064 377 1080Q339 1088 292 1088H270Q395 1312 620 1441Q846 1572 1103 1567ZM1889 1144Q2107 810 2026 417Q1979 201 1842 28Q1807 157 1701 242Q1765 348 1791 469Q1846 722 1727 952Q1838 1022 1889 1144ZM1842 28ZM292 960Q412 960 497.0 875.0Q582 790 582 670Q582 549 497.0 464.0Q412 379 292 379Q171 379 86.0 464.0Q1 549 1 670Q1 790 86.0 875.0Q171 960 292 960ZM462 289Q619 -9 945 -78Q979 -86 1018 -91Q1022 -225 1103 -335Q1000 -335 898 -314Q665 -264 484 -111Q306 39 215 259Q342 234 462 289ZM1641 127Q1727 41 1727 -81Q1727 -202 1641 -286Q1556 -369 1435.5 -369.0Q1315 -369 1231 -286Q1146 -202 1146 -81Q1146 42 1231.0 127.0Q1316 212 1436.0 212.0Q1556 212 1641 127Z',
+  docker: 'M1120 677H909V867H1120ZM1120 1331V1137H909V1331ZM1371 868V677H1159V868ZM871 1098V906H659V1098ZM1120 1098V906H909V1098ZM2006 779 2048 750Q2046 746 2040.0 733.0Q2034 720 2029.0 709.5Q2024 699 2021 695Q2003 660 1979.0 634.0Q1955 608 1926.5 593.0Q1898 578 1873.0 568.5Q1848 559 1817.5 555.5Q1787 552 1770.0 551.5Q1753 551 1729 551Q1599 235 1327.5 66.0Q1056 -103 678 -103Q330 -103 149 109Q61 214 24.5 357.5Q-12 501 9 628H1399Q1489 627 1554 662Q1509 738 1514.0 831.0Q1519 924 1565 994L1596 1039L1640 1009Q1758 919 1772 806Q1833 818 1902.5 810.0Q1972 802 2006 779ZM371 868V677H160V868ZM620 868V677H409V868ZM871 868V677H659V868ZM620 1098V906H409V1098Z',
+  agy: 'M144.248 149.062C151.748 154.688 162.998 150.938 152.685 140.625C121.748 110.625 128.31 28.125 89.8727 28.125C51.4352 28.125 57.9977 110.625 27.0602 140.625C15.8102 151.875 27.9977 154.688 35.4977 149.062C64.5602 129.375 62.6852 94.6875 89.8727 94.6875C117.06 94.6875 115.185 129.375 144.248 149.062Z',
+};
+const AGENTS = { claude: 'Claude Code', codex: 'Codex', opencode: 'OpenCode', agy: 'Antigravity', pi: 'Pi' };
+function mark(agent, tone) {
+  const inner = {
+    claude: `<path fill="var(--agent-claude)" d="${P.claude}" transform="translate(5.5 5.5) scale(.542)"/>`,
+    codex: `<path fill="var(--agent-codex)" d="${P.openai}" transform="translate(5.5 5.5) scale(.542)"/>`,
+    opencode: `<svg x="5.5" y="5.5" width="13" height="13" viewBox="0 0 240 300"><path d="M180 240H60V120H180V240Z" fill="#EEEEEE" fill-opacity=".28"/><path d="M180 60H60V240H180V60ZM240 300H0V0H240V300Z" fill="#EEEEEE"/></svg>`,
+    agy: `<svg x="3.5" y="3.5" width="17" height="17" viewBox="0 0 180 180"><path fill="var(--agent-agy)" d="${P.agy}"/></svg>`,
+    pi: `<svg x="5.75" y="5.75" width="12.5" height="12.5" viewBox="0 0 560 560"><path fill="#f1be58" d="M560 560H420V280H560V560Z"/><path fill="#f08f88" d="M420 0V280H280V140H0V0H420Z"/><path fill="#4d9abf" d="M140 560H0V140H140V280H280V420H140V560Z"/></svg>`,
+  }[agent];
+  return `<svg class="amark" viewBox="4 4 16 16" aria-hidden="true"${tone ? ` data-tone="${tone}"` : ''}>${inner}</svg>`;
+}
+const ICONS = {
+  chev: 'M6 3.75L10.25 8 6 12.25', term: 'M3 4.75L6.25 8 3 11.25M8.25 11.5h4.75', check: 'M3.25 8.25l3 3 6.5-6.5',
+  plus: 'M8 3.25v9.5M3.25 8h9.5', x: 'M4.5 4.5l7 7M11.5 4.5l-7 7', computer: 'M2 3h12v8.5H2zM8 11.5v2M5 13.5h6',
+  host: 'M2.25 2.5h11.5V8H2.25zM2.25 9.5h11.5v4H2.25zM4 5.25h1M4 11.5h1', folder: 'M2.25 4.25h4l1.5 1.75h6v6.75H2.25z',
+  lock: 'M4 7.25h8v6H4zM5.75 7.25V5.5a2.25 2.25 0 0 1 4.5 0v1.75',
+};
+const icon = n => `<svg class="i" data-icon="${n}" viewBox="0 0 16 16" aria-hidden="true"><path d="${ICONS[n]}"/></svg>`;
+/* The sidebar's top row and foot, as design/sidebar-icons/index.html draws them (placement d, the sliders icon). */
+const BRAND = '<path d="M 2 14 L 4.9 4.7 Q 5.7 2 8.3 2 H 10 Q 9 2.4 8.5 4 L 6.1 11.2 Q 5.2 14 2 14 Z"/><path d="M 10 2 Q 10.9 2 11.3 3.4 L 14 14 Q 11.1 14 10.3 11 L 10 10 Q 11.2 9.1 11.3 7.8 Q 10.7 9.3 9 10 L 7 11 Q 7.5 9.1 8.6 8.4 L 9.1 8.1 L 8.5 5.6 L 9.1 3.2 Q 9.4 2 10 2 Z"/>';
+const SIDE_IC = {
+  menu: '<path d="M2.75 4.75h10.5M2.75 8h10.5M2.75 11.25h10.5"/>',
+  sidebar: '<rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.25"/><path d="M5.75 2.75v10.5"/>',
+  stats: '<path d="M3.25 12.75V8M8 12.75V3.25M12.75 12.75v-6.5M1.75 12.75h12.5"/>',
+  sliders: '<path d="M2 5h5.25M11.25 5H14M2 11h2.75M8.75 11H14"/><circle cx="9.25" cy="5" r="2"/><circle cx="6.75" cy="11" r="2"/>',
+};
+const sideKey = (n, label, short, o = {}) => `<span class="kw"><button class="kit-key" type="button" data-rank="quiet" data-square aria-label="${label}" tabindex="-1"><svg class="i" viewBox="0 0 16 16" aria-hidden="true">${SIDE_IC[n]}</svg></button><span class="key-hint${o.below ? ' below' : ''}${o.left ? ' left' : ''}" aria-hidden="true">${label}${short ? `<kbd>${short}</kbd>` : ''}</span></span>`;
+/* What the app already reads of each agent's limits (the figures are that page's samples). */
+const LIM = { claude: ['Claude Code', 59, '21 Dec 00:40', 67, '18:40'], codex: ['Codex', 34, '19 Dec 09:10', 42, '19:05'] };
+const limKey = a => { const [name, p, resets, five, fiveResets] = LIM[a]; return `<span class="kw"><button class="kit-key" type="button" data-rank="quiet" data-square aria-label="${name}" tabindex="-1"><svg class="ring-o" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11"/><circle class="used" cx="12" cy="12" r="11" pathLength="100" stroke-dasharray="${p} 100"/><path fill="var(--agent-${a})" d="${a === 'codex' ? P.openai : P[a]}" transform="translate(5.5 5.5) scale(.542)"/></svg></button><span class="key-hint two left" aria-hidden="true"><b>${name}</b><span>Weekly ${p}\u00a0% · resets ${resets}</span><span>Five hours ${five}\u00a0% · resets ${fiveResets}</span></span></span>`; };
+const sideTop = () => `<div class="side-top">${sideKey('menu', 'Menu', 'Alt', { below: 1, left: 1 })}<span class="side-brand"><svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">${BRAND}</svg></span>${sideKey('sidebar', 'Hide sidebar', 'Ctrl+Shift+S', { below: 1 })}</div>`;
+const sideFoot = waits => `<footer class="side-foot"><div class="foot-limits">${limKey('claude')}${limKey('codex')}</div>${waits ? `<span class="kw pull"><button class="kit-key foot-waits" type="button" data-rank="quiet" tabindex="-1"><span>1 waits</span></button><span class="key-hint left" aria-hidden="true">${waits} waits on you</span></span>` : ''}<span class="foot-keys">${sideKey('sliders', 'Settings', 'Ctrl+,')}</span></footer>`;
+function envMark(kind) {
+  if (kind === 'ubuntu') return `<svg class="env-mark env-ubuntu" viewBox="1 -1597 2047 1966" aria-hidden="true"><path fill="currentColor" transform="scale(1,-1)" d="${P.ubuntu}"/></svg>`;
+  if (kind === 'docker') return `<svg class="env-mark env-docker" viewBox="1.33 -1331 2046.67 1434" aria-hidden="true"><path fill="currentColor" transform="scale(1,-1)" d="${P.docker}"/></svg>`;
+  return `<span class="env-mark" aria-hidden="true">${icon(kind)}</span>`;
+}
+
+/* The state signs: a solid square, a weave and a square come apart (ui/src/kit/state.tsx SIGN_CELLS); the open ring of
+   an agent that is not signed in; the not-equal sign of "differs" (state.tsx ChangedSign). */
+const CELLS = { draft: ['X.X.', '.X.X', 'X.X.', '.X.X'], gone: ['XX..', 'X.X.', '...X', '.X..'] };
+const cellPath = k => CELLS[k].map((row, y) => [...row].map((c, x) => c === 'X' ? `M${x * 3} ${y * 3}h3v3h-3z` : '').join('')).join('');
+const NEQ = '<path d="M2 4.25h8M2 7.75h8M8.25 1.75l-4.5 8.5"/>';
+function signSvg(k) {
+  if (k === 'ok') return '<svg viewBox="0 0 12 12" aria-hidden="true"><rect x=".5" y=".5" width="11" height="11" rx="2"/></svg>';
+  if (k === 'asks') return '<svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.6" pathLength="100" stroke-dasharray="72 100" transform="rotate(-50 6 6)"/></svg>';
+  if (k === 'differs' || k === 'differs-asks') return `<svg viewBox="0 0 12 12" aria-hidden="true">${NEQ}</svg>`;
+  if (k === 'failed') return '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>';
+  if (k === 'lock') return `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="${ICONS.lock}"/></svg>`;
+  return `<svg viewBox="0 0 12 12" aria-hidden="true" shape-rendering="crispEdges"><path d="${cellPath(k)}"/></svg>`;
+}
+const sign = (k, words, title) => `<span class="sign" data-k="${k}"${title ? ` title="${esc(title)}"` : ''}>${signSvg(k)}<span>${words}</span></span>`;
+
+const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const rich = s => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>');
+function key(label, o = {}) {
+  const a = [`class="kit-key"`, `type="button"`, `data-rank="${o.rank || 'ordinary'}"`];
+  if (o.go) a.push(`data-go="${o.go}"`);
+  if (o.act) a.push(`data-act="${o.act}"`);
+  if (o.k || o.go || o.act) a.push(`data-k="${o.k || o.go || o.act}"`);
+  if (o.tone) a.push(`data-tone="${o.tone}"`);
+  if (o.off) a.push('disabled');
+  if (o.title) a.push(`title="${esc(o.title)}"`);
+  return `<button ${a.join(' ')}>${o.icon ? icon(o.icon) : ''}<span>${label}</span>${o.cap ? `<kbd>${o.cap}</kbd>` : ''}</button>`;
+}
+
+/* ── The window: the sidebar with its top row and foot, and a deck of one pane (ui/src/workspace/window.css, sidebar.tsx). ──────────────────────── */
+function win({ tab, pane, popup = '', sel = -1, told = null, ask = null, split = false, waits = null }) {
+  /* The session that waits for the person, if one does: named by the state, or the one whose question is in the attention colour. */
+  const waiting = ['Fix the cart total', 'Add an address check', 'Speed up the tests', 'Try the new parser', 'Rewrite the install page', 'build-box'][waits ?? (ask && ask.tone === 'asks' ? ask.i : -1)];
+  if (!told && ask && (ui.closed || ask.always)) told = ask;
+  const tt = ui.closed ? 'button' : 'span';
+  const s = (i, agent, name, where) => `<div class="row s${i === sel ? ' sel' : ''}${told && i === told.i ? ' told' : ''}">${agent ? mark(agent) : icon('term')}<span class="lbl">${name}</span>${where ? `<span class="where">${where}</span>` : ''}${
+    told && i === told.i ? `<${tt}${ui.closed ? ' type="button" data-act="reopen" data-k="reopen" title="Show it again"' : ''} class="told-facts" data-tone="${told.tone || ''}"><svg viewBox="0 0 12 12" aria-hidden="true">${told.glyph || NEQ}</svg>${told.text}</${tt}>` : ''}</div>`;
+  return `<div class="win">
+  <aside class="side">
+    ${sideTop()}
+    <div class="sec">Workspaces</div>
+    <div class="ws"><div class="row w">${icon('chev')}web-shop</div>
+      ${s(0, 'codex', 'Fix the cart total', '')}${s(1, 'claude', 'Add an address check', 'Ubuntu')}${s(2, 'claude', 'Speed up the tests', 'build-box')}${s(3, 'claude', 'Try the new parser', 'Sandbox')}${s(5, '', 'build-box', 'build-box')}</div>
+    <div class="ws"><div class="row w">${icon('chev')}docs-site</div>${s(4, 'pi', 'Rewrite the install page', '')}</div>
+    ${sideFoot(waiting)}
+  </aside>
+  <div class="deck">
+    <div class="tabs"><div class="tab on">${tab}</div><div class="wc" aria-hidden="true"><span><svg viewBox="0 0 10 10"><path d="M0 5h10"/></svg></span><span><svg viewBox="0 0 10 10"><path d="M.5 .5h9v9h-9z"/></svg></span><span><svg viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10"/></svg></span></div></div>
+    <div class="pane${split ? ' split' : ''}">${pane}</div>
+  </div>
+
+  ${popup}
+</div>`;
+}
+const sheet = (size, title, body, foot = '', sub = '') => `<div class="popup"><div class="scrim"></div><div class="sheet ${size}" role="dialog" aria-label="${esc(title)}">
+  <div class="sh-h"><h2>${title}</h2>${sub ? `<span>${sub}</span>` : ''}</div>${body}${foot ? `<div class="sh-f">${foot}</div>` : ''}</div></div>`;
+const SECTIONS = ['General', 'Agents', 'Projects', 'Environments', 'Appearance', 'Voice'];
+const settings = (section, pane) => sheet('lg tall', 'Settings', `<div class="sh-b has-settings"><div class="settings">
+  <div class="set-nav">${SECTIONS.map(s => `<span${s === section ? ' aria-current="true"' : ''}>${s}</span>`).join('')}</div>
+  <div class="set-pane">${pane}</div></div></div>`);
+const term = lines => `<div class="term" tabindex="0">${lines.join('\n')}</div>`;
+const idleTerm = term(['<span class="p">you@this-computer</span>:<span class="b">~/web-shop</span>$ <span class="cur"></span>']);
+const shellTab = (label, where) => `${icon('term')}<span>${label}</span>${where ? `<span class="env-tag">${where}</span>` : ''}`;
+
+/* ── Shared: what the mock remembers, a step of a first connection, a switch, Settings › Environments ─────────── */
+const ui = { ticks: { claude: true, codex: true }, show: false, brought: false, closed: false, sw: { bring: true, pages: true, sandboxes: true, shared: false }, net: 'providers' };
+const rtStage = (n, name, detail, m, wait) => `<div class="rt-stage"${wait ? ' data-wait' : ''}><span class="rt-num">${n}</span><span class="rt-stage-name">${name}</span><span class="rt-stage-detail">${detail}</span><span class="rt-stage-mark">${m}</span></div>`;
+const sw = (id, name) => `<button class="switch" type="button" role="switch" aria-checked="${!!ui.sw[id]}" aria-label="${esc(name)}" data-act="sw:${id}" data-k="sw:${id}"><span></span></button>`;
+const setRow = (id, name, hint) => `<div class="set sw"><span class="t">${name}</span>${sw(id, name)}<span class="hint">${hint}</span></div>`;
+const strip = (s, lead, title, sub, keys, more = '') => `${more ? `<div class="strip-more">${more}</div>` : ''}<div class="strip" data-s="${s}">${lead}<div class="strip-words"><b>${title}</b><span>${sub}</span></div>${keys}</div>`;
+const CLOSE = '<button class="kit-key" type="button" data-rank="quiet" data-square aria-label="Close" title="Close. The sign on the session’s row brings it back." data-act="close" data-k="close"><svg class="i" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg></button>';
+/* A strip that only tells leaves by itself (data-tell: see render). A strip that asks waits, and can be closed. */
+const tellStrip = (...a) => strip(...a).replace('<div class="strip"', '<div class="strip" data-tell');
+const askStrip = (st, lead, title, sub, keys, more) => ui.closed ? '' : strip(st, lead, title, sub, keys + CLOSE, more);
+const TELLS = 'It only tells, so it leaves by itself after a few seconds, or at once when the person types in the session. Nothing of it stays in the pane.';
+const ASKS = 'It asks, so it waits until it is answered, and it has a quiet way to close it. Closed, it is gone from the pane: the quiet sign on the session’s row in the sidebar is what remains, and choosing that brings it back.';
+const RING = '<circle cx="6" cy="6" r="4.6" pathLength="100" stroke-dasharray="72 100" transform="rotate(-50 6 6)"/>';
+const agentTerm = (where, more = []) => term([`<span class="d">Claude Code 2.1.346 · ${where}</span>`, '', ...more, '<span class="d">&gt;</span> <span class="cur"></span>']);
+function envPane(o = {}) {
+  const cmd = (agent, program, value) => `<div class="agent-command">${icon('term')}${
+    value ? `<div class="ag-cmd" tabindex="0" role="textbox" aria-label="Command that starts ${AGENTS[agent]}">${value}</div>`
+          : `<input class="ag-cmd" aria-label="Command that starts ${AGENTS[agent]}" placeholder="${program}" spellcheck="false" autocomplete="off">`}</div>`;
+  const row = (agent, ver, state, program, k = '<span></span>', q = {}) => `<div class="env-agent${q.arrived ? ' arrived' : ''}">
+      <span class="agent-name">${mark(agent, q.quiet ? 'quiet' : '')}<b>${AGENTS[agent]}</b></span><span class="ver">${ver}</span>${state}${cmd(agent, program, q.value)}${k}</div>`;
+  const agents = [
+    o.signedIn ? row('claude', '2.1.346', sign('ok', 'Signed in'), 'claude', undefined, { arrived: o.arrived })
+               : row('claude', '2.1.346', sign('asks', 'Not signed in'), 'claude', key('Sign in', { go: 'sign-in/opened', title: 'Sign in to Claude Code on ' + UBUNTU }), { quiet: true }),
+    row('codex', '0.177.4', sign('ok', 'Signed in'), 'codex'),
+    row('opencode', '2.5.1', sign('ok', 'Signed in'), 'opencode'),
+    row('agy', '<span style="opacity:.5">—</span>', sign('gone', 'Not on Ubuntu yet'), 'agy', key('Set up', { go: 'bring/offer', title: 'Set up Antigravity on ' + UBUNTU }), { quiet: true }),
+    row('pi', '1.10.0', sign('ok', 'Signed in'), 'pi', undefined, { value: '<i>TERM=xterm-256color</i> pi' }),
+  ].join('');
+  const env = (lead, name, kind, addr, state, inner = '') => `<div class="env-item"><div class="env-row">${lead}<span class="env-name">${name}</span><span class="env-kind">${kind}</span><span class="env-addr">${addr}</span><span class="env-state">${state}</span></div>${inner}</div>`;
+  const fold = open => `<button class="kit-key" type="button" data-rank="quiet" data-square aria-label="Agents" aria-expanded="${open}" tabindex="-1">${icon('chev')}</button>`;
+  const box = o.open === 'box';
+  return `<div class="env-row env-head" aria-hidden="true"><span></span><span>Environment</span><span>Kind</span><span>Address</span><span>State</span></div>
+  <div class="env-list">
+    ${env(envMark('computer'), 'This computer', 'Local', '', 'Connected')}
+    ${env(fold(!box), UBUNTU, 'WSL', 'Ubuntu-24.04', 'Connected', box ? '' : `${agents}
+      <div class="env-agents-foot"><span class="v">Checked 2 minutes ago</span>${key('Check sign-ins now', { rank: 'quiet', k: 'check' })}</div>${
+      o.left ? `<div class="env-agents-foot"><span class="v">Differences from this computer are not shown for ${UBUNTU}.</span>${key('Show differences again', { go: 'step/setup' })}</div>` : ''}`)}
+    ${env(fold(box), BOX, 'SSH', 'you@build-box', 'Connected', box ? `<div class="env-agent"><span class="agent-name">${mark('claude')}<b>Claude Code</b></span><span class="ver">2.1.346</span>${sign('ok', 'Signed in')}${cmd('claude', 'claude')}<span></span></div>
+      <div class="env-agent"><span class="agent-name">${mark('codex')}<b>Codex</b></span><span class="ver">0.177.4</span>${sign('ok', 'Signed in')}${cmd('codex', 'codex')}<span></span></div>
+      ${setRow('shared', 'Other people use this machine', 'Align52 then helps with no sign-in on build-box and brings no setup there.')}` : '')}
+    ${env(envMark('docker'), 'Sandbox', 'Sandbox', 'web-shop', 'Running')}
+  </div>
+  <div class="env-add">${key('Add environment', { icon: 'plus', k: 'add' })}</div>`;
+}
+
+/* ── 2 · Sign in ───────────────────────────────────────────────────────────────────────────────────────────────── */
+const tblRow = (a, cells) => '<div><b>' + mark(a) + AGENTS[a] + '</b>' + cells.map(c => c.startsWith('<') ? c : '<span>' + rich(c) + '</span>').join('') + '</div>';
+const signInTable = '<div class="ref"><h3>How each agent signs in without a browser on its machine</h3><div class="ref-scroll"><div class="tbl" style="--cols:150px minmax(200px,1fr) minmax(200px,1fr) minmax(320px,1.7fr)">' +
+  '<div class="head"><span>Agent</span><span>Opens the page with</span><span>The answer returns to</span><span>Otherwise</span></div>' + [
+  ['claude', ["`BROWSER`, or `xdg-open`", "`localhost`, a new port each time", "Paste `code#state`"]],
+  ['codex', ["`BROWSER`", "`127.0.0.1:1455`", "`codex login --device-auth`: an address and a one-time code, good for 15 minutes"]],
+  ['opencode', ["`xdg-open`", "`127.0.0.1`, a new port", "Paste the return address"]],
+  ['agy', ["`xdg-open`, when there is a display", "`localhost`, a new port", "It prints the address and takes a pasted code"]],
+  ['pi', ["`xdg-open`", "`localhost:53692`", "`--no-browser`: paste `code#state`"]],
+  ].map(([a, c]) => tblRow(a, c)).join('') + '</div></div></div>';
+function viewSignIn(state) {
+  const tab = `${mark('claude')}<span>Sign in to Claude Code</span><span class="env-tag">Ubuntu</span>`;
+  const prompt = '<span class="p">you@ubuntu</span>:<span class="b">~/web-shop</span>$ ';
+  const cur = '<span class="cur"></span>', ask = 'Paste code here if prompted &gt; ';
+  const head = [prompt + 'claude auth login', 'Opening browser to sign in…'];
+  const lines = state === 'timed-out' ? [...head, ask + '^C', prompt + cur] : [...head, ask + cur];
+  const stage = rtStage, done = icon('check'), none = '';
+  const panel = body => `<div class="rt-pane"><div class="rt-pane-head">${mark('claude')}<span class="rt-pane-name">Sign in to Claude Code</span><span class="rt-pane-addr">Ubuntu</span></div>${body}</div>`;
+  const facts = [
+    "Claude Code calls the program `BROWSER` names, or an `xdg-open` on PATH, once, with the page address on claude.com. It does not wait for the opener",
+    "The return address is `http://localhost:<port>/callback`: a different port each time, IPv4 loopback only",
+    "A connection carried from outside to the environment’s `127.0.0.1:<port>` reached the agent. The right `state` made it try the code with its maker; a wrong one got `400 Invalid state parameter` and ended the attempt",
+    "A whole `code#state` typed into the terminal is taken; half a code is turned back with a hint",
+    "On WSL on this laptop, with mirrored networking, Windows reached a listener on the distribution’s loopback directly",
+    "Claude Code waits without end (still waiting after 17 minutes), so the limit is Align52’s own",
+    "Measured with Claude Code 2.1.346 in a container with no browser",
+    "The core never sets `BROWSER` today",
+    "Not tried: a complete sign-in with a real account; WSL’s default networking"];
+  const after = signInTable;
+  if (state === 'signed-in') return {
+    frame: win({ tab: shellTab('web-shop'), pane: idleTerm, popup: settings('Environments', envPane({ signedIn: true, arrived: true })) }),
+    caption: `<b>Signed in.</b> Back where it started, here Settings › Environments. The row of Claude Code on ${UBUNTU} says “Signed in”, its key is gone, and the lit edge at its left marks what arrived while the person was in the browser. This end of the flow is drawn, not measured: no sign-in was completed with a real account.`, facts, after,
+  };
+  const body = {
+    opened: `${stage('01', 'Page opened', 'claude.com', done)}${stage('02', 'Waiting for the browser', 'this computer', '<span class="spin"></span>')}${stage('03', 'Answer reaches Ubuntu', 'localhost:37493', none, 1)}${stage('04', 'Signed in', 'Ubuntu', none, 1)}
+      <div class="rt-body"><span class="rt-label">Opened claude.com in your browser</span>
+      <p class="rt-meaning">Finish the sign-in there. Its last page answers Claude Code on Ubuntu, and this closes by itself.</p>
+      <div class="rt-actions">${key('Paste a code instead', { rank: 'quiet', go: 'sign-in/paste' })}${key('Open the page again', { rank: 'quiet', k: 'again' })}</div></div>`,
+    paste: `${stage('01', 'Page opened', 'claude.com', done)}${stage('02', 'Code from the browser', 'pasted here', '', 0)}${stage('03', 'Code typed for the agent', 'at its prompt', none, 1)}${stage('04', 'Signed in', 'Ubuntu', none, 1)}
+      <div class="rt-body"><label class="rt-label" for="code">Code from the browser</label>
+      <input id="code" class="rt-input" data-k="code" placeholder="xxxx#yyyy" spellcheck="false" autocomplete="off">
+      <p class="rt-meaning">The page shows one code with a # in the middle. Align52 types all of it at Claude Code’s own prompt on Ubuntu, “Paste code here if prompted &gt;”, on the left, and does not keep it.</p>
+      <p class="rt-meaning">Half a code is turned back by Claude Code itself: “That doesn’t look like the full code. Copy all of it, including the # in the middle.”</p>
+      <div class="rt-actions">${key('Send code', { go: 'sign-in/signed-in' })}${key('Wait for the browser', { rank: 'quiet', go: 'sign-in/opened' })}</div></div>`,
+    'timed-out': `${stage('01', 'Page opened', 'claude.com', done)}${stage('02', 'No answer yet', 'after 10 min', sign('asks', '').replace('<span></span>', ''))}${stage('03', 'Answer reaches Ubuntu', 'localhost:37493', none, 1)}${stage('04', 'Signed in', 'Ubuntu', none, 1)}
+      <div class="rt-body"><span class="rt-label" style="color:var(--asks)">Claude Code is not signed in on Ubuntu</span>
+      <p class="rt-meaning">The browser did not answer in ten minutes. Claude Code would have waited without end, so Align52 ended its sign-in command.</p>
+      <div class="rt-actions">${key('Sign in again', { go: 'sign-in/opened' })}${key('Open shell in ' + UBUNTU, { rank: 'quiet', k: 'shell' })}${key('Close', { rank: 'quiet', go: 'step/signed-out' })}</div></div>`,
+  }[state];
+  const cap = {
+    opened: `<b>Page opened.</b> The person pressed Sign in, or ran the agent’s sign-in command, so the page just opens: nothing asks first. At the left, the environment’s terminal with the agent’s own lines, untouched. At the right, one quiet line says what opened and where, and the steps stand as a first connection shows its steps. On a WSL distribution the browser’s last page reaches the agent’s port by itself. On an SSH machine Align52 carries that one port, for this one sign-in. A code can be pasted instead.`,
+    paste: `<b>Paste the code.</b> The fallback when the browser’s answer cannot reach the environment, for one when the port is taken on this computer. The person pastes the whole code the page shows, both halves round the #, and Align52 types it at the prompt the agent already printed.`,
+    'timed-out': `<b>Timed out.</b> The limit is Align52’s own, ten minutes: Claude Code itself waits without end. Nothing failed, so nothing is red: the line names the agent and the environment, in the attention colour. Align52 ended the sign-in command, as the terminal shows, so the ways on are to start again or to do it by hand in a shell. It asks, so it waits, and it can be closed: what remains is the question in the session, as on the Out of step screen.`,
+  }[state];
+  return { frame: win({ tab, split: true, pane: term(lines) + panel(body) }), caption: cap, facts, after };
+}
+
+/* ── 1 · Bring my agents ───────────────────────────────────────────────────────────────────────────────────────── */
+const INSTALL = { claude: 'curl -fsSL https://claude.ai/install.sh | bash', codex: 'curl -fsSL https://chatgpt.com/codex/install.sh | sh' };
+const BROUGHT = [['Instructions', '1 file'], ['Skills', '3'], ['Subagents', '2'], ['Commands', '4'], ['Plugins', '5'], ['MCP servers', '2']];
+const amber = w => sign('differs-asks', w);
+const installTable = '<div class="ref"><h3>The five agents’ official installers, as measured</h3><div class="ref-scroll"><div class="tbl" style="--cols:132px 190px minmax(190px,1fr) minmax(190px,1fr) 150px">' +
+  '<div class="head"><span>Agent</span><span>Time</span><span>Size and place</span><span>Start-up files changed</span><span>Checks its download</span></div>' + [
+  ['claude', 'curl -fsSL https://claude.ai/install.sh | bash', ["22 s", "292 MB, `~/.local/bin/claude`", "None. It prints a PATH hint", "SHA-256"]],
+  ['codex', 'curl -fsSL https://chatgpt.com/codex/install.sh | sh', ["18 s", "475 MB, `~/.local/bin/codex`", "`.profile`, if `~/.local/bin` is not on PATH", "SHA-256"]],
+  ['opencode', 'curl -fsSL https://opencode.ai/v2/install | bash', ["14 s", "262 MB, `~/.opencode/bin/opencode`", "`.profile`. None with `--no-modify-path`", amber('Checks nothing')]],
+  ['agy', 'curl -fsSL https://antigravity.google/cli/install.sh | bash', ["15 s", "329 MB, `~/.local/bin/agy`", "`.bashrc` and `.profile`", "SHA-512"]],
+  ['pi', 'curl -fsSL https://pi.dev/install.sh | sh', ["22 s in a terminal. Exit 1 without one: “No terminal detected”", "About 400 MB, with its own Node", "None", "Node, by SHA-256"]],
+  ].map(([a, c, cells]) => tblRow(a, cells).replace(/<\/div>$/, '<code class="line">' + c + '</code></div>')).join('') + '</div></div>' +
+  '<p>All five ran as an ordinary user with no administrator rights, on Debian 12, x86_64. On Alpine, Codex, OpenCode and Antigravity ran and Pi did not. Pi’s installer asks three questions and needs a terminal, which is one reason the install runs in a terminal the person can watch. Versions seen: Claude Code 2.1.346, Codex 0.177.4, OpenCode 2.5.1, Antigravity 1.5.30, Pi 1.10.0.</p></div>';
+function viewBring(state) {
+  const tab = `${mark('claude', 'quiet')}<span>Speed up the tests</span><span class="env-tag">build-box</span>`;
+  const prompt = '<span class="p">you@build-box</span>:<span class="b">~</span>$ ';
+  const out = ['Setting up Claude Code…', 'Downloading Claude Code 2.1.346 for linux-x64', 'Checking the download', 'Installing to ~/.local/share/claude/versions/2.1.346', 'Linking ~/.local/bin/claude', 'Claude Code 2.1.346 is installed.'];
+  const facts = ["All five makers’ installers ran as an ordinary user, with no administrator rights (Debian 12, x86_64)",
+    "Claude Code’s installer: exit 0 in 22 s, 292 MB, `~/.local/bin/claude`, checks a SHA-256",
+    "`claude plugin install`: about 2 s each, no sign-in needed. `claude mcp add-json` sets up a server from its definition",
+    "After copying `CLAUDE.md`, skills, subagents, commands and keybindings, the only differences left were plugins and servers",
+    "MCP server keys lie in clear text in `~/.claude.json`, which is never copied",
+    "“About a minute” is added up from the parts. One whole run was not timed",
+    "Today Align52 has no install command and no call that writes a person’s files to an environment",
+    "Terminal lines, names and counts here are illustrative",
+    "The sidebar’s foot follows the sidebar exploration (design/sidebar-icons): one ring per agent shows the weekly limit, and Settings is a key",
+    "Not tried: an SSH machine, a WSL distribution, ARM, macOS; bringing the setup of the other four agents"];
+  const after = installTable;
+  const steps = (at, bad) => [['Install', 'as you'], ['Sign in', 'your browser'], ['Bring your setup', 'from here'], ['Ready', 'build-box']].map(([n, d], i) =>
+    rtStage('0' + (i + 1), n, d, i < at ? icon('check') : i > at ? '' : bad ? sign('failed', '').replace('<span></span>', '') : '<span class="spin"></span>', i > at)).join('');
+  const panel = body => `<div class="rt-pane"><div class="rt-pane-head">${mark('claude')}<span class="rt-pane-name">Set up Claude Code</span><span class="rt-pane-addr">build-box</span></div>${body}</div>`;
+  const came = at => `<div class="came">${BROUGHT.map(([n, c], i) => `<div><span>${n}</span><b>${c}</b><i>${at < 0 || i < at ? icon('check') : i === at ? '<span class="spin"></span>' : ''}</i></div>`).join('')}</div>`;
+  const inTerminal = key('Do it in a terminal instead', { rank: 'quiet', k: 'terminal', title: 'Opens a shell on build-box. Nothing is run for you.' });
+  if (state === 'offer' || state === 'offer-2') {
+    const two = state === 'offer-2';
+    const picked = two ? Object.keys(ui.ticks).filter(a => ui.ticks[a]) : ['claude'];
+    const n = picked.length;
+    const pick = a => `<div><button class="check" type="button" role="checkbox" aria-checked="${ui.ticks[a]}" aria-label="${AGENTS[a]}" data-act="tick:${a}" data-k="tick:${a}"><svg viewBox="0 0 16 16"><path d="${ICONS.check}"/></svg></button>${mark(a)}<span>${AGENTS[a]}</span><em>You use it for web-shop on this computer</em></div>`;
+    const shown = ui.show ? `${picked.map(a => `<pre class="cmd"><span class="p">$</span><span>${INSTALL[a]}</span></pre>`).join('')}<p>${n > 1 ? 'The makers’ own installers.' : 'The maker’s own installer.'} Runs as you. No administrator rights. Then the agent’s own sign-in, and its own commands for plugins and MCP servers.</p>` : '';
+    return {
+      frame: win({ tab, sel: 2, waits: 2, pane: `<div class="notice">${mark('claude', 'quiet')}<div>
+        <div class="rt-missing-title">${two ? 'Claude Code and Codex are not on build-box yet' : 'Claude Code is not on build-box yet'}</div>
+        <p>${two ? 'Setting them up installs them, signs them in and brings your setup from this computer, in about a minute each.' : 'Setting it up installs it, signs it in and brings your setup from this computer, in about a minute.'}</p>
+        ${two ? `<div class="picks">${pick('claude')}${pick('codex')}</div>` : ''}
+        <div class="rt-actions">${key(n === 2 ? 'Set up 2 agents' : 'Set up', { rank: 'primary', go: 'bring/installing', off: !n })}
+          <button class="kit-key" type="button" data-rank="quiet" aria-expanded="${ui.show}" data-act="show" data-k="show"><span>Show what will run</span></button>${inTerminal}</div>
+        ${shown}</div></div>` }),
+      caption: two
+        ? `<b>Offer, two agents.</b> The project uses Claude Code and Codex on this computer, so the notice names both, ticked. This is the one choice in the whole flow, and it starts at what the person already uses. The key counts the ticks.`
+        : `<b>Offer.</b> A session on build-box whose agent is not there shows this in its own pane: what is missing and where, one sentence on what setting it up does, and one key. No version to pick and no list to tick. The two quiet ways beside the key are for a person who wants to see the command first, or to do it by hand.`, facts, after,
+    };
+  }
+  if (state === 'installing') return {
+    frame: win({ tab, sel: 2, split: true, pane: `<div class="term">${[prompt + INSTALL.claude, ...out.slice(0, 3)].join('\n')}${out.slice(3, 5).map(l => `<span class="late" hidden>\n${l}</span>`).join('')}</div>` + panel(`${steps(0)}
+      <div class="rt-body"><span class="rt-label">Installing Claude Code on build-box</span>
+      <p class="rt-meaning">The maker’s own installer, running as you. Its lines are at the left.</p>
+      <div class="rt-actions">${key('Stop', { rank: 'quiet', tone: 'gone', go: 'bring/offer' })}</div></div>`) }),
+    caption: `<b>Installing.</b> The four steps stand as a first connection shows its steps, with the first one running. At the left is a terminal like any other: the command, and the installer’s own lines as they come. Nothing is asked.`, facts, after,
+  };
+  if (state === 'signing-in') return {
+    frame: win({ tab, sel: 2, split: true, pane: term([prompt + INSTALL.claude, '<span class="d">…</span>', out[5], prompt + 'claude auth login', 'Opening browser to sign in…', 'Paste code here if prompted &gt; <span class="cur"></span>']) + panel(`${steps(1)}
+      <div class="rt-body"><span class="rt-label">Your browser opened claude.com</span>
+      <p class="rt-meaning">Finish there, this closes by itself. Claude Code on build-box is then signed in.</p>
+      <div class="rt-actions">${key('Paste a code instead', { rank: 'quiet', go: 'sign-in/paste' })}${key('Open the page again', { rank: 'quiet', k: 'again' })}</div></div>`) }),
+    caption: `<b>Signing in.</b> The sign-in page opened by itself in the person’s own browser, because the person asked for it a moment ago. The step waits and closes by itself. A code can be pasted instead, as on the Sign in screen.`, facts, after,
+  };
+  if (state === 'bringing') return {
+    frame: win({ tab, sel: 2, split: true, pane: term([prompt + 'claude plugin install review-checklist@team-tools', '<span class="p">✔</span> Installed review-checklist', prompt + 'claude plugin install table-to-csv@team-tools', '<span class="cur"></span>']) + panel(`${steps(2)}
+      <div class="rt-body"><span class="rt-label">Bringing your setup to build-box</span>
+      ${came(4)}
+      <p class="rt-meaning">Keys and sign-ins stay on this computer.</p></div>`) }),
+    caption: `<b>Bringing.</b> What comes along, as six short lines that fill in. Files are written into the agent’s own folder; plugins and MCP servers are set up by Claude Code on build-box with its own commands, which run at the left. One quiet line says what does not travel.`, facts, after,
+  };
+  if (state === 'ready') return {
+    frame: win({ tab: tab.replace(' data-tone="quiet"', ''), sel: 2, pane: `<div class="notice">${mark('claude')}<div>
+      <div class="rt-missing-title">Claude Code is ready on build-box, set up as on this computer</div>
+      <div class="rt-actions">${key('Start a session', { rank: 'primary', k: 'start' })}
+        <button class="kit-key" type="button" data-rank="quiet" aria-expanded="${ui.brought}" data-act="brought" data-k="brought"><span>What was brought</span></button></div>
+      ${ui.brought ? came(-1) + '<p>Keys and sign-ins stayed on this computer.</p>' : ''}
+      <div class="nt-row"><span>One MCP server needs its key on build-box.</span>${key('Enter it there', { rank: 'quiet', k: 'enter' })}</div></div></div>` }),
+    caption: `<b>Ready.</b> One sentence says what is true now and where, and the one key goes on with the work. What was brought can be looked at behind a quiet disclosure. Nobody has to. Where an MCP server needs a key, the key is not sent: one quiet line says so, and the person types it on build-box. The notice is there until the session starts. Nothing of it stays in the pane afterwards.`, facts, after,
+  };
+  return {
+    frame: win({ tab, sel: 2, waits: 2, split: true, pane: term([prompt + INSTALL.claude, out[0], out[1], '<span class="r">Error: no space left on device, writing ~/.local/share/claude</span>', prompt + '<span class="cur"></span>']) + panel(`${steps(0, true)}
+      <div class="rt-body"><span class="rt-label">Claude Code was not installed on build-box</span>
+      <p class="rt-meaning">The installer stopped: the disk on build-box is full. Its last lines are at the left. Align52 changed nothing else there.</p>
+      <div class="rt-actions">${key('Try again', { go: 'bring/installing' })}${inTerminal}</div></div>`) }),
+    caption: `<b>Failed.</b> A plain sentence names the agent, the environment and the reason. The installer’s last lines stay in view, because they are the explanation. Two ways on: another try, or a shell on the machine.`, facts, after,
+  };
+}
+
+/* ── 3 · Pages from an environment ─────────────────────────────────────────────────────────────────────────────── */
+const running = '<span class="run"><span class="spin"></span>Proof running</span>';
+/* Measured on 2026-12-14 in throwaway containers; the scripts are in proofs/links. */
+const TOOLS = [
+  ['gh', '`BROWSER`, else `xdg-open`', 'Yes', 'Nothing to carry: it waits with a one-time code', 'Prints the address'],
+  ['git', '`xdg-open` (both credential helpers tried)', 'Yes', 'To `127.0.0.1`, a new port each time', 'A one-time code'],
+  ['npm', '`BROWSER`, which it requires on a WSL kernel, then `sensible-browser`', 'Yes', 'Nothing to carry: it asks the registry', 'Prints the address'],
+  ['gcloud', 'Nothing, unless the machine has a display', 'No: it prints a link', 'A pasted code', 'The same'],
+  ['az', '`BROWSER`, else text browsers by name', 'Yes', 'To `localhost`, a new port', 'A one-time code'],
+  ['aws', '`BROWSER`, else text browsers by name', 'Yes', 'To `127.0.0.1`, a new port', 'A pasted code'],
+  ['docker', '`xdg-open`', 'Yes', 'Nothing to carry: a one-time code', 'A name and a password'],
+  ['vercel', '`xdg-open`', 'Yes', 'Nothing to carry: a one-time code', 'A token'],
+  ['wrangler', '`xdg-open`', 'Yes', 'To `localhost:8976`, on IPv6 only', 'A one-time code'],
+  ['firebase', '`BROWSER`, else a script of its own', 'Yes', 'To `localhost:9005`', 'A pasted code'],
+  ['stripe', '`xdg-open`, after asking `xdg-settings` whether a browser exists', 'Yes, with a stand-in for that too', 'Nothing to carry: a one-time code', 'A pasted key'],
+  ['terraform', '`xdg-open`', 'Yes', 'To `localhost`, a port from 10000 to 10010', 'A pasted token'],
+  ['supabase', '`wslview` on a WSL kernel', 'Yes, with a stand-in of that name', 'Nothing to carry: it asks its service', 'A token'],
+  ['netlify', 'Nothing in a container', 'No: it prints a link', 'Nothing to carry: it asks its service', 'The same'],
+  ['flyctl', '`xdg-open`', 'Yes', 'Nothing to carry, or a pasted code', 'A pasted code'],
+  ['heroku', 'A script of its own: `BROWSER`, else `www-browser`', 'Yes', 'Nothing to carry: it asks its service', 'A name and a password'],
+  ['pulumi', '`xdg-open`', 'Yes', 'To `127.0.0.1`, a new port', 'A pasted token'],
+  ['kubelogin', '`xdg-open`', 'Yes', 'Its page is `http://localhost:8000` itself', 'A one-time code'],
+];
+const toolsTable = '<div class="ref"><h3>How common tools ask for a browser</h3><div class="ref-scroll"><div class="tbl" style="--cols:110px minmax(0,1.3fr) minmax(0,.9fr) minmax(0,1.2fr) minmax(0,.8fr)">' +
+  '<div class="head"><span>Tool</span><span>Opens the page with</span><span>Caught by a stand-in opener</span><span>The answer returns</span><span>Without a browser</span></div>' +
+  TOOLS.map(([t, ...cells]) => `<div><b><code>${t}</code></b>${cells.map(c => `<span>${rich(c)}</span>`).join('')}</div>`).join('') +
+  '</div></div><p>Run in throwaway containers with made-up accounts, as far as the page being asked for. No sign-in was completed. terraform ran against a stand-in host. “Caught” means the tool handed the page’s address to the stand-in. A tool that prints a link is not lost: a link clicked in a terminal already opens in the browser on this computer.</p></div>';
+function viewLinks(state) {
+  const tab = shellTab('build-box', 'build-box');
+  const prompt = '<span class="p">you@build-box</span>:<span class="b">~/web-shop</span>$ ';
+  const cur = '<span class="cur"></span>';
+  const gh = [prompt + 'gh auth login', '<span class="p">?</span> Where do you use GitHub? <span class="b">GitHub.com</span>', '<span class="p">?</span> How would you like to authenticate GitHub CLI? <span class="b">Login with a web browser</span>', '',
+    '<span class="y">!</span> First copy your one-time code: ABCD-1234', 'Press Enter to open https://github.com/login/device in your browser... ' + cur];
+  const stop = key('Stop opening pages from build-box', { rank: 'quiet', k: 'stop' });
+  const facts = ["Tried with 19 common tools in containers: 17 handed their page to a stand-in opener; gcloud and netlify print a link, which is clicked",
+    "It takes both `BROWSER` and stand-ins under the names tools call (`xdg-open`, `sensible-browser`, `www-browser`, `wslview`)",
+    "Ten of the tools wait for the answer on a loopback port named in the opened address; the others need nothing carried",
+    "No tool opened a page before its sign-in command was given",
+    "Claude Code’s sign-in calls the program `BROWSER` names, or an `xdg-open` on PATH, once, with the page address",
+    "A link a person clicks in a terminal already opens in the browser on this computer today, on environments too (`ui/src/workspace/terminal.ts`, `host/src/open.rs`)",
+    "The core never sets `BROWSER` today",
+    "A connection carried from outside to an environment’s loopback port reached the program waiting there (measured with Claude Code)",
+    "The terminal lines and the code here are illustrative",
+    "Not tried: a completed sign-in, a real WSL distribution, a machine with a desktop"];
+  const after = toolsTable;
+  const cap = `A page opens by itself only when a program the person runs in the session in front asks for it, only if it is https, and with its host shown. Anything else waits as one key.`;
+  if (state === 'opened') return {
+    frame: win({ tab, sel: 5, pane: term(gh) + tellStrip('done', sign('ok', ''), 'Opened github.com/login/device in your browser', 'gh asked for it in this session on build-box.', key('Copy code', { k: 'copy' }) + stop) }),
+    caption: `<b>Opened.</b> The person typed <code>gh auth login</code> in a plain terminal on build-box. The page opened in the browser on this computer, as it would have here. The strip at the foot of the pane says what opened, with its host, holds the code the tool printed, and has the one way to turn this off for build-box. ${TELLS} Afterwards the code is still in the terminal’s own lines, and opening pages is switched off in Settings. A link a person clicks in a terminal already opens in the browser on this computer today, on environments too. What is new is a page that opens when a program asks for a browser. ${cap}`, facts, after,
+  };
+  if (state === 'behind') return {
+    frame: win({ tab, sel: 5, ask: { i: 5, tone: 'asks', glyph: RING, text: 'Asks to open a page', always: true }, pane: term(gh) + askStrip('asks', sign('asks', ''), 'build-box asks to open github.com/login/device', 'gh asked while this session was not in front. Nothing was opened.', key('Open', { go: 'links/opened' })) }),
+    caption: `<b>From a session behind.</b> The same request, made while the person was looking at another session: nothing opens. The session’s row in the sidebar carries a quiet sign, and its pane keeps the request as a strip with one key. Here the person has just come back to it. ${ASKS} ${cap}`, facts, after,
+  };
+  if (state === 'held') return {
+    frame: win({ tab, sel: 5, pane: term([prompt + 'npm run docs', '', '&gt; web-shop@1.0.0 docs', '&gt; docs-server --open', '', 'Serving on http://192.168.1.20:8080', 'Opening http://192.168.1.20:8080 in your browser… ' + cur]) +
+      tellStrip('asks', sign('asks', ''), 'Not opened: http://192.168.1.20:8080', 'build-box asked for an address that is not https and points into the local network.', key('Copy address', { k: 'copy' })) }),
+    caption: `<b>Held.</b> An address that is not https, or that points into the local network, is not opened, also from the session in front. The strip gives the reason in one sentence. The address can be copied, so the person can still open it themselves. ${TELLS} The address stays in the terminal’s own lines. ${cap}`, facts, after,
+  };
+  return {
+    frame: win({ tab, sel: 5, pane: term([prompt + 'wrangler login', 'Attempting to login via OAuth...', 'Opening a link in your default browser:', '', '    https://dash.cloudflare.com/oauth2/auth?response_type=code&amp;client_id=…&amp;redirect_uri=http%3A%2F%2Flocalhost%3A8976%2Foauth%2Fcallback&amp;scope=…', '', cur]) +
+      tellStrip('done', sign('ok', ''), 'Opened dash.cloudflare.com in your browser', 'The answer is carried back to build-box, to its port 8976, for this sign-in only.', stop) }),
+    caption: `<b>With an answer back.</b> Some tools wait for the browser’s answer on a port of their own machine, here <code>wrangler login</code>, which always uses port 8976. The page opens the same way, and the strip says in one more sentence that the answer is carried back to build-box, to the one port in the address, for this one sign-in. ${TELLS} ${cap}`, facts, after,
+  };
+}
+
+/* ── 4 · Sandboxes ─────────────────────────────────────────────────────────────────────────────────────────────── */
+function viewSandbox(state) {
+  const tab = `${mark('claude')}<span>Try the new parser</span><span class="env-tag">Sandbox</span>`;
+  const today = ["In the app today: a new session starts on This computer. Sandbox is one entry under Environment in the New session sheet, for that one session (`ui/src/workspace/new-session.tsx`, `environments.ts`)",
+    "In the app today: no setting makes a sandbox the usual place",
+    "In the app today: a sandbox has two settings, kept with the project: its image, and its network as None, Model providers or Full (`ui/src/workspace/sandbox-settings.tsx`)",
+    "In the app today: the sandbox gets the project folder and a throwaway home. No home folder, key file or Docker socket of this computer is mounted (`core/src/sandbox/container.rs`)",
+    "In the app today: “Only a workspace window can manage sandboxes.” (`host/src/sandbox.rs`). No command an agent can run starts or changes one",
+    "In the app today: every agent in a sandbox is started with its maker’s ask-nothing flag (`host/src/targets/mod.rs`, `core/src/launch.rs`)",
+    "Tried in a plain container: with that flag Claude Code will not start as root unless `IS_SANDBOX=1` is set, and first shows a warning whose first answer is “No, exit”",
+    "Read in the code, not run: the app’s own sandbox together with these findings",
+    "The sheet and the terminal lines are drawn simply. The command `align52 sandbox` and the sentence about the sign-in under Full are proposals"];
+  const WALL = `A sandbox is a wall for when the person wants one: software they do not trust, an agent they do not trust, or an agent that should work without asking.`;
+  if (state === 'choose') {
+    const place = (lead, name, on, tag = '') => `<div role="radio" aria-checked="${on}">${lead}<span>${name}</span>${tag ? `<span class="env-tag">${tag}</span>` : ''}</div>`;
+    return {
+      frame: win({ tab: shellTab('web-shop'), pane: idleTerm, popup: sheet('md', 'New session', `<div class="sh-b">
+        <div class="set"><span class="t">Project</span><div class="c"><span class="v">web-shop</span></div></div>
+        <div class="set"><span class="t">Agent</span><div class="c">${mark('claude')}<span class="v">Claude Code</span></div></div>
+        <div class="set"><span class="t">Environment</span><div class="c"><div class="places" role="radiogroup" aria-label="Environment">
+          ${place(envMark('computer'), 'This computer', true)}${place(envMark('ubuntu'), UBUNTU, false)}${place(envMark('term'), BOX, false)}${place(envMark('docker'), 'Sandbox', false, 'Model providers')}</div></div></div>
+        </div>`, key('Start Claude Code', { rank: 'primary', k: 'start' })) }),
+      caption: `<b>Choosing one.</b> A new session starts on this computer. A sandbox is one more place under Environment, chosen for that one session; the next session is on this computer again. Nothing puts a session into a sandbox by itself, and no setting makes it the usual place. The app works this way today, and the design keeps it. ${WALL}`, facts: today,
+    };
+  }
+  if (state === 'walls') {
+    const nets = [['none', 'None', 'No network inside the sandbox container.'], ['providers', 'Model providers', 'Only model providers’ hosts are reachable from the sandbox container.'], ['full', 'Full', 'The sandbox proxy can reach public addresses on any port. A program in the sandbox could then send your sandbox sign-in anywhere.']];
+    return {
+      frame: win({ tab: shellTab('web-shop'), pane: idleTerm, popup: settings('Projects', `<h3>web-shop</h3>
+        <div class="set"><span class="t">Sandbox image</span><div class="c"><input class="text" aria-label="web-shop sandbox image" value="node:22-bookworm" spellcheck="false" autocomplete="off"><span class="hint">Container image used when you start a sandbox session for this project.</span></div></div>
+        <div class="set"><span class="t">Sandbox network</span><div class="c"><div class="seg" role="radiogroup" aria-label="web-shop sandbox network">${nets.map(([id, name]) => `<button class="kit-key" type="button" role="radio" aria-checked="${id === ui.net}" data-act="net:${id}" data-k="net:${id}"><span>${name}</span></button>`).join('')}</div><span class="hint">${nets.find(n => n[0] === ui.net)[2]}</span></div></div>`) }),
+      caption: `<b>Its two settings.</b> A sandbox has two settings, kept with the project in Settings › Projects, as today: its image, and what it can reach. Both have a default that works, so nobody has to open this. Everything else stays fixed by the app: the project folder is the only folder inside, nothing of this computer’s home is there, and the app shares out memory and processors. New is one sentence, under Full: it says that a program in the sandbox could then send the sandbox sign-in anywhere. Choose Full to read it. These settings are changed from outside a sandbox only, and a sandbox keeps the walls it started with.`, facts: today,
+    };
+  }
+  if (state === 'agent') return {
+    frame: win({ tab: `${mark('codex')}<span>Fix the cart total</span>`, sel: 0, pane: term(['<span class="d">Codex 0.177.4 · ~/web-shop</span>', '',
+      '<span class="d">&gt;</span> look at vendor/get-tool.sh in a sandbox with no network before we run it here', '',
+      '<span class="d">•</span> I will open a sandbox for web-shop with no network and read the script there.', '<span class="d">  $ align52 sandbox --network none</span>', '', '<span class="d">&gt;</span> <span class="cur"></span>']) +
+      tellStrip('done', sign('ok', ''), 'Codex opened a sandbox for web-shop', 'No network. Asked from this session on this computer.', key('Show it', { k: 'show-sandbox' })) }),
+    caption: `<b>Set up by an agent.</b> A proposal. An agent the person runs outside a sandbox may do what the person can do in the New session sheet: open a sandbox for the project and say what it can reach. Here the person asked in plain words and the agent used one command. Align52 says once that an agent, and not the person, set a sandbox up, and with which network. ${TELLS} The same command from inside a sandbox is refused: nothing in a sandbox can open, change or widen one. Today only a window of the app can start a sandbox, so this command is not built.`, facts: today,
+  };
+  const facts = ["One install in a read-only volume served every sandbox: about 0.1 s more at start, against 22 s and 292 MB to install inside (Claude Code, Codex, OpenCode)",
+    "A fresh sandbox asks nothing once Align52 writes a few small files into its throwaway home. One of them answers Claude Code’s folder-trust question, as the owner decided",
+    "The app already starts every agent in a sandbox with its maker’s ask-nothing flag. Tried in a plain container, Claude Code then shows one warning first, and will not start as root: two more small things for Align52 to write",
+    "In a sandbox the agent’s own update is turned off: left alone, Claude Code downloaded 305 MB into the sandbox’s memory",
+    "With a made-up API key, a turn finished through a proxy that adds the key; the sandbox held only a placeholder",
+    "The key was in no process’s environment and in no file in the sandbox",
+    "Any process in the sandbox can use the key through the proxy while the sandbox lives; none can take it away",
+    "The token is the maker’s documented way for containers: `claude setup-token`, one year, inference only. A process in the sandbox could read it",
+    "Mounting the sign-in file is not offered: it breaks when it is renewed",
+    "Align52’s sandbox proxy passes encrypted connections through today (`core/src/sandbox/proxy.rs`)",
+    "Tried with Claude Code only. The terminal lines here are illustrative",
+    "Not tried: the proxy with a real key or a subscription sign-in"];
+  const cap = `Align52 picks the way, and the person is not asked to. An API key goes through Align52’s proxy and never enters the sandbox. A subscription uses its maker’s token for the purpose, made once with <code>claude setup-token</code>.`;
+  const line = words => `<div class="quiet-line" data-tell>${signSvg('ok')}<span>${words}</span></div>`;
+  if (state === 'first') return {
+    frame: win({ tab: tab.replace('class="amark"', 'class="amark" data-tone="quiet"'), sel: 3, ask: { i: 3, tone: 'asks', glyph: RING, text: 'Sign in once for sandboxes' }, pane: ui.closed ? agentTerm('/work/web-shop', ['Not signed in. Run /login', '']) : `<div class="notice">${mark('claude', 'quiet')}<div>
+      <div class="rt-missing-title">Sign in once for sandboxes</div>
+      <p>A sandbox is thrown away, so a sign-in made inside one is lost each time. Signing in once here serves every sandbox on this computer, for a year.</p>
+      <div class="rt-actions">${key('Sign in for sandboxes', { rank: 'primary', go: 'sandbox/ready' })}${key('Not now: sign in inside this sandbox', { rank: 'quiet', k: 'inside' })}${CLOSE}</div></div></div>` }),
+    caption: `<b>First sandbox.</b> The first sandbox session of a person with a subscription shows this once, in its own pane: why, what one sign-in buys, and one key. The quiet way beside it is how it works today. ${ASKS} ${cap}`, facts,
+  };
+  if (state === 'ready') return {
+    frame: win({ tab, sel: 3, pane: agentTerm('/work/web-shop') + line('Claude Code from this computer. Signed in for sandboxes.') }),
+    caption: `<b>Ready.</b> Every sandbox session after that simply starts, with the agent there and signed in. One quiet line at the foot of the pane says where the agent and its sign-in came from. ${TELLS} ${cap}`, facts,
+  };
+  return {
+    frame: win({ tab, sel: 3, pane: agentTerm('/work/web-shop') + line('Claude Code from this computer. Your key stays on this computer: this sandbox reaches the model through Align52.') }),
+    caption: `<b>With an API key.</b> A person who uses an API key has nothing to do and is asked nothing. The quiet line says the one thing worth knowing: the key is not in the sandbox. ${TELLS} ${cap}`, facts,
+  };
+}
+
+/* ── 5 · Out of step ───────────────────────────────────────────────────────────────────────────────────────────── */
+function viewStep(state) {
+  const tab = `${mark('claude')}<span>Add an address check</span><span class="env-tag">Ubuntu</span>`;
+  const facts = ["An inventory with no secret in it took 0.6 s", "`claude mcp list` starts every server (6 to 30 s), so servers are read from the file",
+    "Compared in the proof: Claude Code’s version, an MCP server missing there, a settings key that differs",
+    "Seen: Claude Code 2.1.332 in one environment and 2.1.346 in another, on the same day", "Proven for Claude Code only",
+    "Counts and names here are examples", "Not tried: comparing for the other four agents"];
+  const cap = `This computer is the measure. Versions are not flagged: agents update themselves, as their makers intend. A difference is said once, never put right silently, and never nags.`;
+  const neq = sign('differs', '');
+  if (state === 'none') return {
+    frame: win({ tab, sel: 1, pane: agentTerm('~/web-shop') }),
+    caption: `<b>Nothing differs.</b> Nothing is shown anywhere: no sign in the sidebar, no line in the pane, no page to look at. Silence is the normal case. ${cap}`, facts,
+  };
+  if (state === 'setup') return {
+    frame: win({ tab, sel: 1, ask: { i: 1, text: 'Set up differently from this computer' }, pane: agentTerm('~/web-shop') + askStrip('', neq, 'Claude Code on Ubuntu is set up differently from this computer', '1 plugin and 1 skill are missing on Ubuntu.',
+      `<button class="kit-key" type="button" data-rank="quiet" aria-expanded="${ui.show}" data-act="show" data-k="show"><span>Show them</span></button>${key('Leave it', { rank: 'quiet', go: 'step/left' })}${key('Bring in line', { go: 'step/none' })}`,
+      ui.show ? `<div class="came"><div><span>Plugin</span><b>review-checklist</b><i></i></div><div><span>Skill</span><b>release-notes</b><i></i></div></div>` : '') }),
+    caption: `<b>Setup differs.</b> A session on ${UBUNTU} carries one quiet line at the foot of its pane, in the colour of what arrived without the person, not the failure colour. It names the agent and the environment and counts what is missing. Two keys: bring it in line, or leave it. A quiet disclosure lists the two. ${ASKS} ${cap}`, facts,
+  };
+  if (state === 'signed-out') return {
+    frame: win({ tab: tab.replace('class="amark"', 'class="amark" data-tone="quiet"'), sel: 1, ask: { i: 1, tone: 'asks', glyph: RING, text: 'Not signed in on Ubuntu' }, pane: agentTerm('~/web-shop', ['Not signed in. Run /login', '']) + askStrip('asks', sign('asks', ''), 'Claude Code is not signed in on Ubuntu', 'This session needs it.', key('Sign in', { rank: 'primary', go: 'sign-in/opened' })) }),
+    caption: `<b>Not signed in.</b> The one difference that stops the work is said in the attention colour, with the one key that puts it right. The page then opens by itself, as on the Sign in screen. ${ASKS} ${cap}`, facts,
+  };
+  if (state === 'account') return {
+    frame: win({ tab, sel: 1, ask: { i: 1, text: 'Another account than on this computer' }, pane: agentTerm('~/web-shop') + askStrip('', neq, 'Claude Code on Ubuntu is signed in to another account than on this computer', 'Align52 does not change it.', key('Leave it', { go: 'step/left' })) }),
+    caption: `<b>Another account.</b> Two machines may be signed in differently on purpose, and only the person knows. So it is said once, with one key that takes the line away. Align52 moves no sign-in. ${ASKS} ${cap}`, facts,
+  };
+  return {
+    frame: win({ tab: shellTab('web-shop'), pane: idleTerm, popup: settings('Environments', envPane({ signedIn: true, left: true })) }),
+    caption: `<b>After “Leave it”.</b> Nothing is shown again for ${UBUNTU}, in any session. The one way back is a line in Settings › Environments, under that environment. ${cap}`, facts,
+  };
+}
+
+/* ── 6 · Settings ──────────────────────────────────────────────────────────────────────────────────────────────── */
+function viewSettings(state) {
+  const facts = ["These switches are a proposal", "Start commands for an environment are already kept and judged on this computer (`host/src/targets/store.rs`)", "Open: whether Align52 can learn by itself that other people use a machine"];
+  const cap = `These four are all the settings there are. Everything else has none, and the help page says so.`;
+  if (state === 'environment') return {
+    frame: win({ tab: shellTab('web-shop'), pane: idleTerm, popup: settings('Environments', envPane({ signedIn: true, open: 'box' })) }),
+    caption: `<b>An environment.</b> Settings › Environments › ${BOX}: one switch, off. Turned on, it says other people use this machine, and Align52 then helps with no sign-in there and brings no setup. ${cap}`, facts,
+  };
+  return {
+    frame: win({ tab: shellTab('web-shop'), pane: idleTerm, popup: settings('Agents', `<h3>On environments</h3>
+      ${setRow('bring', 'Bring my agents’ setup to environments', 'Instructions, skills, subagents, commands, plugins and MCP servers. Keys and sign-ins stay on this computer.')}
+      ${setRow('pages', 'Open pages from environments in my browser', 'When a program you run there asks for a browser, as it would on this computer.')}
+      ${setRow('sandboxes', 'Use my agents in sandboxes', 'Sandboxes get your agents and the one sign-in made for them.')}`) }),
+    caption: `<b>Agents.</b> Settings is opened from the sliders key in the sidebar’s foot, or with Ctrl+,. Settings › Agents has one short section, “On environments”, with exactly three switches, all on. Each has one line under it that says what it covers. ${cap}`, facts,
+  };
+}
+
+/* ── 7 · Help page ─────────────────────────────────────────────────────────────────────────────────────────────── */
+const HELP = [
+  ['Bringing your agents', 'When a session starts on an environment where your agent is missing, Align52 offers to set it up. One key installs the agent with its maker’s own installer, signs it in and brings your setup: instructions, skills, subagents, commands, plugins and MCP servers. Keys and sign-ins stay on this computer.'],
+  ['Signing in', 'The agent’s sign-in page opens in your browser on this computer. Finish there, and the agent is signed in. If that does not work, paste the code the page shows.'],
+  ['Pages that open in your browser', 'When a program you run on an environment asks for a browser, the page opens here. Only secure pages (https) open by themselves, and only for the session in front. Anything else waits behind one key.'],
+  ['Sandboxes', 'A sandbox is a wall around one session, for when you want one: software you do not trust, an agent you do not trust, or an agent that should work without asking. You choose it when you start a session; nothing goes into one by itself. Inside, the agent sees only the project folder and works without asking. Sandboxes get your agents without a step from you. Sign in for sandboxes once: that serves every sandbox for a year. Anything that runs in a sandbox can read that sign-in, so a sandbox reaches only model providers unless you open its network. If you use an API key, it stays on this computer.'],
+  ['When an environment differs', 'This computer is the measure. If an agent is set up differently on an environment, Align52 says so once and offers to bring it in line. It changes nothing silently. Versions are not compared: agents update themselves.'],
+];
+const HELP_END = 'What Align52 tells you leaves by itself; only a question waits, and you can close it. There are four switches: three in Settings › Agents, and one for each environment. A sandbox keeps its two settings with the project: its image and what it can reach. They are changed from outside a sandbox only. Nothing else has a setting: not the installer, not versions, not which pages may open.';
+function viewHelp() {
+  return { page: `<article class="help"><div class="help-top"><h3>Agents on environments</h3>${sign('draft', 'Draft')}</div>
+    ${HELP.map(([h, p]) => `<h4>${h}</h4><p>${p}</p>`).join('')}<p class="end">${HELP_END}</p></article>
+    <p class="caption">A draft of the page a person would read beside the product: five short parts and two closing lines, in plain words, for a reader who is not technical. It says what stays on this computer and which things have no setting. It describes the design in these screens, not something built.</p>`,
+    lead: 'The bit of documentation on the side, as the product would show it. A draft.' };
+}
+
+/* ── 8, 9 and 10 · Reference pages, drawn from the three arrays at the top. ────────────────────────────────────── */
+const VERDICT_SIGN = { 'Proven': 'ok', 'Already in the app': 'ok', 'Feasible, needs building': 'draft', 'Needs a decision': 'differs-asks', 'Not advisable': 'gone' };
+function viewFeasibility() {
+  const count = v => FEASIBILITY.filter(f => f.verdict === v).length;
+  const list = (title, items, cls = '') => items && items.length ? `<h4>${title}</h4><ul${cls}>${items.map(i => `<li><span>${rich(i)}</span></li>`).join('')}</ul>` : '';
+  return { page: `<div class="sum-line">${Object.keys(VERDICT_SIGN).map(v => sign(VERDICT_SIGN[v], `${count(v)} ${v}`)).join('')}${FEASIBILITY.some(f => f.pending) ? `<span class="fz-v"><span class="run"><span class="spin"></span>${FEASIBILITY.filter(f => f.pending).length} not finished</span></span>` : ''}</div>
+    <div class="feas">${FEASIBILITY.map(f => `<article class="fz">
+      <div class="fz-v">${sign(VERDICT_SIGN[f.verdict] || 'draft', esc(f.verdict))}${f.pending ? '<span class="run"><span class="spin"></span>Not finished</span>' : ''}</div>
+      <div><h3>${rich(f.idea)}</h3><p class="why">${rich(f.why)}</p></div>
+      <div>${list('Evidence', f.evidence)}${list('Open', f.open)}</div>
+      ${f.builds_on && f.builds_on.length ? `<div class="builds"><h4>Builds on</h4><div class="paths">${f.builds_on.map(p => `<code>${esc(p)}</code>`).join('')}</div></div>` : ''}
+    </article>`).join('')}</div>`,
+    lead: 'What was measured by 14 December 2026, idea by idea. Drawn from the FEASIBILITY array at the top of this page’s script.' };
+}
+function viewWords() {
+  return { page: `<ol class="words">${RULES.map(r => `<li><i>${String(r.n).padStart(2, '0')}</i><b>${rich(r.rule)}</b><span>${rich(r.because)}</span></li>`).join('')}</ol>`,
+    lead: 'What the app always does, whatever the switches say, each with its reason. Nothing here is a setting. Drawn from the RULES array at the top of this page’s script.' };
+}
+function viewDecisions() {
+  return { page: `<div class="decs"><div class="head"><span>Question</span><span>Outcome</span><span>Why</span></div>${DECISIONS.map(d => `<div><b>${rich(d.question)}</b><span>${rich(d.outcome)}</span><span>${rich(d.why)}</span></div>`).join('')}</div>`,
+    lead: 'Questions the design had open, and how each was settled. Drawn from the DECISIONS array at the top of this page’s script.' };
+}
+
+/* ══ Routing: #view or #view--state ══════════════════════════════════════════════════════════════════════════════ */
+const LEADS = {
+  bring: 'A session on build-box whose agent is not there. One key sets it up.',
+  'sign-in': 'The agent asks for a browser on a machine that has none. The page opens on this computer, and the answer goes back.',
+  links: 'A program on an environment asks for a browser. The page opens in the browser on this computer.',
+  sandbox: 'A wall around one session, for when you want one. Chosen, never the usual place. Your agents are there, with nothing to set up.',
+  step: 'Replaces a comparison page: one quiet line, only where an environment differs from this computer.',
+  settings: 'Three switches for all environments, and one for each environment.',
+};
+let timer = 0, tellTimer = 0;
+function leave(el) {
+  if (matchMedia('(prefers-reduced-motion:reduce)').matches) { el.hidden = true; return; }
+  el.classList.add('leaving'); setTimeout(() => (el.hidden = true), 400);
+}
+/* The address names a view as #view and a state as #view--state, in letters, digits and hyphens only, so that a page
+   host which passes only a plain name keeps it. "settings" is spelled app-settings there. #view/state is still read. */
+function hashOf(go) { const [v, s] = go.split('/'); return (v === 'settings' ? 'app-settings' : v) + (s ? '--' + s : ''); }
+function route() {
+  const [named, s] = location.hash.slice(1).split(/--|\//);
+  const v = named === 'app-settings' ? 'settings' : named;
+  const view = VIEWS.find(x => x.id === v) || VIEWS[0];
+  const state = view.states ? (view.states.find(x => x[0] === s) || view.states[0])[0] : '';
+  return { view, state };
+}
+function render() {
+  clearInterval(timer); clearTimeout(tellTimer);
+  const { view, state } = route();
+  const kept = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.k : '';
+  const scroll = [...document.querySelectorAll('.sh-b,.set-pane,.stage')].map(e => [e.scrollTop, e.scrollLeft]);
+  const r = { bring: viewBring, 'sign-in': viewSignIn, links: viewLinks, sandbox: viewSandbox, step: viewStep, settings: viewSettings, help: viewHelp, feasibility: viewFeasibility, words: viewWords, decisions: viewDecisions }[view.id](state);
+  document.title = `${view.n} · ${view.name} · Agent setup on environments: mockup`;
+  document.getElementById('views').innerHTML = `<h2>Product screens</h2>${VIEWS.filter(x => !x.ref).map(nav).join('')}<h2>Reference</h2>${VIEWS.filter(x => x.ref).map(nav).join('')}`;
+  function nav(x) { return `<a href="#${hashOf(x.id)}"${x.id === view.id ? ' aria-current="page"' : ''}><i>${x.n}</i><span>${x.name}</span></a>`; }
+  const states = view.states ? `<div class="states"><span id="st-l">State</span><div class="seg" role="group" aria-labelledby="st-l">${view.states.map(([id, name]) =>
+    `<button class="kit-key" type="button" aria-pressed="${id === state}" data-go="${view.id}/${id}" data-k="state:${id}"><span>${name}</span></button>`).join('')}</div>${r.frame && r.frame.includes('data-tell') ? '<button class="kit-key" type="button" data-rank="quiet" data-act="again" data-k="replay" title="In the product the line leaves after about six seconds"><span>Show the line again</span></button>' : ''}</div>` : '';
+  document.getElementById('main').innerHTML = `<div class="view-head"><h2>${view.name}</h2><p>${r.lead || LEADS[view.id]}</p></div>${
+    r.page ? r.page : `${states || '<div style="height:var(--sp4)"></div>'}<p class="swipe">The window is shown at its real size. Scroll it sideways.</p><div class="stage">${r.frame}</div>
+    <p class="caption">${r.caption}</p><ul class="facts">${r.facts.map(f => `<li${f.startsWith('Proof running') ? ' data-pending' : ''}>${rich(f)}</li>`).join('')}</ul>${r.after || ''}`}`;
+  [...document.querySelectorAll('.sh-b,.set-pane,.stage')].forEach((e, i) => { if (scroll[i]) { e.scrollTop = scroll[i][0]; e.scrollLeft = scroll[i][1]; } });
+  if (kept) { const again = document.querySelector(`[data-k="${CSS.escape(kept)}"]`); if (again) again.focus({ preventScroll: true }); }
+  const cur = document.querySelector('.views [aria-current]'); if (cur && cur.scrollIntoView && matchMedia('(max-width:900px)').matches) cur.scrollIntoView({ block: 'nearest', inline: 'center' });
+  const tell = document.querySelector('.win [data-tell]');
+  if (tell) tellTimer = setTimeout(() => leave(tell), 6000);
+  if (view.id === 'bring' && state === 'installing') {
+    const late = [...document.querySelectorAll('.term .late')];
+    if (matchMedia('(prefers-reduced-motion:reduce)').matches) late.forEach(l => (l.hidden = false));
+    else timer = setInterval(() => { const next = late.find(l => l.hidden); if (next) next.hidden = false; else clearInterval(timer); }, 1400);
+  }
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-go],[data-act]');
+  if (!b) return;
+  if (b.dataset.go) { const to = hashOf(b.dataset.go); if (location.hash === '#' + to) render(); else location.hash = to; return; }
+  const [what, a] = b.dataset.act.split(':');
+  if (what === 'tick') ui.ticks[a] = !ui.ticks[a];
+  else if (what === 'sw') ui.sw[a] = !ui.sw[a];
+  else if (what === 'net') ui.net = a;
+  else if (what === 'show') ui.show = !ui.show;
+  else if (what === 'brought') ui.brought = !ui.brought;
+  else if (what === 'close') ui.closed = true;
+  else if (what === 'reopen') ui.closed = false;
+  render();
+});
+addEventListener('hashchange', () => { ui.show = false; ui.brought = false; ui.closed = false; render(); });
+document.addEventListener('keydown', e => {
+  if (e.key.length !== 1 || !e.target.closest || !e.target.closest('.win .term')) return;
+  const tell = document.querySelector('.win [data-tell]:not([hidden])');
+  if (tell) { clearTimeout(tellTimer); leave(tell); }
+});
+document.getElementById('draft-note').innerHTML = signSvg('draft') + '<span>Design exploration. Nothing here is built.</span>';
+render();
+</script>
+</body>
+</html>

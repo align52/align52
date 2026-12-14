@@ -1,0 +1,624 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Align52 sidebar: Statistics and Settings as icons (design exploration)</title>
+<meta name="claude:search" content="A design exploration for the Align52 desktop app, not built. It shows today's sidebar and five ways to turn the Statistics row and the Settings gear into two small icons, eight candidate settings icons, and three places where a short notice could appear and leave by itself. Dark mockups at the app's real size, with a recommendation at the end.">
+<style>
+/* Tokens, as ui/src/tokens.css (graphite; the app is dark only). */
+:root{
+  --bg:#0a0a0b;--pane:#1a1a1f;--line:#222328;--line2:#37383f;--fg:#f5f5f7;--fg2:#afb0b8;--fg3:var(--fg2);
+  --raised:#111114;--tab-bar:#000;--hover:rgb(255 255 255/.065);--sel:rgb(255 255 255/.1);--fill:#1d1d22;
+  --asks:#f7b65c;--fail:#f2706c;--patina:#7fd69c;--lit-ice:#9cc4f8;--arrived:var(--lit-ice);--focus:#dfe4ec;--ink:#0d0d0e;
+  --agent-claude:#d97757;--agent-codex:#ffffff;--terminal-text:#c9d1d9;--ansi-green:#57ab5a;--ansi-dim:#768390;
+  --ui:system-ui,-apple-system,"Segoe UI Variable","Segoe UI",sans-serif;
+  --mono:ui-monospace,"SF Mono",Menlo,"Cascadia Mono",Consolas,monospace;
+  --f-thought:400 20px/28px var(--ui);--f-question:500 16px/22px var(--ui);--f-title:600 13px/18px var(--ui);
+  --f-label:500 13px/18px var(--ui);--f-reading:400 15px/22px var(--ui);--f-text:400 13px/18px var(--ui);
+  --f-small:400 12px/16px var(--ui);--f-section:600 11px/14px var(--ui);--f-cap:400 11px/14px var(--ui);
+  --f-num:400 11px/14px var(--mono);--f-key:500 12px/18px var(--ui);--f-term:400 13px/18px var(--mono);
+  --side-w:224px;--bar-h:38px;--tab-h:30px;--row-h:28px;--action-h:28px;--r-key:7px;--i-w:1.2px;
+  --key-face:color-mix(in srgb,var(--pane),#fff 8%);--key-face-hover:color-mix(in srgb,var(--pane),#fff 12%);
+  --key-face-down:color-mix(in srgb,var(--pane),#fff 5%);
+  --action-edge:linear-gradient(180deg,rgb(255 255 255/.17),rgb(255 255 255/.085) 42%,rgb(255 255 255/.06) 64%,rgb(0 0 0/.24));
+  --key-edge-hover:linear-gradient(180deg,rgb(255 255 255/.25),rgb(255 255 255/.13) 42%,rgb(255 255 255/.09) 64%,rgb(0 0 0/.24));
+  --key-edge-down:linear-gradient(180deg,rgb(0 0 0/.38),rgb(255 255 255/.04) 55%,rgb(255 255 255/.07));
+  --key-shadow:0 1px 1px rgb(0 0 0/.4),0 1px 2px -1px rgb(0 0 0/.4);
+  --commit-face:linear-gradient(180deg,#f2f4f6,#e9ebef 45%,#dcdfe4);--commit-edge:linear-gradient(180deg,#ffffff,#e6e8ec 40%,#c4c7cd);
+  --commit-shadow:0 1px 1px rgb(0 0 0/.55),0 2px 5px -2px rgb(0 0 0/.5);--commit-glow:0 0 12px -1px rgb(223 228 236/.22);
+  --quiet-hover:rgb(255 255 255/.065);--quiet-down:rgb(255 255 255/.1);
+  --action-surface-edge:linear-gradient(180deg,rgb(255 255 255/.15),rgb(255 255 255/.075) 24%,rgb(255 255 255/.06));
+  --surface-shadow:0 1px 2px rgb(0 0 0/.5),0 10px 20px -12px rgb(0 0 0/.85);
+  color-scheme:dark;
+}
+*{box-sizing:border-box;scrollbar-width:none}
+html{background:#101013}
+body{margin:0;color:var(--fg);font:var(--f-text);-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;cursor:default;text-align:inherit}
+p{margin:0}
+i{font-style:normal}
+[hidden]{display:none!important}
+
+/* ── The page around the frames (not the product) ── */
+.marker{position:sticky;top:0;z-index:20;display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;padding:8px 20px;background:#17171b;border-bottom:1px solid var(--line2);font:var(--f-small);color:var(--fg2)}
+.marker b{padding:2px 8px;border:1px dashed var(--lit-ice);border-radius:4px;font:var(--f-section);color:var(--lit-ice);white-space:nowrap}
+main{max-width:1400px;margin:0 auto;padding:28px 20px 96px}
+h1{margin:0 0 8px;font:400 26px/32px var(--ui);letter-spacing:-.014em;text-wrap:balance}
+.intro{max-width:78ch;font:var(--f-reading);color:var(--fg2);text-wrap:pretty}
+.toc{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:16px;font:var(--f-small)}
+.toc a{color:var(--fg2);text-decoration:underline;text-decoration-color:var(--line2);text-underline-offset:3px}
+.toc a:hover{color:var(--fg)}
+main>section{margin-top:64px}
+h2{margin:0 0 6px;font:500 20px/28px var(--ui);letter-spacing:-.01em}
+h2 small{margin-right:10px;font:var(--f-num);color:var(--fg2)}
+h3{margin:44px 0 6px;padding-top:20px;border-top:1px solid var(--line);font:600 15px/22px var(--ui)}
+h3 small{margin-right:8px;font:var(--f-num);color:var(--fg2)}
+h3 small:empty{display:none}
+.say{max-width:88ch;font:var(--f-reading);color:var(--fg2);text-wrap:pretty}
+.say+.say{margin-top:4px}
+.say b{font-weight:600;color:var(--fg)}
+.figs{display:flex;flex-wrap:wrap;align-items:flex-start;gap:28px 24px;margin-top:22px}
+.stack{display:grid;grid-template-columns:repeat(2,224px);gap:22px 24px}
+.stack>.wide{grid-column:1/-1}
+figure{margin:0;min-width:0}
+figcaption{margin-top:10px;font:var(--f-small);color:var(--fg2);text-wrap:pretty}
+figcaption b{display:block;margin-bottom:2px;font:var(--f-label);color:var(--fg)}
+.scroll{max-width:100%;overflow-x:auto;padding:1px}
+.note{margin-top:18px;max-width:88ch;font:var(--f-small);color:var(--fg2)}
+.live{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:12px;font:var(--f-small);color:var(--fg2)}
+.pagekey{display:inline-flex;align-items:center;height:28px;padding:0 12px;border:1px solid var(--line2);border-radius:7px;font:var(--f-label);color:var(--fg);cursor:pointer}
+.pagekey:hover{background:var(--hover)}
+.pagekey:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:20px;margin-top:22px}
+.card{padding:18px 18px 16px;border:1px solid var(--line);border-radius:12px;background:#0c0c0e;min-width:0}
+.card[data-pick]{border-color:var(--lit-ice)}
+.card h4{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin:0 0 14px;font:var(--f-title)}
+.card h4 span{font:var(--f-cap);color:var(--lit-ice)}
+.sizes{display:flex;align-items:flex-end;gap:20px;height:72px}
+.sizes>div{display:grid;justify-items:center;gap:6px;font:var(--f-cap);color:var(--fg2)}
+.sizes .big{width:64px;height:64px;color:var(--fg)}
+.sizes .big>*{vector-effect:none}
+.sizes .real{color:var(--fg2)}
+.sizes .slot{display:grid;place-items:center;height:64px}
+.states{display:flex;gap:14px;margin-top:16px}
+.states>div{display:grid;justify-items:center;gap:6px;font:var(--f-cap);color:var(--fg2)}
+.states .well{display:grid;place-items:center;min-width:44px;height:44px;padding:0 8px;border-radius:8px;background:var(--bg);box-shadow:0 0 0 1px var(--line)}
+.pair{margin-top:16px;width:224px;max-width:100%;border-radius:8px;box-shadow:0 0 0 1px var(--line2);background:var(--bg);overflow:hidden}
+.pair+p{margin-top:6px;font:var(--f-cap);color:var(--fg2)}
+.card dl{margin:14px 0 0;font:var(--f-small);color:var(--fg2)}
+.card dt{margin-top:8px;font:var(--f-section);color:var(--fg)}
+.card dd{margin:2px 0 0;text-wrap:pretty}
+.reco{max-width:92ch;margin:18px 0 0;padding:0;list-style:none;border-top:1px solid var(--line)}
+.reco li{display:grid;grid-template-columns:132px minmax(0,1fr);gap:16px;padding:12px 0;border-bottom:1px solid var(--line);font:var(--f-reading);color:var(--fg2);text-wrap:pretty}
+.reco b{font:600 15px/22px var(--ui);color:var(--fg)}
+.todo{max-width:88ch;margin:12px 0 0;padding-left:20px;font:var(--f-reading);color:var(--fg2)}
+.todo li{margin-top:6px;text-wrap:pretty}
+code{font:var(--f-num);font-size:12px;color:var(--fg)}
+.sideways{display:none}
+@media(max-width:840px){.sideways{display:block}}
+@media(max-width:560px){
+  main{padding:20px 16px 72px}
+  .stack{grid-template-columns:minmax(0,224px)}
+  .reco li{grid-template-columns:minmax(0,1fr);gap:2px}
+  h1{font-size:22px;line-height:28px}
+}
+
+/* ── The product, redrawn (window.css, parts.css, page-key.css) ── */
+.frame{position:relative;width:fit-content;border-radius:8px;background:var(--bg);box-shadow:0 0 0 1px var(--line2),0 24px 48px -24px rgb(0 0 0/.9);overflow:hidden;-webkit-user-select:none;user-select:none;cursor:default}
+.frame.cut-top{-webkit-mask-image:linear-gradient(#0000,#000 34px);mask-image:linear-gradient(#0000,#000 34px);box-shadow:0 0 0 1px var(--line2)}
+.frame.cut-bottom{-webkit-mask-image:linear-gradient(#000 calc(100% - 34px),#0000);mask-image:linear-gradient(#000 calc(100% - 34px),#0000);box-shadow:0 0 0 1px var(--line2)}
+.i{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:var(--i-w);stroke-linecap:butt;stroke-linejoin:miter}
+.i>*{vector-effect:non-scaling-stroke}
+.i .dot{fill:currentColor;stroke:none}
+kbd{flex:none;padding-inline:4px;border-radius:3px;background:var(--raised);font:var(--f-key);font-variant-numeric:tabular-nums;color:var(--fg2);white-space:nowrap}
+
+.k{--face:linear-gradient(var(--key-face),var(--key-face));--edge:var(--action-edge);--shadow:var(--key-shadow);
+  display:inline-flex;align-items:center;justify-content:center;flex:0 0 auto;width:fit-content;min-width:0;max-width:100%;height:var(--action-h);
+  padding:0 8.3px .84px 8.1px;gap:4.4px;border:1px solid transparent;border-radius:var(--r-key);color:var(--fg);font:500 13px/18px var(--ui);white-space:nowrap;
+  background:var(--face) padding-box,var(--edge) border-box;box-shadow:var(--shadow)}
+.k:is(:hover,[data-show=hover]){--face:linear-gradient(var(--key-face-hover),var(--key-face-hover));--edge:var(--key-edge-hover)}
+.k:is(:active,[data-show=pressed]){transform:scale(.97);--face:linear-gradient(var(--key-face-down),var(--key-face-down));--edge:var(--key-edge-down);--shadow:none}
+.k[data-rank=primary]{--face:var(--commit-face);--edge:var(--commit-edge);--shadow:var(--commit-shadow),var(--commit-glow);font-weight:600;color:var(--ink)}
+.k[data-rank=quiet]{color:var(--fg2);background:transparent;box-shadow:none}
+.k[data-rank=quiet]:is(:hover,[data-show=hover]){background:var(--quiet-hover);color:var(--fg)}
+.k[data-rank=quiet]:is(:active,[data-show=pressed]){transform:none;background:var(--quiet-down);color:var(--fg)}
+.k[data-rank=quiet][aria-current=page]{background:var(--sel);color:var(--fg)}
+.k:is(:focus-visible,[data-show=focus]){outline:2px solid var(--focus);outline-offset:2px}
+.k[data-square]{width:var(--action-h);padding:0}
+.k>.i{display:block;width:14px;height:14px;stroke-width:1.5px;stroke-linejoin:round;stroke-linecap:round;opacity:.7}
+.k>.i.g8{width:8px;height:8px}.k>.i.g58{width:5px;height:8px}.k>.i.g85{width:8px;height:5px}
+.k kbd{padding:0;background:none;color:inherit;opacity:.72}
+.k>.brand{opacity:.85}
+
+/* A key with the product's own hint (window.css .gear-hint). */
+.kw{position:relative;display:inline-flex;flex:none}
+.hint{position:absolute;z-index:5;bottom:calc(100% + 4px);right:0;display:none;align-items:center;gap:8px;padding:4px 8px;border-radius:7px;border:1px solid transparent;
+  background:linear-gradient(var(--pane),var(--pane)) padding-box,var(--action-surface-edge) border-box;box-shadow:var(--surface-shadow);color:var(--fg);font:var(--f-small);white-space:nowrap;pointer-events:none}
+.hint.below{top:calc(100% + 4px);bottom:auto}
+.hint.left{left:0;right:auto}
+.kw:hover>.hint,.kw:focus-within>.hint,.kw[data-tip]>.hint{display:flex}
+
+.side{position:relative;display:flex;flex-direction:column;width:var(--side-w);min-height:0;background:var(--bg);font:var(--f-small);color:var(--fg2)}
+.win>.side{border-right:1px solid var(--line)}
+.side-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex:none;height:var(--bar-h);padding:0 8px;border-bottom:1px solid var(--line)}
+.side-brand{display:inline-flex;align-items:center;margin-right:auto;color:var(--fg2)}
+.top-keys{display:flex;align-items:center;gap:2px}
+.tree{flex:1 1 auto;min-height:0;overflow:hidden;padding:8px 0}
+.row{position:relative;display:flex;align-items:center;gap:8px;width:100%;min-width:0;height:var(--row-h);padding:0 12px 0 16px;font:var(--f-small);color:var(--fg2);white-space:nowrap}
+.row .lbl{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+button.row:hover,.row.w:hover{background:var(--hover);color:var(--fg)}
+.row.sel{background:var(--sel);color:var(--fg)}
+.sec{display:flex;align-items:center;height:30px;margin-top:8px;padding:0 8px 0 16px;font:var(--f-section);color:var(--fg2)}
+.tree>.sec:first-child{margin-top:0}
+.ws+.ws,.ws+.new-project{margin-top:18px}
+.new-project+.ws{margin-top:12px}
+.new-project{display:flex}
+.row.w{padding:0 12px 0 4px;gap:0;color:var(--fg)}
+.row.w .fold{flex:none;display:inline-grid;place-items:center;width:20px;height:var(--row-h);margin-right:2px;color:var(--fg2)}
+.row.w .fold .i{width:14px;height:14px;transform:rotate(90deg)}
+.row.w .name{flex:1;min-width:0;font:var(--f-label);overflow:hidden;text-overflow:ellipsis}
+.row.w+.srow{margin-top:2px}
+.srow{position:relative;margin-inline:9px}
+.row.s{display:grid;grid-template-columns:26px minmax(0,1fr) max-content;align-items:start;column-gap:8px;height:auto;padding:5px 8px 6px 7px;border:1px solid transparent;border-radius:var(--r-key);white-space:normal;text-align:left}
+.row.s>.st{display:inline-flex;width:26px;height:26px;margin-top:3.5px}
+.row.s>.lbl{display:grid;margin-left:2px;min-width:0;overflow:visible}
+.task{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font:var(--f-small);color:var(--fg)}
+.row.s[data-s=ended] .task{color:var(--fg2)}
+.facts{margin:1px 0 0;font:var(--f-small);color:var(--fg2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.facts[data-tint=waits]{color:var(--asks)}
+.told-time{align-self:center;justify-self:end;min-width:24px;text-align:right;font:var(--f-cap);color:var(--fg2);font-variant-numeric:tabular-nums;white-space:nowrap}
+.srow>.row.s.sel{grid-template-columns:20px minmax(0,1fr) max-content;column-gap:7px;background:linear-gradient(var(--key-face),var(--key-face)) padding-box,var(--action-edge) border-box;box-shadow:var(--key-shadow)}
+.row.s.sel>.st{width:20px;height:20px;margin-top:6.5px}
+.row.s.sel>.lbl{margin-left:0}
+.amark{width:calc(var(--g,18)*1px);height:calc(var(--g,18)*1px);flex:none;overflow:visible}
+.ring-o{width:calc(var(--ring-px,22)*1px);height:calc(var(--ring-px,22)*1px);flex:none;overflow:visible}
+.ring-o[data-tone=asks]{--ring:var(--asks)}
+.ring-o circle{fill:none;stroke:var(--ring,var(--line2));stroke-width:calc(var(--i-w)*24/var(--ring-px,22))}
+
+.side-foot{position:relative;margin-top:auto;flex:none;display:flex;align-items:center;gap:6px;min-height:36px;padding:0 6px 0 12px;border-top:1px solid var(--line);font:var(--f-small);color:var(--fg2);white-space:nowrap}
+.foot-sessions{display:flex;align-items:center;min-width:0;overflow:hidden}
+.foot-agent{position:relative;flex:none}
+.foot-agent[data-s=working]::after{content:"";position:absolute;inset:2px;pointer-events:none;border-radius:50%;border:1px solid transparent;border-top-color:var(--fg2);transform:rotate(30deg)}
+.foot-count{flex:none;font:var(--f-num)}
+.ring-o .used{stroke:var(--fg);stroke-width:calc(1.8px*24/var(--ring-px,22));transform:rotate(-90deg);transform-origin:center}
+.ring-o text{font:500 10px/1 var(--ui)}
+.foot-limits{display:flex;align-items:center;flex:none;border-radius:var(--r-key)}
+.foot-limits[aria-current=page]{background:var(--sel)}
+.k.foot-waits{padding:0 7px;font:var(--f-small);color:var(--asks)}
+.k.foot-waits:is(:hover,[data-show=hover]){color:var(--asks)}
+.kw.pull>.hint{left:-66px}
+.hint.two{flex-direction:column;align-items:flex-start;gap:2px;padding:6px 10px 7px}
+.hint.two b{font:var(--f-label)}
+.hint.two span{color:var(--fg2);font-variant-numeric:tabular-nums}
+.foot-keys{display:flex;align-items:center;gap:2px;margin-left:auto;flex:none}
+.settings-gear{margin-left:auto}
+.k.gear26>.i{width:26px;height:26px}
+.side-update{position:relative;flex:none;margin-top:auto;border-top:1px solid var(--line);white-space:nowrap}
+.side-update+.side-foot{margin-top:0}
+.un-h{display:flex;align-items:center;gap:4px;height:34px;padding-inline:8px 6px}
+.un-m{flex:none;display:inline-grid;place-items:center;width:16px;color:var(--fg)}
+.un-n{font:var(--f-label);color:var(--fg)}
+.un-v{font:var(--f-num);color:var(--arrived)}
+.un-notes{margin-left:auto}
+.un-keys{display:flex;padding:2px 12px 12px 30px}
+
+/* The menu (form.css .surface-menu.command-menu). */
+.menu{position:absolute;z-index:6;left:8px;top:35px;min-width:184px;padding:4px;border:1px solid transparent;border-radius:12px;background:linear-gradient(var(--pane),var(--pane)) padding-box,var(--action-surface-edge) border-box;box-shadow:var(--surface-shadow);color:var(--fg)}
+.menu button{display:flex;align-items:center;justify-content:space-between;gap:16px;width:100%;min-height:var(--row-h);padding:4px 12px;font:var(--f-label);border-radius:7px;white-space:nowrap}
+.menu button:is(:hover,[data-show=hover]){background:var(--sel)}
+.menu hr{border:0;border-top:1px solid var(--line);margin:4px 0}
+.menu .i{width:12px;height:12px}
+.menu kbd{background:var(--raised)}
+
+/* The window: title bar, tabs, terminal (window.css). */
+.win{position:relative;display:grid;grid-template-columns:var(--side-w) minmax(0,1fr);width:780px;height:400px}
+.win.solo{grid-template-columns:minmax(0,1fr);width:472px;height:92px}
+.main{display:grid;grid-template-rows:var(--bar-h) minmax(0,1fr);min-width:0;min-height:0}
+.bar{display:flex;align-items:center;gap:12px;min-width:0;padding:0 8px 0 16px;background:var(--bg);border-bottom:1px solid var(--line);white-space:nowrap}
+.bar .lead{display:flex;align-items:center;gap:4px;margin-left:-8px;flex:none}
+.crumb{display:flex;align-items:center;min-width:0}
+.crumb b{font:var(--f-title)}
+.crumb .path{min-width:0;margin-left:12px;overflow:hidden;text-overflow:ellipsis;font:var(--f-num);color:var(--fg2)}
+.bar-r{display:flex;align-items:center;gap:4px;margin-left:auto;flex:none}
+.wbs{display:flex;flex:none;align-self:stretch;margin:0 -8px 0 0}
+.wb{display:grid;place-items:center;width:46px;color:var(--fg2)}
+.wb svg{width:10px;height:10px;fill:none;stroke:currentColor;stroke-width:1}
+.pane{position:relative;display:grid;grid-template-rows:var(--tab-h) minmax(0,1fr) auto;min-width:0;min-height:0}
+.tabs{display:flex;align-items:stretch;min-width:0;background:var(--tab-bar);box-shadow:inset 0 -1px 0 var(--line)}
+.tab{position:relative;display:flex;align-items:center;gap:8px;padding:0 16px 0 12px;font:var(--f-small);color:var(--fg);white-space:nowrap;background:var(--bg);border-right:1px solid var(--line)}
+.tab::before{content:"";position:absolute;left:0;right:0;top:0;height:1px;background:var(--line2)}
+.surface{position:relative;min-height:0;overflow:hidden}
+.term{padding:12px 14px;font:var(--f-term);color:var(--terminal-text);white-space:pre-wrap}
+.term .p{color:var(--ansi-green)}.term .d{color:var(--ansi-dim)}
+.term .cur{display:inline-block;width:8px;height:15px;vertical-align:-3px;background:var(--terminal-text)}
+
+/* The three places for a short notice, and the one that asks. */
+.sign{flex:none;width:10px;height:10px}
+.sign.ok{fill:var(--patina)}
+.sign.asks{fill:none;stroke:var(--asks);stroke-width:1.4px;width:12px;height:12px}
+.quiet-line{display:flex;align-items:center;gap:8px;min-height:30px;padding:4px 16px;border-top:1px solid var(--line);font:var(--f-cap);color:var(--fg2);overflow:hidden}
+.tell-line{max-height:0;min-height:0;padding-block:0;border-top-width:0;opacity:0;transition:max-height .3s,padding .3s,opacity .4s}
+.telling .tell-line{max-height:60px;min-height:30px;padding-block:4px;border-top-width:1px;opacity:1}
+.foot-tell{position:absolute;inset:0;display:flex;align-items:center;gap:8px;padding:0 12px;background:var(--bg);font:var(--f-cap);color:var(--fg2);white-space:normal;opacity:0;visibility:hidden;transition:opacity .4s,visibility 0s .4s}
+.telling .foot-tell{opacity:1;visibility:visible;transition:opacity .4s}
+.corner-tell{position:absolute;z-index:3;top:8px;right:14px;display:flex;align-items:center;gap:8px;max-width:calc(100% - 28px);padding:6px 10px;border-radius:7px;border:1px solid transparent;
+  background:linear-gradient(var(--pane),var(--pane)) padding-box,var(--action-surface-edge) border-box;box-shadow:var(--surface-shadow);font:var(--f-cap);color:var(--fg);opacity:0;visibility:hidden;transform:translateY(-4px);transition:opacity .4s,transform .4s,visibility 0s .4s}
+.telling .corner-tell{opacity:1;visibility:visible;transform:none;transition:opacity .4s,transform .4s}
+.strip{display:flex;align-items:center;gap:8px;min-height:44px;padding:8px 8px 8px 16px;border-top:1px solid var(--line2);font:var(--f-small);color:var(--fg)}
+.strip .words{flex:1;min-width:0;text-wrap:pretty}
+.strip .k>.i{width:12px;height:12px}
+@media(prefers-reduced-motion:reduce){.tell-line,.foot-tell,.corner-tell,.telling .foot-tell,.telling .corner-tell{transition:none;transform:none}}
+</style>
+</head>
+<body>
+<div class="marker"><b>Design exploration</b><span>Nothing on this page is built. Project and session names are made up. Frames are drawn at the app's real size, as it looks on Windows.</span></div>
+<main>
+  <header>
+    <h1>Statistics and Settings as two icons, a new settings icon, and a place for short notices</h1>
+    <p class="intro">Today the sidebar gives Statistics a whole row above the projects and Settings a gear in the foot. This page shows where the two could stand together as small icons, what could replace the gear, and where a message that tells something and then leaves could appear.</p>
+    <nav class="toc" aria-label="On this page"><a href="#today">1 Today</a><a href="#placements">2 Five placements</a><a href="#settings-icon">3 The settings icon</a><a href="#notices">4 Where a short notice appears</a><a href="#recommendation">5 Recommendation</a></nav>
+  </header>
+
+  <section id="today">
+    <h2><small>1</small>Today</h2>
+    <p class="say">The Statistics row takes a full line at the top of the list for a page that is opened now and then, and the gear is drawn at 26 px, larger and busier than any other icon in the window.</p>
+    <p class="say"><b>What today's rings are.</b> Each ring in the foot is one live session that is working or waiting for you. The mark inside is the agent that runs it, an amber ring is a session that waits, and the number is their count. Two Claude marks are two sessions, not two subscriptions; the foot says nothing about limits today.</p>
+    <div class="figs" id="today-figs"></div>
+  </section>
+
+  <section id="placements">
+    <h2><small>2</small>Five placements</h2>
+    <p class="say">All five take the Statistics row out of the list, so the list starts with the projects. The frames below show each at rest; the details of each follow. Placement e was added after a first look at a to d, where the rings in the foot were not understood.</p>
+    <p class="note">The placements are drawn with the sliders icon from section 3 in place of the gear, so the gear does not colour the comparison. Pointing at a key in any frame shows its hint.</p>
+    <div class="figs" id="overview"></div>
+    <div id="placement-list"></div>
+  </section>
+
+  <section id="settings-icon">
+    <h2><small>3</small>The settings icon</h2>
+    <p class="say">Seven candidates and the gear, each drawn on the app's 16 px grid in its own stroke. Each is shown enlarged, at 16 px, inside a quiet key as the pointer and a press change it, and beside the Statistics icon in the foot so the pair can be judged together.</p>
+    <div class="cards" id="icons"></div>
+  </section>
+
+  <section id="notices">
+    <h2><small>4</small>Where a short notice appears</h2>
+    <p class="say">A short notice tells the person something and leaves by itself after about six seconds. Each frame below is live: the notice appears when the page opens and leaves; the control under the frame shows it again.</p>
+    <div id="notice-list"></div>
+  </section>
+
+  <section id="recommendation">
+    <h2><small>5</small>Recommendation</h2>
+    <ul class="reco">
+      <li><b>Placement</b><span>e2: one ring per agent in the foot, filled to the share of its weekly limit used, with Settings beside it. It collapses Statistics and Settings into icons as asked, and the Statistics icon is the very figure a person opens Statistics for, so it needs no explaining.</span></li>
+      <li><b>Why not the others</b><span>In a to d the rings stand for live sessions, which a first look took for subscriptions. e1 keeps a Statistics key beside rings that open the same page: two ways in, and one more icon to wonder about.</span></li>
+      <li><b>Waiting sessions</b><span>The words “1 waits” in the foot, in amber, only while a session waits; pressing goes to it. Words need no legend, and nothing is shown when nothing is asked of the person.</span></li>
+      <li><b>Icon</b><span>Sliders. A person who has never seen the app reads “things I can adjust”; it is lighter than the gear and cannot be taken for a ring.</span></li>
+      <li><b>Notices</b><span>At the foot of the session's pane, for a line that tells and for a strip that asks. It stands with the session it is about, covers nothing and is gone in six seconds unless it asks; one place means a person learns once where Align52 speaks.</span></li>
+    </ul>
+    <h3>What would change in <code>sidebar.tsx</code></h3>
+    <ul class="todo">
+      <li>The Statistics row leaves the list. The foot draws one ring per agent that has a weekly reading, from the limits the app already reads for Statistics: the agent's mark, the arc filled to the share used, a hint with “Weekly”, “Five hours” and when each resets. Pressing a ring opens Statistics, and the rings are marked together while Statistics is the page in front. The bar-chart key is drawn only when no agent has a reading.</li>
+      <li>The live-session rings and their count leave the foot. In their place, only while a session waits, the foot says “1 waits” in the colour the list uses for “Waits on you”; pressing it goes to the next waiting session.</li>
+      <li>The Settings key draws the sliders at the size every other key icon has; the 26 px exception for the gear goes away. The drawing is one new entry in the icon set in <code>ui.tsx</code>.</li>
+      <li>The foot is always drawn, and the update notice stands above it instead of replacing it. Outside this file, the Windows menu gets a Statistics line under View, so the page can still be opened while the sidebar is hidden.</li>
+    </ul>
+  </section>
+</main>
+
+<script>
+/* The agents' marks, from ui/src/marks.ts, and Align52's own, from ui/src/brand.tsx. */
+const MARK = { claude: 'm4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z', codex: 'M9.322 8.9V6.734C9.322 6.552 9.39 6.415 9.549 6.324L13.903 3.817C14.496 3.475 15.203 3.315 15.932 3.315C18.667 3.315 20.4 5.435 20.4 7.692C20.4 7.851 20.4 8.034 20.377 8.216L15.863 5.572C15.59 5.412 15.316 5.412 15.043 5.572L9.322 8.9ZM19.488 17.334V12.16C19.488 11.84 19.351 11.612 19.078 11.453L13.356 8.125L15.225 7.054C15.385 6.962 15.522 6.962 15.681 7.054L20.035 9.561C21.289 10.291 22.132 11.84 22.132 13.345C22.132 15.077 21.107 16.673 19.488 17.334V17.334ZM7.977 12.775L6.107 11.681C5.948 11.59 5.879 11.453 5.879 11.271V6.256C5.879 3.817 7.749 1.971 10.279 1.971C11.236 1.971 12.125 2.29 12.878 2.859L8.387 5.458C8.114 5.618 7.977 5.846 7.977 6.165V12.775V12.775ZM12 15.1L9.322 13.596V10.405L12 8.9L14.678 10.405V13.596L12 15.1ZM13.721 22.03C12.764 22.03 11.875 21.711 11.122 21.141L15.613 18.542C15.886 18.383 16.023 18.155 16.023 17.836V11.225L17.915 12.319C18.075 12.41 18.143 12.547 18.143 12.729V17.744C18.143 20.183 16.251 22.03 13.721 22.03V22.03ZM8.318 16.947L3.965 14.439C2.711 13.71 1.867 12.16 1.867 10.655C1.867 8.9 2.916 7.327 4.534 6.666V11.863C4.534 12.183 4.671 12.411 4.945 12.57L10.644 15.875L8.774 16.947C8.615 17.038 8.478 17.038 8.318 16.947ZM8.068 20.685C5.492 20.685 3.6 18.747 3.6 16.354C3.6 16.172 3.623 15.989 3.646 15.807L8.136 18.405C8.41 18.565 8.683 18.565 8.957 18.405L14.678 15.1V17.266C14.678 17.448 14.61 17.585 14.45 17.676L10.096 20.184C9.504 20.526 8.797 20.685 8.068 20.685ZM13.721 23.397C16.479 23.397 18.781 21.437 19.306 18.838C21.859 18.177 23.5 15.784 23.5 13.345C23.5 11.749 22.816 10.199 21.585 9.082C21.699 8.604 21.768 8.125 21.768 7.646C21.768 4.387 19.123 1.947 16.069 1.947C15.453 1.947 14.861 2.039 14.268 2.244C13.242 1.241 11.829 0.603 10.279 0.603C7.521 0.603 5.218 2.563 4.694 5.162C2.141 5.823 0.5 8.216 0.5 10.655C0.5 12.251 1.184 13.801 2.415 14.918C2.301 15.396 2.232 15.875 2.232 16.354C2.232 19.613 4.876 22.052 7.931 22.052C8.546 22.052 9.139 21.961 9.732 21.756C10.757 22.759 12.171 23.397 13.721 23.397Z' };
+const BRAND = '<path d="M 2 14 L 4.9 4.7 Q 5.7 2 8.3 2 H 10 Q 9 2.4 8.5 4 L 6.1 11.2 Q 5.2 14 2 14 Z"/><path d="M 10 2 Q 10.9 2 11.3 3.4 L 14 14 Q 11.1 14 10.3 11 L 10 10 Q 11.2 9.1 11.3 7.8 Q 10.7 9.3 9 10 L 7 11 Q 7.5 9.1 8.6 8.4 L 9.1 8.1 L 8.5 5.6 L 9.1 3.2 Q 9.4 2 10 2 Z"/>';
+/* Icons on the 16 px grid. The first group is the app's own (ui.tsx, statistics.tsx); the second is proposed here. */
+const IC = {
+  menu: '<path d="M2.75 4.75h10.5M2.75 8h10.5M2.75 11.25h10.5"/>',
+  sidebar: '<rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.25"/><path d="M5.75 2.75v10.5"/>',
+  chev: '<path d="M6 3.75L10.25 8 6 12.25"/>',
+  x: '<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/>',
+  check: '<path d="M3.25 8.25l3 3 6.5-6.5"/>',
+  gear: '<circle cx="8" cy="8" r="4.1"/><circle cx="8" cy="8" r="1.6"/><path d="M8 2v2m0 8v2M2 8h2m8 0h2M3.8 3.8l1.4 1.4m5.6 5.6 1.4 1.4m0-8.4-1.4 1.4m-5.6 5.6-1.4 1.4"/>',
+  stats: '<path d="M3.25 12.75V8M8 12.75V3.25M12.75 12.75v-6.5M1.75 12.75h12.5"/>',
+  sliders: '<path d="M2 5h5.25M11.25 5H14M2 11h2.75M8.75 11H14"/><circle cx="9.25" cy="5" r="2"/><circle cx="6.75" cy="11" r="2"/>',
+  slider: '<path d="M2 8h5.5M12.5 8H14"/><circle cx="10" cy="8" r="2.5"/>',
+  toggle: '<rect x="1.75" y="4.25" width="12.5" height="7.5" rx="3.75"/><circle cx="10.5" cy="8" r="1.6"/>',
+  wrench: '<path d="M13.2 4.3a3.2 3.2 0 0 1-4.3 3.9L4.4 12.7a1.13 1.13 0 0 1-1.6-1.6l4.5-4.5a3.2 3.2 0 0 1 3.9-4.3L9.3 4.2l.4 2 2 .4z"/>',
+  nut: '<path d="M8 1.75l5.4 3.1v6.3L8 14.25l-5.4-3.1v-6.3z"/><circle cx="8" cy="8" r="2.1"/>',
+};
+const SET = 'sliders';   // the settings icon the placements are drawn with
+
+const icon = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 16 16" aria-hidden="true">${IC[n]}</svg>`;
+const plus = '<svg class="i g8" viewBox="0 0 8 8" aria-hidden="true"><path d="M4 .75v6.5M.75 4h6.5"/></svg>';
+const chevKey = '<svg class="i g58" viewBox="0 0 5 8" aria-hidden="true"><path d="M.75 .75 4.25 4 .75 7.25"/></svg>';
+const chevDown = '<svg class="i g85" viewBox="0 0 8 5" aria-hidden="true"><path d="M.75 .75 4 4.25 7.25 .75"/></svg>';
+const brand = (size = 16, cls = 'brand') => `<svg class="${cls}" viewBox="0 0 16 16" width="${size}" height="${size}" fill="currentColor" aria-hidden="true">${BRAND}</svg>`;
+const glyph = a => a === 'pi' ? '<text x="12" y="15.6" text-anchor="middle" fill="#4d9abf">Pi</text>' : `<path fill="var(--agent-${a})" d="${MARK[a]}" transform="translate(5.5 5.5) scale(.542)"/>`;
+const amark = (a, g) => `<svg class="amark" viewBox="4 4 16 16" style="--g:${g}" aria-hidden="true">${glyph(a)}</svg>`;
+const ring = (a, s, size = 22) => `<svg class="ring-o" viewBox="0 0 24 24" style="--ring-px:${size}"${s === 'asks' ? ' data-tone="asks"' : ''} aria-hidden="true"><circle cx="12" cy="12" r="11"/><g>${glyph(a)}</g></svg>`;
+const SIGN = { ok: '<svg class="sign ok" viewBox="0 0 12 12" aria-hidden="true"><rect x=".5" y=".5" width="11" height="11" rx="2"/></svg>',
+  asks: '<svg class="sign asks" viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="4.6" pathLength="100" stroke-dasharray="72 100" transform="rotate(-50 6 6)"/></svg>' };
+
+/** A key. Mock keys are left out of the tab order; the page's own controls are not. */
+function key(inner, o = {}) {
+  const a = ['class="k' + (o.cls ? ' ' + o.cls : '') + '"', 'type="button"', `data-rank="${o.rank || 'quiet'}"`];
+  if (o.sq) a.push('data-square');
+  if (o.show) a.push(`data-show="${o.show}"`);
+  if (o.cur) a.push('aria-current="page"');
+  if (o.label) a.push(`aria-label="${o.label}"`);
+  if (o.title) a.push(`title="${o.title}"`);
+  if (o.act) a.push(`data-act="${o.act}"`); else a.push('tabindex="-1"');
+  return `<button ${a.join(' ')}>${inner}</button>`;
+}
+/** A key with the app's own hint: words, then the shortcut. */
+const kw = (k, words, short, o = {}) => `<span class="kw${o.cls ? ' ' + o.cls : ''}"${o.tip ? ' data-tip' : ''}>${k}<span class="hint${o.below ? ' below' : ''}${o.left ? ' left' : ''}" aria-hidden="true">${words}${short ? `<kbd>${short}</kbd>` : ''}</span></span>`;
+const stateOf = (o, name) => (o.show && o.show[name]) || (o.tip === name ? 'hover' : '');
+
+const statsKey = (o, below) => kw(key(icon('stats'), { sq: 1, label: 'Statistics', cur: o.stat, show: stateOf(o, 'stats') }), 'Statistics', '', { tip: o.tip === 'stats', below });
+const settingsKey = (o, below) => kw(key(icon(SET), { sq: 1, label: 'Settings', show: stateOf(o, 'settings') }), 'Settings', 'Ctrl+,', { tip: o.tip === 'settings', below });
+const gearKey = o => kw(key(icon('gear'), { sq: 1, cls: 'gear26', label: 'Settings', show: stateOf(o, 'settings') }), 'Settings', 'Ctrl+,', { tip: o.tip === 'settings', cls: 'settings-gear' });
+const menuKey = o => kw(key(icon('menu'), { sq: 1, label: 'Menu', show: stateOf(o, 'menu') }), 'Menu', 'Alt', { tip: o.tip === 'menu', below: 1, left: 1 });
+const brandKey = o => kw(key(brand() + chevDown, { label: 'Menu', show: stateOf(o, 'menu') || (o.menu ? 'pressed' : '') }), 'Menu', 'Alt', { tip: o.tip === 'menu', below: 1, left: 1 });
+const hideKey = (o, does = 'Hide sidebar') => kw(key(icon('sidebar'), { sq: 1, label: does, show: stateOf(o, 'hide') }), does, 'Ctrl+Shift+S', { tip: o.tip === 'hide', below: 1 });
+
+/* The sessions: which are live decides the foot. */
+const LIVE = [
+  ['claude', 'asks', 'Fix the cart total'], ['claude', 'asks', 'Check the address form'], ['claude', 'working', 'Speed up the tests'], ['codex', 'working', 'Add an address check'],
+  ['claude', 'working', 'Rewrite the install page'], ['codex', 'working', 'Sort the order list'], ['claude', 'working', 'Translate the checkout'], ['codex', 'working', 'Tidy the product page'],
+];
+const live = n => n === 8 ? LIVE : [LIVE[0], LIVE[2], LIVE[3]];
+
+function sideTop(o) {
+  if (o.v === 'top') return `<div class="side-top">${menuKey(o)}<span class="side-brand">${brand()}</span><span class="top-keys">${statsKey(o, 1)}${settingsKey(o, 1)}${hideKey(o)}</span></div>`;
+  if (o.v === 'one') return `<div class="side-top">${brandKey(o)}${hideKey(o)}</div>`;
+  return `<div class="side-top">${menuKey(o)}<span class="side-brand">${brand()}</span>${hideKey(o)}</div>`;
+}
+function srow(agent, s, name, words, time, sel) {
+  const mark = sel ? ring(agent, s, 20) : amark(agent, 26);
+  return `<div class="srow"><button type="button" tabindex="-1" class="row s${sel ? ' sel' : ''}" data-s="${s}"><i class="st">${mark}</i><span class="lbl"><span class="task">${name}</span><p class="facts"${s === 'asks' ? ' data-tint="waits"' : ''}>${words}</p></span><span class="told-time">${time}</span></button></div>`;
+}
+const wrow = name => `<div class="row w"><span class="fold">${icon('chev')}</span><span class="name">${name}</span></div>`;
+function tree(o) {
+  const sel = o.stat ? -1 : 1;
+  const stat = o.v === 'today' ? `<button type="button" tabindex="-1" class="row stat-place${o.stat ? ' sel' : ''}">${icon('stats')}<span class="lbl">Statistics</span></button>` : '';
+  const short = o.short;
+  return `<nav class="tree">${stat}<div class="sec"><span>Projects</span></div>
+    <section class="ws">${wrow('web-shop')}${srow('claude', 'asks', 'Fix the cart total', 'Waits on you', '10:42')}${srow('claude', 'working', 'Speed up the tests', 'Writes in web-shop', '4 min', sel === 1)}${srow('codex', 'working', 'Add an address check', 'Writes in web-shop', '12 min')}${short ? '' : srow('codex', 'ended', 'Rename the price field', 'Ended', '09:15')}</section>
+    ${short ? '' : `<section class="ws">${wrow('docs-site')}${srow('claude', 'ready', 'Rewrite the install page', 'Result ready', '11:05')}</section>
+    <span class="new-project">${key(plus + '<span>New project</span>', {})}</span>
+    <section class="ws">${wrow('Scratch')}</section>`}</nav>`;
+}
+function rings(list) {
+  return list.map(([a, s, name]) => `<span class="foot-agent" data-s="${s}">${key(ring(a, s), { sq: 1, title: name + (s === 'asks' ? ', waiting for you' : ', working') })}</span>`).join('');
+}
+function foot(o) {
+  if (o.v === 'e1' || o.v === 'e2') return footE(o);
+  const all = live(o.n || 3);
+  const keys = o.v === 'foot' || o.v === 'own';
+  const fits = o.v === 'own' && all.length > 4 ? 4 : all.length;
+  const count = fits < all.length ? '+' + (all.length - fits) : all.length;
+  const end = o.v === 'today' ? gearKey(o) : keys ? `<span class="foot-keys">${statsKey(o)}${settingsKey(o)}</span>` : '';
+  return `<footer class="side-foot"><div class="foot-sessions">${rings(all.slice(0, fits))}</div><span class="foot-count">${count}</span>${end}${o.footTell ? `<div class="foot-tell tell" role="status">${SIGN.ok}<span>${o.footTell}</span></div>` : ''}</footer>`;
+}
+function update(o) {
+  const notes = `<span class="un-notes">${key('<span>Notes</span>' + chevKey, { rank: 'ordinary', title: 'Release notes for 4.2.0' })}</span>`;
+  const v = o.v === 'foot' ? '' : ' <span class="un-v">4.2.0</span>';
+  const end = o.v === 'today' ? gearKey(o).replace('settings-gear', '') : o.v === 'foot' ? statsKey(o) + settingsKey(o) : '';
+  return `<section class="side-update"><div class="un-h"><span class="un-m">${brand(16, '')}</span><span class="un-n">Align52</span>${v}${notes}${end}</div>
+    <div class="un-keys">${key('<span>Install Align52 4.2.0</span>', { rank: 'primary' })}</div></section>${['own', 'e1', 'e2'].includes(o.v) ? foot(o) : ''}`;
+}
+function menu(o) {
+  const it = (text, end = '', show = '') => `<button type="button" tabindex="-1" role="menuitem"${show ? ` data-show="${show}"` : ''}><span>${text}</span>${end}</button>`;
+  return `<div class="menu" role="menu" aria-label="Commands">${it('Statistics', o.stat ? icon('check') : '')}${it('Settings', '<kbd>Ctrl+,</kbd>', 'hover')}<hr>${['File', 'Edit', 'View', 'Window'].map(t => it(t, icon('chev'))).join('')}<hr>${it('About Align52')}${it('Quit Align52')}</div>`;
+}
+/* Placement e: what the app already reads of each agent's limits (the figures are the Statistics gallery's samples). */
+const LIM = { claude: ['Claude Code', '21 Dec 00:40', 67, '18:40'], codex: ['Codex', '19 Dec 09:10', 42, '19:05'], pi: ['Pi', '20 Dec 02:00', 29, '17:52'] };
+const NB = '\u00a0';
+const lring = (a, p) => `<svg class="ring-o" viewBox="0 0 24 24" style="--ring-px:22" aria-hidden="true"><circle cx="12" cy="12" r="11"/>${p == null ? '' : `<circle class="used" cx="12" cy="12" r="11" pathLength="100" stroke-dasharray="${p} 100"/>`}<g>${glyph(a)}</g></svg>`;
+function limKey(a, p, o) {
+  const [name, resets, five, fiveResets] = LIM[a];
+  const lines = p == null ? '<span>Reading the figures</span>' : `<span>Weekly ${p}${NB}% · resets ${resets}</span><span>Five hours ${five}${NB}% · resets ${fiveResets}</span>`;
+  return `<span class="kw"${o.tip === a ? ' data-tip' : ''}>${key(lring(a, p), { sq: 1, label: name, show: stateOf(o, a) })}<span class="hint two left" aria-hidden="true"><b>${name}</b>${lines}</span></span>`;
+}
+function footE(o) {
+  const lim = o.lim || [['claude', 59], ['codex', 34]], w = o.waits ?? 1;
+  const group = lim.length ? `<div class="foot-limits"${o.v === 'e2' && o.stat ? ' aria-current="page"' : ''}>${lim.map(([a, p]) => limKey(a, p, o)).join('')}</div>` : '';
+  const waits = w ? kw(key(`<span>${w} ${w === 1 ? 'waits' : 'wait'}</span>`, { cls: 'foot-waits', show: stateOf(o, 'waits') }), w === 1 ? 'Fix the cart total waits on you' : w + ' sessions wait on you', '', { tip: o.tip === 'waits', left: 1, cls: 'pull' }) : '';
+  const stats = o.v === 'e1' || !lim.length ? statsKey(o) : '';
+  return `<footer class="side-foot">${group}${waits}<span class="foot-keys">${stats}${settingsKey(o)}</span></footer>`;
+}
+/** A sidebar: whole (600 px tall), or only its foot or its top where a detail is all the frame is for. */
+function side(o) {
+  const body = o.cut === 'foot' ? '<div style="flex:1"></div>' : tree(o);
+  const cls = o.cut === 'foot' ? ' cut-top' : o.cut === 'top' ? ' cut-bottom' : '';
+  return `<div class="frame${cls}" style="width:224px;height:${o.h || 600}px;display:flex"><aside class="side">${o.cut === 'foot' ? '' : sideTop(o)}${body}${o.cut === 'top' ? '' : o.update ? update(o) : foot(o)}${o.menu ? menu(o) : ''}</aside></div>`;
+}
+const caps = '<span class="wbs" aria-hidden="true"><span class="wb"><svg viewBox="0 0 10 10"><path d="M0 5.5h10"/></svg></span><span class="wb"><svg viewBox="0 0 10 10"><rect x=".5" y=".5" width="9" height="9" rx="1"/></svg></span><span class="wb"><svg viewBox="0 0 10 10"><path d="M.5.5l9 9M9.5.5l-9 9"/></svg></span></span>';
+const bar = lead => `<header class="bar">${lead ? `<span class="lead">${lead}</span>` : ''}<span class="crumb"><b>web-shop</b>${lead ? '' : '<span class="path">work/web-shop</span>'}</span><span class="bar-r">${key('<span>New session</span><kbd>Ctrl+N</kbd>', { rank: 'ordinary' })}</span>${caps}</header>`;
+const tabs = `<div class="tabs"><div class="tab">${amark('claude', 14)}<span>Speed up the tests</span></div></div>`;
+const TERM = `<span class="p">&gt;</span> Speed up the tests\n\n<span class="d">●</span> Most of the time goes into starting a browser for each file.\n  I will share one browser across the whole run.\n\n<span class="d">●</span> Edited 2 files, ran the tests: 48 passed in 21 s (was 74 s).\n\n<span class="p">&gt;</span> <span class="cur"></span>`;
+/** The title bar while the sidebar is hidden: what is left to press. */
+function hidden(v) {
+  const o = { v };
+  const lead = v === 'one' ? brandKey(o) + hideKey(o, 'Show sidebar') : menuKey(o) + hideKey(o, 'Show sidebar') + (v === 'top' ? statsKey(o, 1) + settingsKey(o, 1) : '');
+  return `<div class="frame cut-bottom"><div class="win solo"><div class="main">${bar(lead)}<div class="pane">${tabs}<div class="surface"><div class="term">${TERM}</div></div></div></div></div></div>`;
+}
+const fig = (label, note, html, w = 224, cls = '') => `<figure class="${cls}" style="width:${w}px;max-width:100%"><div class="scroll">${html}</div><figcaption><b>${label}</b>${note}</figcaption></figure>`;
+
+/* ── 1 · Today ── */
+document.getElementById('today-figs').innerHTML =
+  fig('Today, at rest', 'Three live sessions in the foot: one waits for you (amber ring), two work. Their count, then the gear.', side({ v: 'today' })) +
+  fig('Today, Statistics shown', 'The row is marked as the page in front. The pointer is on the gear: its hint reads “Settings Ctrl+,”.', side({ v: 'today', stat: 1, tip: 'settings' })) +
+  `<div class="stack">` +
+  fig('Eight live sessions', 'Five rings fit; the sixth is cut off at the count. The rest can only be reached by scrolling the row sideways.', side({ v: 'today', n: 8, cut: 'foot', h: 92 })) +
+  fig('An update waits', 'The notice replaces the foot. The live sessions and their count are not shown while it stands.', side({ v: 'today', update: 1, cut: 'foot', h: 124 })) +
+  fig('Sidebar hidden', 'Menu and Show sidebar stand in the title bar. Settings is still in the menu, under View, and on Ctrl+,. Statistics cannot be opened until the sidebar is shown again: it has no line in the menu and no shortcut.', hidden('today'), 472, 'wide') +
+  `</div>`;
+
+/* ── 2 · Placements ── */
+const PL = [
+  { v: 'foot', n: 'a', name: 'Icons in the foot',
+    gain: 'The list starts with the projects, and both pages are opened from one fixed corner, the one where Settings is today.',
+    cost: 'With two keys in the foot four live sessions fit where five do today, and the update notice must drop its version figure to keep both keys.',
+    eight: 'Four rings fit; the fifth is cut off at the count.',
+    upd: 'The notice replaces the foot, as today. To keep both keys beside Notes the version figure goes; the Install key still says it.',
+    hid: 'Both keys leave with the sidebar. Settings stays in the menu and on Ctrl+,. Statistics would need a line in the menu too.' },
+  { v: 'top', n: 'b', name: 'Icons in the top bar',
+    gain: 'The foot is left to the live sessions alone, so six fit, and the two keys can follow into the title bar when the sidebar is hidden.',
+    cost: 'On Windows the top row is what the window is dragged by; five keys leave it about 60 px to hold, and Settings moves away from the corner people know.',
+    eight: 'Six rings fit; the seventh is cut off at the count.',
+    upd: 'The notice replaces the foot, as today, and needs no key of its own.',
+    hid: 'The two keys stand beside Show sidebar, so nothing is lost. They take 60 px from the project name and its folder.' },
+  { v: 'one', n: 'c', name: 'One key',
+    gain: 'One key holds everything. It is the same key whether the sidebar is shown or hidden, and Statistics gets the place in the menu that it lacks today.',
+    cost: 'Settings and Statistics are each a second click away, and nothing in the sidebar shows that Statistics is the page in front.',
+    eight: 'Six rings fit; the seventh is cut off at the count.',
+    upd: 'The notice replaces the foot, as today, and needs no key of its own.',
+    hid: 'The same key stands in the title bar and opens the same menu. Nothing changes.' },
+  { v: 'own', n: 'd', name: 'Icons in the foot, and the foot never changes',
+    gain: 'As a, and the two keys never move: live sessions that do not fit fold into a count, and an update notice stands above the foot, so the live sessions stay in view while an update waits.',
+    cost: 'While an update waits the foot of the sidebar is one row (36 px) taller than today.',
+    eight: 'Four rings, the waiting ones first, then “+4” for the rest. Nothing is cut off.',
+    upd: 'The notice stands above the foot. The live sessions and both keys stay where they are.',
+    hid: 'Both keys leave with the sidebar. Settings stays in the menu and on Ctrl+,, and Statistics gets a line beside it under View.' },
+];
+document.getElementById('overview').innerHTML =
+  PL.map(p => fig(`${p.n}. ${p.name}`, p.v === 'one' ? 'The Align52 mark is the menu key.' : p.v === 'top' ? 'Both beside Hide sidebar.' : p.v === 'foot' ? 'Both after the live sessions and their count.' : 'Looks like a at rest; differs when the foot is crowded.', side({ v: p.v }))).join('') +
+  fig('e. The rings show the weekly limit', 'One ring per agent, filled to the share of its weekly limit used. Recommended.', side({ v: 'e2' }));
+document.getElementById('placement-list').innerHTML = PL.map(p => {
+  const inFoot = p.v === 'foot' || p.v === 'own', cut = inFoot ? 'foot' : 'top', h = inFoot ? 92 : 112;
+  const k = p.v === 'one' ? 'menu' : 'stats';
+  const second = p.v === 'one'
+    ? fig('Statistics shown', 'No session is selected and nothing in the sidebar marks the page. The title bar says “Statistics”.', side({ v: p.v, stat: 1 })) +
+      fig('The menu, open', 'Statistics and Settings first, then what the Windows menu holds today. A tick marks Statistics as the page in front; the pointer is on Settings.', side({ v: p.v, stat: 1, menu: 1 }))
+    : fig('Statistics shown', `The Statistics key is marked as the page in front, the way a selected row is. The pointer is on Settings: “Settings Ctrl+,”.`, side({ v: p.v, stat: 1, tip: 'settings' }));
+  return `<h3 id="p-${p.n}"><small>${p.n}</small>${p.name}</h3>
+  <p class="say"><b>Gains.</b> ${p.gain}</p><p class="say"><b>Costs.</b> ${p.cost}</p>
+  <div class="figs">${fig('At rest', 'A session is selected.', side({ v: p.v }))}${second}
+  <div class="stack">
+    ${fig(p.v === 'one' ? 'Pointer on the key' : 'Pointer on Statistics', p.v === 'one' ? 'The hint reads “Menu Alt”, as the menu key does today.' : 'The hint reads “Statistics”. The page has no shortcut today.', side({ v: p.v, cut, h, tip: k }))}
+    ${fig('Keyboard focus', 'The ring every key has: 2 px, clear of the key.', side({ v: p.v, cut, h, show: { [k]: 'focus' } }))}
+    ${fig('Eight live sessions', p.eight, side({ v: p.v, n: 8, cut: 'foot', h: 92 }))}
+    ${fig('An update waits', p.upd, side({ v: p.v, n: p.v === 'own' ? 8 : 3, update: 1, cut: 'foot', h: p.v === 'own' ? 160 : 124 }))}
+    ${fig('Sidebar hidden', p.hid, hidden(p.v), 472, 'wide')}
+  </div></div>`;
+}).join('');
+
+document.getElementById('placement-list').insertAdjacentHTML('beforeend', (() => {
+  const c = (label, note, o) => fig(label, note, side({ v: 'e2', cut: 'foot', h: o.tip && o.tip !== 'waits' ? 132 : 92, ...o }));
+  return `<h3 id="p-e"><small>e</small>The rings show the weekly limit</h3>
+  <p class="say"><b>Gains.</b> A ring now answers the question a person opens Statistics for: how much of the week is left. There is one ring per agent, never one per session, so one Claude ring is one Claude subscription; and pressing a ring opens Statistics.</p>
+  <p class="say"><b>Costs.</b> The foot no longer shows the sessions that work; the list above already does. A session that waits for you is said in words, “1 waits”, and only while one waits. The app has no colour for “near the limit” today, so none is invented here: a fuller ring is the only sign.</p>
+  <p class="say"><b>Two variants.</b> In e1 the rings stand beside a Statistics key and Settings. In e2 the rings are the way into Statistics, and the bar-chart key appears only when no agent has a reading. e2 is recommended: it is the smaller answer to “collapse Statistics and Settings into icons”, and it has no second key that needs explaining beside the rings.</p>
+  <p class="say"><b>The five-hour window</b> is shown in the hint only. A second arc on a 22 px ring would need a legend, and the week is what the owner asked for.</p>
+  <div class="figs">
+    ${fig('e2, at rest (recommended)', 'Claude Code at 59' + NB + '%, Codex at 34' + NB + '%, one session waits, Settings. A session is selected.', side({ v: 'e2' }))}
+    ${fig('e2, Statistics shown', 'The rings are marked together as the page in front. The pointer is on the Claude Code ring: its hint gives the week and the five hours in the words of the Limits panel.', side({ v: 'e2', stat: 1, tip: 'claude' }))}
+    ${fig('e1, at rest', 'The same rings, with the Statistics key kept beside Settings.', side({ v: 'e1' }))}
+    ${fig('e1, Statistics shown', 'The Statistics key is marked, as in a and d. Rings and key both open the same page.', side({ v: 'e1', stat: 1, tip: 'stats' }))}
+  </div>
+  <div class="figs">
+    ${c('Keyboard focus', 'The ring every key has. Enter opens Statistics.', { show: { claude: 'focus' } })}
+    ${c('Near the limit', 'Claude Code at 92' + NB + '%. The ring is nearly closed; no new colour.', { lim: [['claude', 92], ['codex', 34]], waits: 0 })}
+    ${c('Limited: the week is used up', 'Claude Code at 100' + NB + '%: the ring is closed. The hint says when it resets.', { lim: [['claude', 100], ['codex', 34]], waits: 0, tip: 'claude' })}
+    ${c('Being read', 'No figure for Claude Code yet: its ring is empty and its hint reads “Reading the figures”.', { lim: [['claude', null], ['codex', 34]], waits: 0, tip: 'claude' })}
+    ${c('An agent with no weekly limit', 'Claude Code runs on an API key here, so it has no ring. Codex keeps its own.', { lim: [['codex', 34]], waits: 0 })}
+    ${c('Three agents with a reading', 'Claude Code, Codex and Pi, with three sessions waiting: the crowded case. Everything fits; e1 has 4 px to spare here.', { lim: [['claude', 59], ['codex', 34], ['pi', 21]], waits: 3 })}
+    ${c('No agent with a reading', 'The bar-chart key comes back as the way into Statistics, beside Settings.', { lim: [], waits: 0 })}
+    ${c('A session waits', 'Amber words, the colour the list uses for “Waits on you”. The hint names the session; pressing goes to it, also when its project is folded.', { tip: 'waits' })}
+    ${c('An update waits', 'As in d: the notice stands above the foot, and the rings and Settings stay where they are.', { update: 1, h: 160 })}
+    ${fig('e1, three agents and three waiting', 'The same crowded case with the Statistics key kept: the foot is full to its edge.', side({ v: 'e1', cut: 'foot', h: 92, lim: [['claude', 59], ['codex', 34], ['pi', 21]], waits: 3 }))}
+    ${fig('Sidebar hidden', 'As in d: the foot leaves with the sidebar. Settings stays in the menu and on Ctrl+,, and Statistics gets a line beside it under View. A waiting session is already said in the title bar.', hidden('e2'), 472)}
+  </div>`;
+})());
+
+/* ── 3 · The settings icon ── */
+const CANDS = [
+  { id: 'gear', name: 'The gear, as today', reads: 'Settings, to most people.', mix: 'At 26 px in the foot it is the largest and busiest icon in the window; drawn small, its eight teeth blur into a sun or a brightness control.' },
+  { id: 'sliders', name: 'Sliders', reads: 'Things you can adjust. The most common sign for settings after the gear.', mix: 'May be taken for filters on a list, or for sound levels.' },
+  { id: 'slider', name: 'A single slider', reads: 'One thing to adjust. The calmest drawing here.', mix: 'May be taken for volume, zoom or a minus sign.' },
+  { id: 'toggle', name: 'A switch', reads: 'Turning things on and off, which is most of what Settings holds.', mix: 'Looks like a real switch that would flip something when pressed.' },
+  { id: 'wrench', name: 'A wrench', reads: 'Tools, set-up, repair.', mix: 'May suggest that something is broken, or that this is for developers.' },
+  { id: 'nut', name: 'A nut', reads: 'Settings, as some phones and editors draw it: a gear without teeth.', mix: 'May be taken for a stop sign or an add-on; less widely known than the gear.' },
+  { id: 'word', name: 'The word “Settings”', reads: 'Exactly what it is. Nothing to learn.', mix: 'Cannot be mistaken, but takes the room of two more live sessions.' },
+  { id: 'brand', name: 'The Align52 mark', reads: 'The app itself: everything about Align52.', mix: 'Reads as home or About rather than settings, and the same mark already stands in the top row.' },
+];
+document.getElementById('icons').innerHTML = CANDS.map(c => {
+  const inKey = c.id === 'word' ? '<span>Settings</span>' : c.id === 'brand' ? brand() : icon(c.id);
+  const o = { sq: c.id !== 'word', cls: c.id === 'gear' ? 'gear26' : '', label: 'Settings' };
+  const big = c.id === 'word' ? `<div class="slot">${key('<span>Settings</span>', { label: 'Settings' })}</div>` : c.id === 'brand' ? brand(64, 'big') : icon(c.id, 'big');
+  const real = c.id === 'word' ? '' : `<div><div class="slot">${c.id === 'brand' ? brand(16, 'real') : icon(c.id, 'real')}</div>16 px</div>`;
+  const pairKey = key(inKey, { sq: c.id !== 'word', label: 'Settings' });
+  return `<div class="card"${c.id === SET ? ' data-pick' : ''}><h4>${c.name}${c.id === SET ? '<span>Recommended</span>' : ''}</h4>
+    <div class="sizes"><div>${big}${c.id === 'word' ? 'A word has no drawing' : '64 px'}</div>${real}</div>
+    <div class="states">${[['', 'Rest'], ['hover', 'Pointer on it'], ['pressed', 'Pressed']].map(([s, w]) => `<div><div class="well">${key(inKey, { ...o, show: s })}</div>${w}</div>`).join('')}</div>
+    <div class="pair"><footer class="side-foot" style="border-top:0"><div class="foot-sessions">${rings(live(3))}</div><span class="foot-count">3</span><span class="foot-keys">${key(icon('stats'), { sq: 1, label: 'Statistics' })}${pairKey}</span></footer></div>
+    <p>${c.id === 'gear' ? 'Beside Statistics, at the size the other icons have.' : 'Beside Statistics, in the foot.'}</p>
+    <dl><dt>Reads as</dt><dd>${c.reads}</dd><dt>May be confused with</dt><dd>${c.mix}</dd></dl></div>`;
+}).join('');
+
+/* ── 4 · Notices ── */
+function win(kind, words) {
+  const o = { v: 'own', short: 1, footTell: kind === 'side' ? words : '' };
+  const line = kind === 'pane' ? `<div class="quiet-line tell-line tell" role="status">${SIGN.ok}<span>${words}</span></div>` : '';
+  const corner = kind === 'corner' ? `<div class="corner-tell tell" role="status">${SIGN.ok}<span>${words}</span></div>` : '';
+  const ask = kind === 'ask' ? `<div class="strip" data-ask>${SIGN.asks}<span class="words">Sign in to GitHub to go on: enter the code <code>4F2A-9C1D</code> at github.com/login/device.</span>${key('<span>Open</span>', { rank: 'ordinary', act: 'open' })}${key(icon('x'), { sq: 1, label: 'Close', title: 'Close', act: 'close' })}</div>
+    <div class="quiet-line tell-line tell" role="status">${SIGN.ok}<span>Opened github.com/login/device in your browser</span></div>` : '';
+  return `<div class="frame"><div class="win" data-kind="${kind}"><aside class="side">${sideTop(o)}${tree(o)}${foot(o)}</aside>
+    <div class="main">${bar('')}<div class="pane">${tabs}<div class="surface">${corner}<div class="term">${TERM}</div></div><div>${line}${ask}</div></div></div></div></div>`;
+}
+const NOTICES = [
+  { id: 'n1', kind: 'pane', name: 'At the foot of the session’s pane', words: 'Claude Code from this computer. Signed in for sandboxes.',
+    gain: 'The line stands with the session it is about and covers nothing.', cost: 'The terminal gives up one line of height for six seconds and takes it back.' },
+  { id: 'n2', kind: 'side', name: 'In the sidebar’s foot', words: 'Opened github.com/login/device in your browser',
+    gain: 'No new place to learn: the foot is where the update notice already speaks.', cost: 'The foot is 224 px wide, so a sentence wraps to two small lines; the live sessions and both keys are out of reach while it shows; and with several sessions open it does not say which one it is about.' },
+  { id: 'n3', kind: 'corner', name: 'At the pane’s top right', words: 'Claude Code from this computer. Signed in for sandboxes.',
+    gain: 'It is noticed at once, wherever the person is looking.', cost: 'It lies over the terminal’s text, and that corner is where Find in terminal opens.' },
+  { id: 'n4', kind: 'ask', name: 'A message that asks stays', words: '',
+    gain: 'It carries a key, so it waits: until the key is pressed, or until it is closed with the quiet cross at its end. Pressing Open here turns it into a line that tells, which then leaves by itself.', cost: 'It holds its height in the pane for as long as it is left unanswered.' },
+];
+document.getElementById('notice-list').innerHTML = NOTICES.map((n, i) => `<h3 data-n="${i + 1}"><small>${i < 3 ? 'abc'[i] : ''}</small>${n.name}</h3>
+  <p class="say"><b>${n.kind === 'ask' ? 'How it behaves.' : 'Gains.'}</b> ${n.gain}</p><p class="say"><b>Costs.</b> ${n.cost}</p>
+  <figure id="${n.id}" style="margin-top:22px"><div class="scroll">${win(n.kind, n.words)}</div>
+  <figcaption><b>${n.kind === 'ask' ? 'Window, with a message that asks' : 'Window, with the notice ' + ['at the pane’s foot', 'in the sidebar’s foot', 'at the pane’s top right'][i]}</b>
+  <span class="sideways">Scroll the frame sideways to see the whole window.</span><span class="live"><button type="button" class="pagekey" data-again="${n.id}">Show again</button><span data-status aria-live="polite"></span></span></figcaption></figure>`).join('');
+
+const timers = {};
+function tell(id, ms = 6000) {
+  const f = document.getElementById(id), w = f.querySelector('.win'), status = f.querySelector('[data-status]');
+  clearTimeout(timers[id]);
+  w.classList.add('telling');
+  status.textContent = 'Showing. It leaves by itself after about six seconds.';
+  timers[id] = setTimeout(() => { w.classList.remove('telling'); status.textContent = 'Gone. Nothing is left behind.'; }, ms);
+}
+function ask(id) {
+  const f = document.getElementById(id);
+  clearTimeout(timers[id]);
+  f.querySelector('.win').classList.remove('telling');
+  f.querySelector('[data-ask]').hidden = false;
+  f.querySelector('[data-status]').textContent = 'Waiting. It stays until Open is pressed or it is closed.';
+}
+document.addEventListener('click', e => {
+  const again = e.target.closest('[data-again]'), act = e.target.closest('[data-act]');
+  if (again) again.dataset.again === 'n4' ? ask('n4') : tell(again.dataset.again);
+  if (act) {
+    const f = act.closest('figure');
+    f.querySelector('[data-ask]').hidden = true;
+    if (act.dataset.act === 'open') tell(f.id); else f.querySelector('[data-status]').textContent = 'Closed. Nothing was opened.';
+  }
+});
+['n1', 'n2', 'n3'].forEach(id => tell(id));
+ask('n4');
+
+/* The address hash names a section (letters, digits and hyphens only): go to it on load and when it changes. */
+function toHash() { const id = location.hash.slice(1); if (/^[a-z0-9-]+$/i.test(id)) { const el = document.getElementById(id); if (el) el.scrollIntoView(); } }
+addEventListener('hashchange', toHash);
+toHash();
+/* For checking one part at a time: ?only=notices shows that section alone. */
+const only = new URLSearchParams(location.search).get('only');
+if (only) document.querySelectorAll('main>section,main>header').forEach(s => { s.hidden = s.id !== only; });
+/* ?only=placements&part=c shows one placement alone; ?only=notices&part=2 one notice. */
+const part = new URLSearchParams(location.search).get('part');
+if (only && part) { let on = false; for (const el of document.querySelectorAll('#' + only + '>*,#placement-list>*,#notice-list>*')) { if (el.id === 'placement-list' || el.id === 'notice-list') continue; if (el.tagName === 'H3') on = el.id === 'p-' + part || el.dataset.n === part; el.hidden = !on; } }
+</script>
+</body>
+</html>

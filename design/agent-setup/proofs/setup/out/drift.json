@@ -1,0 +1,60 @@
+{
+  "same": false,
+  "count": 6,
+  "summary": [
+    "Claude Code 2.1.346 here, 2.1.340 there",
+    "plugin commit-commands@claude-code-plugins enabled here, disabled there",
+    "MCP server poc-http missing there",
+    "settings key enabledPlugins differs",
+    "settings key model differs",
+    "skills/poc-greeter/SKILL.md differs"
+  ],
+  "differences": [
+    {
+      "category": "cli",
+      "item": "version",
+      "kind": "differs",
+      "here": "2.1.346",
+      "there": "2.1.340"
+    },
+    {
+      "category": "plugin",
+      "item": "commit-commands@claude-code-plugins",
+      "kind": "enabled",
+      "here": true,
+      "there": false
+    },
+    {
+      "category": "mcp",
+      "item": "poc-http",
+      "kind": "missing_there",
+      "here": {
+        "transport": "http",
+        "command": null,
+        "url_host": "mcp.poc.invalid"
+      },
+      "there": null
+    },
+    {
+      "category": "settings",
+      "item": "enabledPlugins",
+      "kind": "differs",
+      "here": "632f649d4920",
+      "there": "441e6464a222"
+    },
+    {
+      "category": "settings",
+      "item": "model",
+      "kind": "differs",
+      "here": "bce59430af88",
+      "there": "8c2e91bd6e6e"
+    },
+    {
+      "category": "file",
+      "item": "skills/poc-greeter/SKILL.md",
+      "kind": "differs",
+      "here": "369f14d25daf62802197c49f5413df161fdd840deeb8bb1aceabf6e37066822f",
+      "there": "760476f63f6a49ac5b79fac0f08307fe15c940124b3f074d2b5e0b0be3b586e2"
+    }
+  ]
+}

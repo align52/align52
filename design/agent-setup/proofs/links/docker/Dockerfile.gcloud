@@ -1,0 +1,3 @@
+# gcloud: Google Cloud CLI from the official tarball (brings its own python)
+FROM a52poc-links-base
+RUN curl -fsSL https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-linux-x86_64.tar.gz | tar xz -C /opt && /opt/google-cloud-sdk/install.sh --quiet --usage-reporting false --path-update false && ln -s /opt/google-cloud-sdk/bin/gcloud /usr/local/bin/gcloud

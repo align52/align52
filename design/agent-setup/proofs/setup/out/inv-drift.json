@@ -1,0 +1,163 @@
+{
+  "schema": 1,
+  "cli": {
+    "version": "2.1.340",
+    "install_method": "native",
+    "auto_updates": false,
+    "os": "Linux",
+    "arch": "x86_64",
+    "config_dir": "default"
+  },
+  "sign_in": {
+    "signed_in": false,
+    "method": "none",
+    "provider": "firstParty",
+    "source": "cli"
+  },
+  "plugins": {
+    "source": "cli",
+    "installed": [
+      {
+        "id": "commit-commands@claude-code-plugins",
+        "version": "1.0.1",
+        "enabled": false,
+        "scope": "user",
+        "files_present": true
+      }
+    ],
+    "builtin": [
+      {
+        "id": "cc-plugin-agents-md@builtin",
+        "enabled": true
+      },
+      {
+        "id": "cc-plugin-plugin-authoring@builtin",
+        "enabled": true
+      },
+      {
+        "id": "cc-plugin-privacy@builtin",
+        "enabled": true
+      },
+      {
+        "id": "cc-plugin-telemetry@builtin",
+        "enabled": true
+      },
+      {
+        "id": "cc-plugin-verbs@builtin",
+        "enabled": true
+      }
+    ]
+  },
+  "marketplaces": {
+    "source": "cli",
+    "list": [
+      {
+        "name": "claude-code-plugins",
+        "kind": "github",
+        "repo": "anthropics/claude-code",
+        "url_host": null
+      }
+    ]
+  },
+  "mcp_servers": [
+    {
+      "name": "poc-echo",
+      "scope": "user",
+      "transport": "stdio",
+      "command": "cat",
+      "command_hash": "h:a40c74c8",
+      "args_count": 0,
+      "args_hash": null,
+      "url_host": null,
+      "url_hash": null,
+      "headers": {},
+      "env": {
+        "POC_TOKEN": "h:84b3fb77"
+      }
+    }
+  ],
+  "settings": {
+    "present": true,
+    "keys": [
+      "enabledPlugins",
+      "env",
+      "extraKnownMarketplaces",
+      "model",
+      "permissions"
+    ],
+    "key_hashes": {
+      "env": "4ab72204fd85",
+      "permissions": "267ba0f350bf",
+      "model": "8c2e91bd6e6e",
+      "enabledPlugins": "441e6464a222",
+      "extraKnownMarketplaces": "db9ecd91faef"
+    },
+    "env_names": [
+      "A52_POC_FLAG"
+    ],
+    "enabledPlugins": {
+      "commit-commands@claude-code-plugins": false
+    },
+    "extraKnownMarketplaces": [
+      "claude-code-plugins"
+    ]
+  },
+  "files": {
+    "settings.json": "fed2ba3e0e612fb8264db1b0943d33d16235ff7a6d04c48abaaf8aa993a2800b",
+    "CLAUDE.md": "e65d455210aef4e5f4275ead20d0bdc24412c7df823591afbeaedf6fd4df60e8",
+    "keybindings.json": "7bf491b307e72e117ab6bfdd7b36357deec6bb8e1fb97d68bbb1d425e5caa6ad",
+    "skills/poc-greeter/SKILL.md": "760476f63f6a49ac5b79fac0f08307fe15c940124b3f074d2b5e0b0be3b586e2",
+    "agents/poc-reviewer.md": "77a0cf730862c075b8164648635d0056bfe4c7d006eb062368766e9001704700",
+    "commands/poc-status.md": "fad3b87170c5b825a0012ea6c825f7afde3c58bb3f2a5b964f8bc49bace43083"
+  },
+  "global_json": {
+    "present": true,
+    "keys": [
+      "autoUpdates",
+      "autoUpdatesProtectedForNative",
+      "firstStartTime",
+      "firstStartVersion",
+      "hasResetAutoModeOptInForDefaultOffer",
+      "installMethod",
+      "machineID",
+      "mcpServers",
+      "migrationVersion",
+      "seenNotifications",
+      "userID"
+    ],
+    "has_account": false,
+    "has_identity_ids": true,
+    "projects_count": 0,
+    "project_scoped_mcp_count": 0
+  },
+  "timings": [
+    {
+      "command": "version",
+      "ms": 6,
+      "rc": 0,
+      "timed_out": false,
+      "fits_limit": true
+    },
+    {
+      "command": "auth",
+      "ms": 49,
+      "rc": 1,
+      "timed_out": false,
+      "fits_limit": true
+    },
+    {
+      "command": "plugins",
+      "ms": 229,
+      "rc": 0,
+      "timed_out": false,
+      "fits_limit": true
+    },
+    {
+      "command": "marketplaces",
+      "ms": 267,
+      "rc": 0,
+      "timed_out": false,
+      "fits_limit": true
+    }
+  ]
+}

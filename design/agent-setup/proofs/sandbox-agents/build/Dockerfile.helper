@@ -1,0 +1,3 @@
+# Shows nothing by itself: the helper that fills the agents volume with the makers' installers (glibc).
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*

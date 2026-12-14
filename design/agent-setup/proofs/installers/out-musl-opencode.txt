@@ -1,0 +1,32 @@
+setup=0
+#!/usr/bin/env bash
+set -euo pipefail
+APP=opencode
+--hosts
+--checksum
+--sudo
+--tools
+== INSTALL exit=0 seconds=22
+--log tail
+Manually add the directory to /etc/profile (or similar):
+  export PATH=/home/dev/.opencode/bin:$PATH
+                                 ▄     
+█▀▀█ █▀▀█ █▀▀█ █▀▀▄ █▀▀▀ █▀▀█ █▀▀█ █▀▀█
+█░░█ █░░█ █▀▀▀ █░░█ █░░░ █░░█ █░░█ █▀▀▀
+▀▀▀▀ █▀▀▀ ▀▀▀▀ ▀  ▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀
+OpenCode includes free models, to start:
+cd <project>  # Open directory
+opencode      # Run command
+For more information visit https://opencode.ai/docs
+--dotfile diff
+--home list diff
+--- /tmp/before.list
++++ -
+@@ -0,0 +1 @@
++.opencode
+--new top dirs (depth<=3) and sizes
+/home/dev/.opencode
+/home/dev/.opencode/bin
+/home/dev/.opencode/bin/opencode2
+--new files total
+--links in ~/.local/bin

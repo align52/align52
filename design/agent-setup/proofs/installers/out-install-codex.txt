@@ -1,0 +1,83 @@
+http=200 final=https://releases.openai.com/codex/install.sh
+fetch_exit=0
+size=45052 lines=1514
+#!/bin/sh
+
+set -eu
+--hosts
+      1 https://api.github.com/repos/openai/codex/releases/latest
+      1 https://api.github.com/repos/openai/codex/releases/tags/rust-v
+      1 https://github.com/openai/codex/releases/download/rust-v
+      1 https://releases.openai.com/codex
+--checksum
+445:    sha256:????????????????????????????????????????????????????????????????)
+446:      digest="${digest#sha256:}"
+478:  checksum_asset="codex-package_SHA256SUMS"
+480:  checksum_fallback_url=""
+483:    release_asset_exists "$checksum_asset"; then
+498:      checksum_url="$(releases_url_for_asset "$checksum_asset" "$resolved_version")"
+499:      checksum_fallback_url="$(release_url_for_asset "$checksum_asset" "$resolved_version")"
+504:      checksum_url="$(release_url_for_asset "$checksum_asset" "$resolved_version")"
+527:    echo "Could not find SHA-256 digest for $asset in codex-package_SHA256SUMS." >&2
+534:file_sha256() {
+537:  if command -v sha256sum >/dev/null 2>&1; then
+538:    sha256sum "$path" | awk '{print $1}'
+542:  if command -v shasum >/dev/null 2>&1; then
+543:    shasum -a 256 "$path" | awk '{print $1}'
+548:    openssl dgst -sha256 "$path" | sed 's/^.*= //'
+552:  echo "sha256sum, shasum, or openssl is required to verify the Codex download." >&2
+559:  actual_digest="$(file_sha256 "$archive_path")"
+562:    echo "Downloaded Codex archive checksum did not match expected digest." >&2
+1439:  checksum_path="$tmp_dir/$checksum_asset"
+1443:    checksum_digest="$(release_asset_digest "$checksum_asset")"
+1444:    download_file_with_fallback "$checksum_url" "$checksum_fallback_url" "$checksum_path" "$checksum_digest" "$checksum_asset" "$asset"
+1445:    expected_digest="$(package_archive_digest "$asset" "$checksum_path")"
+--sudo
+--tools
+119:  if command -v curl >/dev/null 2>&1; then
+131:  if command -v wget >/dev/null 2>&1; then
+150:  if command -v curl >/dev/null 2>&1; then
+162:  if command -v wget >/dev/null 2>&1; then
+537:  if command -v sha256sum >/dev/null 2>&1; then
+542:  if command -v shasum >/dev/null 2>&1; then
+547:  if command -v openssl >/dev/null 2>&1; then
+569:require_command() {
+570:  if ! command -v "$1" >/dev/null 2>&1; then
+715:  if [ "$os" = "darwin" ] && command -v lockf >/dev/null 2>&1; then
+723:  if command -v flock >/dev/null 2>&1; then
+1000:  command -v codex 2>/dev/null || true
+1111:  warn "Multiple managed Codex installs can be ambiguous because PATH order decides which one runs."
+1137:    warn "Leaving the existing $conflict_manager-managed Codex installed. PATH order will determine which codex runs."
+1283:require_command mktemp
+1284:require_command tar
+== INSTALL exit=0 seconds=17.5
+--log tail
+==> Installing Codex CLI
+==> Detected platform: Linux (x64)
+==> Resolved version: 0.177.4
+==> Downloading Codex CLI
+==> Installing standalone package to /home/dev/.codex/packages/standalone/releases/0.177.4-x86_64-unknown-linux-musl
+==> /home/dev/.local/bin is already on PATH
+==> Current terminal: codex
+==> Future terminals: open a new terminal and run: codex
+Codex CLI 0.177.4 installed successfully.
+--dotfile diff
+--home list diff
+5a6
+> .codex
+--new top dirs (depth<=3) and sizes
+/home/dev/.codex
+/home/dev/.codex/tmp
+/home/dev/.codex/tmp/arg0-linux
+/home/dev/.codex/packages
+/home/dev/.codex/packages/standalone
+/home/dev/.local/bin
+/home/dev/.local/bin/codex
+--new files total
+8.0K	total
+--links in ~/.local/bin
+total 12
+drwxr-xr-x 1 dev dev 4096 Dec 14 16:24 .
+drwxr-xr-x 1 dev dev 4096 Dec 14 16:17 ..
+lrwxrwxrwx 1 dev dev   46 Dec 14 16:17 claude -> /home/dev/.local/share/claude/versions/2.1.346
+lrwxrwxrwx 1 dev dev   54 Dec 14 16:24 codex -> /home/dev/.codex/packages/standalone/current/bin/codex

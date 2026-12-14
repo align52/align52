@@ -1,0 +1,334 @@
+# Agent setup on environments: notes
+
+Open `index.html` in a browser. It needs no server, no build step and nothing from the network.
+
+This is a design exploration with a feasibility study behind it, made on 2026-12-14. Nothing in it is built. Every claim below is marked by where it comes from: **proof** (run that day in throwaway containers, scripts in `proofs/`), **docs** (the maker's documentation, read that day) or **code** (this repository). Where something was not tried, it says so.
+
+## The ideas
+
+1. **Sign in from an environment.** An agent on an environment that is not signed in opens its sign-in page in the browser on this computer, and the answer finds its way back.
+2. **Install an agent.** Align52 installs an agent on an environment by running the maker's own installer.
+3. **Bring my setup.** Instructions, skills, plugins and servers a person has on this computer are set up on a freshly installed agent elsewhere.
+4. **Differences.** Align52 notices when the agents working on a project are set up differently.
+5. **Sandbox access.** An agent in a throwaway sandbox reaches its model provider without a second sign-in.
+
+All five need rules. They are near the end, as what Align52 keeps to. Two more sections came out of the direction: pages from any program (6) and agents in sandboxes (7).
+
+## The direction
+
+The owner read the first mockup and set the direction that the present one follows:
+
+> Seamless and lightweight integration which does not let the user have to make some decisions he might not be informed about. Non technical people should be able to get the hang of it with a bit of documentation on the side. I don't want a full agent harness version control pane. I want a useful tool to distribute my agents into an environment and use them like I am used to using them. Of course we can leave options open, but it should not be infringing or require mental load. If I click a link in a client I expect it to open in my browser. `gh auth login` is interesting, and I think it's better to open that in the default browser as well.
+
+What that changed in the mockup:
+
+- **One way in.** A session whose agent is not on its environment offers one key, "Set up": install, sign in, bring the set-up, ready. The install command and the list of what is brought are behind quiet disclosures.
+- **No rules table.** The first mockup let a person set Allow, Ask or Never for twelve actions in five kinds of place. That is gone. The rules are now what Align52 always does. Four switches remain, all with a default that needs no thought.
+- **No comparison pane.** A difference from this computer is said once, in one line, where the person is working, with "Bring in line" and "Leave it".
+- **Pages open.** A page a program asks for opens in the browser on this computer, as it would from a local terminal: any program, not only an agent's sign-in.
+- **Sandboxes have the agents.** Nothing to install and no choice of mechanism; one sign-in made for sandboxes serves them all.
+- **Nothing stays in the pane.** The owner on a line at the foot of a session ("Claude Code from this computer. Signed in for sandboxes."): nice, as long as it is not there permanently. A line that tells something leaves by itself after a few seconds or at the next key; a line that asks something waits, and can be closed.
+
+- **The sidebar's foot.** The first frames drew a status row across the window and a gear. The owner asked for icons in place of a whole row, does not like the gear, and suggested rings that show the weekly limit. The frame now follows the second exploration, `design/sidebar-icons/index.html`, placement e2: one ring per agent filled to the share of the weekly limit used, "1 waits" only while a session waits, and a sliders key for Settings. The app already reads those limits (`core/proto/src/usage.rs`, `AgentLimits`). The owner looked at the frame with this foot and said it looks good.
+
+How the six open decisions were settled by it:
+
+| Decision | Outcome | Why |
+|---|---|---|
+| A home folder on a Windows drive under WSL | No choice. Align52 says in one sentence why it cannot run there. | Nobody should have to weigh a privacy trade-off to connect. Built and proven: see `align52-wsl2-followup.md`. |
+| Pages from environments | Any program. They open by themselves when the session in front asks; otherwise they wait as one key. | "If I click a link in a client I expect it to open in my browser", `gh auth login` included. |
+| A key for sandboxes | Align52 picks: an API key goes through Align52's proxy, a subscription uses its maker's token, made once. | A person cannot be asked to choose between two mechanisms. |
+| What an environment is compared with | This computer. | "Use them like I am used to using them." |
+| Agents in sandboxes | They are simply there: one install per agent serves every sandbox. | No decision per sandbox. |
+| Updates | Agents update themselves as their makers intend. Versions are not held and not flagged. | No version management. |
+
+**What was taken from T3 Code** (read in its public repository at commit `d74b36b3`, 2026-12-14; inspiration, nothing copied). It is liked for letting people use the agents they already have. What it does that fits here: one "Set up" per agent with numbered steps, a "Show command" disclosure and a way out to a terminal; every status line names the machine ("... is not signed in on ..."); its checks only look, and never start a server, a hook or a sign-in; it updates only an install it made itself; and where it has no setting, its documentation says so. What does not fit: it merges every agent into one conversation view through a protocol, and its approval modes, model switching and phone approval all rest on that. Align52 keeps each agent's own terminal. A phone client, which the owner does not rule out for later, would therefore have to show terminals.
+
+## Verdicts
+
+| Idea | Verdict | In one sentence |
+|---|---|---|
+| 1. Sign in from an environment | Feasible, needs building | Every agent either calls a program to open its page or prints the page and takes a pasted code; Align52 has both carriers half built. |
+| 2. Install an agent | Feasible, needs building | All five official installers ran as an ordinary user; four ran unattended, Pi's needs a terminal. |
+| 3. Bring my setup | Feasible, needs building; the largest piece | Files copy, plugins and servers are set up again by the agent's own commands, and three things must never be copied. Proven for Claude Code only. |
+| 4. Differences | Feasible, needs building | An inventory without secrets takes 0.6 s and a comparison of two is a page of `jq`. Proven for Claude Code only. |
+| 5. Sandbox access | Proven for keys; feasible for subscriptions | A proxy that adds the key works and the sandbox never holds it. A subscription uses its maker's one-year token, which the agent accepts; no real token was used. |
+| 6. Pages from any program | Feasible, needs building | Of 19 common tools, 17 handed their page to a stand-in opener; the other two print a link, which is clicked. |
+| 7. Agents in sandboxes | Proven for three agents, with made-up keys | One read-only install serves every sandbox in about a tenth of a second; a few small files written at start remove the first-run questions. |
+
+## 1. Sign in from an environment
+
+**What the agents do** (proof, in a container with no browser):
+
+| Agent | Opens its page through | Answer returns by | Without a browser |
+|---|---|---|---|
+| Claude Code 2.1.346 | the program named in `BROWSER`, or an `xdg-open` on `PATH`, called once with the address | `http://localhost:<port>/callback` on the environment, a different port each time | prints a short address and "Paste code here if prompted >" |
+| Codex 0.177.4 | `BROWSER` | `http://127.0.0.1:1455/auth/callback`, always port 1455 | `codex login --device-auth`: an address and a one-time code, good for 15 minutes |
+| OpenCode 2.5.1 | `xdg-open` | `http://127.0.0.1:<port>/auth/callback` | takes the pasted return address |
+| Antigravity 1.5.30 | `xdg-open` when there is a display | `http://localhost:<port>/auth/callback` | prints the address and takes a pasted code; it does this by itself when there is no display |
+| Pi 1.10.0 | `xdg-open` | `http://localhost:53692/callback` | `--no-browser`: paste `code#state` |
+
+So two carriers cover all five: **open an address on this computer**, and then either **reach the environment's loopback port from this computer** or **paste a code into the terminal**.
+
+**Both returns, tried with Claude Code as far as a made-up code goes** (proof):
+
+- *Through a carried connection.* A stream opened from outside the container to its `127.0.0.1:<port>`, with no published port, reached the agent's listener. A return with the right `state` made the agent take the code and try to exchange it with its maker itself (refused, as the code was made up). A return with a wrong `state` got `400 Invalid state parameter` and ended the attempt.
+- *By a pasted code.* Typed into the terminal, a code without its `#` half was turned back with a hint; a whole `code#state` was taken and tried.
+- The listener is on IPv4 loopback only, takes any `Host`, and had not given up after 17 minutes.
+- The opener is started and not waited for. It must be one program with no arguments of its own. `BROWSER` wins over `xdg-open`; nothing else is tried.
+- The address handed to the opener (on claude.com, with the return port in it) is not the short one shown in the terminal (on claude.ai, for the pasted code).
+- `claude setup-token` and `/login` inside the agent start the same way.
+
+**What Align52 has** (code):
+
+- The core never sets `BROWSER` for the terminals it starts (`core/src/terminal/process.rs`). Its `open` role opens a remote folder as a project, not an address (`core/src/remote.rs`).
+- The app opens an `https` address in the default browser (`host/src/open.rs`).
+- The app already carries a stream to a loopback port on an environment, for dev-server previews (`host/src/targets/preview.rs`).
+- "Sign in" types the agent's sign-in command into a new terminal on this computer only (`ui/src/workspace/agents.tsx`).
+
+**On WSL the return needs nothing** (proof, this laptop, mirrored networking): a listener on the distribution's loopback answered a request from Windows on `127.0.0.1` and on `localhost`. The browser's return to `http://localhost:<port>/callback` arrives by itself; only opening the page is missing. Not tried: WSL's default networking, where Microsoft documents the same for `localhost`.
+
+**What to build**
+
+1. The core gives each terminal on an environment an opener: `BROWSER`, and an `xdg-open` in the shim folder it already puts on `PATH` (`core/src/roles/shim.rs`). The opener asks the laptop to open the address, as `OpenFolder` asks it to open a folder today (`core/src/remote.rs`, `host/src/targets/mod.rs`).
+2. The app opens the page, and the session says which host opened. It opens by itself only when the request comes from the session in front and the address is `https`; otherwise the request waits in that session behind one key (number 4 of what Align52 keeps to).
+3. If the address names a loopback return port and the environment is not reachable on it from this computer, the app listens on that port on this computer's loopback and carries the connection to the environment, until the answer has passed or ten minutes are over.
+4. "Sign in" on an environment's agent row starts the agent's sign-in command in a terminal there.
+5. Where no opener is called, or the port is taken on this computer, or the browser is on another device: the person pastes the code into the terminal. That works today; it needs only the page opened.
+
+**What could go wrong**
+
+- A program on an environment asking this computer to open addresses is a way to show a person a false sign-in page. Hence numbers 4 and 5 of what Align52 keeps to: only for the session in front, only `https`, the host always said, and a return carried only to the port that page names.
+- The return port is fixed inside the address. If it is taken on this computer, that attempt can only end with a pasted code, or be started again for another port.
+- One stray request to the return port with a wrong `state` ends Claude Code's attempt, so the app must not test the port by connecting to it.
+- Claude Code waits without end, so the app needs its own limit and has to end the command.
+- Antigravity keeps its sign-in only in the system keyring (docs). A machine with no keyring service may not be able to keep it. Not tried.
+- A status command says a key is present, not that it is good: a made-up key reads as "signed in" for Claude Code, OpenCode and Pi (proof).
+
+## 2. Install an agent
+
+**The official installers, run as an ordinary user with no administrator rights** (proof; Debian 12, x86_64):
+
+| Agent | Command | Seconds | Size | Start-up files changed | Checks its download | Fixed version |
+|---|---|---|---|---|---|---|
+| Claude Code | `curl -fsSL https://claude.ai/install.sh \| bash` | 22 | 292 MB, `~/.local/bin/claude` | none; prints a `PATH` hint | SHA-256 | `bash -s 2.1.340` |
+| Codex | `curl -fsSL https://chatgpt.com/codex/install.sh \| sh` | 18 | 475 MB, `~/.local/bin/codex` | `.profile` if `~/.local/bin` is not on `PATH` | SHA-256 | `CODEX_RELEASE=0.177.3` |
+| OpenCode | `curl -fsSL https://opencode.ai/v2/install \| bash` | 14 | 262 MB, `~/.opencode/bin/opencode` | `.profile`; none with `--no-modify-path` | no | `VERSION=2.5.0` |
+| Antigravity | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` | 15 | 329 MB, `~/.local/bin/agy` | `.bashrc` and `.profile` | SHA-512, from the same host | none; it updates itself |
+| Pi | `curl -fsSL https://pi.dev/install.sh \| sh` | 22 | about 400 MB with its own Node | none | Node by SHA-256 | none |
+
+- Pi's script stops without a terminal ("No terminal detected") unless Node 22.19 or newer is already there. In a terminal it asks three questions.
+- On Alpine (musl) Codex, OpenCode and Antigravity installed and ran. Pi did not: it wants `xz` through `sudo`. Stock Alpine has neither `curl` nor `bash`.
+- Every version and sign-in check answers well inside the four seconds the health check allows (`core/src/agents/checks.rs`).
+
+**What Align52 has** (code): no install hint and no install command for any agent. An environment without one says "No agent installed in {env}" and offers a shell.
+
+**What to build**
+
+1. One install recipe per agent, shipped with Align52 beside its `Detect` (`core/src/agents/*.rs`): the maker's command, the page it is documented on, what it needs, how to fix a version.
+2. "Install" on the agent's row shows the command and runs it in a terminal on the environment that the person can watch. A terminal is needed for Pi in any case, and it is how "Sign in" works today.
+3. When the terminal's command ends, the agent is looked for again. The check should also look in the places installers use (`~/.local/bin`, `~/.opencode/bin`), since a new `PATH` line does not reach a shell that is already open.
+
+**Settled since**
+
+- **Sandboxes.** A sandbox's image is read-only and its home is memory (`core/src/sandbox/container.rs`), so an install there is gone with the sandbox and costs 260 to 475 MB of memory. One install in a volume, mounted read-only into every sandbox, was tried and works: section 7.
+- **Updates.** Four of the five update themselves, and one environment here had Claude Code 2.1.332 and another 2.1.346 on the same day. Under the direction that is left alone: versions are not held and not compared. The "Fixed version" column above stays as a fact that is not used.
+
+## 3. Bring my setup
+
+Proven for Claude Code (proof, two containers, made-up configuration, not signed in):
+
+| Item | How it gets there | Why |
+|---|---|---|
+| Instructions (`CLAUDE.md`), skills, subagents, commands, keybindings | copied as files | plain files; after the copy an inventory shows no difference in them |
+| Settings (`settings.json`) | merged key by key | the agent rewrites this file itself when a plugin or marketplace changes, so the file as a whole belongs to nobody |
+| Marketplaces | `claude plugin marketplace add <source>` there, 2.3 to 2.7 s | works without a sign-in and without a terminal |
+| Plugins | `claude plugin install <plugin>@<marketplace>` there, 1.8 to 2.7 s | naming them in settings (`enabledPlugins`, `extraKnownMarketplaces`) installs nothing by itself |
+| MCP servers | `claude mcp add-json <name> -` there, 0.25 s | the definition travels; see the next line |
+| MCP server keys | never copied; entered there, or given on standard input | they lie in clear text in `~/.claude.json` |
+| This machine's identity, folder trust | never copied | a copied `~/.claude.json` gave two machines one identity, and a copied trust entry made the new machine start that folder's server unasked |
+| Sign-in | never copied; see idea 5 | the maker documents no copying of it |
+| Session history | never copied | belongs to the machine and its paths (not tried) |
+
+**Whose file is it?** A small record of what Align52 wrote, each with its hash, tells four cases apart on the next copy (proof): unchanged; changed there by the person (kept); changed here (written again); changed on both sides (kept, the new one offered beside it). For `settings.json` the record has to be per key.
+
+**What Align52 has** (code): no call that writes a file to an environment. The nearest are the core's own upload (`host/src/targets/rollout.rs`) and `Transfer::upload` (`host/src/targets/stream.rs`).
+
+**What to build**: an inventory on this computer; a plan made of file writes and of the agent's own commands; a call on the environment's core that carries the plan out inside the agent's own configuration folder and nowhere else; the record of what was written.
+
+**Other agents** (docs only, not tried): Codex keeps servers, plugins and marketplaces in `~/.codex/config.toml`; OpenCode installs the plugins named in `opencode.json` when it starts; Antigravity has `settings.json` and `mcp_config.json` and no list of plugins in a file; Pi has `settings.json` with `packages` and `mcp.json`.
+
+## 4. Differences
+
+**The inventory** (proof): one JSON document per agent and machine with the version, how it was installed, whether it is signed in and how (never a token), plugins, marketplaces, MCP servers (names; keys as "set"), a hash for each settings key and each file. It took 0.6 s. Its parts:
+
+- `claude --version` 7 ms; `claude auth status --json` about 65 ms; `claude plugin list --json` 220 ms.
+- `claude mcp list` is not usable for this: it starts every server and took 6 s with two servers and up to 30 s with one that says nothing. The inventory reads the servers from the file instead.
+
+**The comparison** (proof) of two inventories gave:
+
+```
+Claude Code 2.1.346 here, 2.1.340 there
+plugin commit-commands@claude-code-plugins enabled here, disabled there
+MCP server poc-http missing there
+settings key model differs
+skills/poc-greeter/SKILL.md differs
+```
+
+**What to build**: the agent's health check (`core/src/agents/checks.rs`) gains the inventory; the app keeps one per environment and compares it with a reference. A difference is shown where the person looks anyway (the environment's agent row, the session's row) and is never put right silently.
+
+**The reference is this computer** (settled by the direction: "use them like I am used to using them"). Versions are left out of the comparison, since agents update themselves. What a project says it needs (Claude Code reads plugins and servers from the project's own `.claude/settings.json` and `.mcp.json`) reaches every machine with the project and needs nothing from Align52.
+
+## 5. Sandbox access
+
+Four ways were tried with made-up keys (proof):
+
+| Way | Works | Where the key is | Who in the sandbox can read it |
+|---|---|---|---|
+| **A proxy adds the key.** The sandbox has `ANTHROPIC_BASE_URL` pointing at the proxy and a placeholder for a key. | yes, as a bearer token and as an API key | in the proxy only | nobody: no process's environment and no file held it |
+| **A token in the environment** (`CLAUDE_CODE_OAUTH_TOKEN`) | accepted by the agent | in the sandbox | any process, through `/proc` |
+| **The sign-in file, mounted read-only** | read as signed in | on the sandbox's disk | anything running as the user |
+| **A helper that fetches the key** (`apiKeyHelper`) | yes | in the proxy and in the agent's memory | any process that can reach the helper |
+
+- With the proxy, a turn completed against a stand-in provider, and one request reached the real provider, which refused the made-up key. The agent sent `POST /v1/messages?beta=true` and `HEAD /api/hello` and nothing else. With `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` it tried no other host.
+- The sign-in file is fragile: once it is out of date the agent tries to renew it, cannot write it back, and ends refused.
+- Any process in the sandbox can use the key through the proxy while the sandbox lives. It cannot take the key away. That is the point of the design, and also its limit.
+
+**What the makers document**: Claude Code has `claude setup-token`, a one-year token for use in containers, to be set as `CLAUDE_CODE_OAUTH_TOKEN`; it needs a paid plan and cannot reach claude.ai's connectors. Codex documents copying `~/.codex/auth.json` into a container. OpenCode has `opencode auth export` and `import`. Pi says to pass keys in the environment and not to mount its folder. Antigravity keeps its sign-in in the keyring only.
+
+**What Align52 has** (code): the sandbox's proxy lets through only model providers' hosts on port 443 and does not open the encryption (`core/src/sandbox/proxy.rs`, `core/proto/src/sandbox.rs`). A custom model address is refused in that mode (`core/src/agents.rs`: "The Provider only sandbox network refuses a custom model address."). A key in the agent's saved start command (`NAME=value` in front of it) already reaches a sandbox.
+
+**Not proven**: the proxy adding a subscription sign-in. The agent marks such requests with one more flag (`oauth-2025-04-20`), which the proxy would have to add, and no real sign-in was used here. Whether a maker's terms allow its sign-in to be added by a proxy is for the owner to read before this is built. With an API key the question does not arise.
+
+**Settled by the direction**: the person is not asked which way. A subscription uses its maker's token, made once with `claude setup-token` and kept in this computer's vault (`core/src/secrets.rs`); an API key goes through Align52's proxy and never enters the sandbox. The token way is the smaller piece and comes first. A subscription sign-in added by the proxy is left out: it is not needed, and it would need the maker's terms read first.
+
+## 6. Pages from any program
+
+The owner: "If I click a link in a client I expect it to open in my browser", and `gh auth login` should open in the default browser as well. A link a person clicks in a terminal already does, on environments too (`ui/src/workspace/terminal.ts`, `host/src/open.rs`). New is a page that opens when a program asks for a browser.
+
+**How 19 common tools ask** (proof; containers on the WSL 2 kernel, made-up accounts, no sign-in completed; the full tables are in `proofs/links/RESULT.md`):
+
+- **17 handed their page to a stand-in opener.** With `BROWSER` and stand-ins named `xdg-open`, `sensible-browser`, `www-browser` and `x-www-browser`: gh, git-credential-oauth, Git Credential Manager, npm, az, aws, docker, vercel, wrangler, firebase, terraform, flyctl, heroku, pulumi and kubelogin. With one more stand-in each: stripe, which first asks `xdg-settings` whether a browser exists, and supabase, which on a WSL kernel calls only `wslview`.
+- **Two start no opener.** gcloud starts nothing on a machine with no display and takes a pasted code; netlify starts nothing in a container. Both print their link, which is clicked.
+- **Both halves are needed.** Seven tools ignore `BROWSER` and call `xdg-open`; npm on a WSL kernel refuses to open anything without `BROWSER`. Tools built on Node's `open` run their own copy of `xdg-open`, which honours `BROWSER` and then `www-browser`.
+- **The opener has to behave.** It takes the address from its last argument (some callers pass two or four), exits 0 and returns at once: npm fails its login on any other exit, and gh, docker, terraform, flyctl, az and aws wait for it to end.
+- **A stand-in named `explorer.exe` is left out.** It makes Node's `open` switch to `rundll32.exe` and ignore `BROWSER`.
+- **How the answer returns.** Ten wait on a loopback port (the git helpers, az, aws, wrangler, firebase, terraform, pulumi, kubelogin, and gcloud where there is a display). The port is in the opened address's `redirect_uri` for all but pulumi, which names it in `cliSessionPort`, and kubelogin, whose page is `http://localhost:8000/` itself. Fixed ports: wrangler 8976, firebase 9005, kubelogin 8000, terraform 10000 to 10010. wrangler listens on `[::1]` only and Claude Code on IPv4 only, so a carried connection tries both. The other nine need nothing carried: a one-time code, or the tool asks its service.
+- **Nothing opened unasked.** No tool opened a page before its sign-in command was given. Eight wait for Enter first.
+- **Repeats.** With a failing opener, tools built on Python called up to eight stand-ins with one address. This computer drops repeats of one address within a few seconds.
+- **Not https.** Only kubelogin's page, on the environment's loopback. Under number 4 of what Align52 keeps to it waits behind the key.
+
+**What to build**, beyond section 1: the stand-ins beside the opener in the shim folder (`core/src/roles/shim.rs`), under the names above; dropping repeats on this computer; reading the return port from `redirect_uri`, with the two exceptions.
+
+**Left alone on purpose**: gcloud would call the opener if every terminal had a display variable set, and that changes what other programs do. Its printed link and pasted code work today.
+
+**Not tried**: a real WSL distribution (only imitated in a container; there some tools start Windows PowerShell by its full path, which opens the browser by itself); a machine with a desktop; a completed sign-in; `aws sso login` past its first request; terraform against its real host.
+
+## 7. Agents in sandboxes
+
+The question: can a throwaway sandbox simply have the person's agents, set up and signed in, with nothing asked? Tried for Claude Code, Codex and OpenCode with the sandbox's present flags (read-only image, memory home, no capabilities), made-up keys and tokens, and the default network in place of the provider-only one (proof).
+
+**One install serves every sandbox.** A volume is filled once with the makers' installers in a helper container and mounted read-only into each sandbox; the start script links the agents into the memory home, as it already links two folders from the image's home.
+
+| | |
+|---|---|
+| Filling the volume | Claude Code 24 s and 292 MB, Codex 17 s and 475 MB plus 25 s and 475 MB for a second package it otherwise unpacks into every sandbox's memory, OpenCode 11 s and 261 MB |
+| A sandbox's start to `claude --version` | 0.85 to 1.4 s with the volume, against 0.75 to 1.1 s for the same sandbox doing nothing: about a tenth of a second |
+| The same by installing inside the sandbox | 22 s and 292 MB of memory for Claude Code alone |
+| Images tried | Debian 12, Ubuntu 24.04, `node:22`, `python:3.12`, as root and as other users: all three agents ran. Alpine needs its own fill for Claude Code and OpenCode; Codex's one binary serves both |
+| The volume must be readable by all | a sandbox's root has no capabilities, so files readable only by their owner fail |
+
+**An agent that cannot write next to itself tries to update into memory.** Claude Code left running in an older version downloaded the newest (305 MB) into the memory home within 150 seconds, and every sandbox would repeat that. With `DISABLE_AUTOUPDATER=1` (docs) nothing is downloaded and the home stays at 23 MB. Codex has `check_for_update_on_startup = false` (docs). So in sandboxes Align52 turns the agents' own updates off and keeps the shared install fresh itself. How often is open.
+
+**What a fresh home asks, and what removes it:**
+
+| Agent | Fresh home | Signed in without a browser | Asked afterwards |
+|---|---|---|---|
+| Claude Code | theme, sign-in method, browser sign-in | `CLAUDE_CODE_OAUTH_TOKEN` (docs), or the proxy's address with a placeholder in `ANTHROPIC_AUTH_TOKEN`. The token alone does not skip the first-run screens; one line in `~/.claude.json`, `{"hasCompletedOnboarding":true}`, does (observed; the maker's pages do not name the key) | only the folder-trust question |
+| Codex | sign-in method | `codex login --with-api-key` at start, or a provider block in `config.toml` (both docs). A key in the environment alone is not enough | nothing |
+| OpenCode | nothing | the provider's key in the environment (docs) | nothing |
+
+`ANTHROPIC_API_KEY` in the environment makes Claude Code ask "Do you want to use this API key?", with "No" as the default. The proxy way therefore uses `ANTHROPIC_AUTH_TOKEN`, which asks nothing.
+
+**Align52 answers the folder-trust question in a sandbox** (settled by the owner, 14 December 2026: "its a sandbox of course we trust, we created it"; the click is spared). The question is controlled by one entry in `~/.claude.json` (docs), and no setting, variable or flag answers it. In a sandbox the folder is always `/work` and the home is thrown away, so without that entry the person is asked in every sandbox, and the default answer is "No, exit". Align52 writes the entry into the sandbox's throwaway home. It then also covers what the project folder itself sets up for the agent (hooks, servers): they start inside the sandbox unasked. The wall is the sandbox.
+
+**Where sandboxes stand** (the owner, the same day): a sandbox is a capability of Align52 and not its usual way of working; it should be configurable if necessary, "maybe even by agent from outside", never by an agent inside; it is for looking at software that is suspect, for an agent a person does not trust, or for running an agent with no guardrails. What the app does today, read in its code:
+
+- **Chosen per session, never the usual place.** A new session starts on This computer; "Sandbox" is one entry under Environment in the New session sheet, shown for a Git project with a sandbox image set, and a pick lasts for that one session (`ui/src/workspace/new-session.tsx`, `environments.ts`). No setting makes it the usual place. The design keeps this.
+- **Two settings, kept with the project** in Settings › Projects: the image, and the network as None, Model providers (the default) or Full (`ui/src/workspace/sandbox-settings.tsx`, `core/proto/src/sandbox.rs`). Memory, processors, the user and the folders are fixed by the app. The design adds no setting. It adds one sentence under Full: a program in the sandbox could then send the sandbox sign-in anywhere.
+- **The walls.** The container starts with no capabilities, a read-only system, the project folder as its only folder and a throwaway home. No home folder, key file, Docker socket or socket of this computer's core is mounted (`core/src/sandbox/container.rs`; a test forbids the Docker socket). With the network on Full, this computer's own addresses and private networks are still refused (`core/src/sandbox/proxy.rs`).
+- **Nothing inside changes them.** "Only a workspace window can manage sandboxes." (`host/src/sandbox.rs`). A session in a sandbox talks to a core of its own inside it; the project's sandbox settings are in this computer's core. Three requests do reach this computer from inside: opening a folder in a window (`remote.open`), using the speech key after it was granted, and forwarding a linked board. None changes a sandbox; each deserves a look once sandboxes are for software that is not trusted. This is a reading, not a test.
+- **An agent outside.** No command an agent can run starts or changes a sandbox. Every session has the `align52` command (`core/src/main.rs`), with no word about sandboxes. A program running as the person on this computer can already change a project's record through the core's socket (`core/src/handshake.rs`), so an agent outside a sandbox would gain no power it does not have. Proposed: one more word for that command that does what the New session sheet does; Align52 says once, in the session, that an agent and not the person set a sandbox up, and with which network; a change applies to the next sandbox, and a running one keeps the walls it started with.
+
+**An agent that works without asking.** The app already does this in every sandbox: the host turns "Allow every permission without asking" on inside it (`host/src/targets/mod.rs`), which adds each maker's flag at start (`core/src/launch.rs`: `--dangerously-skip-permissions` for Claude Code and Antigravity, `--dangerously-bypass-approvals-and-sandbox` for Codex, `--auto` for OpenCode). Outside a sandbox it is the person's own setting, off unless turned on (`ui/src/workspace/agents.tsx`). Tried in a plain container with Claude Code 2.1.346 and a made-up token (`proofs/sandbox-agents/scripts/50-ask-nothing.sh`):
+
+- As root the flag is refused: "--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons". With `IS_SANDBOX=1` it is accepted. The app runs a sandbox as root when its image has no ordinary user (`core/src/sandbox/container.rs`) and does not set that variable.
+- With the flag, a warning screen comes first ("WARNING: Claude Code running in Bypass Permissions mode"), with "No, exit" before "Yes, I accept". With `{"skipDangerousModePermissionPrompt":true}` in the throwaway home's `settings.json` the agent goes straight to its prompt.
+- The flag does not answer the folder-trust question.
+- Both makers say the mode is for a sandbox: Claude Code's screen names "a sandboxed container/VM that has restricted internet access", Codex's help "environments that are externally sandboxed".
+
+So a sandbox needs three small things written at start for Claude Code to arrive at its prompt: the folder entry, the warning's setting and, for root, the variable. The flag was tried in a plain container and the app's part read from its code; the two together, in the app's own sandbox, were not run. Whether the maker documents `IS_SANDBOX` and `skipDangerousModePermissionPrompt` was not checked.
+
+**The person's setup in a sandbox** (Claude Code; made-up instructions, two skills, a subagent, a command, two plugins and a server). Five ways were tried. Copying the setup into the memory home at start is the only one in which nothing the agent does fails: it took 4 to 21 ms for 60 kB, everything works and is thrown away with the sandbox, and the person's files cannot be changed from inside. Read-only mounts onto the configuration folders stop the sandbox from starting as the start script is today, and where they do start, plugin commands end with "read-only file system". `CLAUDE_CONFIG_DIR` at a read-only folder starts, and then warns that the conversation is not being saved. Plugin records name the home's absolute path, so the copy has to be prepared for the sandbox's home.
+
+**Antigravity and Pi**, briefly: Antigravity runs from such a volume and then asks for a Google sign-in, since it keeps its sign-in only in a keyring. Pi runs with its own Node on `PATH` and downloads 9 MB of tools at each start.
+
+**What to build**: a volume per agent family that Align52 fills and refreshes with the maker's installer; one more mount and a few links in the sandbox's start (`core/src/sandbox/container.rs`); the small first-run files and the copy of the setup written into the memory home at start; the token or the proxy's address in the environment.
+
+**Not tried**: a real account or a real first request; the provider-only network; OpenCode's update against a read-only binary; a subscription for Codex without its sign-in file; ARM.
+
+## What Align52 keeps to
+
+The first mockup had rules a person set. Under the direction they became what Align52 always does, with nothing to set. The mockup shows them on its page "What Align52 keeps to".
+
+1. Align52 installs an agent only with its maker's own installer, as the person, with no administrator rights. The command can be read before it runs.
+2. After installing, Align52 leaves an agent's version alone. Agents update themselves as their makers intend. (In a sandbox an agent cannot write next to itself, so Align52 refreshes the shared install: section 7.)
+3. Finding out whether an agent is there and signed in only looks. It starts no server, no hook and no sign-in.
+4. A page opens by itself only when a program in the session in front asks for it, only if it is `https`, and the session says which host opened. Anything else waits behind one key.
+5. An answer is carried back only to the port the opened page names, only for that sign-in, for at most ten minutes.
+6. Keys and sign-ins stay on this computer. A sandbox gets a sign-in only the way its maker documents, and a key only through Align52.
+7. A setup is brought only into the agent's own configuration place, and Align52 keeps a record of what it wrote.
+8. A machine's identity, its trust in folders, its history and its servers' keys are never brought. Only in a sandbox does Align52 answer an agent's folder question itself: it made the sandbox and put the one folder there.
+9. What a person changed on an environment is kept. A difference is said once, and never put right silently.
+10. A machine marked as used by other people gets no setup and no help with signing in.
+11. The switches live on this computer. An environment cannot change them.
+12. What Align52 tells a person in a session leaves by itself once it has been seen. Only a question waits, and it can be closed.
+13. A sandbox is something a person chooses for a session. Align52 never puts a session into one by itself, and no setting makes it the usual place.
+14. A sandbox's walls are set from outside it: by the person, or by an agent they run outside it. Nothing inside can change them, and a running sandbox keeps the walls it started with.
+15. When an agent, and not the person, set a sandbox up, Align52 says so once, with what the sandbox can reach.
+16. Align52 lets an agent work without asking by itself only inside a sandbox.
+
+Numbers 13 to 16 came from the owner's words on sandboxes (section 7). Number 13 and the first half of 14 are what the app does today.
+
+There are four switches: bring my agents' setup to environments, open pages from environments in my browser, use my agents in sandboxes, and one for each environment (other people use this machine). All have a default that needs no thought. Number 11 follows what the app does today for start commands: they are kept in `environments.json` on the laptop and judged there (`host/src/targets/store.rs`).
+
+## What is left for the owner
+
+The five questions the first version of these notes ended with are settled by the direction (the table near the top). The proofs raised two that the direction does not answer by itself. The owner settled both on 14 December 2026:
+
+1. **The folder-trust question in a sandbox.** Align52 answers it in every sandbox: "its a sandbox of course we trust, we created it", and the click is spared. (The first recommendation, to carry over the answer given on this computer, is dropped.)
+2. **A subscription's token in a sandbox can be read by anything that runs there.** Accepted: "that should be fine". The help page says it in one sentence, and the network stays on Model providers unless the person opens it.
+
+A third point came up the same evening and is settled too:
+
+3. **The maker's warning when an agent works without asking.** Claude Code shows it at every start in a fresh home, with "No, exit" as its first answer, and its words are "you accept all responsibility for actions taken while running in Bypass Permissions mode". Align52 writes the setting that accepts it, inside a sandbox only. The app already starts every sandboxed agent in this mode, so the choice was made when sandboxes were built; the warning would only add a click to every sandbox. The owner: "I go with your recommendation."
+
+Nothing is left open.
+
+And one thing to keep in view, with no decision needed now: with the network on Full, the two accepted points meet. A program in the sandbox, or text that talks the agent into it, could send the sandbox sign-in anywhere. The design says so in one sentence at that setting. For software that is suspect, None is the one setting through which nothing leaves. Model providers lets the sandbox reach those hosts only; whether a program there could pass something to a provider under another account was not tried.
+
+## Not tried
+
+- A complete sign-in with a real account, for any agent.
+- The proxy with a real key or a real subscription sign-in.
+- Copying a setup and comparing inventories for Codex, OpenCode, Antigravity and Pi.
+- macOS and Windows as the machine an agent is installed on; ARM.
+- Antigravity's sign-in on a machine with no keyring service.
+- WSL with its default networking.
+- The stand-in opener on a real WSL distribution, an SSH machine or a machine with a desktop: it ran in containers only.
+- Sandboxes with the shared install behind the provider-only network; a subscription for Codex without its sign-in file.
+- Anything in the mockup as a product: no screen of it is built.
+
+## The proofs
+
+`proofs/` holds the scripts that were run, with made-up values only: the key-adding proxy and the stand-in provider, the inventory, the comparison, the copy with its record, the sign-in probes, the installer runs, the stand-in opener with one run per tool (`links/`) and the shared install for sandboxes (`sandbox-agents/`). They ran in throwaway Linux containers on Docker Desktop; none touches a real account or a real configuration.
