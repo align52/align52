@@ -78,6 +78,12 @@ fn handler(name: Name) -> Option<Handler> {
             |cx, args| later::<call::RemoteBoardGive>(cx, args, crate::plan::board::give)
         }
         Name::HostBoardForward => return None,
+        Name::SetupPlan => {
+            |cx, args| later::<call::SetupPlan>(cx, args, crate::agents::setup::plan_call)
+        }
+        Name::SetupBring => {
+            |cx, args| later::<call::SetupBring>(cx, args, crate::agents::setup::bring_call)
+        }
         #[cfg(unix)]
         Name::FsList => |cx, args| later::<call::FsList>(cx, args, crate::remote::folders),
         #[cfg(unix)]

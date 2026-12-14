@@ -37,6 +37,7 @@ mod pages;
 pub mod remote;
 pub mod rollout;
 pub mod sandbox;
+pub mod setup;
 pub mod target;
 pub use pages::*;
 mod project;

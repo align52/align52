@@ -29,6 +29,7 @@ pub(crate) mod plan;
 pub mod quota;
 pub mod rules;
 pub(crate) mod sandboxed;
+pub mod setup;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

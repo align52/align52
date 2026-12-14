@@ -372,6 +372,52 @@ export type BoardTransfer = { project: string, transfer: string, from: string, t
 export type BoardValidation = { version: string, readings: Array<CheckoutReading>, };
 
 /**
+ * A part of a plan to apply on an environment, and whether the person
+ * marked that environment, on this computer, as used by other people.
+ */
+export type BringPlan = { plan: Plan, shared: boolean, };
+
+/**
+ * What a bring did there: what is now there as on this computer, what was
+ * kept as the person has it, and what needs them.
+ */
+export type Brought = {
+/**
+ * The files of the plan that are there as on this computer.
+ */
+files: Array<string>,
+/**
+ * The plugins that are installed there.
+ */
+plugins: Array<string>,
+/**
+ * The MCP servers that are set up there.
+ */
+servers: Array<string>,
+/**
+ * What Align52 wrote this time: files, and `settings.json` keys as
+ * `settings.json: <key>`.
+ */
+written: Array<string>,
+/**
+ * What was there or was removed there and is kept as the person has
+ * it, the same way.
+ */
+kept: Array<string>,
+/**
+ * The servers set up this time that need their key on that machine.
+ */
+needs_key: Array<string>,
+/**
+ * What could not be done, each a sentence.
+ */
+failed: Array<string>,
+/**
+ * What was not brought, each a sentence (the plan's).
+ */
+left: Array<string>, };
+
+/**
  * A call id, unique among the caller's pending calls.
  */
 export type CallId = number;
@@ -647,6 +693,16 @@ export type Credit = { s: StreamId, n: number, };
  * agent the person chose for the thought (none: the usual one).
  */
 export type Decided = { to: Place, brief: string | null, agent: string | null, };
+
+/**
+ * What starts an MCP server, as `claude mcp add-json` takes it, without
+ * its variables and headers.
+ */
+export type Definition = {
+/**
+ * `stdio`, `http` or `sse`.
+ */
+type: string, command?: string, args?: Array<string>, url?: string, };
 
 /**
  * `delete`: removes plain data, a preview, and a terminal that is not
@@ -1586,6 +1642,43 @@ ms: number | null, };
 export type Placed = "picked" | "name" | "model" | "follow_up" | "answer" | "kept" | "kept_answer" | "kept_name" | "kept_model";
 
 /**
+ * What bringing the setup of this computer to an environment does there.
+ */
+export type Plan = {
+/**
+ * Files written into the agent's configuration folder.
+ */
+files: Array<Write>,
+/**
+ * Keys of `settings.json`, each merged by itself.
+ */
+settings: Record<string, unknown>,
+/**
+ * The agent's own commands, in order: marketplaces, plugins, servers.
+ */
+steps: Array<Step>,
+/**
+ * The servers set up without their keys, which the person enters on
+ * that machine.
+ */
+needs_key: Array<string>,
+/**
+ * What is not brought, each as a sentence that says why.
+ */
+left: Array<string>, };
+
+/**
+ * One part of the plan that brings this computer's setup, and how many
+ * parts it has. Each part is applied by itself.
+ */
+export type PlanPage = { plan: Plan, part: number, parts: number, };
+
+/**
+ * Which part of this computer's plan to read: the first is 0.
+ */
+export type PlanPart = { part: number, };
+
+/**
  * “Home”: a missing agent reports no usage. A missing limit is unknown.
  * The unit and the reporting period belong to the agent's own plan.
  */
@@ -2407,6 +2500,12 @@ export type StartupProject = { last?: ProjectId | null, };
 export type Status = "needs_you" | "captured" | "routed" | "working" | "done" | "failed";
 
 /**
+ * One of Claude Code's own commands, run there as the person. The program
+ * is always Claude Code's; a plan names only one of these three.
+ */
+export type Step = { "kind": "marketplace", name: string, source: string, } | { "kind": "plugin", id: string, } | { "kind": "server", name: string, definition: Definition, };
+
+/**
  * A stream id, never reused on its connection.
  */
 export type StreamId = number;
@@ -2943,6 +3042,11 @@ left_out: boolean, changes: Changes,
 files: number, insertions: number, deletions: number, };
 
 /**
+ * A file of the plan: its path in the configuration folder and its text.
+ */
+export type Write = { path: string, text: string, };
+
+/**
  * How many of the period's writes of agents to the plan were tied to a turn.
  */
 export type WriteCoverage = {
@@ -2983,6 +3087,8 @@ export type Calls = {
   "placings.count": { args: Empty; result: number; access: "device" };
   "placings.clear": { args: Empty; result: null; access: "device" };
   "agents.detect": { args: DetectAgents; result: Agents; access: "device" };
+  "setup.plan": { args: PlanPart; result: PlanPage; access: "device" };
+  "setup.bring": { args: BringPlan; result: Brought; access: "device" };
   "terminal.open": { args: OpenTerminal; result: Opened; access: "device" };
   "terminal.resize": { args: ResizeTerminal; result: null; access: "device" };
   "terminal.stop": { args: Ref<TerminalId>; result: null; access: "device" };

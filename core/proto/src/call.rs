@@ -98,6 +98,12 @@ table! {
     PlacingsCount "placings.count" Device (Empty) -> u32;
     PlacingsClear "placings.clear" Device (Empty) -> ();
     AgentsDetect "agents.detect" Device (DetectAgents) -> Agents;
+    // Bring my setup (agent-setup §3): this computer's core reads Claude
+    // Code's setup and makes the plan, a part a call; an environment's core
+    // applies a part. A device only: a session must neither read the
+    // person's setup nor write one.
+    SetupPlan "setup.plan" Device (crate::setup::PlanPart) -> crate::setup::PlanPage;
+    SetupBring "setup.bring" Device (crate::setup::BringPlan) -> crate::setup::Brought;
     // Terminals
     TerminalOpen "terminal.open" Device (OpenTerminal) -> crate::frame::Opened;
     TerminalResize "terminal.resize" Device (ResizeTerminal) -> ();

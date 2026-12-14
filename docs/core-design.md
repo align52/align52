@@ -58,7 +58,7 @@ type Frame =                                   // kind 0: one JSON object
 
 Calls without a mark are built in Phase 1; (2) and (3) name the phase that added the rest; "not built" marks those no phase has added yet. The protocol crate's test checks this table against the call names in `core/proto/src/call.rs`. The rebuild calls use the typed contract in `core/proto/src/project.rs`. Their implementations are listed below.
 
-| Area | Core calls (91: 72 built, 0 contract only, 14 retired, 5 not built) |
+| Area | Core calls (93: 74 built, 0 contract only, 14 retired, 5 not built) |
 | --- | --- |
 | Records | `sub`, `put`, `delete`, `history` |
 | Thoughts | `thought.capture`, `thought.stop`, `thought.retry`, `thought.read`, `thought.settle`, `thought.changes` |
@@ -74,7 +74,7 @@ Calls without a mark are built in Phase 1; (2) and (3) name the phase that added
 | Remote targets | `remote.project_bind`, `remote.board_apply`, `remote.board_anchor`, `remote.board_transfer`, `remote.board_give`, `remote.board_pending`, `fs.list`, `remote.agent_capture`, `remote.capture`, `remote.terminal`, `remote.bind`, `remote.key_grant`, `remote.key_input`, `remote.key_output`, `remote.open`, `remote.page` |
 | Files | `preview.open`, `file.read`, `result.export` (not built) |
 | Input and voice | `input`, `dictation.start`, `dictation.report`, `dictation.finish`, `dictation.cancel`, `speech.terms` |
-| Agent and model connections | `key.set`, `key.remove`, `connection.login` (not built), `connection.models` (not built), `agents.detect`, `agents.login` (not built) |
+| Agent and model connections | `key.set`, `key.remove`, `connection.login` (not built), `connection.models` (not built), `agents.detect`, `agents.login` (not built), `setup.plan` (this computer's Claude Code setup as a plan, a part a call), `setup.bring` (an environment's core applies a part) |
 | Devices and service | `device.page_run`, `device.revoke`, `core.status`, `core.retire`, `appearance.import` (not built) |
 
 **Host abilities (18, Phase 4):** `host.show`, `host.notch`, `host.chrome`, `host.drag`, `host.pick`, `host.save`, `host.open`, `host.clipboard`, `host.permission`, `host.settings`, `host.update`, `host.context`, `host.model`, `host.dictate`, `host.speak`, `host.speech_model`, `host.pdf`, `host.capture_key` (the capture key, §12), and since 2026-11-20 `host.answer_key` (the keys that answer a question, §12) and `host.login` (opening at login, §12); `host.notify` is retired (the core no longer calls it). The dedicated board link offers `host.board_forward` for linked projects. A host lists the ones it has in `hello`. **Page ability (1):** `ui.do {action, id?}`: 14 menu actions, `close-front`, `navigate`, `hover-enter`, `hover-exit`, `previous`, `next`, `confirm`, `back`, `prepare-update`. **Shim ability (1):** `shim.hold` (§7).

@@ -464,6 +464,41 @@ fn every_call_round_trips() {
         agents: vec![health],
     };
     round_trip::<call::AgentsDetect>(detect, agents, seen);
+    {
+        use align52_proto::setup::{BringPlan, Brought, Plan, PlanPage, PlanPart, Step, Write};
+        let plan = Plan {
+            files: vec![Write {
+                path: "CLAUDE.md".into(),
+                text: "Use plain words.\n".into(),
+            }],
+            settings: [("model".to_owned(), serde_json::Value::from("opus"))]
+                .into_iter()
+                .collect(),
+            steps: vec![Step::Plugin {
+                id: "review-checklist@team-tools".into(),
+            }],
+            needs_key: vec!["poc-http".into()],
+            left: vec![
+                "The marketplace local-dev is on this computer only, so it is not brought.".into(),
+            ],
+        };
+        let page = PlanPage {
+            plan: plan.clone(),
+            part: 0,
+            parts: 1,
+        };
+        round_trip::<call::SetupPlan>(PlanPart { part: 0 }, page, seen);
+        let brought = Brought {
+            files: vec!["CLAUDE.md".into()],
+            kept: vec!["keybindings.json".into()],
+            ..Brought::default()
+        };
+        let bring = BringPlan {
+            plan,
+            shared: false,
+        };
+        round_trip::<call::SetupBring>(bring, brought, seen);
+    }
     for (start, from) in [
         (None, None),
         (
@@ -1010,7 +1045,7 @@ fn every_call_round_trips() {
 
     seen.dedup();
     assert_eq!(seen.as_slice(), Name::ALL, "every call in table order");
-    assert_eq!(Name::ALL.len(), 95);
+    assert_eq!(Name::ALL.len(), 97);
 }
 
 #[test]
@@ -1058,6 +1093,8 @@ fn access_follows_the_authorization_table() {
             "placings.count",
             "placings.clear",
             "agents.detect",
+            "setup.plan",
+            "setup.bring",
             "terminal.open",
             "terminal.resize",
             "terminal.stop",

@@ -309,6 +309,10 @@ fn each_caller_reaches_only_its_own_calls() {
         code(raw(&mut agent, "session.sandbox", json!({}))),
         Code::Invalid
     );
+    // An agent in a session can neither read the person's setup nor write one.
+    for setup_call in ["setup.plan", "setup.bring"] {
+        assert_eq!(code(raw(&mut agent, setup_call, json!({}))), Code::Denied);
+    }
     status(&mut agent);
 
     let wrong = Some(Auth::Session {
@@ -328,6 +332,10 @@ fn each_caller_reaches_only_its_own_calls() {
     ] {
         assert_eq!(code(raw(&mut host, token_call, json!({}))), Code::Denied);
     }
+    // The app's own window may: these arguments are only of the wrong shape.
+    for setup_call in ["setup.plan", "setup.bring"] {
+        assert_eq!(code(raw(&mut host, setup_call, json!({}))), Code::Invalid);
+    }
 
     let mut nobody = core.anonymous();
     assert_eq!(
@@ -337,6 +345,9 @@ fn each_caller_reaches_only_its_own_calls() {
     // With a version shared, retiring is a device's call; without one it
     // is anyone's (`without_a_shared_version_only_the_bootstrap_calls_work`).
     assert_eq!(code(raw(&mut nobody, "core.retire", now())), Code::Denied);
+    for setup_call in ["setup.plan", "setup.bring"] {
+        assert_eq!(code(raw(&mut nobody, setup_call, json!({}))), Code::Denied);
+    }
     status(&mut nobody);
     let mut core = core;
     host.call::<call::CoreRetire>(&Retire {
