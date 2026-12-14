@@ -23,10 +23,14 @@ import {
   discoveredSourceLabel,
   envStore,
   environmentAddress,
+  environmentCoreHint,
   environmentCoreLine,
   environmentKind,
   environmentSessionsLine,
   environmentStateLabel,
+  environmentStopLine,
+  notInSidebar,
+  sidebarListed,
   hopsSignature,
   nameFromSshDestination,
   validateSshDestination,
@@ -72,13 +76,17 @@ function EnvironmentLife({env}: {env: Environment}) {
       setStopping('');
     }
   };
-  const core = environmentCoreLine(env);
-  const line = environmentSessionsLine(env, online ? sessions?.length : undefined);
+  // One plain line: the build and how many sessions run there. The sidebar is where a session is seen and stopped;
+  // only a session it cannot show is listed here, with its stop (environments.ts `notInSidebar`).
+  const said = online
+    ? [environmentCoreLine(env), environmentSessionsLine(env, sessions?.length)].filter(Boolean).join(' ')
+    : environmentSessionsLine(env, undefined);
+  const unlisted = online && sessions ? notInSidebar(env.id, sessions, sidebarListed) : [];
   return <div class="env-life" data-env-life={env.id}>
-    {core && <p class="env-life-core" title={core}>{core}</p>}
-    {line && <p class="env-life-line">{line}</p>}
-    {online && !!sessions?.length && <div class="env-sessions" role="list" aria-label={`Sessions on ${env.name}`}>
-      {sessions.map(s => <div class="env-session" role="listitem" key={s.terminal}>
+    {said && <p class="env-life-core" title={online ? environmentCoreHint(env) : undefined}>{said}</p>}
+    {unlisted.length > 0 && <p class="env-life-line">{environmentStopLine(env)}</p>}
+    {unlisted.length > 0 && <div class="env-sessions" role="list" aria-label={`Sessions on ${env.name} that are not in the sidebar`}>
+      {unlisted.map(s => <div class="env-session" role="listitem" key={s.terminal}>
         <span class="env-session-name" title={s.name || agentName(s.agent)}><Glyph agent={s.agent}/><b>{s.name || agentName(s.agent)}</b></span>
         <span class="env-session-state">{s.state === 'working' ? 'Working' : s.state === 'starting' ? 'Starting' : 'Idle'}</span>
         <ActionKey type="button" class="btn" disabled={!!stopping} onClick={() => void stop(s)}>Stop session</ActionKey>

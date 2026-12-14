@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Strips, TELL_MS, footLine, pageStrip, stripKey, type PageSaid } from './strips.ts';
+import { Strips, TELL_MS, footLine, holdsOffers, pageStrip, stripKey, type PageSaid } from './strips.ts';
 
 function clock() {
   let at = 1000;
@@ -121,4 +121,46 @@ test('a pane shows one line at its foot: what waits before what tells, and of tw
   assert.equal(footLine([pageAsk, bring], seen), 'bring');
   const newer = { key: 'page:t/x:Not opened: http://192.168.1.20', waits: false, value: 'newer' };
   assert.equal(footLine([tell, newer], seen), 'newer', 'of two that only tell, the newer');
+});
+
+test('a line that comes back, or in another stage, counts as new and does not push away a question that came meanwhile', () => {
+  const seen = new Map<string, number>();
+  const offer = { key: 'signin:t/claude:offer', waits: true, value: 'signin' };
+  assert.equal(footLine([offer], seen), 'signin');
+  // The person pressed the key: the sign-in runs, and what is in progress waits.
+  const running = { key: 'signin:t/claude:x1:signing', waits: true, value: 'signin' };
+  const tell = { key: 'drive:t/p', waits: false, value: 'drive' };
+  assert.equal(footLine([running, tell], seen), 'signin', 'what the person started waits: a line that only tells does not push it away');
+  const sandbox = { key: 'sandbox:a1', waits: true, value: 'sandbox' };
+  assert.equal(footLine([sandbox, running], seen), 'signin', 'it was due first and stays');
+  // It failed: the line comes back in another stage, which counts as new, behind the question that came meanwhile.
+  const failed = { key: 'signin:t/claude:x1:ended', waits: true, value: 'signin' };
+  assert.equal(footLine([sandbox, failed], seen), 'sandbox');
+  assert.equal(footLine([failed], seen), 'signin', 'once the question is answered');
+  // Closed and offered again later: new again.
+  assert.equal(footLine([sandbox], seen), 'sandbox');
+  assert.equal(footLine([offer, sandbox], seen), 'sandbox', 'the offer that comes back waits behind the question');
+  // A bring that fails and is tried again: each try is a stage of its own.
+  const bringing = { key: 'bring:p1:t:bringing', waits: true, value: 'bring' };
+  const seen2 = new Map<string, number>();
+  assert.equal(footLine([bringing], seen2), 'bring');
+  assert.equal(footLine([sandbox, bringing], seen2), 'bring', 'a bring in progress waits, and was there first');
+  assert.equal(footLine([sandbox, { key: 'bring:p1:t:failed', waits: true, value: 'bring' }], seen2), 'sandbox');
+});
+
+test('a sign-in in progress gives way to the line of the page it opened, and takes its place back when that line has left', () => {
+  const seen = new Map<string, number>();
+  const page = { key: 'page:t/x1:Opened claude.ai in your browser', waits: false, value: 'page' };
+  const running = { key: 'signin:t/claude:x1:signing', waits: true, value: 'signin' };
+  assert.equal(footLine([running], seen), 'signin');
+  const sandbox = { key: 'sandbox:a1', waits: true, value: 'sandbox' };
+  assert.equal(footLine([{ ...running, behind: page.key }, page], seen), 'page', 'the page that opened says where');
+  assert.equal(footLine([{ ...running, behind: page.key }, page, sandbox], seen), 'page', 'it gives way only to its page, which stands in its turn');
+  assert.equal(footLine([running, sandbox], seen), 'signin', 'the page line left: the sign-in is back, in its own turn, before the later question');
+});
+
+test('a pane holds back its offers and notices over a tab that is no terminal and while it shows its environment connecting', () => {
+  assert.equal(holdsOffers({ special: false, remote: false }), false);
+  assert.equal(holdsOffers({ special: true, remote: false }), true, 'a project page, a result, a difference');
+  assert.equal(holdsOffers({ special: false, remote: true }), true, 'connecting, signing in to the machine, a missing agent, a rollout');
 });

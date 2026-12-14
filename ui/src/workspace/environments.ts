@@ -167,23 +167,43 @@ export function environmentStateLabel(env: Pick<Environment, 'id' | 'state' | 'o
   return 'Offline';
 }
 
-/** Which build of the core serves an environment, said in Settings › Environments while it is online. An older core
+/** Which version of the core serves an environment, said in Settings › Environments while it is online, in plain
+ *  words: the version alone; the whole build, with its source hash, is the line's hint, for support. An older core
  *  this app asked to end once idle keeps the sessions that run on it; the new build starts once they have ended. */
 export function environmentCoreLine(env: Pick<Environment, 'state' | 'core'>): string {
   if (env.state !== 'online' || !env.core?.build) return '';
+  const version = env.core.build.split('+')[0] || env.core.build;
   if (env.core.retiring) {
-    return `Runs Align52 ${env.core.build}. Sessions started before the update keep it until they end.`;
+    return `Runs Align52 ${version}. Sessions started before the update keep it until they end.`;
   }
-  return `Runs Align52 ${env.core.build}.`;
+  return `Runs Align52 ${version}.`;
 }
 
-/** What Settings › Environments says about an environment's sessions instead of a stop that cannot work. */
+/** The hint of that line: the whole build, for support. */
+export const environmentCoreHint = (env: Pick<Environment, 'core'>): string => env.core?.build ? `Build ${env.core.build}` : '';
+
+/** What Settings › Environments says about an environment's sessions: how many run there, beside its build, or why
+ *  that cannot be known now. */
 export function environmentSessionsLine(env: Pick<Environment, 'name' | 'state' | 'asleep'>, sessions: number | undefined): string {
   if (env.state === 'connecting') return `Connecting to ${env.name}. Its sessions show once it is connected.`;
   if (env.state !== 'online') return `${env.name} is ${env.asleep ? 'asleep' : 'offline'}. Its sessions can be stopped once it is connected again.`;
-  if (sessions === 0) return `No sessions run on ${env.name}.`;
   if (sessions === undefined) return '';
-  return `Stop session ends that session’s program on ${env.name}. Its history stays.`;
+  if (sessions === 0) return `No sessions run on ${env.name}.`;
+  return sessions === 1 ? `One session runs on ${env.name}.` : `${sessions} sessions run on ${env.name}.`;
+}
+
+/** The line under the sessions Settings lists with a stop: only those this window's sidebar does not show. */
+export const environmentStopLine = (env: Pick<Environment, 'name'>) =>
+  `These are not in the sidebar. Stop session ends that session’s program on ${env.name}. Its history stays.`;
+
+/** The terminals this window's sidebar lists, by `recordKey(target, terminal)`: filled while it draws (sidebar.tsx). */
+export const sidebarListed = new Set<string>();
+
+/** Of an environment's live sessions (`host.environment_sessions`), those this window's sidebar does not list: a
+ *  session in a project that is not open here, or one without a project where the sidebar has no place for it. The
+ *  sidebar is where a session is stopped; Settings lists only what it cannot show, so no state has two places. */
+export function notInSidebar<S extends { terminal: string }>(target: string, sessions: readonly S[], listed: ReadonlySet<string>): S[] {
+  return sessions.filter((s) => !listed.has(recordKey(target, s.terminal)));
 }
 
 export function discoveredSourceLabel(item: DiscoveredEnvironment): string {

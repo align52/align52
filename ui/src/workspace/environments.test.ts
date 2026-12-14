@@ -7,9 +7,12 @@ import {
   discoveredAddress,
   discoveredSourceLabel,
   environmentAddress,
+  environmentCoreHint,
   environmentCoreLine,
   environmentKind,
   environmentSessionsLine,
+  environmentStopLine,
+  notInSidebar,
   environmentStateLabel,
   formatBytes,
   formatMachine,
@@ -177,9 +180,10 @@ test('offline rows keep their last seen state, sleep shows reconnecting, and loc
 test('Settings names the build of the core that serves an environment, and says when an older one stays for its sessions', () => {
   assert.equal(environmentCoreLine({ state: 'offline', core: { build: '4.1.0+aaaaaaaaaaaa', retiring: false } }), '');
   assert.equal(environmentCoreLine({ state: 'online' }), '');
-  assert.equal(environmentCoreLine({ state: 'online', core: { build: '4.1.0+aaaaaaaaaaaa', retiring: false } }), 'Runs Align52 4.1.0+aaaaaaaaaaaa.');
+  assert.equal(environmentCoreLine({ state: 'online', core: { build: '4.1.0+aaaaaaaaaaaa', retiring: false } }), 'Runs Align52 4.1.0.', 'the version in plain words');
+  assert.equal(environmentCoreHint({ core: { build: '4.1.0+aaaaaaaaaaaa', retiring: false } }), 'Build 4.1.0+aaaaaaaaaaaa', 'the source hash only in the hint, for support');
   assert.equal(environmentCoreLine({ state: 'online', core: { build: '4.0.9+bbbbbbbbbbbb', retiring: true } }),
-    'Runs Align52 4.0.9+bbbbbbbbbbbb. Sessions started before the update keep it until they end.');
+    'Runs Align52 4.0.9. Sessions started before the update keep it until they end.');
 });
 
 test('an environment that is not connected says so instead of offering a stop', () => {
@@ -188,5 +192,15 @@ test('an environment that is not connected says so instead of offering a stop', 
   assert.equal(environmentSessionsLine({ name: 'devbox', state: 'connecting' }, undefined), 'Connecting to devbox. Its sessions show once it is connected.');
   assert.equal(environmentSessionsLine({ name: 'devbox', state: 'online' }, undefined), '');
   assert.equal(environmentSessionsLine({ name: 'devbox', state: 'online' }, 0), 'No sessions run on devbox.');
-  assert.equal(environmentSessionsLine({ name: 'devbox', state: 'online' }, 2), 'Stop session ends that session’s program on devbox. Its history stays.');
+  assert.equal(environmentSessionsLine({ name: 'devbox', state: 'online' }, 1), 'One session runs on devbox.');
+  assert.equal(environmentSessionsLine({ name: 'devbox', state: 'online' }, 2), '2 sessions run on devbox.');
+  assert.equal(environmentStopLine({ name: 'devbox' }), 'These are not in the sidebar. Stop session ends that session’s program on devbox. Its history stays.');
+});
+
+test('Settings lists with a stop only the sessions of an environment that the sidebar does not show', () => {
+  const sessions = [{ terminal: 't1' }, { terminal: 't2' }, { terminal: 't3' }];
+  const listed = new Set([recordKey('env-a', 't1'), recordKey('env-a', 't3'), recordKey('env-b', 't2')]);
+  assert.deepEqual(notInSidebar('env-a', sessions, listed), [{ terminal: 't2' }], 'the same terminal on another environment is another session');
+  assert.deepEqual(notInSidebar('env-a', sessions, new Set([recordKey('env-a', 't1'), recordKey('env-a', 't2'), recordKey('env-a', 't3')])), [], 'all in the sidebar: none listed again');
+  assert.deepEqual(notInSidebar('env-a', [], listed), []);
 });

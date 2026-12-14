@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { offersSignIn, signInArgv, signInCommand, signInStrip, signInWaits, signInWords } from './agent-signin.ts';
+import { offersSignIn, signInArgv, signInCommand, signInStage, signInStrip, signInWaits, signInWords } from './agent-signin.ts';
 
 const out = { supported: true, installed: true, command_fails: null, checks: true, signed_in: false };
 const ssh = { hop: 'ssh', sandbox: false };
@@ -61,12 +61,17 @@ test('the strip says what the key does, where the sign-in is kept and who can us
   assert.equal(signing.title, 'Signing in to Claude Code on build-box');
   assert.deepEqual(signing.keys, ['stop']);
   assert.equal(signing.closes, false);
-  // While it runs, the line of the page it opened shows over it; the offer and an unfinished sign-in wait.
-  assert.equal(signing.waits, false);
-  assert.equal(signInWaits({ phase: 'signing' }), false);
+  // The offer, a running sign-in (the person started it) and an unfinished one wait; while it runs, the line of the page
+  // it opened shows in its place (strips.ts `behind`).
+  assert.equal(signing.waits, true);
+  assert.equal(signInWaits({ phase: 'signing' }), true);
   assert.equal(signInWaits(undefined), true);
   assert.equal(signInWaits({ phase: 'ended' }), true);
   assert.equal(signInWaits({ phase: 'signed-in' }), false);
+  // Each state of each sign-in is a stage of its own at the foot, so a line that comes back counts as new.
+  assert.equal(signInStage(undefined), 'offer');
+  assert.ok(signInStage({ terminal: 'x1', phase: 'signing' }) !== signInStage({ terminal: 'x1', phase: 'ended' }));
+  assert.ok(signInStage({ terminal: 'x1', phase: 'ended' }) !== signInStage({ terminal: 'x2', phase: 'ended' }));
   const done = signInStrip({ phase: 'signed-in' }, 'Claude Code', 'build-box');
   assert.equal(done.title, 'Claude Code is signed in on build-box');
   assert.equal(done.waits, false, 'a line that only tells leaves by itself');

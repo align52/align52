@@ -14,7 +14,7 @@ import {
 import { type Checkout, memberKey, projectGroups } from './project-members.ts';
 import { pageLive } from './target-pages.ts';
 import { LOCAL_TARGET, recordKey } from '../client.ts';
-import { type SessionEnvPresentation, envStore } from './environments.ts';
+import { type SessionEnvPresentation, envStore, sidebarListed } from './environments.ts';
 import { isRemoteTab, tabTargetOf } from './environments-live.ts';
 import { pageWaits, reopenPage } from './page-strips.tsx';
 import { BrandMark, Glyph, I, Key, Ring, Seat, madeAt, when } from '../ui.tsx';
@@ -242,6 +242,8 @@ function Workspace({ id, name, folder, loose = false, scratch = false, members }
     return ORDER[cue(r.t, r.source).s] ?? 9;
   };
   rows.sort((a,b) => order(a) - order(b) || Number(a.bg) - Number(b.bg));
+  // What the sidebar lists, for Settings › Environments, which lists only what is not here (environments.ts).
+  for (const r of rows) sidebarListed.add(recordKey(r.source === records.activeTarget ? tabTargetOf(r.t) : r.source, r.t));
   const selected = sources.some(m => m.source === records.activeTarget && m.project === ui.view);
   const member = members?.find(m => m.target === records.activeTarget) ?? members?.find(m => pageLive(m.target)) ?? first;
   const here = !member || member.target === records.activeTarget;
@@ -491,6 +493,7 @@ function SideEdge() {
 }
 
 export function Sidebar() {
+  sidebarListed.clear();
   const open_ = workspaces().filter((p) => p.kind === 'folder' || L.tabs(layout(p.id)).length + layout(p.id).background.length > 0);
   const scratch = [...records.projects.values()].find((p) => p.kind === 'scratch');
   const sidebarAction = ui.slide === 'out' ? 'Show sidebar' : 'Hide sidebar';

@@ -188,24 +188,46 @@ export const stopped = (environment: string): PageStrip => ({
 
 /** A line that may stand at the foot of a pane: the sandbox ask, the offer to sign an agent in on its environment, the
  *  offer to bring a setup, a page's strip, the Windows-drive notice. `waits` for an ask or an offer that waits for a
- *  key (or is doing what that key started); `key` names it while it is due. */
-export type FootLine<T> = { key: string; waits: boolean; value: T };
+ *  key, and for what such a key started while it runs: the person started it and it is not finished. `key` names the
+ *  line and its stage while it is due, so that a line that comes back in another stage counts as new. `behind`: the
+ *  key of a line it gives way to while that one is due. */
+export type FootLine<T> = { key: string; waits: boolean; value: T; behind?: string };
 
-/** When each foot line was first due on screen, in order: of two that wait, the one shown first stays. */
-const firstDue = new Map<string, number>();
+/** The order in which foot lines first came due, across panes. */
 let dueCount = 0;
+/** Each pane's lines that are due, with when each first came due. */
+const panes = new Map<string, Map<string, number>>();
+/** The memory of `pane`'s foot, for `footLine`. */
+export function paneFoot(pane: string): Map<string, number> {
+  let seen = panes.get(pane);
+  if (!seen) panes.set(pane, (seen = new Map()));
+  return seen;
+}
+
+/** Whether a pane holds back the offers and notices at its foot (the offer to sign an agent in, the offer to bring a
+ *  setup, the Windows-drive notice): over a project page, a result, a difference or another tab that is no terminal,
+ *  and while the pane shows that its environment connects, asks to sign in, lacks the agent or rolls out. A sandbox's
+ *  ask and a page's strip belong to the session in front and are not held back. */
+export const holdsOffers = (pane: { special: boolean; remote: boolean }) => pane.special || pane.remote;
 
 /** The one line a pane's foot shows: never two stacked. What waits wins over what only tells; of two that wait, the
- *  one that was due first shows until it is answered or closed, then the next; of two that only tell, the newer. */
-export function footLine<T>(lines: (FootLine<T> | undefined | null | false)[], seen: Map<string, number> = firstDue): T | undefined {
+ *  one that was due first shows until it is answered or closed, then the next; of two that only tell, the newer. Lines
+ *  that come due together are taken in the order given. A line that stands `behind` another gives way to it while that
+ *  one is due, which then stands in its turn, and takes its place back when it has left. A line no longer due is
+ *  forgotten: when it comes back, it counts as new, after what came up meanwhile. `seen` is the pane's own. */
+export function footLine<T>(lines: (FootLine<T> | undefined | null | false)[], seen: Map<string, number>): T | undefined {
   const due = lines.filter((line): line is FootLine<T> => !!line);
+  const keys = new Set(due.map((line) => line.key));
+  for (const key of [...seen.keys()]) if (!keys.has(key)) seen.delete(key);
   for (const line of due) if (!seen.has(line.key)) seen.set(line.key, dueCount++);
-  // Lines that were answered long ago are forgotten, oldest first.
-  for (const key of [...seen.keys()].slice(0, Math.max(0, seen.size - 256))) seen.delete(key);
-  const waiting = due.filter((line) => line.waits);
+  const shown = due.filter((line) => !line.behind || !keys.has(line.behind));
   const order = (line: FootLine<T>) => seen.get(line.key) ?? dueCount;
-  if (waiting.length) return waiting.reduce((a, b) => (order(b) < order(a) ? b : a)).value;
-  return due.length ? due.reduce((a, b) => (order(b) > order(a) ? b : a)).value : undefined;
+  // A line that another gives way to stands in that one's turn, and waits when it waits.
+  const backs = (line: FootLine<T>) => due.filter((other) => other.behind === line.key);
+  const turn = (line: FootLine<T>) => Math.min(order(line), ...backs(line).map(order));
+  const waiting = shown.filter((line) => line.waits || backs(line).some((other) => other.waits));
+  if (waiting.length) return waiting.reduce((a, b) => (turn(b) < turn(a) ? b : a)).value;
+  return shown.length ? shown.reduce((a, b) => (order(b) > order(a) ? b : a)).value : undefined;
 }
 
 /** The key a session's strip is kept under. */

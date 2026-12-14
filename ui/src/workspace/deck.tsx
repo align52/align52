@@ -10,11 +10,11 @@ import { isSandboxDiffTab, sandboxIdFromDiffTab } from './sandbox.ts';
 import { PendingSandboxStrip, SandboxBar, SandboxDiffPane } from './sandbox-pane.tsx';
 import { SandboxAskStrip } from './sandbox-ask-strip.tsx';
 import { PageStripAt, pageFootLine } from './page-strips.tsx';
-import { footLine } from './strips.ts';
+import { footLine, holdsOffers, paneFoot } from './strips.ts';
 import { BringStrip } from './agent-bring-strip.tsx';
 import { DriveStripAt, considerDrive, driveFootLine } from './drive-strip.tsx';
 import { SignInStrip } from './agent-signin-strip.tsx';
-import { signInWaits } from './agent-signin.ts';
+import { signInStage, signInWaits } from './agent-signin.ts';
 // A workspace on screen: panes placed from the layout tree, each a tab bar over its terminal, with the question or
 // the result its session has in a strip under the terminal; dividers that resize and balance; tabs that drag onto a
 // terminal to share its space, or onto tabs to join them. Nothing else: no per-pane toolbar, no status strip, no
@@ -256,24 +256,28 @@ function Pane({ project, pane, index, sizes, focused, boardPages }: { boardPages
   // The offer to bring the person's setup stands at the foot of the pane its agent was set up in, under that agent's
   // environment's tabs.
   const bringHere = brings.get(pane.id);
-  const bring = bringHere && !isSpecialTab && !hasRemotePane && activeTarget === bringHere.target ? bringHere : undefined;
+  // Offers and notices wait while the pane shows no terminal or that its environment connects (strips.ts).
+  const held = holdsOffers({ special: isSpecialTab, remote: hasRemotePane });
+  const bring = bringHere && !held && activeTarget === bringHere.target ? bringHere : undefined;
   // The foot shows one of these lines, never two stacked (strips.ts `footLine`): an ask or an offer that waits wins over
   // a line that only tells, and of two that wait the one due first shows until it is answered or closed.
   const pageLine = id ? pageFootLine(id) : undefined;
   // A new project on a Windows drive of a WSL environment is told so in its selected pane (drive-notice.ts).
   const folder = records.projects.get(project)?.folder;
-  useEffect(() => { if (focused) considerDrive(project); }, [focused, project, folder]);
-  const driveLine = focused ? driveFootLine(project) : undefined;
+  useEffect(() => { if (focused && !held) considerDrive(project); }, [focused, held, project, folder]);
+  const driveLine = focused && !held ? driveFootLine(project) : undefined;
   // The offer to sign the session's agent in where it runs, or the sign-in it started (agent-signin.ts).
-  const signIn = id && !isSpecialTab && !hasRemotePane && !setup ? signInAt(id, activeTarget, s?.agent) : undefined;
+  const signIn = id && !held && !setup ? signInAt(id, activeTarget, s?.agent) : undefined;
   const foot = footLine<'sandbox' | 'bring' | 'page' | 'drive' | 'signin'>([
     sandboxAsk && { key: `sandbox:${sandboxAsk.id}`, waits: true, value: 'sandbox' },
-    // While its command runs it gives way to the line of the page it opened, which says where that page opened.
-    signIn && { key: `signin:${signIn.key}`, waits: signInWaits(signIn.run), value: 'signin' },
-    bring && { key: `bring:${pane.id}:${bring.target}`, waits: bring.step.phase !== 'done', value: 'bring' },
+    // While its command runs it gives way to the line of the page it opened, which says where that page opened. Each
+    // stage has a key of its own, so a line that comes back after a failure counts as new.
+    signIn && { key: `signin:${signIn.key}:${signInStage(signIn.run)}`, waits: signInWaits(signIn.run), value: 'signin',
+      behind: signIn.run?.phase === 'signing' && signIn.run.terminal === id && pageLine ? pageLine.key : undefined },
+    bring && { key: `bring:${pane.id}:${bring.target}:${bring.step.phase}`, waits: bring.step.phase !== 'done', value: 'bring' },
     pageLine && { ...pageLine, value: 'page' },
     driveLine && { ...driveLine, value: 'drive' },
-  ]);
+  ], paneFoot(pane.id));
   const activeSandbox = !isSpecialTab && !hasRemotePane && activeTarget !== LOCAL_TARGET && envStore.environmentById(activeTarget)?.sandbox
     ? activeTarget
     : null;

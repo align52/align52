@@ -103,9 +103,13 @@ export const signInWords = {
 export type SignInKey = 'sign-in' | 'stop' | 'again';
 
 /** Whether the strip waits at the foot of its pane (strips.ts `footLine`): the offer and a sign-in that did not finish
- *  wait for a key. A running sign-in gives way to the line of the page it opened, and what says it is signed in only
- *  tells. */
-export const signInWaits = (run: Pick<SignInRun, 'phase'> | undefined) => !run || run.phase === 'timed-out' || run.phase === 'ended';
+ *  wait for a key, and a running sign-in waits too, since the person started it and it is not finished (it gives way
+ *  only to the line of the page it opened: the pane's `behind`). What says it is signed in only tells. */
+export const signInWaits = (run: Pick<SignInRun, 'phase'> | undefined) => run?.phase !== 'signed-in';
+
+/** The stage of the strip, for its key at the foot of the pane: each sign-in's every state is a stage of its own, so a
+ *  line that comes back after a failure counts as new there. */
+export const signInStage = (run: Pick<SignInRun, 'terminal' | 'phase'> | undefined) => run ? `${run.terminal}:${run.phase}` : 'offer';
 
 /** What the strip says for a session of `agent` (named `name`) on `env`: the offer when no sign-in was started, else
  *  the state of the one that was. `waits` while it asks or runs; a line that only tells leaves by itself. */
@@ -118,7 +122,7 @@ export function signInStrip(run: Pick<SignInRun, 'phase'> | undefined, name: str
   closes: boolean;
 } {
   if (!run) return { tone: 'asks', title: signInWords.offer(name, env), sub: signInWords.offerMeans(env), keys: ['sign-in'], waits: true, closes: true };
-  if (run.phase === 'signing') return { tone: undefined, title: signInWords.signing(name, env), sub: signInWords.signingMeans(env), keys: ['stop'], waits: false, closes: false };
+  if (run.phase === 'signing') return { tone: undefined, title: signInWords.signing(name, env), sub: signInWords.signingMeans(env), keys: ['stop'], waits: true, closes: false };
   if (run.phase === 'signed-in') return { tone: 'done', title: signInWords.signedIn(name, env), sub: signInWords.signedInMeans(env), keys: [], waits: false, closes: false };
   const sub = run.phase === 'timed-out' ? signInWords.timedOutMeans(name) : signInWords.endedMeans(name);
   return { tone: 'asks', title: signInWords.offer(name, env), sub, keys: ['again'], waits: true, closes: true };
