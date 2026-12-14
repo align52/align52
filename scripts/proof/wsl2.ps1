@@ -33,6 +33,11 @@ function Distributions {
         if (!$proc.ExitCode) { Read-Listing $bytes.ToArray() }
     } finally { $bytes.Dispose(); $proc.Dispose() }
 }
+# wsl.exe relays the distribution's UTF-8. The console's own code page must not decode a path.
+function FromLinux([scriptblock]$Call) {
+    $console = [Console]::OutputEncoding
+    try { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); & $Call } finally { [Console]::OutputEncoding = $console }
+}
 function Result($name,$state,$detail) {
     $results[$name] = "$state`: $detail"
     Write-Host "$name | $($results[$name])"
@@ -59,6 +64,8 @@ if ($SelfTest) {
         $row = Read-Listing $encoding.GetBytes($sample)
         Need ($row.Name -ceq "Dev $([char]0xfc)" -and $row.Version -eq 2) 'Unicode distribution discovery'
     }
+    $page = [Console]::OutputEncoding.CodePage
+    Need ((FromLinux { [Console]::OutputEncoding.CodePage }) -eq 65001 -and [Console]::OutputEncoding.CodePage -eq $page) 'UTF-8 for Linux output only'
     Case 'positive' { 'observed' }; Case 'negative' { Need $false 'evidence' }; Case 'missing' { Skip 'reason' }
     Need ($results.positive -eq 'pass: observed' -and $results.negative -eq 'fail: evidence' -and $results.missing -eq 'cannot run: reason') 'result classifications'
     $results.Clear(); MissingWSL
@@ -95,8 +102,11 @@ if (Get-Command wsl.exe -ErrorAction SilentlyContinue) {
 $v2 = @($distros | Where-Object Version -eq 2)
 if (!$v2.Count) { $missing += 'WSL 2 distribution' }
 $guestSource = (Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'wsl2-guest.sh')).Replace("`r",'')
-function Guest([string[]]$Arguments) {
-    $output = $guestSource | & wsl.exe --distribution $Distribution --exec sh -s -- @Arguments 2>$null
+function LinuxPath($windows) { (FromLinux { & wsl.exe --distribution $Distribution --exec wslpath -a -u "$windows" }).Trim() }
+function Guest([string[]]$Arguments,[string]$LinuxHome) {
+    # A home is given the way the app gives it: named to env inside the distribution.
+    [string[]]$launch = if ($LinuxHome) { 'env',"HOME=$LinuxHome",'sh' } else { 'sh' }
+    $output = FromLinux { $guestSource | & wsl.exe --distribution $Distribution --exec @launch -s -- @Arguments 2>$null }
     if ($LASTEXITCODE -ne 0) { throw "proof|Linux fixture step $($Arguments[0]) exited $LASTEXITCODE" }
     $output
 }
@@ -146,7 +156,10 @@ function Wait-Page($expression,$reason,$seconds=30) {
 function Rpc($name,$arguments) { Value "__ws.call($(Json $name),$(Json $arguments))" }
 function Connect($target) {
     # Switching the primary target reloads the document and can retire its waiter.
-    $null = Value "(void __ws.call('host.environment_connect',{target:$(Json $target)}),true)"
+    # A reloaded page returns to the environment it last showed. The page's own switch
+    # to this computer forgets that environment first, and so does this one.
+    $forget = if ($target -eq $localTarget) { "localStorage.removeItem('align52.windowTarget.workspace')," } else { '' }
+    $null = Value "($forget void __ws.call('host.environment_connect',{target:$(Json $target)}),true)"
     Wait-Page "window.__ws?.ui.ready && __ws.records.activeTarget === $(Json $target) && !__ws.envStore.isTargetOffline($(Json $target)) && !__ws.envStore.isTargetReconnecting($(Json $target))" 'target did not become the active workspace' 60
 }
 function Open-Shell {
@@ -156,16 +169,36 @@ function Open-Shell {
 }
 function Type-Line($command) { Need (Value "__ws.type($(Json $command))") 'terminal rejected input' }
 function Stop-ProofApp {
-    if ($proc -and !$proc.HasExited) { Send 'quit'; if (!$proc.WaitForExit(15000)) { $proc.Kill(); $proc.WaitForExit() } }
+    if ($proc -and !$proc.HasExited) {
+        # A core outlives its app to keep terminals. This run's core ends with it.
+        Send 'call core.retire {"when":"now"}'; $null = Until '"event":"reply","name":"core.retire"' 5
+        Send 'quit'; if (!$proc.WaitForExit(15000)) { $proc.Kill(); $proc.WaitForExit() }
+    }
+    # The core, its shims and their children run from this run's own folder.
+    $end = (Get-Date).AddSeconds(10)
+    do {
+        $left = @(Get-Process | Where-Object { $_.Path -and $_.Path.StartsWith($scratch,[StringComparison]::OrdinalIgnoreCase) })
+        if (!$left.Count) { return }
+        Start-Sleep -Milliseconds 250
+    } while ((Get-Date) -lt $end)
+    $left | Stop-Process -Force; $left | Wait-Process -Timeout 10
 }
 function Boot($linuxHome) {
-    # HOME is a Linux path only for the child process. USERPROFILE and host
-    # state, webview data, Git config and the project's hooks are private.
+    # The app gives the distribution its private home: WSL takes HOME from the
+    # account, and WSL 3.0.5 ignores one sent through WSLENV. USERPROFILE, HOME,
+    # host state, webview data, Git config and the project's hooks are private.
+    # The app's views keep their data under the private USERPROFILE. No folder is named to
+    # WebView2 itself: it would give every view that one folder, and it refuses a preview
+    # there, whose own browser profile has other options.
     $child = @{ALIGN52_DATA="$scratch\data"; ALIGN52_PASSIVE='1'; USERPROFILE="$scratch\profile";
-        APPDATA="$scratch\roaming"; LOCALAPPDATA="$scratch\local"; WEBVIEW2_USER_DATA_FOLDER="$scratch\webview";
-        HOME=$linuxHome; WSLENV='HOME/u'; GIT_CONFIG_GLOBAL="$scratch\gitconfig"; GIT_CONFIG_NOSYSTEM='1'}
+        APPDATA="$scratch\roaming"; LOCALAPPDATA="$scratch\local";
+        HOME="$scratch\profile"; ALIGN52_WSL_HOME=$linuxHome; GIT_CONFIG_GLOBAL="$scratch\gitconfig"; GIT_CONFIG_NOSYSTEM='1'}
     Start-App $App $child 900
     Wait-Page 'window.__ws?.ui.ready' 'installed workspace did not start'
+    # A build that ignores the private home would roll out into the person's own.
+    # Stop before anything connects unless the app names this home for the distribution.
+    $named = @((Rpc 'host.environments_discover' @{}).discovered | Where-Object { $_.source -eq 'wsl' -and $_.name -ceq $Distribution })
+    Need ($named.Count -eq 1 -and $named[0].home -ceq $linuxHome) 'this build cannot give WSL a private home'
 }
 function Loss($switch) {
     if ($switch -eq '--shutdown' -and @(Distributions).Count -ne 1) {
@@ -187,7 +220,10 @@ function Loss($switch) {
         Wait-Page "__ws.text($quoted)?.includes('after-loss')" 'returned terminal did not accept new input'
         'same terminal returned and accepted input'
     } else {
-        Wait-Page "/lost|closed|ended|exited|disconnected/i.test(document.querySelector('.srow[data-id='+CSS.escape($quoted)+']')?.innerText || document.querySelector('.pane.focus')?.innerText || '')" 'a stopped session had no visible explanation'
+        # A terminal without an agent shows its state as a sign, and the sign's name is the word.
+        $row = "document.querySelector('.srow[data-id='+CSS.escape($quoted)+']')"
+        $said = "[$row`?.innerText, $row`?.querySelector('.st[aria-label]')?.getAttribute('aria-label'), document.querySelector('.pane.focus')?.innerText].join(' ')"
+        Wait-Page "/lost|closed|ended|exited|stopped|not running|disconnected/i.test($said)" 'a stopped session had no visible explanation'
         'workspace displayed the terminal loss'
     }
 }
@@ -198,17 +234,15 @@ $localTarget = '00000000-0000-0000-0000-000000000000'
 $proc=$null; $zone=$null; $other=$null; $extra=$null
 try {
     $null = New-Item -ItemType Directory -Path $scratch
-    foreach ($dir in 'profile','roaming','local','data','webview') { $null = New-Item -ItemType Directory -Path (Join-Path $scratch $dir) }
+    # Windows finds a profile's data folders under USERPROFILE and names none that is absent.
+    # The app keeps a preview's browser profile there, so the private profile has them.
+    foreach ($dir in 'profile\AppData\Local','profile\AppData\Roaming','roaming','local','data') { $null = New-Item -ItemType Directory -Path (Join-Path $scratch $dir) }
     $zone = Guest @('allocate',$marker)
     $null = Guest @('prepare',$zone,$marker,$provider[0],$provider[1])
-    # Prove WSL honours the exact host child environment before rollout can write.
+    # Prove the distribution honours the app's route to a private home before rollout can write.
     function Verify-Isolation($candidate) {
-        $previousHome=[Environment]::GetEnvironmentVariable('HOME'); $previousWSL=$env:WSLENV
-        try {
-            [Environment]::SetEnvironmentVariable('HOME',$candidate); $env:WSLENV='HOME/u'
-            Need ((Guest @('verify-home',$candidate,$marker)) -eq 'isolated') 'WSL did not isolate HOME'
-            Need ((Guest @('verify-login',$candidate,$marker)) -eq 'isolated') 'login shell did not preserve the disposable home and profile'
-        } finally { [Environment]::SetEnvironmentVariable('HOME',$previousHome); $env:WSLENV=$previousWSL }
+        Need ((Guest @('verify-home',$candidate,$marker) $candidate) -eq 'isolated') 'WSL did not isolate HOME'
+        Need ((Guest @('verify-login',$candidate,$marker) $candidate) -eq 'isolated') 'login shell did not preserve the disposable home and profile'
     }
     Verify-Isolation $zone
     $repo = Join-Path $scratch $leaf
@@ -225,7 +259,7 @@ try {
         & git -C $repo remote add origin "https://example.invalid/$marker.git"
         Need ($LASTEXITCODE -eq 0) 'private checkout origin could not be set'
     } finally { $env:GIT_CONFIG_GLOBAL=$oldGlobal; $env:GIT_CONFIG_NOSYSTEM=$oldSystem }
-    $mounted = (& wsl.exe -d $Distribution --exec wslpath -a -u "$repo").Trim()
+    $mounted = LinuxPath $repo
     $null = Guest @('clone',$zone,$marker,$mounted,$leaf)
     Boot $zone
     $localProject = Rpc 'project.add' @{id=(ProjectId);folder=$repo}
@@ -348,16 +382,19 @@ try {
             & wsl.exe --terminate $Distribution *> $null
             Need ($LASTEXITCODE -eq 0) 'selected distribution did not stop'
             Wait-Page "__ws.envStore.isTargetOffline($(Json $target))" 'offline board owner was not reported'
-            $receipt=Rpc 'pages.edit' @{project_id=$localProject;edit=@{kind='save_note';id=$null;version=$null;text=$marker;place=$null;on=$null}}
-            Need ($receipt.state -eq 'queued') 'board edit did not return a queued receipt'
+            # The page tells a queued receipt as a refusal that says the edit is queued.
+            $edit=Json @{project_id=$localProject;edit=@{kind='save_note';id=$null;version=$null;text=$marker;place=$null;on=$null}}
+            $receipt=Value "__ws.call('pages.edit',$edit).then(()=>'applied',e=>e.code+': '+e.message)"
+            Need ($receipt -match '^gone: .+ Your board edit is queued\.$') 'board edit did not return a queued receipt'
         } finally { $null=Guest @('release-rollout',$zone,$marker) }
         Connect $target
-        $q="__ws.call('pages.list',{project_id:$(Json $remoteProject)}).then(r=>r.notes.filter(n=>n.text===$(Json $marker)).length)"
-        $end=(Get-Date).AddSeconds(30)
-        do { $count=Value $q; if ($count) {break}; Start-Sleep -Milliseconds 250 } while ((Get-Date) -lt $end)
-        Need ($count -eq 1) 'queued note absent or duplicated'
+        # The page reads the board as well, and a member answers one reading at a time.
+        # A busy member is asked again; any other refusal fails the case.
+        $q="__ws.call('pages.list',{project_id:$(Json $remoteProject)}).then(r=>r.notes.filter(n=>n.text===$(Json $marker)).length,e=>e.code==='busy'?-1:Promise.reject(e))"
+        $notes={ param($least) $end=(Get-Date).AddSeconds(30); do { $n=Value $q; if ($n -ge $least) {break}; Start-Sleep -Milliseconds 250 } while ((Get-Date) -lt $end); $n }
+        Need ((& $notes 1) -eq 1) 'queued note absent or duplicated'
         Connect $localTarget; Connect $target
-        Need ((Value $q) -eq 1) 'reconnecting replayed the same edit twice'
+        Need ((& $notes 0) -eq 1) 'reconnecting replayed the same edit twice'
         'one queued receipt and one matching owner note across two connections'
     }
     Case 'Distribution termination' { Loss '--terminate' }
@@ -374,9 +411,10 @@ try {
             Need ($LASTEXITCODE -eq 0) 'Docker could not obtain the sandbox image'
             $pulled=$true
         }
-        Connect $localTarget
         $sb=$null
         try {
+            # Inside the cleanup's reach: a pulled image goes even when this switch fails.
+            Connect $localTarget
             $sb=Rpc 'host.sandbox_start' @{project_id=$localProject;project_name='Proof';repo=$repo;image=$image[0];runtime='docker';network='none'}
             $sid=$sb.environment.id; Connect $sid
             $project=Rpc 'project.add' @{id=(ProjectId);folder='/work'}
@@ -401,14 +439,19 @@ try {
         # Case runs in a child scope. Keep both owned paths for the outer
         # finally even if preparing or connecting the second home fails.
         $script:extra=(New-Item -ItemType Directory -Path (Join-Path $drive[0].Root "align52-proof-$marker")).FullName
-        $mount=(& wsl.exe -d $Distribution --exec wslpath -a -u $extra).Trim()
+        $mount=LinuxPath $extra
         Need ($mount -match '^/mnt/[a-z]/') 'secondary drive has no WSL drive-letter mount'
         $script:other=Guest @('allocate',$marker,$mount)
         $null=Guest @('prepare',$other,$marker,$provider[0],$provider[1])
         Verify-Isolation $other
-        Stop-ProofApp; Boot $other; Connect $target
-        Need ([bool](Guest @('binary',$other,$marker))) 'Linux core missing from secondary-drive home'
-        'connected through the workspace with a private home on the secondary drive'
+        # A Windows drive under WSL keeps no folder private and holds no socket. The app says
+        # so in place of connecting; the page stays on this computer.
+        $refusal='Align52 cannot run from the home folder of this environment: the folder cannot be kept private or cannot hold a socket, as on a Windows drive under WSL.'
+        Stop-ProofApp; Boot $other
+        $null = Value "(void __ws.call('host.environment_connect',{target:$(Json $target)}),true)"
+        Wait-Page "JSON.stringify(__ws.envStore.rollouts.get($(Json $target))).includes($(Json $refusal))" 'exact refusal sentence missing' 60
+        Need (Value "__ws.records.activeTarget === $(Json $localTarget)") 'the page left this computer for a home it refused'
+        $refusal
     }
 } catch {
     $why=if ($_.Exception.Message.StartsWith('proof|')) { $_.Exception.Message.Substring(6) } else { "setup or shared dependency failed at script line $($_.InvocationInfo.ScriptLineNumber)" }

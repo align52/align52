@@ -45,12 +45,18 @@ case "$action" in
     done
     mkdir -p "$area/.config/fish"
     printf '%s\n' 'set -gx A52_WSL_PROFILE present' 'set -gx PATH $HOME/bin $PATH' > "$area/.config/fish/config.fish"
+    # Claude Code asks a new home for a theme before anything else. The proof starts at the
+    # folder's trust question, as in a home where the agent has run before.
+    [ "$agent" != claude ] || printf '%s\n' '{"hasCompletedOnboarding":true,"theme":"dark"}' > "$area/.claude.json"
     cat > "$area/bin/$agent" <<'WRAPPER'
 #!/bin/sh
 set -eu
 real=$(cat "$HOME/provider")
 case " $* " in
-  *" --version "*|*" app-server "*|*" login status "*|*" auth status "*) ;;
+  *" --version "*|*" app-server "*) ;;
+  # This home holds no sign-in, and the app starts no agent it knows is signed out. Answer
+  # nothing, as an agent that cannot read its credential store, so the command starts.
+  *" login status "*|*" auth status "*) exit 1;;
   *) if [ "${A52_WSL_REMOTE-}" = present ]; then
        test "${A52_WSL_PROFILE-}" = present && test -z "${A52_WSL_LAPTOP+x}" || exit 74
        if [ -t 0 ]; then
@@ -69,8 +75,9 @@ WRAPPER
   verify-home) [ "$HOME" = "$area" ] && printf 'isolated\n';;
   verify-login)
     shell=${SHELL:-/bin/sh}
-    actual=$("$shell" -l -i -c 'printf "%s:%s" "$HOME" "$A52_WSL_PROFILE"')
-    [ "$actual" = "$area:present" ] && echo isolated;;
+    # A distribution's profile may greet a new home first. The answer is the last line.
+    actual=$("$shell" -l -i -c 'printf "\nA52LOGIN %s:%s" "$HOME" "$A52_WSL_PROFILE"' | tail -n 1)
+    [ "$actual" = "A52LOGIN $area:present" ] && echo isolated;;
   hold-rollout)
     data="$area/.local/share/align52"
     [ -d "$data" ] && [ ! -e "$area/.proof-core" ]

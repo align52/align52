@@ -85,6 +85,8 @@ export interface DiscoveredEnvironment {
   parent?: string | null;
   image?: string | null;
   address?: string | null;
+  /** The private home this app gives a WSL 2 distribution (ALIGN52_WSL_HOME); absent for the account's own. */
+  home?: string;
 }
 
 export interface RemoteFolderEntry {

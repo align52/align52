@@ -8,6 +8,10 @@ function Start-App([string]$Exe, [hashtable]$Environment, [int]$Seconds) {
     $start.RedirectStandardInput = $true
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
+    # The app reads and writes UTF-8. A console's own code page would garble a path outside ASCII,
+    # and the app stops reading commands at the first line that is not UTF-8.
+    $utf8 = [Text.UTF8Encoding]::new($false)
+    $start.StandardInputEncoding = $utf8; $start.StandardOutputEncoding = $utf8; $start.StandardErrorEncoding = $utf8
     $start.Environment['ALIGN52_DEBUG'] = '1'
     foreach ($name in $Environment.Keys) { $start.Environment[$name] = $Environment[$name] }
     $script:lines = [Collections.Concurrent.ConcurrentQueue[string]]::new()

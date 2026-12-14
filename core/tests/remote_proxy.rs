@@ -204,6 +204,37 @@ fn truncated_mux_input_fails_the_proxy() {
     wire.ended(false);
 }
 
+/// A data folder that cannot hold the proxy's socket. Here its path is longer than a socket's
+/// name may be: a stand-in for a folder on a Windows drive under WSL, which holds none at all.
+#[test]
+fn a_data_folder_that_cannot_hold_a_socket_is_refused_with_its_reason() {
+    let folder = common::Folder::new("remote");
+    let data = folder.0.join("d".repeat(120));
+    let mut wire = Wire::start(
+        Command::new(common::EXE)
+            .arg("proxy")
+            .arg("--data")
+            .arg(&data)
+            .arg("--mux")
+            .env("HOME", &folder.0),
+    );
+    wire.send(
+        mux::Control::encode(Message::Hello {
+            build: "test".into(),
+        })
+        .unwrap(),
+    );
+    assert!(matches!(
+        mux::Control::decode(&wire.next()).unwrap(),
+        Message::Error {
+            id: None,
+            channel: None,
+            code: mux::ErrorCode::Unsupported,
+        }
+    ));
+    wire.ended(false);
+}
+
 #[test]
 #[ignore = "scripts/remote-bench/check-linux.sh builds both cores and owns the containers"]
 fn rollout_through_shells_and_fish_ssh_reaches_a_real_core() {
@@ -412,11 +443,14 @@ fn port_channels_drain_close_and_share_the_limit_on_both_loopbacks() {
         }
         .unwrap();
         let port = listener.local_addr().unwrap().port().try_into().unwrap();
+        // The proxy reads who owns the server's side once the server has taken the connection:
+        // until then the kernel names nobody. So the server takes it while the dial is answered.
+        let taken = std::thread::spawn(move || listener.accept().unwrap().0);
         wire.send(mux::Control::encode(Message::PortDial { channel, port }).unwrap());
         assert!(
             matches!(mux::Control::decode(&wire.next()).unwrap(), Message::PortOpened{channel:id} if id == channel)
         );
-        held.push(listener.accept().unwrap().0);
+        held.push(taken.join().unwrap());
     }
     let overflow = mux::MAX_CHANNELS as u32 + 1;
     wire.send(

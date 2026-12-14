@@ -236,12 +236,26 @@ async fn serve_mux(
     mut input: mpsc::Receiver<io::Result<Frame>>,
     out: Output,
 ) -> io::Result<()> {
-    sys::prepare(data)?;
+    let prepared = sys::prepare(data);
     let first = input.recv().await.ok_or(io::ErrorKind::UnexpectedEof)??;
     if !matches!(Control::decode(&first)?, Message::Hello { .. }) {
         return Err(invalid());
     }
-    let listener = reverse::Listener::bind(data)?;
+    let listener = match prepared.and_then(|()| reverse::Listener::bind(data)) {
+        Ok(listener) => listener,
+        Err(e) => {
+            // The data folder cannot be private or cannot hold a socket, as on a Windows drive
+            // under WSL. That is this environment's to say, so the laptop hears it in place of
+            // the machine and need not take it for a lost connection.
+            let refusal = Message::Error {
+                id: None,
+                channel: None,
+                code: ErrorCode::Unsupported,
+            };
+            send(&out, Control::encode(refusal)?).await?;
+            return Err(e);
+        }
+    };
     let link = listener.link;
     send(
         &out,
@@ -382,7 +396,7 @@ pub fn run(data: PathBuf) -> io::Result<()> {
     // write must not hold the process-wide stdout lock or keep the proxy alive.
     use std::os::fd::AsFd;
     let stdout = std::fs::File::from(io::stdout().as_fd().try_clone_to_owned()?);
-    std::thread::spawn(move || -> io::Result<()> {
+    let writer = std::thread::spawn(move || -> io::Result<()> {
         let mut stdout = io::BufWriter::new(stdout);
         while let Some(frame) = frames.blocking_recv() {
             frame.write(&mut stdout)?;
@@ -395,5 +409,13 @@ pub fn run(data: PathBuf) -> io::Result<()> {
         .build()?;
     let result = runtime.block_on(serve_mux(&data, received, out));
     runtime.shutdown_background();
+    if result.is_err() {
+        // What this side said last may be why it will not serve. It is given a moment to leave;
+        // a write that blocks is not waited for, so the proxy cannot outlive its link.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        while !writer.is_finished() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
     result
 }

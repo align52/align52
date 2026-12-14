@@ -506,7 +506,7 @@ impl Manager {
                 Self::emit(
                     app,
                     "environment_progress",
-                    json!({"phase":phase,"sent":sent,"total":total,"os":arch.map(|_| "linux"),"arch":arch}),
+                    progress_payload(phase, sent, total, arch),
                     id,
                     attempt,
                     generation,
@@ -844,8 +844,19 @@ impl Manager {
                     .map(|name| json!({"name":name,"source":"ssh_config","hops":[{"kind":"ssh","host":name}]}))
                     .collect::<Vec<_>>();
                 #[cfg(windows)]
-                for distro in discovery::distros().unwrap_or_default().into_iter().filter(|d| d.version == 2) {
-                    found.push(json!({"name":distro.name,"source":"wsl","hops":[{"kind":"wsl","distro":distro.name}]}));
+                {
+                    // A private home is named before anything connects, so a caller can refuse to go on without it.
+                    // One that cannot be used is not named here, and leaves the rest of the list alone: the
+                    // connection to a distribution is what refuses it.
+                    let home = rollout::wsl_home().ok().flatten();
+                    for distro in discovery::distros().unwrap_or_default().into_iter().filter(|d| d.version == 2) {
+                        let mut entry =
+                            json!({"name":distro.name,"source":"wsl","hops":[{"kind":"wsl","distro":distro.name}]});
+                        if let Some(home) = &home {
+                            entry["home"] = json!(home);
+                        }
+                        found.push(entry);
+                    }
                 }
                 for runtime in [align52_proto::target::Runtime::Docker, align52_proto::target::Runtime::Podman] {
                     if let Ok(rows) = discovery::containers(runtime) {
@@ -1076,6 +1087,16 @@ fn folder_page(pages: &HashMap<String, Uuid>, target: Uuid, detached: &str) -> O
 
 fn backoff(seconds: u64) -> u64 {
     (seconds * 2).min(30)
+}
+/// One step of a connection for the page. Only the push counts bytes: the page keeps the last
+/// count it was sent, so a later phase that named zero would erase what a first connection pushed.
+fn progress_payload(phase: &str, sent: u64, total: u64, arch: Option<&str>) -> Value {
+    let mut payload = json!({"phase":phase,"os":arch.map(|_| "linux"),"arch":arch});
+    if phase == "push" {
+        payload["sent"] = json!(sent);
+        payload["total"] = json!(total);
+    }
+    payload
 }
 fn refresh(app: &AppHandle) {
     use std::sync::atomic::{AtomicBool, Ordering};

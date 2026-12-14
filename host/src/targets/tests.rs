@@ -94,6 +94,94 @@ fn live_wsl2_discovery_checks_the_selected_distribution() {
         );
     }
 }
+#[cfg(windows)]
+#[test]
+#[ignore = "requires a named distribution on a real Windows laptop with WSL 2"]
+fn live_wsl2_route_starts_its_command_in_the_private_home_without_a_terminal() {
+    let distro =
+        std::env::var("ALIGN52_PROOF_DISTRO").expect("set ALIGN52_PROOF_DISTRO to the disposable proof target");
+    // WSL 3.0.5 gives a process the account's home whatever WSLENV asks. The folder need not exist: nothing is written.
+    let home = "/tmp/align52 proof ü";
+    let run = |script: &str, home: Option<&str>| {
+        let command = ["sh", "-c", script, "name", "it's \"x\"", "β"].map(str::to_owned);
+        let argv = rollout::route(&[Hop::Wsl { distro: distro.clone() }], &command, home).unwrap();
+        // The app starts the route the same way: no window, pipes, and no terminal of its own.
+        let mut child = discovery::command(&argv[0]);
+        child.args(&argv[1..]).stdin(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+        let mut child = child.stdout(std::process::Stdio::piped()).spawn().unwrap();
+        // A command that ends at once may leave nobody to read this.
+        let _ = child.stdin.take().unwrap().write_all(b"sent in");
+        let output = child.wait_with_output().unwrap();
+        (output.status.code(), String::from_utf8(output.stdout).unwrap())
+    };
+    assert_eq!(
+        run(r#"printf '%s|%s|%s|' "$HOME" "$1" "$2"; cat"#, Some(home)),
+        (Some(0), format!("{home}|it's \"x\"|β|sent in"))
+    );
+    // WSL 3.0.5 hands a piped command a controlling terminal. The route leaves it none, and the
+    // core's own question, an interactive login shell in a process group of its own, is answered.
+    let terminal = r#"if (: </dev/tty) 2>/dev/null; then printf terminal; else printf none; fi"#;
+    assert_eq!(run(terminal, None), (Some(0), "none".into()));
+    assert_eq!(run("exit 77", None).0, Some(77));
+}
+#[test]
+fn a_wsl_route_starts_in_its_own_session_with_the_home_it_was_given_and_no_other_route_changes() {
+    use align52_proto::target::compose;
+    let command = ["sh", "-c", "true"].map(str::to_owned);
+    let session = r#"command -v setsid >/dev/null 2>&1 || exec "$@"; setsid "$@"; exit $?"#;
+    let start = ["wsl.exe", "--distribution", "Dev Space", "--exec", "sh", "-c", session, "align52-session"];
+    let wsl = Hop::Wsl { distro: "Dev Space".into() };
+    let alone = std::slice::from_ref(&wsl);
+    assert_eq!(rollout::route(alone, &command, None).unwrap(), [&start[..], &["sh", "-c", "true"][..]].concat());
+    assert_eq!(
+        rollout::route(alone, &command, Some("/home/dev/.proof ü")).unwrap(),
+        [&start[..], &["env", "HOME=/home/dev/.proof ü", "sh", "-c", "true"][..]].concat()
+    );
+    // A further hop starts inside the distribution: its SSH client reads the private home too.
+    let onward = [Hop::Wsl { distro: "Dev Space".into() }, Hop::Ssh { host: "box".into() }];
+    let argv = rollout::route(&onward, &command, Some("/p")).unwrap();
+    assert_eq!(argv[..11], [&start[..], &["env", "HOME=/p", "ssh"][..]].concat());
+    assert_eq!(argv[10..], compose(&onward[1..], &command).unwrap());
+    assert_eq!(rollout::route(&onward, &command, None).unwrap()[8..], compose(&onward[1..], &command).unwrap());
+    let ssh = [Hop::Ssh { host: "box".into() }];
+    assert_eq!(rollout::route(&ssh, &command, Some("/p")).unwrap(), compose(&ssh, &command).unwrap());
+    assert_eq!(rollout::route(&[], &command, Some("/p")).unwrap(), compose(&[], &command).unwrap());
+    let twice = [Hop::Wsl { distro: "One".into() }, Hop::Wsl { distro: "Two".into() }];
+    assert_eq!(rollout::route(&twice, &command, Some("/p")), compose(&twice, &command));
+    assert_eq!(rollout::route(&twice, &command, None), Err("WSL must be the first hop"));
+    assert_eq!(rollout::route(alone, &[], None), compose(alone, &[]));
+
+    // Only the push counts bytes, so the page still holds a first connection's count when it is ready.
+    assert_eq!(
+        progress_payload("push", 5, 9, Some("x86_64")),
+        json!({"phase":"push","sent":5,"total":9,"os":"linux","arch":"x86_64"})
+    );
+    assert_eq!(progress_payload("start", 0, 0, Some("x86_64")), json!({"phase":"start","os":"linux","arch":"x86_64"}));
+    assert_eq!(progress_payload("probe", 0, 0, None), json!({"phase":"probe","os":null,"arch":null}));
+
+    let given = |value: &str| rollout::private_home(Some(value.into()));
+    assert_eq!(rollout::private_home(None), Ok(None));
+    assert_eq!(given("/home/dev/.proof ü"), Ok(Some("/home/dev/.proof ü".into())));
+    for refused in ["", "home/dev", "~/proof", "C:\\Users\\dev", "/home/dev\n/elsewhere"] {
+        assert_eq!(given(refused).unwrap_err(), "ALIGN52_WSL_HOME must be an absolute Linux path.");
+    }
+}
+#[test]
+fn an_environment_that_will_not_serve_is_told_apart_from_a_lost_connection() {
+    use align52_proto::mux::{ErrorCode, Message};
+    let refusal = Message::Error { id: None, channel: None, code: ErrorCode::Unsupported };
+    assert_eq!(rollout::first(refusal).map(|_| ()).unwrap_err().kind(), std::io::ErrorKind::Unsupported);
+    // An error about one call or one channel is not the environment's refusal, and any other answer passes.
+    for passed in [
+        Message::Error { id: Some(1), channel: None, code: ErrorCode::Unsupported },
+        Message::Error { id: None, channel: Some(1), code: ErrorCode::Unsupported },
+        Message::Error { id: None, channel: None, code: ErrorCode::Denied },
+        Message::Hello { build: "b".into() },
+    ] {
+        assert!(rollout::first(passed).is_ok());
+    }
+    assert!(rollout::NO_PRIVATE_FOLDER.contains("as on a Windows drive under WSL"));
+}
 #[test]
 fn a_stalled_channel_keeps_its_own_credit_and_close_drains_accepted_bytes() {
     let (tx, rx) = mpsc::sync_channel(32);

@@ -909,6 +909,12 @@ mod unix {
         }
         if meta.mode() & 0o777 != 0o700 {
             fs::set_permissions(data, Permissions::from_mode(0o700))?;
+            // Some folders take the change and keep their mode: a Windows drive under WSL shows
+            // every folder as open to all. What is kept here must be the user's alone.
+            if fs::metadata(data)?.mode() & 0o777 != 0o700 {
+                let why = format!("{} cannot be made private", data.display());
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, why));
+            }
         }
         Ok(())
     }

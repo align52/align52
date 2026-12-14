@@ -216,12 +216,15 @@ pub(crate) fn workspace_environment() -> Vec<(&'static str, std::ffi::OsString)>
 /// Never passes any flag to a local shell.
 pub fn build_workspace_run_args(spec: &WorkspaceRunSpec) -> Result<Vec<String>, String> {
     validate_sandbox_image(&spec.image).map_err(str::to_owned)?;
-    let worktree = spec
-        .worktree
+    // A container runtime does not read Windows's canonical spelling (`\\?\C:\…`): a folder is
+    // "not a valid Windows path" to it, and a file a mount with too many colons. It takes the
+    // same path without the prefix.
+    let worktree = crate::terminal::folder(spec.worktree.clone());
+    let worktree = worktree
         .to_str()
         .ok_or("The worktree path is not valid UTF-8.")?;
-    let git_mask = spec
-        .git_mask
+    let git_mask = crate::terminal::folder(spec.git_mask.clone());
+    let git_mask = git_mask
         .to_str()
         .ok_or("The sandbox mask path is not valid UTF-8.")?;
 
@@ -1282,6 +1285,45 @@ pub fn run_cmd(program: &str, args: &[&str], limit: Duration) -> Result<Vec<u8>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sandbox's folder and its mask are canonical paths, and a mount flag refuses the `\\?\`
+    /// Windows gives one.
+    #[test]
+    fn mount_flags_name_canonical_folders_the_way_a_runtime_reads_them() {
+        let data = tempfile::tempdir().unwrap();
+        let worktree = fs::canonicalize(data.path()).unwrap();
+        let git_mask = ensure_git_mask(data.path()).unwrap();
+        assert!(git_mask.is_file() && git_mask.ends_with("sandbox/.git-mask"));
+        let spec = WorkspaceRunSpec {
+            limits: WorkspaceLimits::from_capacity(8 << 30, 8).unwrap(),
+            runtime: Runtime::Docker,
+            id: Uuid::nil(),
+            app_tag: "0123456789abcdef".into(),
+            container_name: "a52rt-sb-0123456789ab".into(),
+            image: "debian:bookworm".into(),
+            worktree: worktree.clone(),
+            git_mask: git_mask.clone(),
+            user: ResolvedUser {
+                uid: 1000,
+                gid: 1000,
+                home: "/home/node".into(),
+                explicit_user: Some("1000:1000".into()),
+                override_home: false,
+            },
+            network: SandboxNetwork::None,
+            provider_proxy: None,
+        };
+        let args = build_workspace_run_args(&spec).unwrap();
+        let mounted = |tail: &str| {
+            let flag = args.iter().find(|arg| arg.ends_with(tail)).unwrap();
+            PathBuf::from(flag.strip_suffix(tail).unwrap())
+        };
+        for (source, tail) in [(&worktree, ":/work"), (&git_mask, ":/work/.git:ro")] {
+            let named = mounted(tail);
+            assert!(!named.to_str().unwrap().starts_with(r"\\?\"));
+            assert_eq!(&fs::canonicalize(named).unwrap(), source);
+        }
+    }
 
     #[test]
     fn small_runtime_keeps_the_workspace_minimum() {

@@ -1,6 +1,6 @@
 use super::{askpass::Broker, discovery, mux::Mux};
 use align52_proto::{
-    mux::{Control, Frame, Message},
+    mux::{Control, ErrorCode, Frame, Message},
     rollout::{self, Probe},
     target::{compose, Hop},
 };
@@ -33,6 +33,42 @@ struct Manifest {
 }
 fn triple(arch: &str) -> String {
     format!("{arch}-unknown-linux-musl")
+}
+/// A WSL route may be given a home other than the account's: the proof kit runs the app against a
+/// disposable folder inside a person's own distribution. WSL sets HOME from the account, and WSL
+/// 3.0.5 ignores one sent through WSLENV, so the route has to name it. `None` leaves the account's home.
+pub(super) fn wsl_home() -> Result<Option<String>, String> {
+    private_home(std::env::var_os("ALIGN52_WSL_HOME"))
+}
+pub(super) fn private_home(value: Option<std::ffi::OsString>) -> Result<Option<String>, String> {
+    let Some(value) = value else { return Ok(None) };
+    value
+        .into_string()
+        .ok()
+        .filter(|home| home.starts_with('/') && home.len() <= 4096 && !home.chars().any(char::is_control))
+        .map(Some)
+        .ok_or_else(|| "ALIGN52_WSL_HOME must be an absolute Linux path.".into())
+}
+/// What a WSL hop runs in place of the command. WSL 3.0.5 gives what it starts a controlling
+/// terminal even when it speaks through pipes. A core's login shell is interactive and in a process
+/// group of its own, so that terminal's job control stops it and no terminal can open. A new session
+/// has no terminal, as over SSH. This shell waits for the command, so its input, output and exit
+/// code pass through; where `setsid` is missing the command runs as it did.
+const SESSION: &str = r#"command -v setsid >/dev/null 2>&1 || exec "$@"; setsid "$@"; exit $?"#;
+/// The laptop's argv for a route. A WSL hop starts the rest in a session of its own, and a home
+/// given to it reaches everything the distribution starts: the rollout and the core it leaves
+/// running, or the SSH client of a further hop.
+pub(super) fn route(hops: &[Hop], command: &[String], wsl_home: Option<&str>) -> Result<Vec<String>, &'static str> {
+    let Some((wsl @ Hop::Wsl { .. }, rest)) = hops.split_first() else { return compose(hops, command) };
+    if rest.iter().any(|hop| matches!(hop, Hop::Wsl { .. })) {
+        return Err("WSL must be the first hop");
+    }
+    let mut inner = ["sh", "-c", SESSION, "align52-session"].map(str::to_owned).to_vec();
+    if let Some(home) = wsl_home {
+        inner.extend(["env".to_owned(), format!("HOME={home}")]);
+    }
+    inner.extend(compose(rest, command)?);
+    compose(std::slice::from_ref(wsl), &inner)
 }
 impl Manifest {
     fn load(dir: &Path, build: &str) -> io::Result<Self> {
@@ -174,18 +210,21 @@ impl Start<'_> {
         prompt: impl Fn(&str, String) -> Option<String> + Send + 'static,
     ) -> Result<Connected, String> {
         progress("auth", 0, 0, None);
+        let mut home = None;
         if let Some(Hop::Wsl { distro }) = self.hops.first() {
             discovery::check_distro(&discovery::distros()?, distro)?;
+            home = wsl_home()?;
         }
         let m = Manifest::load(self.dir, self.build)
             .map_err(|_| "The probe could not load the app’s Linux core manifest.")?;
-        let argv = compose(
+        let argv = route(
             self.hops,
             &rollout::command(
                 self.build,
                 &m.targets[&triple("x86_64")].binary.sha256,
                 &m.targets[&triple("aarch64")].binary.sha256,
             ),
+            home.as_deref(),
         )
         .map_err(|_| "The connection route is invalid.")?;
         let mut cmd = discovery::command(&argv[0]);
@@ -292,11 +331,31 @@ impl Start<'_> {
             push().map_err(|_| "The core upload failed verification or was interrupted.")?;
         }
         progress("start", 0, 0, arch);
-        let (mux, input) = handshake(input, output, self.build, life)
-            .map_err(|_| "The environment did not start the bundled proxy.")?;
+        let (mux, input) = handshake(input, output, self.build, life).map_err(|e| {
+            if e.kind() == io::ErrorKind::Unsupported {
+                NO_PRIVATE_FOLDER
+            } else {
+                "The environment did not start the bundled proxy."
+            }
+        })?;
         Ok(Connected { mux, input })
     }
 }
+/// What the page says when the environment's core will not serve from its data folder.
+pub(super) const NO_PRIVATE_FOLDER: &str = "Align52 cannot run from the home folder of this environment: the folder cannot be kept private or cannot hold a socket, as on a Windows drive under WSL.";
+
+/// The environment's answer to the greeting. In place of the machine it may say that it will not
+/// serve: its data folder cannot be private or cannot hold a socket. That is told apart from a
+/// connection that broke, so the page can say why.
+pub(super) fn first(answer: Message) -> io::Result<Message> {
+    match answer {
+        Message::Error { id: None, channel: None, code: ErrorCode::Unsupported } => {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        answer => Ok(answer),
+    }
+}
+
 fn handshake(
     mut input: BufReader<ChildStdout>,
     mut output: ChildStdin,
@@ -306,7 +365,8 @@ fn handshake(
     Control::encode(Message::Hello { build: build.into() })?.write(&mut output)?;
     output.flush()?;
     let frame = Frame::read(&mut input)?.ok_or(io::ErrorKind::UnexpectedEof)?;
-    let Message::Machine { build: peer, os, arch, home, data, capabilities, .. } = Control::decode(&frame)? else {
+    let Message::Machine { build: peer, os, arch, home, data, capabilities, .. } = first(Control::decode(&frame)?)?
+    else {
         return Err(io::ErrorKind::InvalidData.into());
     };
     if peer != build
