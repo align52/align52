@@ -1054,7 +1054,7 @@ fn an_opened_page_carries_its_answer_only_where_needed_until_a_newer_page_or_the
     let (first, second) = (free_loopback_port(), free_loopback_port());
     let mut a = Active::new(Uuid::new_v4(), 1, "workspace", mpsc::sync_channel(1).0);
     let opened = |a: &Active, hops: &[Hop], address: &str| {
-        a.page_opener().map_or(Answer::NotCarried, |opener| opener.opened(hops, false, address, |_| {}))
+        a.page_opener(Uuid::new_v4()).map_or(Answer::NotCarried, |opener| opener.opened(hops, false, address, |_| {}))
     };
     // Not connected: there is nothing to carry it over.
     assert_eq!(opened(&a, &ssh, &page(first)), Answer::NotCarried);
@@ -1087,6 +1087,60 @@ fn an_opened_page_carries_its_answer_only_where_needed_until_a_newer_page_or_the
         assert!(std::time::Instant::now() < until, "The port of a stopped connection's carry is still held.");
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
+    drop(frames);
+}
+
+#[test]
+fn the_stop_of_a_sign_in_heard_from_the_environments_records_frees_its_port() {
+    use align52_proto::TerminalId;
+    use answer::Answer;
+    use serde_json::Value;
+    use std::net::{Ipv4Addr, TcpListener};
+    let ssh = [Hop::Ssh { host: "build-box".into() }];
+    let port = free_loopback_port();
+    let page = format!("https://auth.example/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A{port}%2Fcallback");
+    let mut a = Active::new(Uuid::new_v4(), 1, "workspace", mpsc::sync_channel(1).0);
+    let (out, frames) = mpsc::sync_channel(32);
+    let mux = mux::Mux::new(out, json!({"capabilities":["port"]}));
+    a.mux = Some(mux.clone());
+    let link = Link::remote(mux.open(None).unwrap());
+    let (signing, shell, gone) = (TerminalId::mint(), TerminalId::mint(), TerminalId::mint());
+    // What the environment's core says of its terminals, as this connection's own subscription hears it.
+    let hear = |a: &mut Active, sets: Value| {
+        let mut bytes = Vec::new();
+        let change = serde_json::from_value(json!({"t":"change","rev":2,"sets":sets})).unwrap();
+        align52_proto::encode_control(&change, &mut bytes).unwrap();
+        let heard = std::cell::RefCell::new(Vec::new());
+        link.read(&mut bytes.as_slice(), &mut Decoder::new(), &|_| {}, &|_| {}, &|h| heard.borrow_mut().push(h))
+            .unwrap();
+        for h in heard.into_inner() {
+            a.hear(h);
+        }
+    };
+    let row = |id: TerminalId, state: &str| {
+        json!({"id":id,"rev":2,"project_id":null,"kind":"shell","title":"Sign in to Claude Code","cwd":"/home/ada",
+            "argv":["sh"],"cols":80,"rows":24,"state":state,"exit":null,"offset":0})
+    };
+    hear(&mut a, json!([{"c":"terminals","put":[row(signing, "running"), row(shell, "running")],"del":[]}]));
+    let opened = a.page_opener(signing.uuid()).unwrap().opened(&ssh, false, &page, |_| {});
+    assert_eq!(opened, Answer::Carried(port));
+    // Another terminal there is stopped, lost or gone: the sign-in's carry stays.
+    hear(&mut a, json!([{"c":"terminals","put":[row(shell, "exited")],"del":[gone]}]));
+    hear(&mut a, json!([{"c":"terminals","put":[row(gone, "lost")],"del":[]}]));
+    assert_eq!(a.answers.carrying(), Some(port));
+    assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err());
+    // The person pressed Stop: the core ends the command, and its row says the terminal exited with no code.
+    hear(&mut a, json!([{"c":"terminals","put":[row(signing, "exited")],"del":[]}]));
+    assert_eq!(a.answers.carrying(), None);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err() {
+        assert!(std::time::Instant::now() < until, "The port of a stopped sign-in is still held.");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // A page the stopped terminal asked for that opens only now, by its key, carries nothing.
+    let late = a.page_opener(signing.uuid()).unwrap().opened(&ssh, false, &page, |_| {});
+    assert_eq!(late, Answer::NotCarried);
+    drop(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap());
     drop(frames);
 }
 #[cfg(unix)]

@@ -89,6 +89,9 @@ pub enum Heard {
     Status(crate::tray::Status),
     Snapshot,
     Previews(Vec<(align52_proto::PreviewId, String)>, Vec<align52_proto::PreviewId>),
+    /// These terminals no longer run: their rows say they exited or were lost, or the rows are gone. A person's Stop
+    /// and the end of a sign-in command are heard here too (`targets::answer`, `Answers::ended`).
+    Ended(Vec<align52_proto::Uuid>),
 }
 
 /// A connection to the core: its socket in the data folder, or on Windows its named pipe.
@@ -802,15 +805,21 @@ impl Link {
                                 }
                                 Set::Terminals(rows) => {
                                     sessions_changed = true;
+                                    let mut ended = Vec::new();
                                     for id in rows.del {
                                         running.remove(&id);
+                                        ended.push(id.uuid());
                                     }
                                     for row in rows.put {
                                         if row.state == align52_proto::TerminalState::Running {
                                             keep(&mut running, row.id, (), limit)?;
                                         } else {
                                             running.remove(&row.id);
+                                            ended.push(row.id.uuid());
                                         }
+                                    }
+                                    if !ended.is_empty() {
+                                        heard(Heard::Ended(ended));
                                     }
                                 }
                                 Set::Questions(rows) => {

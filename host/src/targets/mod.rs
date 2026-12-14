@@ -120,11 +120,35 @@ impl Active {
             retiring: false,
         }
     }
-    /// A page a session here asked for opened in the browser on this computer: what carrying its sign-in's answer
-    /// back needs, taken under the Manager's lock. The carry starts once that lock is let go (answer.rs), and a newer
-    /// page takes the place of an older one. Nothing when not connected.
-    fn page_opener(&self) -> Option<answer::Opener> {
-        self.mux.as_ref().map(|mux| self.answers.opener(mux.clone()))
+    /// A page the terminal `terminal` here asked for opened in the browser on this computer: what carrying its
+    /// sign-in's answer back needs, taken under the Manager's lock. The carry starts once that lock is let go
+    /// (answer.rs), a newer page takes the place of an older one, and it ends with that terminal ([`Self::hear`]).
+    /// Nothing when not connected.
+    fn page_opener(&self, terminal: Uuid) -> Option<answer::Opener> {
+        self.mux.as_ref().map(|mux| self.answers.opener(mux.clone(), terminal))
+    }
+    /// What this connection's own subscription to the environment's core heard (`core::Link::read`), under the
+    /// Manager's lock. It waits for nothing.
+    fn hear(&mut self, heard: core::Heard) {
+        match heard {
+            core::Heard::Snapshot => self.snapshot = true,
+            core::Heard::Status(status) => self.status = status,
+            core::Heard::Questions => {}
+            core::Heard::Previews(put, del) => {
+                for id in del {
+                    self.previews.remove(&id);
+                    self.tunnels.retain(|(_, p), _| *p != id);
+                }
+                for (id, address) in put {
+                    if self.previews.insert(id, address.clone()).is_some_and(|old| old != address) {
+                        self.tunnels.retain(|(_, p), _| *p != id);
+                    }
+                }
+            }
+            // A terminal there ended, by itself or by the person's Stop: the answer of a page it asked for is not
+            // carried any longer, and the port on this computer is free again.
+            core::Heard::Ended(terminals) => self.answers.ended(terminals),
+        }
     }
     fn detach(&mut self, page: &str, app: &AppHandle) {
         self.requested.remove(page);
@@ -719,22 +743,7 @@ impl Manager {
                 &|_| {},
                 &|heard| {
                     let tray_changed = matches!(heard, core::Heard::Status(_) | core::Heard::Questions);
-                    self.attempt(id, attempt, |a| match heard {
-                        core::Heard::Snapshot => a.snapshot = true,
-                        core::Heard::Status(status) => a.status = status,
-                        core::Heard::Questions => {}
-                        core::Heard::Previews(put, del) => {
-                            for id in del {
-                                a.previews.remove(&id);
-                                a.tunnels.retain(|(_, p), _| *p != id);
-                            }
-                            for (id, address) in put {
-                                if a.previews.insert(id, address.clone()).is_some_and(|old| old != address) {
-                                    a.tunnels.retain(|(_, p), _| *p != id);
-                                }
-                            }
-                        }
-                    });
+                    self.attempt(id, attempt, |a| a.hear(heard));
                     if tray_changed {
                         refresh(app);
                     }

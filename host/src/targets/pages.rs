@@ -445,9 +445,12 @@ impl Manager {
     /// environment starts here (`design/agent-setup/NOTES.md` §1, `answer.rs`), only where the browser cannot reach
     /// the environment's loopback by itself. The address is not kept or written anywhere.
     ///
+    /// The carry belongs to `terminal`, the terminal there that asked for the page: it ends when that terminal ends
+    /// (the person's Stop included), and a page whose terminal has ended already carries nothing (`answer::Answers`).
+    ///
     /// Only the route and what the carry needs are taken under the Manager's lock: letting go of an older carry and
     /// binding the port wait, and happen after it is let go. The `ended` callback takes no lock.
-    fn page_opened(&self, target: Uuid, _terminal: Uuid, address: &str) -> Answer {
+    fn page_opened(&self, target: Uuid, terminal: Uuid, address: &str) -> Answer {
         let (hops, sandbox, opener) = {
             let s = self.inner.lock().unwrap();
             // A sandbox gets no sign-in from Align52: nothing is carried into it (`answer::needs_carry`).
@@ -461,7 +464,7 @@ impl Manager {
                     }
                 }
             };
-            (hops, sandbox, s.active.get(&target).and_then(super::Active::page_opener))
+            (hops, sandbox, s.active.get(&target).and_then(|a| a.page_opener(terminal)))
         };
         opener.map_or(Answer::NotCarried, |opener| opener.opened(&hops, sandbox, address, |_| {}))
     }
