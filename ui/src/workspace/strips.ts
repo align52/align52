@@ -104,7 +104,7 @@ export class Strips<T> {
 export type PageSaid = {
   target: string;
   terminal: string;
-  kind: 'opened' | 'asks' | 'held' | 'settled';
+  kind: 'opened' | 'asks' | 'held' | 'settled' | 'released';
   host?: string | null;
   program?: string | null;
   environment?: string;
@@ -116,6 +116,10 @@ export type PageSaid = {
   holder?: string;
   /** The sign-in that waits is on the asker's own environment, as the host knows by id. */
   own?: boolean;
+  /** It waits through its route's own forwarding (WSL), which Align52 cannot end; `takes`: the key can still take the
+   *  port in front of it for this page, whose answer is carried. */
+  direct?: boolean;
+  takes?: boolean;
   not_https?: boolean;
   local?: boolean;
   failed?: boolean;
@@ -131,7 +135,7 @@ export type PageSaid = {
 
 /** `sandbox`: the page was asked for in a sandbox, and its answer is never carried there. `many`: four other terminals
  *  of the environment have their pages' answers carried already, the most at once (host answer.rs `Refused::Many`). */
-export type PastePort = { port: number; taken: boolean; sandbox?: boolean; many?: boolean; elsewhere?: boolean };
+export type PastePort = { port: number; taken: boolean; sandbox?: boolean; many?: boolean; elsewhere?: boolean; closing?: boolean };
 
 /** A page strip as the pane draws it. */
 export type PageStrip = {
@@ -165,6 +169,8 @@ const pasteWords = (paste: PastePort, where: string) => `${paste.sandbox
   ? `Its answer does not reach ${where} while four other pages wait for theirs.`
   : paste.elsewhere
   ? `Its answer does not reach ${where}: port ${paste.port} here waits for another sign-in, which gets it.`
+  : paste.closing
+  ? `Its answer does not reach ${where}: the sign-in whose wait you ended had not let go of port ${paste.port} yet.`
   : paste.taken
   ? `Its answer does not reach ${where}: another program on this computer holds port ${paste.port} and gets it.`
   : `Its answer does not reach ${where}: the Align52 there cannot take it on port ${paste.port}.`} ${PASTE}`;
@@ -198,7 +204,18 @@ export function pageStrip(said: PageSaid): PageStrip | undefined {
     return { tone: 'done', title: `Opened ${host} in your browser`, sub: `${who} in this session on ${where}.`, stop };
   }
   if (said.kind === 'asks' && said.ask) {
-    const strip: PageStrip = { tone: 'asks', title: `${program} on ${where} wants to open ${host}`, sub: why(said, where), ask: said.ask, host, said };
+    const title = `${program} on ${where} wants to open ${host}`;
+    // The other sign-in waits through its own environment's forwarding (WSL): Align52 cannot end that wait.
+    if (said.why === 'port' && said.direct) {
+      const waits = `Its answer comes back on port ${said.port} here, where ${waitsFor(said, where)} waits that only ends in its own tab.`;
+      // This page's answer would not be carried: no key can make the port this page's, so none is offered.
+      if (!said.takes) return { tone: 'asks', title, sub: `${waits} Finish or stop it there, then ask for the page again.`, keep: true };
+      return {
+        tone: 'asks', title, sub: waits, ask: said.ask, host, said, key: 'Take the port and open',
+        keyHint: `Align52 cannot end the wait of ${waitsFor(said, where)}. If this computer can listen on port ${said.port}, this opens ${host} in the browser on this computer and its answer comes back to ${where}; that sign-in then gets no answer from this browser, and if its page is still open, finishing it would send its answer to ${where} too. If the port cannot be taken, nothing opens: finish or stop that sign-in first.`,
+      };
+    }
+    const strip: PageStrip = { tone: 'asks', title, sub: why(said, where), ask: said.ask, host, said };
     // Its key ends the other wait as well, and says so; what that does to the other sign-in is said beside it.
     if (said.why === 'port') {
       strip.key = 'End that wait and open';

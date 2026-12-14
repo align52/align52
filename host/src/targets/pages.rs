@@ -350,10 +350,75 @@ fn browse(address: &str) -> bool {
 /// What the opened strip must say when a sign-in's answer cannot come back by itself (`environment_page`'s `paste`):
 /// the port the page names, and whether another program on this computer has it, or four other terminals of the
 /// environment have their answers carried already (`many`). Nothing when nothing is left to do.
+/// The route of `target` and whether it is a sandbox; `None` for an environment that is gone.
+fn route(s: &super::State, target: Uuid) -> Option<(Vec<align52_proto::target::Hop>, bool)> {
+    match s.sandboxes.get(&target) {
+        // A sandbox gets no sign-in from Align52: nothing is carried into it (`answer::needs_carry`).
+        Some(sandbox) => Some((sandbox.target.hops.clone(), true)),
+        None => {
+            s.saved.as_ref().ok()?.environments.iter().find(|t| t.id == target).map(|saved| (saved.hops.clone(), false))
+        }
+    }
+}
+
+/// What the key of a page that waits does once its question is taken. The page's return port is reserved for it in the
+/// same step as the look-up. A key that named a wait ends that one and no other, and `released` is told at once, so
+/// that its line is put right whatever happens next; a key that named none ends none. A wait other than the one the
+/// question showed leaves this page unopened, and that wait alone. A wait through its route's own forwarding (WSL)
+/// cannot be ended: the port is taken in front of it only when this page's answer is `carried` and this computer can
+/// listen on the port; otherwise nothing opens. Then `browse`, and `opened` with the reservation.
+fn press(
+    waiting: &Waiting,
+    carried: bool,
+    named: impl Fn(Uuid) -> String,
+    browse: impl FnOnce(&str) -> bool,
+    opened: impl FnOnce(Option<super::answer::Reservation>) -> Answer,
+    released: impl FnOnce(super::answer::Holding),
+) -> Result<Answer, String> {
+    use super::answer::Changed;
+    let reservation = match (super::answer::return_port(&waiting.address), waiting.ends) {
+        (None, _) => None,
+        (Some(port), Some(holding)) => {
+            match super::answer::take_over(port, holding, waiting.target, waiting.terminal, carried) {
+                Ok(reservation) => {
+                    released(holding);
+                    Some(reservation)
+                }
+                Err(Changed::Gone) => {
+                    return Err(format!("The sign-in that waited on port {port} has ended. Ask for the page again."));
+                }
+                Err(Changed::Other(_)) => {
+                    return Err(format!("The sign-in that waited on port {port} has changed. Ask for the page again."));
+                }
+                Err(Changed::Held) => {
+                    return Err(format!(
+                        "Port {port} here is held for the sign-in on {}, which only ends there. Finish or stop it in its tab, then ask for the page again.",
+                        named(holding.environment)
+                    ));
+                }
+            }
+        }
+        (Some(port), None) => match super::answer::reserve(port, waiting.target, waiting.terminal) {
+            Ok(reservation) => Some(reservation),
+            Err(holding) => {
+                return Err(format!(
+                    "Port {port} now waits for a sign-in on {}, and this page’s answer would go there. Ask for the page again.",
+                    named(holding.environment)
+                ));
+            }
+        },
+    };
+    if !browse(&waiting.address) {
+        return Err("This computer could not open the page.".into());
+    }
+    Ok(opened(reservation))
+}
+
 fn paste(answer: Answer) -> Value {
     match answer {
         Answer::PasteOnly(port, Refused::Many) => json!({ "port": port, "taken": false, "many": true }),
         Answer::PasteOnly(port, Refused::Elsewhere) => json!({ "port": port, "taken": false, "elsewhere": true }),
+        Answer::PasteOnly(port, Refused::Closing) => json!({ "port": port, "taken": false, "closing": true }),
         Answer::PasteOnly(port, why) => json!({ "port": port, "taken": why == Refused::Taken }),
         Answer::Withheld(port) => json!({ "port": port, "taken": false, "sandbox": true }),
         Answer::NotCarried | Answer::Carried(_) => Value::Null,
@@ -468,6 +533,10 @@ impl Manager {
         if let Some(holding) = asked_holding {
             said["holder"] =
                 json!(self.named(holding.environment).map_or("another environment".to_owned(), |(name, _)| name));
+            // A wait through its route's own forwarding cannot be ended; the key can only take the port in front of it,
+            // and only for a page whose answer is carried here.
+            said["direct"] = json!(holding.direct);
+            said["takes"] = json!(!holding.direct || self.carried(id));
         }
         if opened {
             said["paste"] = paste(self.page_opened(id, terminal, &address, reservation));
@@ -493,22 +562,29 @@ impl Manager {
         address: &str,
         reservation: Option<super::answer::Reservation>,
     ) -> Answer {
-        let (hops, sandbox, opener) = {
+        let (route, opener) = {
             let s = self.inner.lock().unwrap();
-            // A sandbox gets no sign-in from Align52: nothing is carried into it (`answer::needs_carry`).
-            let sandbox = s.sandboxes.contains_key(&target);
-            let hops = match s.sandboxes.get(&target) {
-                Some(sandbox) => sandbox.target.hops.clone(),
-                None => {
-                    match s.saved.as_ref().ok().and_then(|saved| saved.environments.iter().find(|t| t.id == target)) {
-                        Some(saved) => saved.hops.clone(),
-                        None => return Answer::NotCarried,
-                    }
-                }
-            };
-            (hops, sandbox, s.active.get(&target).and_then(|a| a.page_opener(target, terminal)))
+            (route(&s, target), s.active.get(&target).and_then(|a| a.page_opener(target, terminal)))
         };
-        opener.map_or(Answer::NotCarried, |opener| opener.reserved(reservation).opened(&hops, sandbox, address, |_| {}))
+        let (Some((hops, sandbox)), Some(opener)) = (route, opener) else {
+            return Answer::NotCarried;
+        };
+        opener.reserved(reservation).opened(&hops, sandbox, address, |_| {})
+    }
+
+    /// Whether a page of `target` that opens now has its answer carried here (`answer::needs_carry`).
+    fn carried(&self, target: Uuid) -> bool {
+        route(&self.inner.lock().unwrap(), target)
+            .is_some_and(|(hops, sandbox)| super::answer::needs_carry(&hops, sandbox))
+    }
+
+    /// Tells every workspace window that the person's key ended the wait of `holding`: that sign-in's line no longer
+    /// says its page answers it.
+    fn released(app: &AppHandle, holding: super::answer::Holding) {
+        let said = json!({"kind": "released", "target": holding.environment, "terminal": holding.terminal});
+        for label in tauri::Manager::webview_windows(app).keys().filter(|l| crate::workspace::is_window(l)) {
+            let _ = tauri::Emitter::emit_to(app, label.as_str(), "environment_page", &said);
+        }
     }
 
     /// The page's calls: the switch as it stands or changed, the session in front, and the key of a page that waits.
@@ -549,54 +625,21 @@ impl Manager {
                 let waiting = o.take(ask).ok_or("This page no longer waits. Ask for it again in the session.")?;
                 drop(o);
                 let shown = host(&waiting.address);
-                // The page's return port, reserved for it in the same step as the look-up. A key that named a wait ends
-                // that one and no other; a key that named none ends none. Either way, a wait other than the one the
-                // question showed leaves this page unopened, and that wait alone.
-                let mut ended = None;
-                let reservation = match (super::answer::return_port(&waiting.address), waiting.ends) {
-                    (None, _) => None,
-                    (Some(port), Some(named)) => {
-                        match super::answer::take_over(port, named, waiting.target, waiting.terminal) {
-                            Ok(reservation) => {
-                                ended = Some(named);
-                                Some(reservation)
-                            }
-                            Err(super::answer::Changed::Gone) => {
-                                return Err(format!(
-                                    "The sign-in that waited on port {port} has ended. Ask for the page again."
-                                ));
-                            }
-                            Err(super::answer::Changed::Other(_)) => {
-                                return Err(format!(
-                                    "The sign-in that waited on port {port} has changed. Ask for the page again."
-                                ));
-                            }
-                        }
-                    }
-                    (Some(port), None) => match super::answer::reserve(port, waiting.target, waiting.terminal) {
-                        Ok(reservation) => Some(reservation),
-                        Err(holding) => {
-                            let name = self
-                                .named(holding.environment)
-                                .map_or("another environment".to_owned(), |(name, _)| name);
-                            return Err(format!(
-                                "Port {port} now waits for a sign-in on {name}, and this page’s answer would go there. Ask for the page again."
-                            ));
-                        }
-                    },
-                };
-                if !browse(&waiting.address) {
-                    return Err("This computer could not open the page.".into());
-                }
-                let paste = paste(self.page_opened(waiting.target, waiting.terminal, &waiting.address, reservation));
+                let answer = press(
+                    &waiting,
+                    self.carried(waiting.target),
+                    |id| self.named(id).map_or("another environment".to_owned(), |(name, _)| name),
+                    browse,
+                    |reservation| self.page_opened(waiting.target, waiting.terminal, &waiting.address, reservation),
+                    |holding| Self::released(app, holding),
+                )?;
+                let paste = paste(answer);
                 let said =
                     json!({"kind": "settled", "ask": ask, "target": waiting.target, "terminal": waiting.terminal});
                 for label in tauri::Manager::webview_windows(app).keys().filter(|l| crate::workspace::is_window(l)) {
                     let _ = tauri::Emitter::emit_to(app, label.as_str(), "environment_page", &said);
                 }
-                // Whose wait the key ended: that sign-in's line no longer says its page answers it.
-                let ended = ended.map(|h| json!({ "target": h.environment, "terminal": h.terminal }));
-                Ok(json!({ "host": shown, "paste": paste, "ended": ended }))
+                Ok(json!({ "host": shown, "paste": paste }))
             }
             _ => Err("The environment command is unavailable.".into()),
         }
@@ -832,7 +875,68 @@ mod tests {
             paste(Answer::PasteOnly(1455, Refused::Elsewhere)),
             json!({"port": 1455, "taken": false, "elsewhere": true})
         );
+        assert_eq!(
+            paste(Answer::PasteOnly(1455, Refused::Closing)),
+            json!({"port": 1455, "taken": false, "closing": true})
+        );
         assert_eq!(paste(Answer::Carried(8976)), Value::Null);
         assert_eq!(paste(Answer::NotCarried), Value::Null);
+    }
+
+    #[test]
+    fn a_key_that_ended_a_wait_says_so_even_when_its_page_then_cannot_open_and_ends_no_wait_it_cannot_take() {
+        use super::super::answer::reserve;
+        let port = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
+        let address = format!("https://auth.example/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A{port}%2Fcallback");
+        let (wsl, signing, asker, asking) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let until = Instant::now() + Duration::from_secs(60);
+        let waiting =
+            |ends| Waiting { id: Uuid::new_v4(), target: asker, terminal: asking, address: address.clone(), ends };
+        // The key ends the wait it named, and the browser then fails: that sign-in is told all the same.
+        let named = reserve(port, wsl, signing).unwrap().direct(until);
+        let mut told = None;
+        let failed =
+            press(&waiting(Some(named)), true, |_| "Ubuntu".into(), |_| false, |_| unreachable!(), |h| told = Some(h));
+        assert_eq!(failed, Err("This computer could not open the page.".to_owned()));
+        assert_eq!(told, Some(named));
+        // And that way out let the port go: it asks nothing of the next sign-in.
+        drop(reserve(port, Uuid::new_v4(), Uuid::new_v4()).unwrap());
+        // A sandbox's page cannot take a direct wait's port: nothing is ended or opened, and the line says why.
+        let named = reserve(port, wsl, signing).unwrap().direct(until);
+        let (mut told, mut browsed) = (None, false);
+        let refused = press(
+            &waiting(Some(named)),
+            false,
+            |_| "Ubuntu".into(),
+            |_| {
+                browsed = true;
+                true
+            },
+            |_| unreachable!(),
+            |h| told = Some(h),
+        );
+        assert_eq!(
+            refused,
+            Err(format!(
+                "Port {port} here is held for the sign-in on Ubuntu, which only ends there. Finish or stop it in its tab, then ask for the page again."
+            ))
+        );
+        assert_eq!((told, browsed), (None, false));
+        assert!(reserve(port, asker, asking).is_err());
+        // A key that named no wait ends none: the page is not opened while another sign-in waits on its port.
+        let refused = press(
+            &waiting(None),
+            true,
+            |_| "Ubuntu".into(),
+            |_| unreachable!(),
+            |_| unreachable!(),
+            |_| unreachable!(),
+        );
+        assert_eq!(
+            refused,
+            Err(format!(
+                "Port {port} now waits for a sign-in on Ubuntu, and this page’s answer would go there. Ask for the page again."
+            ))
+        );
     }
 }

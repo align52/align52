@@ -123,8 +123,11 @@ pub enum Refused {
     /// [`CARRIES`] other terminals of the environment have their pages' answers carried already.
     Many,
     /// The port is carried for another terminal's sign-in, maybe of another environment, which
-    /// started after the page was asked about ([`waits_elsewhere`]): that one gets the answer.
+    /// started after the page was asked about ([`reserve`]): that one gets the answer.
     Elsewhere,
+    /// The person's key ended the carry that waited on the port, and its listeners had not closed
+    /// yet when this page's were to be bound ([`take_over`]).
+    Closing,
 }
 
 /// The carries kept at once for one connection, each for a terminal of its own. A person who sets
@@ -268,27 +271,52 @@ impl Drop for Carry {
 /// before that takes its entry away, on every way out.
 struct Holder {
     holding: Holding,
-    /// `None` while only reserved.
-    shared: Option<Weak<Shared>>,
+    kind: Kind,
 }
+
+/// What an entry stands for.
+enum Kind {
+    /// A page's port, reserved while it is opened and bound.
+    Reserved,
+    /// A carry's listeners on this computer.
+    Carried(Weak<Shared>),
+    /// A sign-in whose answer reaches its environment by that route's own forwarding (WSL), with
+    /// no listener of Align52's: kept while its terminal runs, and until `until` at most.
+    Direct { until: Instant },
+}
+
 static HOLDERS: Mutex<BTreeMap<u16, Holder>> = Mutex::new(BTreeMap::new());
 static SERIAL: AtomicU64 = AtomicU64::new(0);
 
+/// How long the person's key waits for an ended wait's port to be free.
+#[cfg(not(test))]
+const LET_GO: Duration = Duration::from_secs(5);
+#[cfg(test)]
+const LET_GO: Duration = Duration::from_secs(1);
+
 /// Whose sign-in waits on a port of this computer: its environment and terminal, and which of that
-/// terminal's waits it is, so that a key never ends a later one than the wait it named.
+/// terminal's waits it is (`serial`), so that a key never ends a later one than the wait it named.
+/// `direct`: it waits through its route's own forwarding, with no listener of Align52's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Holding {
     pub environment: Uuid,
     pub terminal: Uuid,
     pub serial: u64,
+    pub direct: bool,
+}
+
+fn holding(environment: Uuid, terminal: Uuid) -> Holding {
+    Holding { environment, terminal, serial: SERIAL.fetch_add(1, Ordering::SeqCst) + 1, direct: false }
 }
 
 impl Holder {
-    /// Reserved, or carried and not ended.
+    /// Reserved, carried and not ended, or waiting directly and not past its ten minutes.
     fn live(&self) -> bool {
-        self.shared
-            .as_ref()
-            .is_none_or(|shared| shared.upgrade().is_some_and(|shared| lock(&shared.state).ended.is_none()))
+        match &self.kind {
+            Kind::Reserved => true,
+            Kind::Carried(shared) => shared.upgrade().is_some_and(|shared| lock(&shared.state).ended.is_none()),
+            Kind::Direct { until } => Instant::now() < *until,
+        }
     }
     fn other_than(&self, environment: Uuid, terminal: Uuid) -> bool {
         (self.holding.environment, self.holding.terminal) != (environment, terminal)
@@ -311,10 +339,10 @@ pub fn reserve(port: u16, environment: Uuid, terminal: Uuid) -> Result<Reservati
     if let Some(h) = holders.get(&port).filter(|h| h.live() && h.other_than(environment, terminal)) {
         return Err(h.holding);
     }
-    let holding = Holding { environment, terminal, serial: SERIAL.fetch_add(1, Ordering::SeqCst) + 1 };
+    let holding = holding(environment, terminal);
     // This terminal's own earlier entry comes back if this one is let go unused.
-    let previous = holders.insert(port, Holder { holding, shared: None });
-    Ok(Reservation { port, serial: holding.serial, previous, bound: false })
+    let previous = holders.insert(port, Holder { holding, kind: Kind::Reserved });
+    Ok(Reservation { port, holding, previous, bound: false, closing: false })
 }
 
 /// Why [`take_over`] ended no wait.
@@ -324,55 +352,97 @@ pub enum Changed {
     Gone,
     /// Another wait than the one named holds it now.
     Other(Holding),
+    /// The wait named is a sign-in that waits through its route's own forwarding (WSL), which
+    /// Align52 cannot end, and the page asking could not have the port: this computer cannot take
+    /// it, or the page's own answer would not be carried. Nothing changed.
+    Held,
 }
 
 /// The person's key ends the wait it named, `named`, and only that: the port is reserved for
-/// `terminal` of `environment` in the same step, and this waits until it is free again, five
-/// seconds at most. Call with no lock held that other work needs.
-pub fn take_over(port: u16, named: Holding, environment: Uuid, terminal: Uuid) -> Result<Reservation, Changed> {
-    let (reservation, shared) = {
+/// `terminal` of `environment` in the same step. A carry's wait is ended, and this waits until its
+/// port is free again, five seconds at most ([`Reservation::closing`] says if it was not). A wait
+/// through a route's own forwarding cannot be ended: the port is taken in front of it only when
+/// `carried` (this page's answer will be carried) and this computer can listen on it now. Call with
+/// no lock held that other work needs.
+pub fn take_over(
+    port: u16,
+    named: Holding,
+    environment: Uuid,
+    terminal: Uuid,
+    carried: bool,
+) -> Result<Reservation, Changed> {
+    let (mut reservation, shared) = {
         let mut holders = lock(&HOLDERS);
         let Some(h) = holders.get(&port).filter(|h| h.live()) else {
             return Err(Changed::Gone);
         };
-        let shared = h.shared.as_ref().and_then(Weak::upgrade);
-        let (true, Some(shared)) = (h.holding == named, shared) else {
+        if h.holding.serial != named.serial {
             return Err(Changed::Other(h.holding));
+        }
+        let shared = match &h.kind {
+            Kind::Carried(shared) => Some(shared.upgrade().ok_or(Changed::Gone)?),
+            Kind::Direct { .. } if carried && bind_loopback(port).is_ok() => None,
+            Kind::Direct { .. } => return Err(Changed::Held),
+            Kind::Reserved => return Err(Changed::Other(h.holding)),
         };
-        let holding = Holding { environment, terminal, serial: SERIAL.fetch_add(1, Ordering::SeqCst) + 1 };
-        holders.insert(port, Holder { holding, shared: None });
-        (Reservation { port, serial: holding.serial, previous: None, bound: false }, shared)
+        let holding = holding(environment, terminal);
+        holders.insert(port, Holder { holding, kind: Kind::Reserved });
+        (Reservation { port, holding, previous: None, bound: false, closing: false }, shared)
     };
-    let mut state = lock(&shared.state);
-    if state.ended.is_none() {
-        state.ended = Some(Ended::Cancelled);
-        shared.changed.notify_all();
+    if let Some(shared) = shared {
+        let mut state = lock(&shared.state);
+        if state.ended.is_none() {
+            state.ended = Some(Ended::Cancelled);
+            shared.changed.notify_all();
+        }
+        let (state, _) = shared
+            .changed
+            .wait_timeout_while(state, LET_GO, |state| !state.released)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        reservation.closing = !state.released;
     }
-    drop(shared.changed.wait_timeout_while(state, Duration::from_secs(5), |state| !state.released));
     Ok(reservation)
 }
 
 /// A port of this computer reserved for one terminal's page while it is opened and bound. Let go
-/// before it became the carry's entry (refused, bind failed, withheld for a sandbox, nothing to
-/// carry, an error, a panic), its entry goes and the port asks no question of the next sign-in.
+/// before it became the carry's entry or a direct wait's (refused, bind failed, withheld for a
+/// sandbox, an ended terminal, an error, a panic), its entry goes and the port asks no question of
+/// the next sign-in.
 pub struct Reservation {
     port: u16,
-    serial: u64,
+    holding: Holding,
     previous: Option<Holder>,
     bound: bool,
+    /// Taken over from a carry whose port was not free yet after five seconds.
+    closing: bool,
 }
 
 impl Reservation {
     pub fn port(&self) -> u16 {
         self.port
     }
+    /// This terminal's earlier entry is not put back: its newer page replaces it.
+    fn replaces(&mut self) {
+        self.previous = None;
+    }
     /// The entry becomes `carry`'s: it goes when the carry's port is free again.
     fn bind(mut self, carry: &Carry) {
         let mut holders = lock(&HOLDERS);
-        if let Some(h) = holders.get_mut(&self.port).filter(|h| h.holding.serial == self.serial) {
-            h.shared = Some(Arc::downgrade(&carry.shared));
+        if let Some(h) = holders.get_mut(&self.port).filter(|h| h.holding.serial == self.holding.serial) {
+            h.kind = Kind::Carried(Arc::downgrade(&carry.shared));
         }
         self.bound = true;
+    }
+    /// The entry becomes a direct wait's, until `until` at most; the caller takes it away when its
+    /// terminal or connection ends ([`unhold_serial`]).
+    pub(super) fn direct(mut self, until: Instant) -> Holding {
+        let mut holders = lock(&HOLDERS);
+        if let Some(h) = holders.get_mut(&self.port).filter(|h| h.holding.serial == self.holding.serial) {
+            h.kind = Kind::Direct { until };
+            h.holding.direct = true;
+        }
+        self.bound = true;
+        Holding { direct: true, ..self.holding }
     }
 }
 
@@ -382,7 +452,7 @@ impl Drop for Reservation {
             return;
         }
         let mut holders = lock(&HOLDERS);
-        if holders.get(&self.port).is_some_and(|h| h.holding.serial == self.serial) {
+        if holders.get(&self.port).is_some_and(|h| h.holding.serial == self.holding.serial) {
             match self.previous.take() {
                 Some(previous) => holders.insert(self.port, previous),
                 None => holders.remove(&self.port),
@@ -394,7 +464,15 @@ impl Drop for Reservation {
 /// The record of a carry whose port is free again goes.
 fn unhold(shared: &Arc<Shared>) {
     let mine = Arc::downgrade(shared);
-    lock(&HOLDERS).retain(|_, holder| !holder.shared.as_ref().is_some_and(|shared| shared.ptr_eq(&mine)));
+    lock(&HOLDERS).retain(|_, holder| !matches!(&holder.kind, Kind::Carried(shared) if shared.ptr_eq(&mine)));
+}
+
+/// The entry `serial` on `port` goes, if it is still there.
+fn unhold_serial(port: u16, serial: u64) {
+    let mut holders = lock(&HOLDERS);
+    if holders.get(&port).is_some_and(|h| h.holding.serial == serial) {
+        holders.remove(&port);
+    }
 }
 
 /// Listeners on this computer's `127.0.0.1:<port>` and `[::1]:<port>`, and on nothing else.
@@ -634,6 +712,9 @@ struct Carrying {
     /// the same as a set, so that each look-up costs the same however many there are.
     ended: VecDeque<Uuid>,
     ended_set: HashSet<Uuid>,
+    /// The entry of each terminal whose newest page's answer reaches the environment by the route's
+    /// own forwarding: its port and serial ([`Reservation::direct`]).
+    direct: HashMap<Uuid, (u16, u64)>,
 }
 
 impl Carrying {
@@ -655,12 +736,20 @@ impl Carrying {
                 self.ended.retain(|other| other != terminal);
             }
         }
+        for terminal in ended {
+            if let Some((port, serial)) = self.direct.remove(terminal) {
+                unhold_serial(port, serial);
+            }
+        }
         ended.iter().filter_map(|terminal| self.carries.remove(terminal)).map(|(_, carry)| carry).collect()
     }
 
-    /// The connection ended: hands back every carry.
+    /// The connection ended: hands back every carry, and its direct waits' entries go.
     fn close(&mut self) -> Vec<Carry> {
         self.closed = true;
+        for (_, (port, serial)) in self.direct.drain() {
+            unhold_serial(port, serial);
+        }
         self.carries.drain().map(|(_, (_, carry))| carry).collect()
     }
 }
@@ -884,8 +973,8 @@ impl Opener {
         let Some(port) = return_port(address) else {
             return Answer::NotCarried;
         };
-        if !needs_carry(hops, sandbox) {
-            return if sandbox { Answer::Withheld(port) } else { Answer::NotCarried };
+        if sandbox {
+            return Answer::Withheld(port);
         }
         // Pages of this one connection wait for each other here, and nothing else does.
         let mut carrying = lock(&self.held.carrying);
@@ -893,28 +982,41 @@ impl Opener {
         if carrying.closed || newer || carrying.ended_set.contains(&self.terminal) {
             return Answer::NotCarried;
         }
-        // Let go of this terminal's earlier one first: a tool with a fixed port names the same one again.
-        drop(carrying.carries.remove(&self.terminal));
-        // A carry that ended by itself (its answer passed, or ten minutes) holds no port and counts for nothing.
-        carrying.carries.retain(|_, (_, carry)| carry.ended().is_none());
-        if carrying.carries.len() >= CARRIES {
-            return Answer::PasteOnly(port, Refused::Many);
-        }
         // The port as reserved for the page before it opened, or now: another terminal's sign-in that waits on it gets
         // the answer, not another program.
-        let reservation = match self.reserved.take().filter(|r| r.port() == port) {
+        let mut reservation = match self.reserved.take().filter(|r| r.port() == port) {
             Some(reservation) => reservation,
             None => match reserve(port, self.environment, self.terminal) {
                 Ok(reservation) => reservation,
                 Err(_) => return Answer::PasteOnly(port, Refused::Elsewhere),
             },
         };
+        // Let go of this terminal's earlier page first: a tool with a fixed port names the same one again.
+        drop(carrying.carries.remove(&self.terminal));
+        if let Some((earlier, serial)) = carrying.direct.remove(&self.terminal) {
+            unhold_serial(earlier, serial);
+        }
+        reservation.replaces();
+        // The browser reaches the environment's loopback by itself (WSL): nothing is bound here, and the port is kept
+        // for this terminal's sign-in all the same, so that no other environment's page takes its answer.
+        if !needs_carry(hops, false) {
+            let direct = reservation.direct(Instant::now() + LIMIT);
+            carrying.direct.insert(self.terminal, (port, direct.serial));
+            return Answer::NotCarried;
+        }
+        // A carry that ended by itself (its answer passed, or ten minutes) holds no port and counts for nothing.
+        carrying.carries.retain(|_, (_, carry)| carry.ended().is_none());
+        if carrying.carries.len() >= CARRIES {
+            return Answer::PasteOnly(port, Refused::Many);
+        }
         match start(port) {
             Ok(carry) => {
                 reservation.bind(&carry);
                 carrying.carries.insert(self.terminal, (self.ticket, carry));
                 Answer::Carried(port)
             }
+            // The wait the person's key ended had not let go of the port yet.
+            Err(Refused::Taken) if reservation.closing => Answer::PasteOnly(port, Refused::Closing),
             Err(why) => Answer::PasteOnly(port, why),
         }
     }
@@ -1675,7 +1777,7 @@ mod tests {
             // port is free at once and reserved for the other page in the same step, whose answer is carried.
             assert_eq!(carried(holder, first, holding), Answer::Carried(port));
             let named = waits_elsewhere(port, second, asking).unwrap();
-            let reservation = take_over(port, named, second, asking).unwrap();
+            let reservation = take_over(port, named, second, asking, true).unwrap();
             assert_eq!(holder.carrying(), Vec::<u16>::new());
             assert_eq!(whose(first, holding), Some((second, asking)));
             let opener = asker.opener(able(), second, asking).reserved(Some(reservation));
@@ -1690,6 +1792,121 @@ mod tests {
             drop(free_again(port));
             assert_eq!(whose(first, holding), None);
         }
+    }
+
+    #[test]
+    fn a_sign_in_whose_route_needs_no_carry_keeps_its_port_from_other_pages_until_its_terminal_or_connection_ends() {
+        let wsl = [Hop::Wsl { distro: "Ubuntu".into() }];
+        let ssh = [Hop::Ssh { host: "build-box".into() }];
+        let (other, asking) = (Uuid::new_v4(), Uuid::new_v4());
+        let (port, second) = (free_port(), free_port());
+        let answers = Answers::default();
+        let direct = |answers: &Answers, terminal, port| {
+            answers
+                .opener(able(), ENVIRONMENT, terminal)
+                .carry(&wsl, false, &sign_in_page(port), |_| panic!("nothing is bound for a route that needs no carry"))
+        };
+        let (signing, later) = (Uuid::new_v4(), Uuid::new_v4());
+        // Nothing is bound here, and the port is kept for that terminal's sign-in.
+        assert_eq!(direct(&answers, signing, port), Answer::NotCarried);
+        drop(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap());
+        let held = waits_elsewhere(port, other, asking).unwrap();
+        assert_eq!((held.environment, held.terminal, held.direct), (ENVIRONMENT, signing, true));
+        // Another environment's page meets it: asked about first, and never carried in front of it meanwhile.
+        assert_eq!(reserve(port, other, asking).err(), Some(held));
+        let on_other = Answers::default();
+        let carried = on_other
+            .opener(able(), other, asking)
+            .carry(&ssh, false, &sign_in_page(port), |_| panic!("nothing is bound in front of another sign-in"));
+        assert_eq!(carried, Answer::PasteOnly(port, Refused::Elsewhere));
+        // Its terminal ends: the entry goes.
+        answers.ended(vec![signing]);
+        assert_eq!(waits_elsewhere(port, other, asking), None);
+        // A newer page of a terminal takes the place of its earlier one.
+        assert_eq!(direct(&answers, later, port), Answer::NotCarried);
+        assert_eq!(direct(&answers, later, second), Answer::NotCarried);
+        assert_eq!(waits_elsewhere(port, other, asking), None);
+        assert!(waits_elsewhere(second, other, asking).is_some());
+        // The connection ends: the entry goes.
+        drop(answers);
+        assert_eq!(waits_elsewhere(second, other, asking), None);
+        // Past its ten minutes it counts for nothing.
+        reserve(port, ENVIRONMENT, signing).unwrap().direct(Instant::now());
+        assert_eq!(waits_elsewhere(port, other, asking), None);
+        assert!(reserve(port, other, asking).is_ok());
+    }
+
+    #[test]
+    fn the_key_takes_a_direct_waits_port_only_for_a_carried_page_and_only_where_this_computer_can_listen() {
+        let wsl = [Hop::Wsl { distro: "Ubuntu".into() }];
+        let (port, signing, answers) = (free_port(), Uuid::new_v4(), Answers::default());
+        let (other, asking) = (Uuid::new_v4(), Uuid::new_v4());
+        let opened = answers
+            .opener(able(), ENVIRONMENT, signing)
+            .carry(&wsl, false, &sign_in_page(port), |_| panic!("nothing is bound for a route that needs no carry"));
+        assert_eq!(opened, Answer::NotCarried);
+        let named = waits_elsewhere(port, other, asking).unwrap();
+        // Align52 cannot end that wait: a page whose own answer would not be carried (a sandbox's) cannot have the port.
+        assert_eq!(take_over(port, named, other, asking, false).err(), Some(Changed::Held));
+        // A program here listens on the port on every address, as a route's own forwarding may: it cannot be taken.
+        let everywhere = TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).unwrap();
+        assert_eq!(take_over(port, named, other, asking, true).err(), Some(Changed::Held));
+        drop(everywhere);
+        assert_eq!(waits_elsewhere(port, other, asking), Some(named));
+        // Free here: the key takes it for the carried page, in front of that environment's own forwarding.
+        let reservation = take_over(port, named, other, asking, true).unwrap();
+        assert!(!reservation.closing);
+        let now = waits_elsewhere(port, ENVIRONMENT, signing).map(|h| (h.environment, h.terminal));
+        assert_eq!(now, Some((other, asking)));
+        // The end of the direct wait's terminal later takes nothing away from the page that took the port.
+        answers.ended(vec![signing]);
+        assert_eq!(waits_elsewhere(port, ENVIRONMENT, signing).map(|h| h.terminal), Some(asking));
+        drop(reservation);
+        assert_eq!(waits_elsewhere(port, ENVIRONMENT, signing), None);
+    }
+
+    #[test]
+    fn a_page_whose_key_ended_a_wait_still_closing_says_so_and_not_that_another_program_holds_the_port() {
+        let (far, program) = holding_program();
+        let port = free_port();
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let shut = gate.clone();
+        let dial = move || TcpStream::connect(far).map(|stream| Slow { stream, gate: shut.clone() });
+        let carry = Carry::listen(port, LIMIT, LIMIT, dial, |_| {}).unwrap();
+        // Whatever happens below, the close goes on before the carry is let go: a failure never leaves it waiting.
+        struct Opens(Arc<(Mutex<bool>, Condvar)>);
+        impl Drop for Opens {
+            fn drop(&mut self) {
+                *lock(&self.0 .0) = true;
+                self.0 .1.notify_all();
+            }
+        }
+        let opens = Opens(gate.clone());
+        let (a, signing, b, asking) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        reserve(port, a, signing).unwrap().bind(&carry);
+        let mut browser = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        write!(browser, "GET /callback?code=made-up HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        assert_eq!(program.recv_timeout(Duration::from_secs(5)), Ok("reached"));
+        // The key ends that wait; its exchange is still closing when the wait for its port is over.
+        let named = waits_elsewhere(port, b, asking).unwrap();
+        let reservation = take_over(port, named, b, asking, true).unwrap();
+        assert!(reservation.closing);
+        let (other_far, _) = waiting_program();
+        let ssh = [Hop::Ssh { host: "build-box".into() }];
+        let answers = Answers::default();
+        let answer = answers.opener(able(), b, asking).reserved(Some(reservation)).carry(
+            &ssh,
+            false,
+            &sign_in_page(port),
+            |port| Carry::listen(port, LIMIT, GRACE, move || TcpStream::connect(other_far), |_| {}),
+        );
+        drop(opens);
+        drop(carry);
+        assert_eq!(answer, Answer::PasteOnly(port, Refused::Closing));
+        // A port that another program holds is still said to be so.
+        let taken = free_again(port);
+        assert_eq!(opened_to(&answers, asking, port, other_far), Answer::PasteOnly(port, Refused::Taken));
+        drop(taken);
     }
 
     #[test]
@@ -1713,11 +1930,11 @@ mod tests {
         let answer = ask((Ipv4Addr::LOCALHOST, port).into(), "/callback?code=made-up");
         assert!(answer.ends_with("answered GET /callback?code=made-up HTTP/1.1"), "{answer}");
         drop(free_again(port));
-        assert_eq!(take_over(port, named, b, asking_b).err(), Some(Changed::Gone));
+        assert_eq!(take_over(port, named, b, asking_b, true).err(), Some(Changed::Gone));
         // The person starts a sign-in on C that uses the same port. B's old key, pressed now, leaves C's wait alone.
         assert_eq!(carried(&on_c, c, signing_c), Answer::Carried(port));
         let now = waits_elsewhere(port, b, asking_b).unwrap();
-        assert_eq!(take_over(port, named, b, asking_b).err(), Some(Changed::Other(now)));
+        assert_eq!(take_over(port, named, b, asking_b, true).err(), Some(Changed::Other(now)));
         assert_eq!(on_c.carrying(), vec![port]);
         assert_eq!((now.environment, now.terminal), (c, signing_c));
         // C keeps its answer.
@@ -1768,11 +1985,15 @@ mod tests {
         );
         drop(taken);
         assert!(free(port));
-        // Withheld for a sandbox, and nothing to carry on a route that reaches the loopback by itself.
+        // Withheld for a sandbox.
         let port = free_port();
         assert_eq!(way_out(&answers, &sandbox, true, TERMINAL, port, &unused), Answer::Withheld(port));
         assert!(free(port));
-        assert_eq!(way_out(&answers, &wsl, false, TERMINAL, port, &unused), Answer::NotCarried);
+        // A route that reaches the loopback by itself binds nothing, and keeps the port until its terminal ends.
+        let direct = Uuid::new_v4();
+        assert_eq!(way_out(&answers, &wsl, false, direct, port, &unused), Answer::NotCarried);
+        assert!(waits_elsewhere(port, other, asking).is_some_and(|h| h.direct));
+        answers.ended(vec![direct]);
         assert!(free(port));
         // Its terminal ended meanwhile.
         let ended = Uuid::new_v4();

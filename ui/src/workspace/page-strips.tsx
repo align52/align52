@@ -23,6 +23,8 @@ export function wirePageStrips() {
   void listen<PageSaid>('environment_page', ({ payload }) => {
     // Opened from another window: its question is answered here too.
     if (payload.kind === 'settled') return pageStrips.dropWhere((s) => !!payload.ask && s.ask === payload.ask);
+    // A key ended this sign-in's wait, whether or not its own page then opened: its line no longer says its page answers it.
+    if (payload.kind === 'released') return signInPastes(payload.target, payload.terminal);
     if (payload.kind === 'opened' && payload.paste) signInPastes(payload.target, payload.terminal);
     const strip = pageStrip(payload);
     if (!strip) return;
@@ -71,9 +73,7 @@ export function PageStripAt({ terminal }: { terminal: string }) {
   const stop = s.stop;
   const keys = <>
     {s.ask && <ActionKey type="button" title={s.keyHint ?? `Opens ${s.host} in the browser on this computer.${s.said?.withheld ? ' Its answer does not reach the sandbox.' : ''}`}
-      onClick={() => void call('host.environment_page_open', { ask: s.ask! }).then(({ paste, ended }) => {
-        // The key ended another sign-in's wait: that one's line no longer says its page answers it.
-        if (ended) signInPastes(ended.target, ended.terminal);
+      onClick={() => void call('host.environment_page_open', { ask: s.ask! }).then(({ paste }) => {
         // Opened, and its sign-in's answer has to be pasted: the strip says so in the question's place.
         const opened = paste && s.said && pageStrip({ ...s.said, kind: 'opened', paste });
         if (paste && s.said) signInPastes(s.said.target, s.said.terminal);

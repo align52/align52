@@ -109,6 +109,7 @@ test('every line that says an answer does not come back by itself is of one fami
     sub({ port: 8085, taken: false, sandbox: true }),
     sub({ port: 1455, taken: false, many: true }),
     sub({ port: 1455, taken: false, elsewhere: true }),
+    sub({ port: 1455, taken: false, closing: true }),
     sub({ port: 8976, taken: true }),
     sub({ port: 9005, taken: false }),
   ];
@@ -116,6 +117,7 @@ test('every line that says an answer does not come back by itself is of one fami
     'Its answer does not reach the sandbox. If the page shows a code, paste it into the session.',
     'Its answer does not reach build-box while four other pages wait for theirs. If the page shows a code, paste it into the session.',
     'Its answer does not reach build-box: port 1455 here waits for another sign-in, which gets it. If the page shows a code, paste it into the session.',
+    'Its answer does not reach build-box: the sign-in whose wait you ended had not let go of port 1455 yet. If the page shows a code, paste it into the session.',
     // A program on this computer holds the port: the answer goes to that program, not to the environment.
     'Its answer does not reach build-box: another program on this computer holds port 8976 and gets it. If the page shows a code, paste it into the session.',
     'Its answer does not reach build-box: the Align52 there cannot take it on port 9005. If the page shows a code, paste it into the session.',
@@ -135,6 +137,16 @@ test('a page whose answer would land on a port another sign-in waits on asks fir
   assert.equal(pageStrip({ ...asks, holder: 'build-box', own: false })?.sub, 'Its answer comes back on port 1455 here, which now waits for a sign-in on build-box.');
   // A sandbox's page: the key still ends the other wait, and says that its answer does not reach the sandbox.
   assert.ok(pageStrip({ ...asks, environment: 'Sandbox 1', sandbox: true })?.keyHint?.endsWith('; its answer does not reach the sandbox. If that sign-in’s page is still open in your browser, finishing it would reach nothing.'));
+  // The other sign-in waits through its own environment's forwarding (WSL), which Align52 cannot end.
+  const direct = pageStrip({ ...asks, holder: 'Ubuntu', direct: true, takes: true });
+  assert.equal(direct?.sub, 'Its answer comes back on port 1455 here, where a sign-in on Ubuntu waits that only ends in its own tab.');
+  assert.equal(direct?.key, 'Take the port and open');
+  assert.equal(direct?.keyHint, 'Align52 cannot end the wait of a sign-in on Ubuntu. If this computer can listen on port 1455, this opens github.com in the browser on this computer and its answer comes back to build-box; that sign-in then gets no answer from this browser, and if its page is still open, finishing it would send its answer to build-box too. If the port cannot be taken, nothing opens: finish or stop that sign-in first.');
+  // A page whose answer would not be carried cannot take the port: no key, and the way out.
+  const none = pageStrip({ ...asks, holder: 'Ubuntu', direct: true, takes: false });
+  assert.equal(none?.ask, undefined);
+  assert.equal(none?.keep, true);
+  assert.equal(none?.sub, 'Its answer comes back on port 1455 here, where a sign-in on Ubuntu waits that only ends in its own tab. Finish or stop it there, then ask for the page again.');
   // Any other question keeps the ordinary key.
   assert.equal(pageStrip({ ...base, kind: 'asks', why: 'behind', ask: 'q1' })?.key, undefined);
 });
