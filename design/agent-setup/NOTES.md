@@ -364,6 +364,22 @@ Five points where a core that copies itself onto other machines usually fails, e
 8. A proof case for a preview in a sandbox; sweep volumes after a crash.
 9. From sections 1 and 7: the sign-in offer on environments, one sign-in for all sandboxes, a key through Align52.
 10. Statistics across environments (below).
+11. Two accounts for one agent (below).
+
+**Two accounts for one agent** (read on the same day). The app has no notion of an account. Limits are one row per agent (`usage_limits (agent TEXT PRIMARY KEY, …)`, `core/src/store.rs:2341`); the newest reading replaces the one before, whichever account it came from. Claude Code's limits are always asked of a plain `claude`, so they are the default sign-in's (`core/src/usage.rs:920-929`). History is read from one folder per agent: the core's own `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, else the usual place (`core/src/usage.rs:104-123`).
+
+- Possible on one computer: only through an agent's start command (its `NAME=value` words, for example another configuration folder) or the core's own variables. There is one start command per agent and no second entry for the same maker.
+- Wrong today in that case: the ring, the limits, the plan and "Account" in Settings show the default account. Sessions under a second folder are missing from tokens and limits. In the same folder their tokens merge under the one agent, and "This device" comes out too high.
+- This computer on one account and an environment on another: each core has its own reading and the window shows the one it is on; nothing names the account, and the two are never compared.
+- What can tell accounts apart without touching a secret: Claude Code's `email` from `auth status --json`, already read but not kept (`core/src/agents/claude.rs:314`, `core/src/agents/checks.rs:213`); the configuration folder's path; the plan, which two accounts can share. For Codex only the sign-in method is read; for Antigravity nothing.
+
+Decided by the owner for how it is shown:
+
+- The foot keeps one ring per agent. With more than one account it shows the account used most, until that one is at 100 %; then the next account takes its place.
+- The card and Statistics show the figures per account only when more than one account was detected.
+- With one account, which is most people, nothing is grouped or named by account anywhere.
+
+To build: key limit readings and history by agent and account (the account's name kept as a label, never a token); read each account's limits with its own sign-in; follow a session's configuration folder when counting; then the ring's choice and the per-account lines in the card and in Statistics.
 
 **Statistics and environments** (read on the same day). Statistics, a project's Statistics and the rings in the sidebar's foot all ask one core: the one the window is on (`ui/src/workspace/statistics.tsx:33`; the host has no usage code). That core counts from the agents' own history files on its own machine (`core/src/usage.rs`).
 
