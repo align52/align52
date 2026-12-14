@@ -19,12 +19,12 @@
 use super::mux::{Channel, Mux};
 use align52_proto::target::Hop;
 use align52_proto::{web, Uuid, Web};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::num::NonZeroU16;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, TryLockError};
+use std::sync::{Arc, Condvar, Mutex, TryLockError, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -122,6 +122,9 @@ pub enum Refused {
     Unsupported,
     /// [`CARRIES`] other terminals of the environment have their pages' answers carried already.
     Many,
+    /// The port is carried for another terminal's sign-in, maybe of another environment, which
+    /// started after the page was asked about ([`waits_elsewhere`]): that one gets the answer.
+    Elsewhere,
 }
 
 /// The carries kept at once for one connection, each for a terminal of its own. A person who sets
@@ -225,6 +228,12 @@ impl Carry {
         })
     }
 
+    /// Records, for every connection to see, that this carry on `port` waits for `terminal` of
+    /// `environment`. The record goes when the carry's port is free again.
+    fn hold(&self, port: u16, environment: Uuid, terminal: Uuid) {
+        lock(&HOLDERS).insert(port, Holder { environment, terminal, shared: Arc::downgrade(&self.shared) });
+    }
+
     /// The port carried, on this computer and on the environment.
     #[cfg(test)]
     pub fn port(&self) -> u16 {
@@ -253,6 +262,51 @@ impl Drop for Carry {
         let state = self.shared.state.lock().unwrap();
         drop(self.shared.changed.wait_while(state, |state| !state.released).unwrap());
     }
+}
+
+/// Which terminal of which environment each carried port of this computer waits for, one record
+/// for every connection at once. The browser hands a page's answer to whatever listens on its port
+/// here, so a page whose answer would land on a port carried for another terminal never opens by
+/// itself (`pages.rs`), whichever of the two environments is the hostile one.
+struct Holder {
+    environment: Uuid,
+    terminal: Uuid,
+    shared: Weak<Shared>,
+}
+static HOLDERS: Mutex<BTreeMap<u16, Holder>> = Mutex::new(BTreeMap::new());
+
+/// The environment and terminal for which `port` of this computer is carried at this moment, when
+/// that is not `terminal` of `environment` itself. A look-up and nothing else: it never waits.
+pub fn waits_elsewhere(port: u16, environment: Uuid, terminal: Uuid) -> Option<(Uuid, Uuid)> {
+    let holders = lock(&HOLDERS);
+    let holder = holders.get(&port)?;
+    let live = holder.shared.upgrade().is_some_and(|shared| lock(&shared.state).ended.is_none());
+    let other = (holder.environment, holder.terminal);
+    (live && other != (environment, terminal)).then_some(other)
+}
+
+/// Ends the carry on `port` of this computer, whichever connection holds it, and waits until the
+/// port is free again, five seconds at most. Says whose it was. Call with no lock held that other
+/// work needs: the person chose this with a key that says so.
+pub fn end_wait(port: u16) -> Option<(Uuid, Uuid)> {
+    let (whose, shared) = {
+        let holders = lock(&HOLDERS);
+        let holder = holders.get(&port)?;
+        ((holder.environment, holder.terminal), holder.shared.upgrade()?)
+    };
+    let mut state = lock(&shared.state);
+    if state.ended.is_none() {
+        state.ended = Some(Ended::Cancelled);
+        shared.changed.notify_all();
+    }
+    drop(shared.changed.wait_timeout_while(state, Duration::from_secs(5), |state| !state.released));
+    Some(whose)
+}
+
+/// The record of a carry whose port is free again goes.
+fn unhold(shared: &Arc<Shared>) {
+    let mine = Arc::downgrade(shared);
+    lock(&HOLDERS).retain(|_, holder| !holder.shared.ptr_eq(&mine));
 }
 
 /// Listeners on this computer's `127.0.0.1:<port>` and `[::1]:<port>`, and on nothing else.
@@ -434,6 +488,7 @@ fn watch(
     }
     shared.state.lock().unwrap().released = true;
     shared.changed.notify_all();
+    unhold(&shared);
     if end != Ended::Cancelled {
         ended(end);
     }
@@ -482,22 +537,32 @@ struct Carrying {
     carries: HashMap<Uuid, (u64, Carry)>,
     /// The connection ended: nothing is carried for it any more.
     closed: bool,
-    /// Terminals of this connection heard to have ended, the newest last, at most [`ENDED`].
+    /// Terminals of this connection heard to have ended, the newest last, at most [`ENDED`], and
+    /// the same as a set, so that each look-up costs the same however many there are.
     ended: VecDeque<Uuid>,
+    ended_set: HashSet<Uuid>,
 }
 
 impl Carrying {
-    /// Remembers `terminals` as ended, and hands back their carries.
-    fn end(&mut self, terminals: &[Uuid]) -> Vec<Carry> {
-        for terminal in terminals {
-            if !self.ended.contains(terminal) {
+    /// Remembers `ended` as ended and forgets `running`, which run again (a session resumed in
+    /// its terminal, a terminal reopened), and hands back the carries of the ended ones.
+    fn settle(&mut self, ended: &[Uuid], running: &[Uuid]) -> Vec<Carry> {
+        for terminal in ended {
+            if self.ended_set.insert(*terminal) {
                 if self.ended.len() >= ENDED {
-                    self.ended.pop_front();
+                    if let Some(oldest) = self.ended.pop_front() {
+                        self.ended_set.remove(&oldest);
+                    }
                 }
                 self.ended.push_back(*terminal);
             }
         }
-        terminals.iter().filter_map(|terminal| self.carries.remove(terminal)).map(|(_, carry)| carry).collect()
+        for terminal in running {
+            if self.ended_set.remove(terminal) {
+                self.ended.retain(|other| other != terminal);
+            }
+        }
+        ended.iter().filter_map(|terminal| self.carries.remove(terminal)).map(|(_, carry)| carry).collect()
     }
 
     /// The connection ended: hands back every carry.
@@ -524,39 +589,26 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 impl Answers {
     /// Call, under the caller's lock, when a page was opened in the browser on this computer for
-    /// a session on an environment: `mux` is the connection to it, `terminal` the terminal there
-    /// that asked for the page. It waits for nothing. Then let go of the lock and call
-    /// [`Opener::opened`].
-    pub fn opener(&self, mux: Arc<Mux>, terminal: Uuid) -> Opener {
+    /// a session on an environment: `mux` is the connection to it, `environment` its id, and
+    /// `terminal` the terminal there that asked for the page. It waits for nothing. Then let go of
+    /// the lock and call [`Opener::opened`].
+    pub fn opener(&self, mux: Arc<Mux>, environment: Uuid, terminal: Uuid) -> Opener {
         let ticket = self.held.next.fetch_add(1, Ordering::SeqCst) + 1;
-        Opener { held: self.held.clone(), mux, ticket, terminal }
+        Opener { held: self.held.clone(), mux, ticket, environment, terminal }
     }
 
-    /// Call when the environment's records say these terminals no longer run (they exited, were
-    /// stopped, were lost or are gone): the carry for a page one of them asked for ends now, and
-    /// its port is free again once its listeners have closed; a page one of them asked for that
-    /// opens later carries nothing. The terminals of another connection are never told here.
-    ///
-    /// Never waits, as [`Answers::clear`]: the caller may hold a lock that other work needs.
+    /// Call, under the caller's lock, when the environment's records say terminals there no longer
+    /// run (`ended`: they exited, were stopped, were lost or are gone) or run again (`running`: a
+    /// session resumed in its terminal). It only takes them along, whatever their number; let go of
+    /// the lock and call [`Ending::run`]. The terminals of another connection are never told here.
+    pub fn ending(&self, ended: Vec<Uuid>, running: Vec<Uuid>) -> Ending {
+        Ending { held: self.held.clone(), ended, running }
+    }
+
+    /// [`Answers::ending`] and [`Ending::run`] at once, for terminals that ended.
+    #[cfg(test)]
     pub fn ended(&self, terminals: Vec<Uuid>) {
-        if terminals.is_empty() {
-            return;
-        }
-        let mut carrying = match self.held.carrying.try_lock() {
-            Ok(carrying) => carrying,
-            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-            // A page is being opened for this connection at this moment: what it starts is ended
-            // as soon as it is done, if its terminal is one of these.
-            Err(TryLockError::WouldBlock) => {
-                let held = self.held.clone();
-                std::thread::spawn(move || {
-                    let carries = lock(&held.carrying).end(&terminals);
-                    drop(carries);
-                });
-                return;
-            }
-        };
-        let_go(carrying.end(&terminals));
+        self.ending(terminals, Vec::new()).run();
     }
 
     /// The ports being carried at this moment, lowest first.
@@ -602,11 +654,46 @@ impl Drop for Answers {
     }
 }
 
+/// The end of terminals of one connection, taken from [`Answers::ending`].
+pub struct Ending {
+    held: Arc<Held>,
+    ended: Vec<Uuid>,
+    running: Vec<Uuid>,
+}
+
+impl Ending {
+    /// Call with no lock held that other work needs: the carry for a page an ended terminal asked
+    /// for ends now, and its port is free again once its listeners have closed; a page an ended
+    /// terminal asked for that opens later carries nothing, until its terminal runs again. It costs
+    /// one look-up for each terminal named, and waits for nothing: while a page of this connection
+    /// is being bound, the rest is done in a thread of its own once that is done.
+    pub fn run(self) {
+        let Ending { held, ended, running } = self;
+        if ended.is_empty() && running.is_empty() {
+            return;
+        }
+        let mut carrying = match held.carrying.try_lock() {
+            Ok(carrying) => carrying,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => {
+                let held = held.clone();
+                std::thread::spawn(move || {
+                    let carries = lock(&held.carrying).settle(&ended, &running);
+                    drop(carries);
+                });
+                return;
+            }
+        };
+        let_go(carrying.settle(&ended, &running));
+    }
+}
+
 /// What carrying one opened page's answer needs, taken from [`Answers::opener`].
 pub struct Opener {
     held: Arc<Held>,
     mux: Arc<Mux>,
     ticket: u64,
+    environment: Uuid,
     terminal: Uuid,
 }
 
@@ -656,7 +743,7 @@ impl Opener {
         // Pages of this one connection wait for each other here, and nothing else does.
         let mut carrying = lock(&self.held.carrying);
         let newer = carrying.carries.get(&self.terminal).is_some_and(|(ticket, _)| *ticket > self.ticket);
-        if carrying.closed || newer || carrying.ended.contains(&self.terminal) {
+        if carrying.closed || newer || carrying.ended_set.contains(&self.terminal) {
             return Answer::NotCarried;
         }
         // Let go of this terminal's earlier one first: a tool with a fixed port names the same one again.
@@ -668,8 +755,14 @@ impl Opener {
         }
         match start(port) {
             Ok(carry) => {
+                carry.hold(port, self.environment, self.terminal);
                 carrying.carries.insert(self.terminal, (self.ticket, carry));
                 Answer::Carried(port)
+            }
+            // Another terminal's sign-in started to wait on the port since the page was asked about: its answer goes
+            // there, not to another program.
+            Err(Refused::Taken) if waits_elsewhere(port, self.environment, self.terminal).is_some() => {
+                Answer::PasteOnly(port, Refused::Elsewhere)
             }
             Err(why) => Answer::PasteOnly(port, why),
         }
@@ -693,6 +786,8 @@ mod tests {
 
     /// The terminal on the environment that asked for the page, where a test needs only one.
     const TERMINAL: Uuid = Uuid::from_u128(0x0193_0000_0000_7000_8000_0000_0000_0001);
+    /// The environment of that terminal.
+    const ENVIRONMENT: Uuid = Uuid::from_u128(0x0193_0000_0000_7000_8000_0000_0000_00e1);
 
     #[test]
     fn reads_the_return_port_from_the_address_shapes_of_the_tools() {
@@ -820,28 +915,32 @@ mod tests {
         let page = format!("https://auth.example/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A{port}%2Fcallback");
         let answers = Answers::default();
         // Opened for a sandbox: nothing listens here, and the person is told the answer does not reach it.
-        let opened = answers.opener(able.clone(), TERMINAL).opened(&sandbox, true, &page, |_| {});
+        let opened = answers.opener(able.clone(), ENVIRONMENT, TERMINAL).opened(&sandbox, true, &page, |_| {});
         assert_eq!(opened, Answer::Withheld(port));
         assert_eq!(answers.carrying(), Vec::<u16>::new());
         drop(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap());
         // A page with no return address says nothing more.
-        let plain = answers.opener(able.clone(), TERMINAL).opened(&sandbox, true, "https://docs.example/", |_| {});
+        let plain =
+            answers.opener(able.clone(), ENVIRONMENT, TERMINAL).opened(&sandbox, true, "https://docs.example/", |_| {});
         assert_eq!(plain, Answer::NotCarried);
         // Still none while its terminal runs, and none once it ended: the end of a terminal starts nothing.
         answers.ended(vec![Uuid::new_v4()]);
         assert_eq!(
-            answers.opener(able.clone(), TERMINAL).opened(&sandbox, true, &page, |_| {}),
+            answers.opener(able.clone(), ENVIRONMENT, TERMINAL).opened(&sandbox, true, &page, |_| {}),
             Answer::Withheld(port)
         );
         answers.ended(vec![TERMINAL]);
         assert_eq!(
-            answers.opener(able.clone(), TERMINAL).opened(&sandbox, true, &page, |_| {}),
+            answers.opener(able.clone(), ENVIRONMENT, TERMINAL).opened(&sandbox, true, &page, |_| {}),
             Answer::Withheld(port)
         );
         drop(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap());
         // The same route, for a container the person added, is carried.
         let other = Uuid::new_v4();
-        assert_eq!(answers.opener(able, other).opened(&sandbox, false, &page, |_| {}), Answer::Carried(port));
+        assert_eq!(
+            answers.opener(able, ENVIRONMENT, other).opened(&sandbox, false, &page, |_| {}),
+            Answer::Carried(port)
+        );
     }
 
     /// A port that nothing listens on at this moment, on either loopback.
@@ -1100,7 +1199,7 @@ mod tests {
             format!("https://dash.example/oauth2/auth?redirect_uri=http%3A%2F%2Flocalhost%3A{port}%2Foauth%2Fcallback");
         let mut answers = Answers::default();
         let opened = |answers: &Answers, mux: &Arc<Mux>, hops: &[Hop], page: &str| {
-            answers.opener(mux.clone(), TERMINAL).opened(hops, false, page, |_| {})
+            answers.opener(mux.clone(), ENVIRONMENT, TERMINAL).opened(hops, false, page, |_| {})
         };
         // Nothing to carry: no port in the page, or a route the browser follows by itself.
         assert_eq!(opened(&answers, &able, &ssh, "https://github.example/login/device"), Answer::NotCarried);
@@ -1211,13 +1310,14 @@ mod tests {
         let (older_port, newer_port) = (free_port(), free_port());
         let mut answers = Answers::default();
         // Both openers are taken under the caller's lock, in that order; the newer one starts first.
-        let (older, newer) = (answers.opener(able.clone(), TERMINAL), answers.opener(able.clone(), TERMINAL));
+        let (older, newer) =
+            (answers.opener(able.clone(), ENVIRONMENT, TERMINAL), answers.opener(able.clone(), ENVIRONMENT, TERMINAL));
         assert_eq!(newer.opened(&ssh, false, &page(newer_port), |_| {}), Answer::Carried(newer_port));
         assert_eq!(older.opened(&ssh, false, &page(older_port), |_| {}), Answer::NotCarried);
         assert_eq!(answers.carrying(), vec![newer_port]);
         drop(TcpListener::bind((Ipv4Addr::LOCALHOST, older_port)).unwrap());
         // The connection stops between the opener and its carry: nothing is carried, nothing kept.
-        let late = answers.opener(able.clone(), TERMINAL);
+        let late = answers.opener(able.clone(), ENVIRONMENT, TERMINAL);
         answers.clear();
         assert_eq!(late.opened(&ssh, false, &page(older_port), |_| {}), Answer::NotCarried);
         assert_eq!(answers.carrying(), Vec::<u16>::new());
@@ -1225,7 +1325,7 @@ mod tests {
         drop(TcpListener::bind((Ipv4Addr::LOCALHOST, older_port)).unwrap());
         // The connection stops while one of its pages is mid-bind (its lock is held here): the stop
         // does not wait, and whatever the page starts is let go once it is done.
-        let opening = answers.opener(able.clone(), TERMINAL);
+        let opening = answers.opener(able.clone(), ENVIRONMENT, TERMINAL);
         let held = answers.held.clone();
         let binding = lock(&held.carrying);
         let page_now = page(older_port);
@@ -1254,7 +1354,9 @@ mod tests {
         let (signing, other, typed) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         let port = free_port();
         let answers = Answers::default();
-        let opened = |terminal| answers.opener(mux.clone(), terminal).opened(&ssh, false, &sign_in_page(port), |_| {});
+        let opened = |terminal| {
+            answers.opener(mux.clone(), ENVIRONMENT, terminal).opened(&ssh, false, &sign_in_page(port), |_| {})
+        };
         assert_eq!(opened(signing), Answer::Carried(port));
         // Another terminal there ends, or one this connection never named: the carry stays.
         answers.ended(vec![other, Uuid::new_v4()]);
@@ -1276,7 +1378,8 @@ mod tests {
         let (mux, ssh) = (able(), [Hop::Ssh { host: "build-box".into() }]);
         let (first, second) = (free_port(), free_port());
         let answers = Answers::default();
-        let opened = |port| answers.opener(mux.clone(), TERMINAL).opened(&ssh, false, &sign_in_page(port), |_| {});
+        let opened =
+            |port| answers.opener(mux.clone(), ENVIRONMENT, TERMINAL).opened(&ssh, false, &sign_in_page(port), |_| {});
         assert_eq!(opened(first), Answer::Carried(first));
         assert_eq!(opened(second), Answer::Carried(second));
         // The first port is free as soon as the second page opened: one carry per terminal.
@@ -1295,11 +1398,11 @@ mod tests {
         let (mine, theirs) = (free_port(), free_port());
         // Both environments name the same terminal: a far end can name any.
         assert_eq!(
-            here.opener(able(), TERMINAL).opened(&ssh, false, &sign_in_page(mine), |_| {}),
+            here.opener(able(), ENVIRONMENT, TERMINAL).opened(&ssh, false, &sign_in_page(mine), |_| {}),
             Answer::Carried(mine)
         );
         assert_eq!(
-            there.opener(able(), TERMINAL).opened(&ssh, false, &sign_in_page(theirs), |_| {}),
+            there.opener(able(), ENVIRONMENT, TERMINAL).opened(&ssh, false, &sign_in_page(theirs), |_| {}),
             Answer::Carried(theirs)
         );
         there.ended(vec![TERMINAL]);
@@ -1314,7 +1417,7 @@ mod tests {
         let (mux, ssh) = (able(), [Hop::Ssh { host: "build-box".into() }]);
         let port = free_port();
         let answers = Answers::default();
-        let opening = answers.opener(mux, TERMINAL);
+        let opening = answers.opener(mux, ENVIRONMENT, TERMINAL);
         // A page of this connection holds the lock (it binds); the end is heard meanwhile and does not wait.
         let binding = lock(&answers.held.carrying);
         let page = sign_in_page(port);
@@ -1331,7 +1434,7 @@ mod tests {
     /// Opens `terminal`'s page on `port`, carried to the made-up program at `far`.
     fn opened_to(answers: &Answers, terminal: Uuid, port: u16, far: SocketAddr) -> Answer {
         let ssh = [Hop::Ssh { host: "build-box".into() }];
-        answers.opener(able(), terminal).carry(&ssh, false, &sign_in_page(port), |port| {
+        answers.opener(able(), ENVIRONMENT, terminal).carry(&ssh, false, &sign_in_page(port), |port| {
             Carry::listen(port, LIMIT, GRACE, move || TcpStream::connect(far), |_| {})
         })
     }
@@ -1379,6 +1482,71 @@ mod tests {
         drop(free_again(ports[1]));
         assert_eq!(opened_to(&answers, terminals[CARRIES], fifth, far), Answer::Carried(fifth));
         assert_eq!(reached.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_port_carried_for_one_environment_is_said_to_wait_for_it_to_every_other_until_the_person_ends_that_wait() {
+        let (far, _) = waiting_program();
+        let ssh = [Hop::Ssh { host: "build-box".into() }];
+        let port = free_port();
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        let (on_a, on_b) = (Answers::default(), Answers::default());
+        let carried = |answers: &Answers, environment, terminal| {
+            answers.opener(able(), environment, terminal).carry(&ssh, false, &sign_in_page(port), |port| {
+                Carry::listen(port, LIMIT, GRACE, move || TcpStream::connect(far), |_| {})
+            })
+        };
+        for (first, second) in [(a, b), (b, a)] {
+            let (holder, asker) = if first == a { (&on_a, &on_b) } else { (&on_b, &on_a) };
+            let (holding, asking) = (Uuid::new_v4(), Uuid::new_v4());
+            assert_eq!(carried(holder, first, holding), Answer::Carried(port));
+            // The other environment's page that names the same port: its answer would land on this carry.
+            assert_eq!(waits_elsewhere(port, second, asking), Some((first, holding)));
+            // Another terminal of the same environment too; the terminal that holds it is not told of itself.
+            assert_eq!(waits_elsewhere(port, first, asking), Some((first, holding)));
+            assert_eq!(waits_elsewhere(port, first, holding), None);
+            // Opened all the same, as when the first started meanwhile: no carry, and its line names whose port it is.
+            assert_eq!(carried(asker, second, asking), Answer::PasteOnly(port, Refused::Elsewhere));
+            // Until the person presses, the first keeps the port and its answer.
+            assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err());
+            let answer = ask((Ipv4Addr::LOCALHOST, port).into(), "/callback?code=made-up");
+            assert!(answer.ends_with("answered GET /callback?code=made-up HTTP/1.1"), "{answer}");
+            // Once its answer passed and its carry ended by itself, the other page is asked about as any.
+            drop(free_again(port));
+            assert_eq!(waits_elsewhere(port, second, asking), None);
+            // Carried again for the first; the person presses the other page's key: the first wait ends, the port is
+            // free at once, and the other page's answer is carried.
+            assert_eq!(carried(holder, first, holding), Answer::Carried(port));
+            assert_eq!(end_wait(port), Some((first, holding)));
+            assert_eq!(holder.carrying(), Vec::<u16>::new());
+            assert_eq!(carried(asker, second, asking), Answer::Carried(port));
+            assert_eq!(waits_elsewhere(port, first, holding), Some((second, asking)));
+            // Its terminal ends: nothing waits on the port any more.
+            asker.ended(vec![asking]);
+            drop(free_again(port));
+            assert_eq!(waits_elsewhere(port, first, holding), None);
+        }
+    }
+
+    #[test]
+    fn a_record_set_of_many_ended_terminals_is_remembered_in_bounded_room_and_one_that_runs_again_is_carried() {
+        let (mux, ssh) = (able(), [Hop::Ssh { host: "build-box".into() }]);
+        let answers = Answers::default();
+        let (port, resumed) = (free_port(), Uuid::new_v4());
+        let mut many: Vec<Uuid> = (0..200_000u128).map(|n| Uuid::from_u128(n + 1)).collect();
+        many.push(resumed);
+        answers.ending(many, Vec::new()).run();
+        {
+            let carrying = lock(&answers.held.carrying);
+            assert_eq!((carrying.ended.len(), carrying.ended_set.len()), (ENDED, ENDED));
+        }
+        let opened =
+            || answers.opener(mux.clone(), ENVIRONMENT, resumed).opened(&ssh, false, &sign_in_page(port), |_| {});
+        assert_eq!(opened(), Answer::NotCarried);
+        // A session resumed in that terminal: the same id runs again, and its page is carried.
+        answers.ending(Vec::new(), vec![resumed]).run();
+        assert_eq!(opened(), Answer::Carried(port));
+        assert_eq!(lock(&answers.held.carrying).ended.len(), ENDED - 1);
     }
 
     #[test]

@@ -49,6 +49,9 @@ pub enum Why {
     Off,
     /// Several pages were asked for at once.
     Many,
+    /// Its answer comes back on a port of this computer that is carried now for a sign-in of another terminal, maybe
+    /// of another environment: opened, the browser would hand the answer to that one (`answer::waits_elsewhere`).
+    Port,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -74,6 +77,8 @@ pub struct Situation {
     pub sandbox: bool,
     /// Pages opened by themselves from this environment a moment ago.
     pub burst: bool,
+    /// The page's return port is carried now for another terminal's sign-in, of this environment or another.
+    pub held: bool,
 }
 
 /// The rule. The address is judged first: what it forbids no situation allows.
@@ -83,6 +88,10 @@ pub fn decide(address: &str, s: Situation) -> Verdict {
     let local = page(address).as_ref().is_none_or(local);
     if !https || local {
         return Verdict::Hold { not_https: !https, local };
+    }
+    // Before anything else, a sandbox too: its answer would reach the sign-in that waits on that port.
+    if s.held {
+        return Verdict::Ask(Why::Port);
     }
     if s.sandbox {
         Verdict::Ask(Why::Sandbox)
@@ -284,6 +293,8 @@ struct Waiting {
     target: Uuid,
     terminal: Uuid,
     address: String,
+    /// Its key says it ends the sign-in that waits on the page's return port ([`Why::Port`]).
+    ends: bool,
 }
 
 /// What this computer keeps for pages from environments.
@@ -303,13 +314,13 @@ impl Opener {
 
     /// Keeps a page for its key. A session has one question: a newer one takes its place, and the oldest of too
     /// many is forgotten.
-    fn wait(&mut self, target: Uuid, terminal: Uuid, address: String) -> Uuid {
+    fn wait(&mut self, target: Uuid, terminal: Uuid, address: String, ends: bool) -> Uuid {
         self.waiting.retain(|w| !(w.target == target && w.terminal == terminal));
         if self.waiting.len() >= WAITING {
             self.waiting.remove(0);
         }
         let id = Uuid::new_v4();
-        self.waiting.push(Waiting { id, target, terminal, address });
+        self.waiting.push(Waiting { id, target, terminal, address, ends });
         id
     }
 
@@ -341,6 +352,7 @@ fn browse(address: &str) -> bool {
 fn paste(answer: Answer) -> Value {
     match answer {
         Answer::PasteOnly(port, Refused::Many) => json!({ "port": port, "taken": false, "many": true }),
+        Answer::PasteOnly(port, Refused::Elsewhere) => json!({ "port": port, "taken": false, "elsewhere": true }),
         Answer::PasteOnly(port, why) => json!({ "port": port, "taken": why == Refused::Taken }),
         Answer::Withheld(port) => json!({ "port": port, "taken": false, "sandbox": true }),
         Answer::NotCarried | Answer::Carried(_) => Value::Null,
@@ -383,6 +395,10 @@ impl Manager {
             return mux.error(request, ErrorCode::Denied);
         };
         mux.page_taken(request)?;
+        // Whose sign-in waits on the page's return port now, if another terminal's: a look-up, before any lock here.
+        let held = super::answer::return_port(&address)
+            .and_then(|port| super::answer::waits_elsewhere(port, id, terminal).map(|(other, _)| (port, other)));
+        let holder = held.and_then(|(_, other)| self.named(other)).map(|(name, _)| name);
         let now = Instant::now();
         let label = crate::presence::last();
         let in_front = crate::presence::front();
@@ -405,6 +421,7 @@ impl Manager {
                 environment_on: o.switch.environment_on(id),
                 sandbox,
                 burst: o.recent.burst(id, now),
+                held: held.is_some(),
             };
             match decide(&address, situation) {
                 Verdict::Open if browse(&address) => {
@@ -425,7 +442,12 @@ impl Manager {
                     if sandbox && super::answer::return_port(&address).is_some() {
                         said["withheld"] = json!(true);
                     }
-                    said["ask"] = json!(o.wait(id, terminal, address.clone()));
+                    // The port, and the environment whose sign-in waits on it: the line and the key name both.
+                    if let (Why::Port, Some((port, _))) = (why, held) {
+                        said["port"] = json!(port);
+                        said["holder"] = json!(holder.as_deref().unwrap_or("another environment"));
+                    }
+                    said["ask"] = json!(o.wait(id, terminal, address.clone(), why == Why::Port));
                 }
                 Verdict::Hold { not_https, local } => {
                     said["kind"] = json!("held");
@@ -466,7 +488,7 @@ impl Manager {
                     }
                 }
             };
-            (hops, sandbox, s.active.get(&target).and_then(|a| a.page_opener(terminal)))
+            (hops, sandbox, s.active.get(&target).and_then(|a| a.page_opener(target, terminal)))
         };
         opener.map_or(Answer::NotCarried, |opener| opener.opened(&hops, sandbox, address, |_| {}))
     }
@@ -509,6 +531,20 @@ impl Manager {
                 let waiting = o.take(ask).ok_or("This page no longer waits. Ask for it again in the session.")?;
                 drop(o);
                 let shown = host(&waiting.address);
+                // Another terminal's sign-in waits on the page's return port. Only a key that said so ends that wait;
+                // one that did not leaves it, and this page is not opened. Once that wait is over, it opens as any.
+                let port = super::answer::return_port(&waiting.address);
+                let held = port.and_then(|port| super::answer::waits_elsewhere(port, waiting.target, waiting.terminal));
+                let mut ended = None;
+                if let (Some(port), Some((other, _))) = (port, held) {
+                    if !waiting.ends {
+                        let name = self.named(other).map_or("another environment".to_owned(), |(name, _)| name);
+                        return Err(format!(
+                            "Port {port} now waits for a sign-in on {name}, and this page’s answer would go there. Ask for it again in its session."
+                        ));
+                    }
+                    ended = super::answer::end_wait(port);
+                }
                 if !browse(&waiting.address) {
                     return Err("This computer could not open the page.".into());
                 }
@@ -518,7 +554,9 @@ impl Manager {
                 for label in tauri::Manager::webview_windows(app).keys().filter(|l| crate::workspace::is_window(l)) {
                     let _ = tauri::Emitter::emit_to(app, label.as_str(), "environment_page", &said);
                 }
-                Ok(json!({ "host": shown, "paste": paste }))
+                // Whose wait the key ended: that sign-in's line no longer says its page answers it.
+                let ended = ended.map(|(target, terminal)| json!({ "target": target, "terminal": terminal }));
+                Ok(json!({ "host": shown, "paste": paste, "ended": ended }))
             }
             _ => Err("The environment command is unavailable.".into()),
         }
@@ -534,7 +572,8 @@ impl Manager {
 mod tests {
     use super::*;
 
-    const FRONT: Situation = Situation { front: true, on: true, environment_on: true, sandbox: false, burst: false };
+    const FRONT: Situation =
+        Situation { front: true, on: true, environment_on: true, sandbox: false, burst: false, held: false };
 
     #[test]
     fn a_page_opens_by_itself_only_from_the_session_in_front_with_everything_on() {
@@ -549,6 +588,10 @@ mod tests {
             // A sandbox is said first, whatever else holds: it never opens a page by itself.
             (Situation { sandbox: true, front: false, on: false, ..FRONT }, Verdict::Ask(Why::Sandbox)),
             (Situation { front: false, on: false, ..FRONT }, Verdict::Ask(Why::Off)),
+            // Its answer would land on a port carried for another sign-in: it waits, from the session in front and
+            // from a sandbox alike.
+            (Situation { held: true, ..FRONT }, Verdict::Ask(Why::Port)),
+            (Situation { held: true, sandbox: true, ..FRONT }, Verdict::Ask(Why::Port)),
         ];
         for (situation, verdict) in table {
             assert_eq!(decide(page, situation), verdict, "{situation:?}");
@@ -725,13 +768,13 @@ mod tests {
         let data = align52_test_folder::root().join(format!("align52-pages-wait-{}", std::process::id()));
         let mut opener = Opener::load(&data);
         let (target, terminal) = (Uuid::new_v4(), Uuid::new_v4());
-        let first = opener.wait(target, terminal, "https://example.com/one".into());
-        let second = opener.wait(target, terminal, "https://example.com/two".into());
+        let first = opener.wait(target, terminal, "https://example.com/one".into(), false);
+        let second = opener.wait(target, terminal, "https://example.com/two".into(), false);
         assert!(opener.take(first).is_none());
         assert_eq!(opener.take(second).map(|w| w.address).as_deref(), Some("https://example.com/two"));
         assert!(opener.take(second).is_none());
         for _ in 0..WAITING + 4 {
-            opener.wait(target, Uuid::new_v4(), "https://example.com/".into());
+            opener.wait(target, Uuid::new_v4(), "https://example.com/".into(), false);
         }
         assert_eq!(opener.waiting.len(), WAITING);
         // The session in front is the one its window's page named last.
@@ -745,6 +788,10 @@ mod tests {
         assert_eq!(paste(Answer::PasteOnly(8976, Refused::Taken)), json!({"port": 8976, "taken": true}));
         assert_eq!(paste(Answer::PasteOnly(9005, Refused::Unsupported)), json!({"port": 9005, "taken": false}));
         assert_eq!(paste(Answer::PasteOnly(1455, Refused::Many)), json!({"port": 1455, "taken": false, "many": true}));
+        assert_eq!(
+            paste(Answer::PasteOnly(1455, Refused::Elsewhere)),
+            json!({"port": 1455, "taken": false, "elsewhere": true})
+        );
         assert_eq!(paste(Answer::Carried(8976)), Value::Null);
         assert_eq!(paste(Answer::NotCarried), Value::Null);
     }

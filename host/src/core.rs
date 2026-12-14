@@ -89,9 +89,13 @@ pub enum Heard {
     Status(crate::tray::Status),
     Snapshot,
     Previews(Vec<(align52_proto::PreviewId, String)>, Vec<align52_proto::PreviewId>),
-    /// These terminals no longer run: their rows say they exited or were lost, or the rows are gone. A person's Stop
-    /// and the end of a sign-in command are heard here too (`targets::answer`, `Answers::ended`).
-    Ended(Vec<align52_proto::Uuid>),
+    /// Terminals whose rows changed: `ended` no longer run (their rows say they exited or were lost, or the rows are
+    /// gone; a person's Stop and the end of a sign-in command are heard here too), `running` run, which may be again
+    /// under the same id (a session resumed in its terminal). For `targets::answer`, `Answers::ending`.
+    Terminals {
+        ended: Vec<align52_proto::Uuid>,
+        running: Vec<align52_proto::Uuid>,
+    },
 }
 
 /// A connection to the core: its socket in the data folder, or on Windows its named pipe.
@@ -805,7 +809,7 @@ impl Link {
                                 }
                                 Set::Terminals(rows) => {
                                     sessions_changed = true;
-                                    let mut ended = Vec::new();
+                                    let (mut ended, mut runs) = (Vec::new(), Vec::new());
                                     for id in rows.del {
                                         running.remove(&id);
                                         ended.push(id.uuid());
@@ -813,13 +817,14 @@ impl Link {
                                     for row in rows.put {
                                         if row.state == align52_proto::TerminalState::Running {
                                             keep(&mut running, row.id, (), limit)?;
+                                            runs.push(row.id.uuid());
                                         } else {
                                             running.remove(&row.id);
                                             ended.push(row.id.uuid());
                                         }
                                     }
-                                    if !ended.is_empty() {
-                                        heard(Heard::Ended(ended));
+                                    if !ended.is_empty() || !runs.is_empty() {
+                                        heard(Heard::Terminals { ended, running: runs });
                                     }
                                 }
                                 Set::Questions(rows) => {

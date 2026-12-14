@@ -608,7 +608,7 @@ fn heard(app: &AppHandle, heard: core::Heard) {
         core::Heard::Snapshot => app.state::<Host>().targets.restore_boards(app, align52_proto::Uuid::nil()),
         core::Heard::Previews(..) => {}
         // A terminal of this computer's own: no page's answer is ever carried to one (targets/answer.rs).
-        core::Heard::Ended(_) => {}
+        core::Heard::Terminals { .. } => {}
     }
 }
 

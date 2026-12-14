@@ -103,13 +103,45 @@ test('a page past four carried at once on its environment says, as a sandbox’s
   assert.equal(many?.keep, true);
 });
 
+test('every line that says an answer does not come back by itself is of one family, each with its own reason and the same way out', () => {
+  const sub = (paste: PageSaid['paste']) => pageStrip({ ...base, paste })?.sub;
+  const lines = [
+    sub({ port: 8085, taken: false, sandbox: true }),
+    sub({ port: 1455, taken: false, many: true }),
+    sub({ port: 1455, taken: false, elsewhere: true }),
+    sub({ port: 8976, taken: true }),
+    sub({ port: 9005, taken: false }),
+  ];
+  assert.deepEqual(lines, [
+    'Its answer does not reach the sandbox. If the page shows a code, paste it into the session.',
+    'Its answer does not reach build-box while four other pages wait for theirs. If the page shows a code, paste it into the session.',
+    'Its answer does not reach build-box: port 1455 here waits for another sign-in, which gets it. If the page shows a code, paste it into the session.',
+    // A program on this computer holds the port: the answer goes to that program, not to the environment.
+    'Its answer does not reach build-box: another program on this computer holds port 8976 and gets it. If the page shows a code, paste it into the session.',
+    'Its answer does not reach build-box: the Align52 there cannot take it on port 9005. If the page shows a code, paste it into the session.',
+  ]);
+  for (const line of lines) assert.ok(line?.startsWith('Its answer does not reach ') && line.endsWith(' If the page shows a code, paste it into the session.'), line);
+});
+
+test('a page whose answer would land on a port another sign-in waits on asks first, and its key says what it ends', () => {
+  const asks: PageSaid = { ...base, kind: 'asks', why: 'port', ask: 'q7', port: 1455, holder: 'gpu-box' };
+  const other = pageStrip(asks);
+  assert.equal(other?.title, 'gh on build-box wants to open github.com');
+  assert.equal(other?.sub, 'Its answer comes back on port 1455 here, which now waits for a sign-in on gpu-box.');
+  assert.equal(other?.key, 'End that wait and open');
+  assert.equal(other?.keyHint, 'Ends the wait of a sign-in on gpu-box on port 1455: that sign-in gets no answer and has to start again. Then opens github.com in the browser on this computer, and its answer comes back to build-box.');
+  // Another terminal of the same environment holds it.
+  assert.equal(pageStrip({ ...asks, holder: 'build-box' })?.sub, 'Its answer comes back on port 1455 here, which now waits for another sign-in on build-box.');
+  // A sandbox's page: the key still ends the other wait, and says that its answer does not reach the sandbox.
+  assert.ok(pageStrip({ ...asks, environment: 'Sandbox 1', sandbox: true })?.keyHint?.endsWith('; its answer does not reach the sandbox.'));
+  // Any other question keeps the ordinary key.
+  assert.equal(pageStrip({ ...base, kind: 'asks', why: 'behind', ask: 'q1' })?.key, undefined);
+});
+
 test('an opened sign-in whose answer cannot come back says to paste the code, and stays until the person types', () => {
   const taken = pageStrip({ ...base, paste: { port: 8976, taken: true } });
   assert.equal(taken?.title, 'Opened github.com in your browser');
-  assert.equal(taken?.sub, 'Port 8976 is in use on this computer, so the sign-in’s answer cannot come back by itself. Paste the code the page shows into the session.');
   assert.equal(taken?.keep, true);
-  assert.equal(pageStrip({ ...base, paste: { port: 9005, taken: false } })?.sub,
-    'The sign-in’s answer cannot come back to build-box by itself. Paste the code the page shows into the session.');
   assert.equal(pageStrip({ ...base, paste: null })?.keep, undefined, 'a carried or plain page leaves as before');
   // An ask keeps what the host said, so that “Open in my browser” can say what became of it.
   const ask = pageStrip({ ...base, kind: 'asks', why: 'behind', ask: 'q1' });

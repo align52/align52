@@ -109,8 +109,11 @@ export type PageSaid = {
   program?: string | null;
   environment?: string;
   sandbox?: boolean;
-  why?: 'behind' | 'sandbox' | 'off' | 'many';
+  why?: 'behind' | 'sandbox' | 'off' | 'many' | 'port';
   ask?: string;
+  /** Only for `why: 'port'`: the page's return port, carried now for a sign-in on `holder` (host answer.rs). */
+  port?: number;
+  holder?: string;
   not_https?: boolean;
   local?: boolean;
   failed?: boolean;
@@ -126,7 +129,7 @@ export type PageSaid = {
 
 /** `sandbox`: the page was asked for in a sandbox, and its answer is never carried there. `many`: four other terminals
  *  of the environment have their pages' answers carried already, the most at once (host answer.rs `Refused::Many`). */
-export type PastePort = { port: number; taken: boolean; sandbox?: boolean; many?: boolean };
+export type PastePort = { port: number; taken: boolean; sandbox?: boolean; many?: boolean; elsewhere?: boolean };
 
 /** A page strip as the pane draws it. */
 export type PageStrip = {
@@ -136,6 +139,9 @@ export type PageStrip = {
   /** The key that opens a page that waits, and the host it opens. */
   ask?: string;
   host?: string;
+  /** That key's words and hint, when it does more than open the page. */
+  key?: string;
+  keyHint?: string;
   /** The key that copies a page that was not opened. */
   address?: string;
   /** “Stop opening pages from {environment}” is offered. */
@@ -146,19 +152,32 @@ export type PageStrip = {
   said?: PageSaid;
 };
 
-/** The second line of an opened page whose sign-in's answer has to be pasted. */
-const pasteWords = (paste: PastePort, where: string) => paste.sandbox
-  ? 'Its answer does not reach the sandbox. If the page shows a code, paste it into the session.'
+/** The one way out of every line that says a page's answer does not come back by itself. */
+const PASTE = 'If the page shows a code, paste it into the session.';
+
+/** The second line of an opened page whose answer is not carried back: one family, each true for its own reason, each
+ *  ending in the same way out. */
+const pasteWords = (paste: PastePort, where: string) => `${paste.sandbox
+  ? 'Its answer does not reach the sandbox.'
   : paste.many
-  ? `Its answer does not reach ${where} while four other pages wait for theirs. If the page shows a code, paste it into the session.`
-  : (paste.taken
-  ? `Port ${paste.port} is in use on this computer, so the sign-in’s answer cannot come back by itself.`
-  : `The sign-in’s answer cannot come back to ${where} by itself.`) + ' Paste the code the page shows into the session.';
+  ? `Its answer does not reach ${where} while four other pages wait for theirs.`
+  : paste.elsewhere
+  ? `Its answer does not reach ${where}: port ${paste.port} here waits for another sign-in, which gets it.`
+  : paste.taken
+  ? `Its answer does not reach ${where}: another program on this computer holds port ${paste.port} and gets it.`
+  : `Its answer does not reach ${where}: the Align52 there cannot take it on port ${paste.port}.`} ${PASTE}`;
+
+/** Whose sign-in waits on the port a page's answer comes back on: another environment's, or another of its own. */
+const waitsFor = (said: PageSaid, where: string) => {
+  const holder = said.holder || 'another environment';
+  return holder === where ? `another sign-in on ${where}` : `a sign-in on ${holder}`;
+};
 
 const why = (said: PageSaid, where: string) => {
   switch (said.why) {
+    case 'port': return `Its answer comes back on port ${said.port} here, which now waits for ${waitsFor(said, where)}.`;
     case 'sandbox': return said.withheld
-      ? 'Asked in a sandbox: its answer will not reach it. If the page shows a code, paste it into the session.'
+      ? `Asked in a sandbox: its answer will not reach it. ${PASTE}`
       : 'It asked in a sandbox, which never opens a page by itself. Nothing was opened.';
     case 'off': return `It asked while opening pages from ${where} is switched off. Nothing was opened.`;
     case 'many': return 'It asked for several pages at once. Nothing was opened.';
@@ -179,7 +198,13 @@ export function pageStrip(said: PageSaid): PageStrip | undefined {
     return { tone: 'done', title: `Opened ${host} in your browser`, sub: `${who} in this session on ${where}.`, stop };
   }
   if (said.kind === 'asks' && said.ask) {
-    return { tone: 'asks', title: `${program} on ${where} wants to open ${host}`, sub: why(said, where), ask: said.ask, host, said };
+    const strip: PageStrip = { tone: 'asks', title: `${program} on ${where} wants to open ${host}`, sub: why(said, where), ask: said.ask, host, said };
+    // Its key ends the other wait as well, and says so; what that does to the other sign-in is said beside it.
+    if (said.why === 'port') {
+      strip.key = 'End that wait and open';
+      strip.keyHint = `Ends the wait of ${waitsFor(said, where)} on port ${said.port}: that sign-in gets no answer and has to start again. Then opens ${host} in the browser on this computer${said.sandbox ? '; its answer does not reach the sandbox.' : `, and its answer comes back to ${where}.`}`;
+    }
+    return strip;
   }
   if (said.kind === 'held' && said.address) {
     const reason = said.failed ? 'this computer could not open it.'

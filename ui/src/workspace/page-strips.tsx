@@ -70,14 +70,16 @@ export function PageStripAt({ terminal }: { terminal: string }) {
   const done = () => pageStrips.drop(key);
   const stop = s.stop;
   const keys = <>
-    {s.ask && <ActionKey type="button" title={`Opens ${s.host} in the browser on this computer.${s.said?.withheld ? ' Its answer does not reach the sandbox.' : ''}`}
-      onClick={() => void call('host.environment_page_open', { ask: s.ask! }).then(({ paste }) => {
+    {s.ask && <ActionKey type="button" title={s.keyHint ?? `Opens ${s.host} in the browser on this computer.${s.said?.withheld ? ' Its answer does not reach the sandbox.' : ''}`}
+      onClick={() => void call('host.environment_page_open', { ask: s.ask! }).then(({ paste, ended }) => {
+        // The key ended another sign-in's wait: that one's line no longer says its page answers it.
+        if (ended) signInPastes(ended.target, ended.terminal);
         // Opened, and its sign-in's answer has to be pasted: the strip says so in the question's place.
         const opened = paste && s.said && pageStrip({ ...s.said, kind: 'opened', paste });
         if (paste && s.said) signInPastes(s.said.target, s.said.terminal);
         if (opened) pageStrips.tell(key, opened, true);
         else done();
-      }, (e: unknown) => (done(), fail(e)))}>Open in my browser</ActionKey>}
+      }, (e: unknown) => (done(), fail(e)))}>{s.key ?? 'Open in my browser'}</ActionKey>}
     {s.address && <ActionKey type="button" title="Copies the address, so you can open it yourself."
       onClick={() => void navigator.clipboard.writeText(s.address!).catch(fail)}>Copy address</ActionKey>}
     {stop && <ActionKey rank="quiet" type="button" title={`Pages from ${stop.environment} then wait in their session until you open them. Settings › Agents turns this back on.`}

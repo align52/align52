@@ -1056,7 +1056,8 @@ fn an_opened_page_carries_its_answer_only_where_needed_until_a_newer_page_or_the
     // Every page here is asked for by one terminal.
     let terminal = Uuid::new_v4();
     let opened = |a: &Active, hops: &[Hop], address: &str| {
-        a.page_opener(terminal).map_or(Answer::NotCarried, |opener| opener.opened(hops, false, address, |_| {}))
+        a.page_opener(Uuid::nil(), terminal)
+            .map_or(Answer::NotCarried, |opener| opener.opened(hops, false, address, |_| {}))
     };
     // Not connected: there is nothing to carry it over.
     assert_eq!(opened(&a, &ssh, &page(first)), Answer::NotCarried);
@@ -1093,6 +1094,18 @@ fn an_opened_page_carries_its_answer_only_where_needed_until_a_newer_page_or_the
 }
 
 #[test]
+fn a_record_set_of_a_million_ended_terminals_holds_the_managers_lock_for_one_hand_over_only() {
+    let mut a = Active::new(Uuid::new_v4(), 1, "workspace", mpsc::sync_channel(1).0);
+    let ended: Vec<Uuid> = (0..1_000_000u128).map(|n| Uuid::from_u128(n + 1)).collect();
+    // What `hear` does is all that happens under the Manager's lock: the far end sized the set, so it is only taken
+    // along, and the look-ups happen once that lock is let go.
+    let began = std::time::Instant::now();
+    let ending = a.hear(core::Heard::Terminals { ended, running: Vec::new() });
+    assert!(began.elapsed() < std::time::Duration::from_millis(50), "{:?}", began.elapsed());
+    assert!(ending.is_some());
+}
+
+#[test]
 fn the_stop_of_a_sign_in_heard_from_the_environments_records_frees_its_port() {
     use align52_proto::TerminalId;
     use answer::Answer;
@@ -1116,7 +1129,9 @@ fn the_stop_of_a_sign_in_heard_from_the_environments_records_frees_its_port() {
         link.read(&mut bytes.as_slice(), &mut Decoder::new(), &|_| {}, &|_| {}, &|h| heard.borrow_mut().push(h))
             .unwrap();
         for h in heard.into_inner() {
-            a.hear(h);
+            if let Some(ending) = a.hear(h) {
+                ending.run();
+            }
         }
     };
     let row = |id: TerminalId, state: &str| {
@@ -1124,7 +1139,7 @@ fn the_stop_of_a_sign_in_heard_from_the_environments_records_frees_its_port() {
             "argv":["sh"],"cols":80,"rows":24,"state":state,"exit":null,"offset":0})
     };
     hear(&mut a, json!([{"c":"terminals","put":[row(signing, "running"), row(shell, "running")],"del":[]}]));
-    let opened = a.page_opener(signing.uuid()).unwrap().opened(&ssh, false, &page, |_| {});
+    let opened = a.page_opener(Uuid::nil(), signing.uuid()).unwrap().opened(&ssh, false, &page, |_| {});
     assert_eq!(opened, Answer::Carried(port));
     // Another terminal there is stopped, lost or gone: the sign-in's carry stays.
     hear(&mut a, json!([{"c":"terminals","put":[row(shell, "exited")],"del":[gone]}]));
@@ -1140,7 +1155,7 @@ fn the_stop_of_a_sign_in_heard_from_the_environments_records_frees_its_port() {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     // A page the stopped terminal asked for that opens only now, by its key, carries nothing.
-    let late = a.page_opener(signing.uuid()).unwrap().opened(&ssh, false, &page, |_| {});
+    let late = a.page_opener(Uuid::nil(), signing.uuid()).unwrap().opened(&ssh, false, &page, |_| {});
     assert_eq!(late, Answer::NotCarried);
     drop(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap());
     drop(frames);

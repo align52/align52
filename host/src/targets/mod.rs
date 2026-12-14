@@ -125,12 +125,13 @@ impl Active {
     /// (answer.rs), a newer page of the same terminal takes the place of an older one, and it ends with that terminal
     /// ([`Self::hear`]).
     /// Nothing when not connected.
-    fn page_opener(&self, terminal: Uuid) -> Option<answer::Opener> {
-        self.mux.as_ref().map(|mux| self.answers.opener(mux.clone(), terminal))
+    fn page_opener(&self, target: Uuid, terminal: Uuid) -> Option<answer::Opener> {
+        self.mux.as_ref().map(|mux| self.answers.opener(mux.clone(), target, terminal))
     }
     /// What this connection's own subscription to the environment's core heard (`core::Link::read`), under the
-    /// Manager's lock. It waits for nothing.
-    fn hear(&mut self, heard: core::Heard) {
+    /// Manager's lock. It waits for nothing and costs the same whatever the far end sent: what the end of terminals
+    /// asks of the carries is handed back, to be done once that lock is let go ([`answer::Ending::run`]).
+    fn hear(&mut self, heard: core::Heard) -> Option<answer::Ending> {
         match heard {
             core::Heard::Snapshot => self.snapshot = true,
             core::Heard::Status(status) => self.status = status,
@@ -148,8 +149,9 @@ impl Active {
             }
             // A terminal there ended, by itself or by the person's Stop: the answer of a page it asked for is not
             // carried any longer, and the port on this computer is free again.
-            core::Heard::Ended(terminals) => self.answers.ended(terminals),
+            core::Heard::Terminals { ended, running } => return Some(self.answers.ending(ended, running)),
         }
+        None
     }
     fn detach(&mut self, page: &str, app: &AppHandle) {
         self.requested.remove(page);
@@ -744,7 +746,9 @@ impl Manager {
                 &|_| {},
                 &|heard| {
                     let tray_changed = matches!(heard, core::Heard::Status(_) | core::Heard::Questions);
-                    self.attempt(id, attempt, |a| a.hear(heard));
+                    if let Some(ending) = self.attempt(id, attempt, |a| a.hear(heard)).flatten() {
+                        ending.run();
+                    }
                     if tray_changed {
                         refresh(app);
                     }
