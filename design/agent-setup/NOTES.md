@@ -317,6 +317,63 @@ Nothing is left open.
 
 And one thing to keep in view, with no decision needed now: with the network on Full, the two accepted points meet. A program in the sandbox, or text that talks the agent into it, could send the sandbox sign-in anywhere. The design says so in one sentence at that setting. For software that is suspect, None is the one setting through which nothing leaves. Model providers lets the sandbox reach those hosts only; whether a program there could pass something to a provider under another account was not tried.
 
+## Where a design like this breaks
+
+Five points where a core that copies itself onto other machines usually fails, each read against the code on 2026-12-14. "Handled" means the code does it today. Everything else is on the list at the end of this section.
+
+**1. The copy on the other machine falls behind.**
+
+- Handled: the core on an environment is pinned. Its build name is the version plus a hash of the core's sources (`host/scripts/core-build.cjs`), it is installed at `bin/<build>/<digest>` and checked by its SHA-256 (`core/proto/src/rollout.sh`). When it is missing or differs, the right build is sent at connect without a question (`host/src/targets/rollout.rs`). Sandboxes take the same path. The app refuses a proxy of another build (`rollout.rs:372`) and a core that speaks another protocol version (`host/src/targets/mod.rs:1156`).
+- Not handled: a core of an older build that is still running on the environment goes on serving. It ends by itself only 60 seconds after nothing uses it (`core/src/serve.rs:20`), so an environment with live sessions stays on the old core across any number of updates. The app compares that core's protocol version, never its build. Only this computer's own core is asked to retire (`host/src/core.rs:639`).
+- Not handled: Settings shows the proxy's build, not the running core's, so the old core cannot be seen.
+- Not handled: old builds stay on the environment's disk. `docs/core-design.md` says "Unreferenced builds are deleted at start"; no code that does this for an environment was found.
+- Not handled: the `~/.local/bin/align52` link is made once and keeps pointing at the first build (`rollout.sh:61-66`).
+
+**2. Signing an agent in on a machine without a browser.**
+
+- Sections 1 and 6 are the answer: the page opens in the person's browser on this computer and the answer is carried to the environment's port. No sign-in file is ever copied.
+- Not handled: the offer to sign in when an agent on an environment is not signed in; signing in once for all sandboxes; a key through Align52. None of it was tried with a real sign-in.
+
+**3. A project on a Windows drive under WSL is slow.**
+
+- Handled: the home folder on a Windows drive is refused with its reason.
+- Partly: the folder picker says "Files under /mnt/c use the Windows drive. A folder in the WSL filesystem is faster." (`host/src/targets/mod.rs:909`). It knows only `/mnt/c`, and shows it once ever (`host/src/targets/discovery.rs:89-90`).
+- Not handled: other drive letters; a folder opened another way than through the picker (`project.add`, `align52 open`); a way to move the project from there.
+
+**4. Containers.**
+
+- Sign-ins lost when a container is built again. A sandbox throws everything away on purpose (home and data on a tmpfs, read-only container, `core/src/sandbox/container.rs`); the answer is the one sign-in for all sandboxes, not built. A person's own container added as an environment keeps the core's data and the agent's sign-in in the container's own filesystem (`$HOME/.local/share/align52`, no volume): building it again loses both, and nothing says so. Not handled.
+- Files with the wrong owner. A sandbox runs as the image's own user, or a user of the image with an id of 1000 or more, or root (`container.rs:515-537`). The project is mounted at `/work` as it is; there is no mapping to the person's own user (`--userns`, `keep-id`, `chown`: none). On a Linux computer, files the agent makes belong to that id. Docker Desktop on Windows and macOS hides this. Not handled.
+- Dev servers. Handled: a preview reaches a port inside a container or a sandbox through the core's own channel, with no published port, also with no network (`host/src/targets/preview.rs`, `core/src/proxy/port.rs`). The proof covers a person's container and WSL; a preview in a sandbox has no proof case.
+
+**5. Cleaning up, and seeing what runs where.**
+
+- Not handled: there is no way to take Align52 off a machine. Removing an environment forgets it on this computer and says so: "Remote files and sessions stay on {environment}." (`ui/src/workspace/environments-pane.tsx:243`).
+- Handled: sandbox containers and networks left by a crash are removed when the app starts (`host/src/sandbox.rs:36`, by label). Not handled: volumes are not part of that sweep, and a container is removed without its anonymous volumes (`container.rs:1060`).
+- Partly: the sidebar lists sessions of every environment and "Stop session" works on a connected one. Settings › Environments shows no count of sessions, nothing about the core that runs there, and no way to stop it. Sessions of an environment that is offline cannot be stopped.
+
+**The list** (not built; in the order I would build them):
+
+1. Retire an environment's older core the way this computer's is retired: ask it to end when idle, say in Settings which build runs and that sessions started before the update keep the old one until they end.
+2. Remove builds no session uses from an environment, and repoint the `align52` link.
+3. "Remove Align52 from {environment}": end its sessions after a question, remove the core's builds, data, stand-ins and link, and show what was removed. For sandboxes: remove the shared agent volumes too.
+4. Settings › Environments: sessions per environment, the running core's build, "Stop" for a session that hangs.
+5. The Windows-drive notice for every drive letter and every way a folder is opened, each time for a new project, with the Linux folder it suggests.
+6. Sandboxes on a Linux computer: make files in `/work` belong to the person (run as their id, or Podman's `keep-id`), with a test on Linux.
+7. A person's own container as an environment: say at adding that the core's data and the agents' sign-ins are gone when the container is built again, or keep them in a volume the person agrees to.
+8. A proof case for a preview in a sandbox; sweep volumes after a crash.
+9. From sections 1 and 7: the sign-in offer on environments, one sign-in for all sandboxes, a key through Align52.
+10. Statistics across environments (below).
+
+**Statistics and environments** (read on the same day). Statistics, a project's Statistics and the rings in the sidebar's foot all ask one core: the one the window is on (`ui/src/workspace/statistics.tsx:33`; the host has no usage code). That core counts from the agents' own history files on its own machine (`core/src/usage.rs`).
+
+- Counted correctly: each machine's own sessions, tokens and projects, seen when the window is on that machine. Within one machine nothing is counted twice (each message once, by its id). The weekly and five-hour percent is the maker's figure for the account, so it already holds the use on every machine of that account.
+- Missing: a total over all environments, so work done on an environment is not in this computer's figures. A sandbox's use is gone when it ends (its home and the core's data are on a tmpfs, the container runs with `--rm`). An environment's core never fetches the price list (`core/src/usage/prices.rs:452`), so the value in $ may be absent there. Nothing in the view says which machine it covers.
+- May be wrong: "This device" against "Elsewhere" in the limits. A rise counts as elsewhere only when no turn on this machine overlaps it, so use on another machine at the same time is taken for this device. And "This device" means the environment when the window is on one.
+- For the foot's rings this means: with the window on an environment they show that environment's reading, and none when the agent is not signed in there.
+
+To build: this computer asks every connected environment's core for its figures and adds them under the environment's name; a sandbox hands its figures to this computer's core before it ends; the price list is passed to an environment; the view names what it covers; the rings always show this computer's account reading.
+
 ## Not tried
 
 - A complete sign-in with a real account, for any agent.
