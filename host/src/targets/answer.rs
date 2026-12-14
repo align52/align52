@@ -1,0 +1,888 @@
+//! Carries one sign-in's answer from this computer's loopback to an environment's.
+//!
+//! A tool on an SSH machine or in a sandbox opens its sign-in page in the browser on this
+//! computer and then waits for the browser's answer on a loopback port of its own machine. The
+//! page's address names that port. For that one sign-in this computer listens on the same port of
+//! its own loopback and carries each connection to the environment's, over the stream that
+//! already carries previews (`preview.rs`, `mux.rs`).
+//!
+//! What it keeps to: only the port the opened page names, only loopback on both sides, only for
+//! that sign-in, for at most ten minutes. The port is never tried from here to see whether a
+//! program waits on it: one stray request ends a waiting sign-in.
+//!
+//! For the caller: keep one [`Answers`] with each connection to an environment. Call
+//! [`Answers::opened`] when a page was opened for a session there, and [`Answers::clear`] when the
+//! connection ends.
+// Called from the path that opens a page, which another package builds. Remove with that call.
+#![allow(dead_code)]
+use super::mux::{Channel, Mux};
+use align52_proto::target::Hop;
+use align52_proto::{web, Web};
+use std::collections::HashMap;
+use std::io::{self, Read, Write};
+use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::num::NonZeroU16;
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// How long a carry lasts when no answer passes.
+pub const LIMIT: Duration = Duration::from_secs(600);
+/// How long a carry stays once the answer has passed. A browser may ask for the page's icon over
+/// a second connection.
+const GRACE: Duration = Duration::from_secs(3);
+/// How long a connection may say nothing. A browser opens connections it never uses.
+const SILENT: Duration = Duration::from_secs(30);
+/// The connections carried at once. A browser opens at most six to one host.
+const MOST: usize = 6;
+
+/// The loopback port a sign-in page's answer returns to, read from the page's address.
+///
+/// `Some` when the address is `https` and names the port in a `redirect_uri` (or `redirect_url`)
+/// that is `http://` on `localhost`, `127.0.0.1` or `[::1]` with its port written out, or in
+/// pulumi's `cliSessionPort`. `None` for everything else: a page that names no port, a return to
+/// another host, a port below 1024, an address that is not a whole one, and an address that names
+/// the port more than once and not the same each time.
+pub fn return_port(address: &str) -> Option<u16> {
+    if web(address) != Web::Remote {
+        return None;
+    }
+    let page = url::Url::parse(address).ok().filter(|page| page.scheme() == "https")?;
+    let mut named = None;
+    for (key, value) in page.query_pairs() {
+        let port = match &*key {
+            "redirect_uri" | "redirect_url" => loopback_port(&value),
+            "cliSessionPort" => written_port(&value),
+            _ => continue,
+        }?;
+        if named.is_some_and(|other| other != port) {
+            return None;
+        }
+        named = Some(port);
+    }
+    named
+}
+
+/// The port of a return address on a machine's own loopback. Read as text, so that nothing a
+/// browser could take for another host passes: a user before an `@`, a longer name, a number in
+/// another notation.
+fn loopback_port(value: &str) -> Option<u16> {
+    let rest = strip(value, "http://")?;
+    let rest = ["localhost:", "127.0.0.1:", "[::1]:"].iter().find_map(|host| strip(rest, host))?;
+    written_port(rest.split(['/', '?', '#']).next()?)
+}
+
+fn strip<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    text.get(..prefix.len()).filter(|head| head.eq_ignore_ascii_case(prefix)).map(|_| &text[prefix.len()..])
+}
+
+/// A port written in plain digits, and not one the system keeps.
+fn written_port(digits: &str) -> Option<u16> {
+    if digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok().filter(|port| *port >= 1024)
+}
+
+/// Whether an answer has to be carried to the environment at the end of this route.
+///
+/// Not under WSL alone: the browser on this computer reaches a distribution's loopback by itself
+/// (measured with mirrored networking), and a listener here on the same port would stand in its
+/// way. Not on this computer itself. Every other route needs it: an SSH machine, a container, a
+/// sandbox, and anything reached through a distribution.
+pub fn needs_carry(hops: &[Hop]) -> bool {
+    !matches!(hops, [] | [Hop::Wsl { .. }])
+}
+
+/// Why a carry ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// The environment answered the browser, and that connection has closed.
+    Answered,
+    /// Ten minutes passed and no answer did.
+    Limit,
+    /// The caller ended it, or let go of it.
+    Cancelled,
+}
+
+/// Why nothing is carried. Either way only the pasted code is left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// This computer cannot listen on the port: another program has it, or the system keeps it.
+    Taken,
+    /// The environment's core cannot open a loopback port.
+    Unsupported,
+}
+
+/// The environment's end of one carried connection.
+trait Far: Read + Write + Send + Sized + 'static {
+    /// One more handle on the same connection.
+    fn second(&self) -> io::Result<Self>;
+    fn end(&self);
+}
+impl Far for Channel {
+    fn second(&self) -> io::Result<Self> {
+        Ok(self.clone())
+    }
+    fn end(&self) {
+        self.close();
+    }
+}
+
+struct Open {
+    socket: TcpStream,
+    far: Option<Box<dyn Fn() + Send>>,
+}
+#[derive(Default)]
+struct State {
+    ended: Option<Ended>,
+    /// The environment has begun to answer the browser.
+    passed: bool,
+    /// When the first connection with an answer closed.
+    answered: Option<Instant>,
+    /// The listeners are closed: the port is free again.
+    released: bool,
+    next: u64,
+    open: HashMap<u64, Open>,
+}
+#[derive(Default)]
+struct Shared {
+    state: Mutex<State>,
+    changed: Condvar,
+}
+
+/// One sign-in's answer on its way back: this computer's `127.0.0.1:<port>` and `[::1]:<port>`,
+/// each connection carried to the environment's loopback at the same port.
+///
+/// It ends by itself a few seconds after the first connection with an answer has closed, or after
+/// ten minutes. Letting go of it ends it too, and the port is free again when that returns.
+pub struct Carry {
+    port: u16,
+    shared: Arc<Shared>,
+}
+
+impl Carry {
+    /// Listens on this computer's loopback at `port`, which [`return_port`] read from the opened
+    /// page, and carries each connection to the same port of the environment behind `mux`. There
+    /// the core tries `127.0.0.1` first and `[::1]` second, and hands the connection only to a
+    /// listener of its own user.
+    ///
+    /// `ended` is told once, from another thread, when the carry ended by itself: with
+    /// [`Ended::Answered`] or [`Ended::Limit`]. It is not told of an end the caller made.
+    ///
+    /// Refused with [`Refused::Taken`] when the port cannot be listened on here; the sign-in then
+    /// ends with a pasted code.
+    pub fn start(mux: Arc<Mux>, port: u16, ended: impl FnOnce(Ended) + Send + 'static) -> Result<Self, Refused> {
+        if !mux.supports("port") {
+            return Err(Refused::Unsupported);
+        }
+        let far = NonZeroU16::new(port).ok_or(Refused::Taken)?;
+        Self::listen(port, LIMIT, GRACE, move || mux.open(Some(far)), ended)
+    }
+
+    fn listen<F: Far>(
+        port: u16,
+        limit: Duration,
+        grace: Duration,
+        dial: impl Fn() -> io::Result<F> + Send + Sync + 'static,
+        ended: impl FnOnce(Ended) + Send + 'static,
+    ) -> Result<Self, Refused> {
+        let listeners = bind_loopback(port)?;
+        let shared = Arc::new(Shared::default());
+        let dial = Arc::new(dial);
+        let acceptors = listeners
+            .into_iter()
+            .map(|(address, listener)| {
+                let (shared, dial) = (shared.clone(), dial.clone());
+                (address, std::thread::spawn(move || accept(listener, shared, dial)))
+            })
+            .collect();
+        let watched = shared.clone();
+        let deadline = Instant::now() + limit;
+        std::thread::spawn(move || watch(watched, acceptors, deadline, grace, ended));
+        Ok(Self { port, shared })
+    }
+
+    /// The port carried, on this computer and on the environment.
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// Why it ended, once it has.
+    pub fn ended(&self) -> Option<Ended> {
+        self.shared.state.lock().unwrap().ended
+    }
+
+    /// Ends it now and closes what it carries.
+    pub fn cancel(&self) {
+        let mut state = self.shared.state.lock().unwrap();
+        if state.ended.is_none() {
+            state.ended = Some(Ended::Cancelled);
+            self.shared.changed.notify_all();
+        }
+    }
+}
+
+impl Drop for Carry {
+    fn drop(&mut self) {
+        self.cancel();
+        // Wait for the listeners to close, never for `ended`: the caller may hold a lock it takes.
+        let state = self.shared.state.lock().unwrap();
+        drop(self.shared.changed.wait_while(state, |state| !state.released).unwrap());
+    }
+}
+
+/// Listeners on this computer's `127.0.0.1:<port>` and `[::1]:<port>`, and on nothing else.
+fn bind_loopback(port: u16) -> Result<Vec<(SocketAddr, TcpListener)>, Refused> {
+    if port < 1024 || held_everywhere(port) {
+        return Err(Refused::Taken);
+    }
+    // Loopback only, in both families: a browser may try either for `localhost`.
+    let mut listeners = Vec::new();
+    for address in [SocketAddr::from((Ipv4Addr::LOCALHOST, port)), SocketAddr::from((Ipv6Addr::LOCALHOST, port))] {
+        match TcpListener::bind(address) {
+            Ok(listener) => listeners.push((address, listener)),
+            // A computer without IPv6 has no `[::1]`, and the other loopback is enough.
+            Err(why)
+                if address.is_ipv6()
+                    && !matches!(why.kind(), io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied) => {}
+            Err(_) => return Err(Refused::Taken),
+        }
+    }
+    Ok(listeners)
+}
+
+/// Whether another program has the port on every address of this computer. Windows lets a
+/// listener on loopback stand in front of such a program, so listening on loopback alone does
+/// not see it. The try only binds and never listens: nothing can connect to it.
+fn held_everywhere(port: u16) -> bool {
+    use socket2::{Domain, Socket, Type};
+    let everywhere = [
+        (Domain::IPV4, SocketAddr::from((Ipv4Addr::UNSPECIFIED, port))),
+        (Domain::IPV6, SocketAddr::from((Ipv6Addr::UNSPECIFIED, port))),
+    ];
+    everywhere.into_iter().any(|(domain, address)| {
+        let Ok(probe) = Socket::new(domain, Type::STREAM, None) else {
+            return false;
+        };
+        if address.is_ipv6() && probe.set_only_v6(true).is_err() {
+            return false;
+        }
+        // As the standard library's listeners do there: a closed connection's wait holds no port.
+        #[cfg(unix)]
+        let _ = probe.set_reuse_address(true);
+        let bound = probe.bind(&address.into());
+        matches!(bound, Err(why) if matches!(why.kind(), io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied))
+    })
+}
+
+fn accept<F: Far>(
+    listener: TcpListener,
+    shared: Arc<Shared>,
+    dial: Arc<impl Fn() -> io::Result<F> + Send + Sync + 'static>,
+) {
+    loop {
+        let socket = listener.accept();
+        let mut state = shared.state.lock().unwrap();
+        if state.ended.is_some() {
+            break;
+        }
+        let Ok((socket, _)) = socket else {
+            // One connection that failed on its way in does not end the listener.
+            drop(state);
+            std::thread::sleep(Duration::from_millis(10));
+            continue;
+        };
+        if state.open.len() >= MOST {
+            continue;
+        }
+        let Ok(stop) = socket.try_clone() else {
+            continue;
+        };
+        state.next += 1;
+        let id = state.next;
+        state.open.insert(id, Open { socket: stop, far: None });
+        drop(state);
+        let (shared, dial) = (shared.clone(), dial.clone());
+        std::thread::spawn(move || {
+            let answered = serve(&shared, id, socket, &*dial);
+            let mut state = shared.state.lock().unwrap();
+            state.open.remove(&id);
+            if answered && state.answered.is_none() {
+                state.answered = Some(Instant::now());
+                shared.changed.notify_all();
+            }
+        });
+    }
+}
+
+/// Carries one connection. True when the environment answered the browser on it.
+fn serve<F: Far>(shared: &Shared, id: u64, mut socket: TcpStream, dial: &impl Fn() -> io::Result<F>) -> bool {
+    // The environment is dialled only once the browser has sent something. A connection that
+    // says nothing never reaches the program waiting there.
+    let _ = socket.set_read_timeout(Some(SILENT));
+    if !matches!(socket.peek(&mut [0]), Ok(1)) {
+        return false;
+    }
+    let _ = socket.set_read_timeout(None);
+    // Nothing more reaches the environment once the carry has ended.
+    if shared.state.lock().unwrap().ended.is_some() {
+        return false;
+    }
+    let (Ok(mut from_browser), Ok(mut far)) = (socket.try_clone(), dial()) else {
+        return false;
+    };
+    let (Ok(mut to_far), Ok(stop)) = (far.second(), far.second()) else {
+        far.end();
+        return false;
+    };
+    let held = shared.state.lock().unwrap().open.get_mut(&id).map(|open| open.far = Some(Box::new(move || stop.end())));
+    if held.is_none() {
+        // The carry ended while the environment was dialled.
+        far.end();
+        return false;
+    }
+    let upload = std::thread::spawn(move || {
+        pump(&mut from_browser, &mut to_far, || {});
+        to_far.end();
+    });
+    let back = pump(&mut far, &mut socket, || shared.state.lock().unwrap().passed = true);
+    let _ = socket.shutdown(Shutdown::Both);
+    far.end();
+    let _ = upload.join();
+    back > 0
+}
+
+/// Copies until either side ends, and says when the first bytes have arrived. Returns how many did.
+fn pump(from: &mut impl Read, to: &mut impl Write, mut first: impl FnMut()) -> u64 {
+    let mut buffer = [0; 16 << 10];
+    let mut total = 0;
+    loop {
+        let n = match from.read(&mut buffer) {
+            Ok(0) | Err(_) => return total,
+            Ok(n) => n,
+        };
+        if to.write_all(&buffer[..n]).is_err() {
+            return total;
+        }
+        if total == 0 {
+            first();
+        }
+        total += n as u64;
+    }
+}
+
+/// Waits for the end, then closes every connection and both listeners.
+fn watch(
+    shared: Arc<Shared>,
+    acceptors: Vec<(SocketAddr, JoinHandle<()>)>,
+    deadline: Instant,
+    grace: Duration,
+    ended: impl FnOnce(Ended),
+) {
+    let mut state = shared.state.lock().unwrap();
+    let end = loop {
+        if let Some(end) = state.ended {
+            break end;
+        }
+        let now = Instant::now();
+        let until = state.answered.map_or(deadline, |at| (at + grace).min(deadline));
+        if now >= until {
+            // An answer that is still passing at the limit has passed all the same.
+            break if state.passed { Ended::Answered } else { Ended::Limit };
+        }
+        state = shared.changed.wait_timeout(state, until - now).unwrap().0;
+    };
+    state.ended = Some(end);
+    let open = std::mem::take(&mut state.open);
+    drop(state);
+    for connection in open.into_values() {
+        let _ = connection.socket.shutdown(Shutdown::Both);
+        if let Some(close) = connection.far {
+            close();
+        }
+    }
+    for (address, acceptor) in acceptors {
+        // An acceptor waits for a connection: one from here lets it see the end. Should none
+        // get through, it is left to see the end at its next connection.
+        if (0..3).any(|_| TcpStream::connect_timeout(&address, Duration::from_secs(1)).is_ok()) {
+            let _ = acceptor.join();
+        }
+    }
+    shared.state.lock().unwrap().released = true;
+    shared.changed.notify_all();
+    if end != Ended::Cancelled {
+        ended(end);
+    }
+}
+
+/// What became of the answer of a page that was opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// Nothing is carried, and nothing needs to be: the page names no return port, or the browser
+    /// reaches the environment's loopback by itself.
+    NotCarried,
+    /// The answer is carried back to this port of the environment, for this sign-in only.
+    Carried(u16),
+    /// The page names this port and nothing is carried to it: only the pasted code is left.
+    PasteOnly(u16, Refused),
+}
+
+/// The answer on its way back to one environment: one sign-in at a time.
+#[derive(Default)]
+pub struct Answers {
+    carry: Option<Carry>,
+}
+
+impl Answers {
+    /// Call when a page was opened in the browser on this computer for a session on an
+    /// environment: `mux` is the connection to it, `hops` its route, `address` the page.
+    ///
+    /// If the page names a loopback return port and the route needs it ([`needs_carry`]), the
+    /// answer is carried from now on, for at most ten minutes, and [`Answer::Carried`] names the
+    /// port. A carry started for an earlier page ends: the newest sign-in has it.
+    ///
+    /// `ended` is told once, from another thread, when that carry ended by itself: the answer
+    /// passed ([`Ended::Answered`]) or ten minutes went by without one ([`Ended::Limit`]). It is
+    /// not told when a later page or [`Answers::clear`] ended it, and never when nothing is carried.
+    pub fn opened(
+        &mut self,
+        mux: &Arc<Mux>,
+        hops: &[Hop],
+        address: &str,
+        ended: impl FnOnce(Ended) + Send + 'static,
+    ) -> Answer {
+        let Some(port) = return_port(address).filter(|_| needs_carry(hops)) else {
+            return Answer::NotCarried;
+        };
+        // Let go of the earlier one first: a tool with a fixed port names the same one again.
+        self.carry = None;
+        match Carry::start(mux.clone(), port, ended) {
+            Ok(carry) => {
+                self.carry = Some(carry);
+                Answer::Carried(port)
+            }
+            Err(why) => Answer::PasteOnly(port, why),
+        }
+    }
+
+    /// The port being carried at this moment, if any.
+    pub fn carrying(&self) -> Option<u16> {
+        self.carry.as_ref().filter(|carry| carry.ended().is_none()).map(Carry::port)
+    }
+
+    /// Ends the carry, if one is on. Call when the connection to the environment ends.
+    pub fn clear(&mut self) {
+        self.carry = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+
+    impl Far for TcpStream {
+        fn second(&self) -> io::Result<Self> {
+            self.try_clone()
+        }
+        fn end(&self) {
+            let _ = self.shutdown(Shutdown::Both);
+        }
+    }
+
+    #[test]
+    fn reads_the_return_port_from_the_address_shapes_of_the_tools() {
+        for (address, port) in [
+            // Claude Code: `localhost`, a new port each time.
+            ("https://claude.example/oauth/authorize?code=true&client_id=made-up&response_type=code&redirect_uri=http%3A%2F%2Flocalhost%3A37493%2Fcallback&scope=user%3Ainference&state=made-up", 37493),
+            // Codex: always 1455, on `127.0.0.1`.
+            ("https://auth.example/oauth/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&state=made-up", 1455),
+            // wrangler: always 8976.
+            ("https://dash.example/oauth2/auth?response_type=code&client_id=made-up&redirect_uri=http%3A%2F%2Flocalhost%3A8976%2Foauth%2Fcallback&state=made-up", 8976),
+            // firebase: always 9005, and no path.
+            ("https://accounts.example/o/oauth2/auth?client_id=made-up&scope=email+openid&redirect_uri=http%3A%2F%2Flocalhost%3A9005&state=1", 9005),
+            // terraform: 10000 to 10010.
+            ("https://app.example/app/oauth2/auth?client_id=terraform-cli&redirect_uri=http%3A%2F%2Flocalhost%3A10004%2Flogin&state=made-up", 10004),
+            // aws and the git helpers: `127.0.0.1`, a new port each time.
+            ("https://eu-west-1.signin.example/v1/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A53211%2Foauth%2Fcallback", 53211),
+            ("https://github.example/login/oauth/authorize?client_id=made-up&redirect_uri=http%3A%2F%2F127.0.0.1%3A40123%2F", 40123),
+            // pulumi names the port by itself.
+            ("https://app.example/cli-login?cliSessionDescription=Made+up&cliSessionNonce=made-up&cliSessionPort=41234", 41234),
+            // The other spelling, the IPv6 loopback, a slash left as it is, and capitals.
+            ("https://id.example/start?redirect_url=http%3A%2F%2F%5B%3A%3A1%5D%3A8976%2Fdone", 8976),
+            ("https://id.example/start?redirect_uri=http://localhost:8085/", 8085),
+            ("HTTPS://ID.EXAMPLE/start?redirect_uri=HTTP%3A%2F%2FLOCALHOST%3A8085%2F", 8085),
+            // Named twice, and the same both times.
+            ("https://id.example/start?redirect_uri=http%3A%2F%2Flocalhost%3A8085%2F&redirect_uri=http%3A%2F%2Flocalhost%3A8085%2F", 8085),
+            // The lowest and the highest port.
+            ("https://id.example/start?redirect_uri=http%3A%2F%2Flocalhost%3A1024", 1024),
+            ("https://id.example/start?redirect_uri=http%3A%2F%2Flocalhost%3A65535", 65535),
+        ] {
+            assert_eq!(return_port(address), Some(port), "{address}");
+        }
+    }
+
+    #[test]
+    fn names_no_port_for_anything_else() {
+        let long =
+            format!("https://id.example/start?pad={}&redirect_uri=http%3A%2F%2Flocalhost%3A8085", "a".repeat(2048));
+        for address in [
+            // Nothing returns to a port: a one-time code, a pasted code, or the tool asks its service.
+            "https://github.example/login/device",
+            "https://accounts.example/o/oauth2/auth?redirect_uri=https%3A%2F%2Fsdk.example%2Fauthcode.html",
+            // kubelogin's page is the loopback page itself, and not `https`.
+            "http://localhost:8000/",
+            "http://id.example/start?redirect_uri=http%3A%2F%2Flocalhost%3A8085",
+            // Not a page on the web.
+            "https://localhost:8443/start?redirect_uri=http%3A%2F%2Flocalhost%3A8085",
+            "ftp://id.example/start?redirect_uri=http%3A%2F%2Flocalhost%3A8085",
+            "id.example/start?redirect_uri=http%3A%2F%2Flocalhost%3A8085",
+            "",
+            "https://",
+            "https://id.example/start?redirect_uri=http%3A%2F%2Flocalhost%3A8085 and more",
+            long.as_str(),
+            // A return to another host, however it is dressed.
+            "https://id.example/start?redirect_uri=http%3A%2F%2Fother.example%3A8085%2F",
+            "https://id.example/start?redirect_uri=http%3A%2F%2Flocalhost.other.example%3A8085%2F",
+            "https://id.example/start?redirect_uri=http%3A%2F%2Flocalhost%3A8085%40other.example%2F",
+            "https://id.example/start?redirect_uri=http%3A%2F%2Flocalhost%40other.example%3A8085%2F",
+            "https://id.example/start?redirect_uri=http%3A%2F%2Fuser%40localhost%3A8085%2F",
+            "https://id.example/start?redirect_uri=http%3A%2F%2Flocalhost%3A8085%5C%40other.example%2F",
+            "https://id.example/start?redirect_uri=http%3A%2F%2F127.0.0.2%3A8085%2F",
+            "https://id.example/start?redirect_uri=http%3A%2F%2F127.1%3A8085%2F",
+            "https://id.example/start?redirect_uri=http%3A%2F%2F2130706433%3A8085%2F",
+            "https://id.example/start?redirect_uri=http%3A%2F%2F0.0.0.0%3A8085%2F",
+            "https://id.example/start?redirect_uri=http%3A%2F%2F%5B%3A%3A%5D%3A8085%2F",
+            "https://id.example/start?redirect_uri=http%3A%2F%2F%3A%3A1%3A8085%2F",
+            // Not plain `http`, no port written out, or not a port.
+            "https://id.example/start?redirect_uri=https%3A%2F%2Flocalhost%3A8085%2F",
+            "https://id.example/start?redirect_uri=http%3A%2F%2Flocalhost%2Fcallback",
+            "https://id.example/start?redirect_uri=http%3A%2F%2Flocalhost%3A%2Fcallback",
+            "https://id.example/start?redirect_uri=http%3A%2F%2Flocalhost%3A80a%2F",
+            "https://id.example/start?redirect_uri=http%3A%2F%2Flocalhost%3A08085%2F",
+            "https://id.example/start?redirect_uri=http%3A%2F%2Flocalhost%3A65536%2F",
+            "https://id.example/start?redirect_uri=http%3A%2F%2Flocalhost%3A%2B8085%2F",
+            "https://id.example/start?redirect_uri=%20http%3A%2F%2Flocalhost%3A8085%2F",
+            "https://id.example/start?redirect_uri=localhost%3A8085",
+            "https://id.example/start?redirect_uri=",
+            // Ports the system keeps.
+            "https://id.example/start?redirect_uri=http%3A%2F%2Flocalhost%3A80%2F",
+            "https://id.example/start?redirect_uri=http%3A%2F%2Flocalhost%3A1023%2F",
+            "https://id.example/start?cliSessionPort=443",
+            "https://id.example/start?cliSessionPort=0",
+            "https://id.example/start?cliSessionPort=",
+            "https://id.example/start?cliSessionPort=41234%2F",
+            // Named twice and not the same, or one of the two on another host.
+            "https://id.example/start?redirect_uri=http%3A%2F%2Flocalhost%3A8085&redirect_uri=http%3A%2F%2Flocalhost%3A8086",
+            "https://id.example/start?redirect_uri=http%3A%2F%2Fother.example%2F&redirect_uri=http%3A%2F%2Flocalhost%3A8085",
+            "https://id.example/start?redirect_uri=http%3A%2F%2Flocalhost%3A8085&redirect_url=%2Fhome",
+            "https://id.example/start?redirect_uri=http%3A%2F%2Flocalhost%3A8085&cliSessionPort=8086",
+            // Inside another value, encoded twice, under another name, or after the `#`.
+            "https://id.example/start?next=https%3A%2F%2Fid.example%2Fauth%3Fredirect_uri%3Dhttp%253A%252F%252Flocalhost%253A8085",
+            "https://id.example/start?redirect_uri=http%253A%252F%252Flocalhost%253A8085",
+            "https://id.example/start?Redirect_URI=http%3A%2F%2Flocalhost%3A8085",
+            "https://id.example/start?clisessionport=41234",
+            "https://id.example/start#redirect_uri=http%3A%2F%2Flocalhost%3A8085",
+        ] {
+            assert_eq!(return_port(address), None, "{address}");
+        }
+    }
+
+    #[test]
+    fn only_a_route_the_browser_cannot_follow_needs_a_carry() {
+        let wsl = || Hop::Wsl { distro: "Ubuntu".into() };
+        let ssh = || Hop::Ssh { host: "build-box".into() };
+        let sandbox = || Hop::Docker {
+            container: "a52dev-carry-made-up".into(),
+            runtime: align52_proto::target::Runtime::Docker,
+        };
+        assert!(!needs_carry(&[]));
+        assert!(!needs_carry(&[wsl()]));
+        assert!(needs_carry(&[ssh()]));
+        assert!(needs_carry(&[sandbox()]));
+        assert!(needs_carry(&[wsl(), ssh()]));
+        assert!(needs_carry(&[wsl(), sandbox()]));
+    }
+
+    /// A port that nothing listens on at this moment, on either loopback.
+    fn free_port() -> u16 {
+        loop {
+            let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
+            match TcpListener::bind((Ipv6Addr::LOCALHOST, port)) {
+                Err(why) if matches!(why.kind(), io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied) => {}
+                _ => return port,
+            }
+        }
+    }
+
+    /// A made-up program waiting for its answer: it reads one request, answers it and closes.
+    /// Returns where it listens and how many connections reached it.
+    fn waiting_program() -> (SocketAddr, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let reached = Arc::new(AtomicUsize::new(0));
+        let count = reached.clone();
+        std::thread::spawn(move || {
+            for socket in listener.incoming() {
+                let Ok(mut socket) = socket else { break };
+                count.fetch_add(1, Ordering::SeqCst);
+                let mut head = Vec::new();
+                let mut buffer = [0; 1024];
+                while !head.windows(4).any(|end| end == b"\r\n\r\n") {
+                    match socket.read(&mut buffer) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => head.extend_from_slice(&buffer[..n]),
+                    }
+                }
+                let asked = String::from_utf8_lossy(&head).lines().next().unwrap_or_default().to_owned();
+                let body = format!("answered {asked}");
+                let _ = write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        (address, reached)
+    }
+
+    /// A made-up program that takes the request and never answers. Says `reached` when the request
+    /// has reached it, then `closed` once its connection was closed, or `held` after 20 seconds.
+    fn holding_program() -> (SocketAddr, mpsc::Receiver<&'static str>) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let (tell, told) = mpsc::channel();
+        std::thread::spawn(move || {
+            let Ok((mut socket, _)) = listener.accept() else { return };
+            let mut buffer = [0; 1024];
+            if !matches!(socket.read(&mut buffer), Ok(n) if n > 0) {
+                return;
+            }
+            let _ = tell.send("reached");
+            let _ = tell.send(if closed(&mut socket, Duration::from_secs(20)) { "closed" } else { "held" });
+        });
+        (address, told)
+    }
+
+    /// Whether the other end closed the connection within `wait`, with nothing more said.
+    fn closed(socket: &mut TcpStream, wait: Duration) -> bool {
+        socket.set_read_timeout(Some(wait)).unwrap();
+        match socket.read(&mut [0; 64]) {
+            Ok(n) => n == 0,
+            Err(why) => !matches!(why.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut),
+        }
+    }
+
+    /// Starts a carry to the made-up program, with its own limit and grace.
+    fn carry_to(far: SocketAddr, port: u16, limit: Duration, grace: Duration) -> (Carry, mpsc::Receiver<Ended>) {
+        let (tell, told) = mpsc::channel();
+        let carry = Carry::listen(
+            port,
+            limit,
+            grace,
+            move || TcpStream::connect(far),
+            move |end| {
+                let _ = tell.send(end);
+            },
+        )
+        .unwrap();
+        (carry, told)
+    }
+
+    /// What a browser gets for one request on this computer's loopback.
+    fn ask(address: SocketAddr, path: &str) -> String {
+        let mut browser = TcpStream::connect(address).unwrap();
+        browser.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(browser, "GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        let mut answer = String::new();
+        let _ = browser.read_to_string(&mut answer);
+        answer
+    }
+
+    #[test]
+    fn carries_one_sign_in_and_ends_after_its_answer() {
+        let (far, reached) = waiting_program();
+        let port = free_port();
+        let (carry, told) = carry_to(far, port, Duration::from_secs(30), Duration::from_millis(500));
+        assert_eq!((carry.port(), carry.ended()), (port, None));
+        // A connection that says nothing never reaches the program.
+        let mut silent = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(reached.load(Ordering::SeqCst), 0);
+        // The browser's answer does, and what the program says comes back.
+        let answer = ask((Ipv4Addr::LOCALHOST, port).into(), "/callback?code=made-up&state=made-up");
+        assert!(answer.ends_with("answered GET /callback?code=made-up&state=made-up HTTP/1.1"), "{answer}");
+        // Within the grace a second connection is still carried, as for the page's icon.
+        assert!(ask((Ipv4Addr::LOCALHOST, port).into(), "/favicon.ico").ends_with("answered GET /favicon.ico HTTP/1.1"));
+        assert_eq!(told.recv_timeout(Duration::from_secs(5)), Ok(Ended::Answered));
+        assert_eq!(carry.ended(), Some(Ended::Answered));
+        assert_eq!(reached.load(Ordering::SeqCst), 2);
+        // It is over: the silent connection is closed and the port is free again.
+        assert!(closed(&mut silent, Duration::from_secs(5)));
+        TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+    }
+
+    #[test]
+    fn listens_on_loopback_and_nowhere_else() {
+        let port = free_port();
+        let listeners = bind_loopback(port).unwrap();
+        assert!(listeners.iter().any(|(address, _)| address.is_ipv4()));
+        for (address, listener) in &listeners {
+            let bound = listener.local_addr().unwrap();
+            assert!(bound.ip().is_loopback() && bound == *address, "{bound}");
+        }
+    }
+
+    #[test]
+    fn closes_both_ends_when_let_go_in_the_middle_of_an_exchange() {
+        let (far, program) = holding_program();
+        let port = free_port();
+        let (carry, told) = carry_to(far, port, Duration::from_secs(30), Duration::from_secs(30));
+        let mut browser = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        write!(browser, "GET /callback?code=made-up HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        assert_eq!(program.recv_timeout(Duration::from_secs(5)), Ok("reached"));
+        drop(carry);
+        // Nothing is left open: not the browser's connection, not the environment's, not the port.
+        TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+        assert_eq!(program.recv_timeout(Duration::from_secs(10)), Ok("closed"));
+        assert!(closed(&mut browser, Duration::from_secs(5)));
+        assert_eq!(told.recv_timeout(Duration::from_secs(1)), Err(mpsc::RecvTimeoutError::Disconnected));
+    }
+
+    #[test]
+    fn closes_an_exchange_still_open_at_the_limit() {
+        let (far, program) = holding_program();
+        let port = free_port();
+        let (carry, told) = carry_to(far, port, Duration::from_millis(800), Duration::from_millis(50));
+        let mut browser = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        write!(browser, "GET /callback?code=made-up HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        assert_eq!(program.recv_timeout(Duration::from_secs(5)), Ok("reached"));
+        // Nothing came back, so no answer passed.
+        assert_eq!(told.recv_timeout(Duration::from_secs(5)), Ok(Ended::Limit));
+        assert_eq!(carry.ended(), Some(Ended::Limit));
+        TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+        assert_eq!(program.recv_timeout(Duration::from_secs(10)), Ok("closed"));
+        assert!(closed(&mut browser, Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn carries_from_the_ipv6_loopback_too() {
+        if TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).is_err() {
+            return;
+        }
+        let (far, _) = waiting_program();
+        let port = free_port();
+        let (_carry, told) = carry_to(far, port, Duration::from_secs(30), Duration::from_millis(100));
+        let answer = ask((Ipv6Addr::LOCALHOST, port).into(), "/oauth/callback?code=made-up");
+        assert!(answer.ends_with("answered GET /oauth/callback?code=made-up HTTP/1.1"), "{answer}");
+        assert_eq!(told.recv_timeout(Duration::from_secs(5)), Ok(Ended::Answered));
+        TcpListener::bind((Ipv6Addr::LOCALHOST, port)).unwrap();
+    }
+
+    #[test]
+    fn ends_at_the_limit_when_no_answer_passes() {
+        let port = free_port();
+        let began = Instant::now();
+        let (tell, told) = mpsc::channel();
+        let nobody = || Err::<TcpStream, _>(io::Error::other("Nothing waits on the environment."));
+        let carry = Carry::listen(port, Duration::from_millis(600), Duration::from_millis(50), nobody, move |end| {
+            let _ = tell.send(end);
+        })
+        .unwrap();
+        // A request that finds nobody waiting is closed, and is no answer.
+        assert_eq!(ask((Ipv4Addr::LOCALHOST, port).into(), "/callback?code=made-up"), "");
+        assert_eq!(told.recv_timeout(Duration::from_secs(5)), Ok(Ended::Limit));
+        assert!(began.elapsed() >= Duration::from_millis(600));
+        assert_eq!(carry.ended(), Some(Ended::Limit));
+        TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+    }
+
+    #[test]
+    fn says_when_the_port_is_taken_on_this_computer() {
+        let refused = |port| {
+            Carry::listen(port, LIMIT, GRACE, || Err::<TcpStream, _>(io::Error::other("Nothing is dialled.")), |_| {})
+                .err()
+        };
+        let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = taken.local_addr().unwrap().port();
+        assert_eq!(refused(port), Some(Refused::Taken));
+        // Nothing of the try is left: the other loopback's port is free.
+        if TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).is_ok() {
+            TcpListener::bind((Ipv6Addr::LOCALHOST, port)).unwrap();
+        }
+        drop(taken);
+        // Taken on the IPv6 loopback alone is taken too: a browser may go there for `localhost`.
+        let port = free_port();
+        if let Ok(taken) = TcpListener::bind((Ipv6Addr::LOCALHOST, port)) {
+            assert_eq!(refused(port), Some(Refused::Taken));
+            TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+            drop(taken);
+        }
+        // Held on every address of this computer: a listener on loopback would stand in its way.
+        let port = free_port();
+        let everywhere = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+        everywhere.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)).into()).unwrap();
+        assert_eq!(refused(port), Some(Refused::Taken));
+        drop(everywhere);
+        // A port the system keeps is never listened on.
+        assert_eq!(refused(443), Some(Refused::Taken));
+        assert_eq!(refused(0), Some(Refused::Taken));
+    }
+
+    #[test]
+    fn a_carry_let_go_frees_its_port_and_tells_nobody() {
+        let (far, reached) = waiting_program();
+        let port = free_port();
+        let (carry, told) = carry_to(far, port, Duration::from_secs(30), Duration::from_secs(30));
+        let mut waiting = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        carry.cancel();
+        assert_eq!(carry.ended(), Some(Ended::Cancelled));
+        drop(carry);
+        // Free at once, so that the same port can be carried anew.
+        let (again, _) = carry_to(far, port, Duration::from_secs(30), Duration::from_secs(30));
+        drop(again);
+        TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+        assert!(closed(&mut waiting, Duration::from_secs(5)));
+        assert_eq!(told.recv_timeout(Duration::from_secs(5)), Err(mpsc::RecvTimeoutError::Disconnected));
+        assert_eq!(reached.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn an_opened_page_starts_the_carry_its_route_needs() {
+        let mux = |capabilities: serde_json::Value| {
+            Mux::new(mpsc::sync_channel(32).0, serde_json::json!({ "capabilities": capabilities }))
+        };
+        let (able, unable) = (mux(serde_json::json!(["port"])), mux(serde_json::json!(["core"])));
+        let ssh = [Hop::Ssh { host: "build-box".into() }];
+        let wsl = [Hop::Wsl { distro: "Ubuntu".into() }];
+        let port = free_port();
+        let page =
+            format!("https://dash.example/oauth2/auth?redirect_uri=http%3A%2F%2Flocalhost%3A{port}%2Foauth%2Fcallback");
+        let mut answers = Answers::default();
+        // Nothing to carry: no port in the page, or a route the browser follows by itself.
+        assert_eq!(answers.opened(&able, &ssh, "https://github.example/login/device", |_| {}), Answer::NotCarried);
+        assert_eq!(answers.opened(&able, &wsl, &page, |_| {}), Answer::NotCarried);
+        assert_eq!(answers.carrying(), None);
+        TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+        // An environment that cannot carry leaves the pasted code, and no listener here.
+        assert_eq!(answers.opened(&unable, &ssh, &page, |_| {}), Answer::PasteOnly(port, Refused::Unsupported));
+        TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+        // Carried: this computer listens on the port, on loopback.
+        assert_eq!(answers.opened(&able, &ssh, &page, |_| {}), Answer::Carried(port));
+        assert_eq!(answers.carrying(), Some(port));
+        assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err());
+        // A page without a port leaves the sign-in in progress alone.
+        assert_eq!(answers.opened(&able, &ssh, "https://docs.example/", |_| {}), Answer::NotCarried);
+        assert_eq!(answers.carrying(), Some(port));
+        // The same fixed port named again starts anew, and the end of the connection ends it.
+        assert_eq!(answers.opened(&able, &ssh, &page, |_| {}), Answer::Carried(port));
+        answers.clear();
+        assert_eq!(answers.carrying(), None);
+        let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+        // Taken by another program: only the pasted code is left.
+        assert_eq!(answers.opened(&able, &ssh, &page, |_| {}), Answer::PasteOnly(port, Refused::Taken));
+        drop(taken);
+    }
+}
