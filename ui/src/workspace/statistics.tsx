@@ -8,7 +8,8 @@ import { LOCAL_TARGET } from '../client.ts';
 import type { Placed } from './accounts.ts';
 import { envStore } from './environments.ts';
 import { useFarViews, type FarAnswer } from './far-limits.ts';
-import { dayTotals, joinViews, leftOut, ownHours, projectOf, shownView } from './statistics-join.ts';
+import { asOne, countedIn, dayTotals, farProject, joinViews, leftOut, ownHours, projectOf, shownView, type Linked } from './statistics-join.ts';
+import { membership } from './project-members.ts';
 import { sessionOf, thoughtOf } from './model.ts';
 import {
   MINUTE, askedOf, dayOf, homePath, makerName, monthOf, periodOf, type NowRow, type Selection,
@@ -107,6 +108,15 @@ function names(view: UsageView | undefined, far: FarAnswer[] = []): Names {
 const hereName = () =>
   records.activeTarget === LOCAL_TARGET ? 'This computer' : envStore.environments.find((e) => e.id === records.activeTarget)?.name ?? 'This machine';
 
+/** The projects the person linked in Project environments (the same repository on more than one machine), as the
+ *  joined figures hold their ids: this machine's first, so a linked project is named and opened as this machine's. */
+function linkedProjects(): Linked {
+  return membership.projects.map((g) => {
+    const ids = g.members.map((m) => (m.target === records.activeTarget ? m.project_id : farProject(m.target, m.project_id)));
+    return [...ids.filter((id) => !projectOf(id).key), ...ids.filter((id) => projectOf(id).key)];
+  }).filter((ids) => ids.length > 1);
+}
+
 function StatisticsPage({ project: fixed }: { project?: string }) {
   const [{ sel, picking }, set] = useState<{ sel: Selection; picking: boolean }>({ sel: { range: 'month', offset: 0 }, picking: false });
   const [opened, open] = useState<string | undefined>();
@@ -124,23 +134,30 @@ function StatisticsPage({ project: fixed }: { project?: string }) {
   const reading = useUsageView(own, asked.from, asked.to, true, day);
   // Every other online machine's figures for the same period, joined with this core's as they arrive; their limits go
   // to the Limits panel, joined there by account. A project's view joins them too, so its share of all is the share of
-  // the total the whole page counts; its own figures are its own machine's (statistics-join.ts leftOut).
+  // the total the whole page counts; its own figures are its own machines' (statistics-join.ts leftOut).
   const farOn = serves('usage.read');
   const notice = records.glance?.usage ?? 0;
   const farViews = useFarViews(farOn, notice, { from: asked.from, to: asked.to, day: day ?? null });
   const machinesOf = (answers: FarAnswer[]) => answers.flatMap((a) => (a.view ? [{ key: a.target, name: a.name, view: a.view }] : []));
+  // Projects the person linked in Project environments count as one; a project's view counts the machines of its own.
+  const linked = linkedProjects(), links = JSON.stringify(linked);
+  const ids = project === undefined ? undefined : linked.find((g) => g[0] === project) ?? [project];
   const joined = useMemo(() => {
     if (!reading.view) return undefined;
     const j = joinViews({ key: '', name: hereName(), view: reading.view }, machinesOf(farViews.answers));
-    return own === undefined ? j : ownHours(j, reading.view);
-  }, [reading.view, farViews.answers, own]);
-  const machines = joined && joined.counted.length > 1 ? joined.counted : undefined;
-  // One machine is looked at alone only over all projects: a project's figures are its own machine's anyway.
-  const alone = project === undefined ? machines?.find((m) => m.key === machine) : undefined;
+    if (!ids) return j;
+    // Its hours are this core's, asked for it; where another machine has figures for it, no hour of theirs is known.
+    return ownHours(j, own !== undefined && !countedIn(j, ids).some((m) => m.key) ? reading.view : undefined);
+  }, [reading.view, farViews.answers, own, project, links]);
+  // The machines with figures, when more than one has: over all projects, or in this project.
+  const counted = joined && (ids ? countedIn(joined, ids) : joined.counted);
+  const machines = counted && counted.length > 1 ? counted : undefined;
+  const alone = machines?.find((m) => m.key === machine);
   const view = useMemo(() => {
-    if (!joined || !alone || !reading.view) return joined?.view;
-    return shownView({ key: '', name: hereName(), view: reading.view }, machinesOf(farViews.answers), alone.key) ?? joined.view;
-  }, [joined, alone?.key]);
+    if (!joined) return undefined;
+    const one = alone && reading.view && shownView({ key: '', name: hereName(), view: reading.view }, machinesOf(farViews.answers), alone.key);
+    return asOne(one || joined.view, linked);
+  }, [joined, alone?.key, links]);
   const far = useMemo(() => farViews.answers.flatMap((a) => (a.view?.limits ?? []).map((l): Placed => ({ ...l, from: a.name }))), [farViews.answers]);
   const earliest = view?.instrument?.earliest_month;
   const ranged = picking || sel.range === 'range';
@@ -155,11 +172,11 @@ function StatisticsPage({ project: fixed }: { project?: string }) {
   const totals = useMemo(() => dayTotals([
     { here: c1.view && { key: '', name: hereName(), view: c1.view }, far: machinesOf(f1.answers), ...m1 },
     { here: c2.view && { key: '', name: hereName(), view: c2.view }, far: machinesOf(f2.answers), ...m2 },
-  ], project, alone?.key), [c1.view, c2.view, f1.answers, f2.answers, project, m1.from, m2.from, alone?.key]);
+  ], project, alone?.key, linked), [c1.view, c2.view, f1.answers, f2.answers, project, m1.from, m2.from, alone?.key, links]);
   // What the figures leave out: only where it is so, and never while one machine is looked at alone. A machine that
   // did not answer the calendar's question is named as well while the calendar shows.
   const note = alone || !joined ? undefined
-    : leftOut(joined, farViews.offline, [farViews.answers, ...(ranged ? [f1.answers, f2.answers] : [])], project);
+    : leftOut(joined, farViews.offline, [farViews.answers, ...(ranged ? [f1.answers, f2.answers] : [])], ids);
   const live = view?.now.some((n) => n.state === 'working' || n.state === 'waiting');
   // Running lanes reach to now: the clock moves while a session runs, and a new reading brings it to now.
   useEffect(() => tick(Date.now()), [view]);

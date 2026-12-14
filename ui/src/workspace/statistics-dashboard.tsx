@@ -208,7 +208,7 @@ export function Dashboard({ view, sel, picking, change, today, zone, at, project
     <div class={'st-tab' + (motion.current.quick ? ' quick' : '')}>
       <PeriodBar sel={sel} picking={picking} change={change} today={today} earliest={earliest}
         project={project !== undefined ? { name: names.project(project), folder: names.folder(project) } : undefined} back={back}
-        machines={machines && pick && project === undefined ? { machines, machine, pick } : undefined} />
+        machines={machines && pick ? { machines, machine, pick } : undefined} />
       <div class="st-pg">
         {/* The Total keeps its place whether or not the days to choose from stand beside it. */}
         <div class={ranged ? 'st-rgrid' : 'st-rtop'}>

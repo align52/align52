@@ -112,11 +112,45 @@ export function joinViews(here: MachineView, far: MachineView[]): Joined {
 /** One machine's figures alone, as its core counts them. */
 export const machineView = (m: MachineView): UsageView => joinViews(m, []).view;
 
-/** A project of this machine's, joined: its hours are this core's, which was asked for that project alone; the other
- *  machines were asked for all of theirs, and none of their hours is the project's. */
-export function ownHours(j: Joined, here: UsageView): Joined {
-  if (!j.view.instrument || !here.instrument) return j;
-  return { ...j, view: { ...j.view, instrument: { ...j.view.instrument, hours: here.instrument.hours } } };
+/** A project's view, joined: its hours are this core's, which was asked for that project alone; the other machines
+ *  were asked for all of theirs, and none of their hours is the project's. Without `here` (a project with figures on
+ *  another machine) no hour is known for it, and its day shows whole. */
+export function ownHours(j: Joined, here?: UsageView): Joined {
+  if (!j.view.instrument) return j;
+  return { ...j, view: { ...j.view, instrument: { ...j.view.instrument, hours: here?.instrument?.hours ?? {} } } };
+}
+
+/** Projects the person linked in Project environments, each as the ids the joined figures hold (this machine's as
+ *  they are, a far machine's by `farProject`), the one that names them first. */
+export type Linked = ProjectId[][];
+
+/** The figures with each group of linked projects counted as one project, under its first id: one row in Projects and
+ *  in Usage, one project's Statistics over its machines. Nothing is added twice: each machine's rows stay its own. */
+export function asOne(view: UsageView, linked: Linked): UsageView {
+  const to = new Map<ProjectId, ProjectId>();
+  for (const ids of linked) for (const id of ids.slice(1)) to.set(id, ids[0]!);
+  if (!to.size) return view;
+  const map = <T extends { project: ProjectId | null }>(r: T): T => (r.project !== null && to.has(r.project) ? { ...r, project: to.get(r.project)! } as T : r);
+  const projects: UsageShare[] = [];
+  for (const s of view.projects.map(map)) {
+    const at = s.project === null ? -1 : projects.findIndex((p) => p.project === s.project);
+    const was = projects[at];
+    if (!was) projects.push(s);
+    else projects[at] = { ...was, tokens: plus(was.tokens, s.tokens), sub_agents: plus(was.sub_agents, s.sub_agents), sessions: was.sessions + s.sessions };
+  }
+  projects.sort((a, b) => b.tokens.total - a.tokens.total);
+  return {
+    ...view, days: view.days.map(map), sessions: view.sessions.map(map), now: view.now.map(map), projects,
+    project: view.project && to.has(view.project.project) ? { ...view.project, project: to.get(view.project.project)! } : view.project,
+  };
+}
+
+/** The machines with tokens in one project (its ids as the joined figures hold them, before `asOne`), this one first. */
+export function countedIn(j: Joined, ids: ProjectId[]): Joined['counted'] {
+  return j.counted.map((m) => ({
+    ...m, total: j.view.days.filter((d) => d.project !== null && ids.includes(d.project) && projectOf(d.project).key === m.key)
+      .reduce((t, d) => t + d.tokens.total, 0),
+  })).filter((m) => m.total > 0);
 }
 
 /** The figures one machine picker choice shows: every machine joined, or one machine alone (`key`, empty for this
@@ -129,10 +163,11 @@ export function shownView(here: MachineView, far: MachineView[], machine?: strin
 
 /** The range calendar's day bars: each day's tokens in the months it shows, joined as the total is joined, so a bar
  *  and the total never count differently. A month whose own machine has not answered yet has no bars. */
-export function dayTotals(months: { here?: MachineView; far: MachineView[]; from: string; to: string }[], project?: ProjectId, machine?: string) {
+export function dayTotals(months: { here?: MachineView; far: MachineView[]; from: string; to: string }[], project?: ProjectId, machine?: string, linked: Linked = []) {
   const out = new Map<string, number>();
   for (const m of months) {
-    const view = m.here && shownView(m.here, m.far, machine);
+    const shown = m.here && shownView(m.here, m.far, machine);
+    const view = shown && asOne(shown, linked);
     for (const d of view?.days ?? [])
       if (d.day >= m.from && d.day <= m.to && (project === undefined || d.project === project) && d.tokens.total > 0)
         out.set(d.day, (out.get(d.day) ?? 0) + d.tokens.total);
@@ -145,17 +180,19 @@ export type Answer = { target: string; name: string; view?: UsageView; why?: 'si
 
 /** What the figures on the page leave out, each machine named once: one that is offline, then one that did not answer
  *  or runs an older core in any of the page's questions (the period's, and the calendar's two months while it shows).
- *  A project's figures are its own machine's only, so in a project's view only that machine is named, and only that
- *  project's tokens without a price: a project on this machine leaves nothing out. */
-export function leftOut(j: Joined, offline: { target: string; name: string }[], asked: Answer[][], project?: ProjectId) {
-  const only = project === undefined ? undefined : projectOf(project).key;
-  const ours = (target: string) => only === undefined || target === only;
+ *  A project's figures are its own machines' only (`ids`: the project, and the projects linked with it, as the joined
+ *  figures hold them), so in a project's view only those machines are named, and only that project's tokens without a
+ *  price: a project on this machine alone leaves nothing out. */
+export function leftOut(j: Joined, offline: { target: string; name: string }[], asked: Answer[][], ids?: ProjectId[]) {
+  const keys = ids && new Set(ids.map((id) => projectOf(id).key));
+  const ours = (target: string) => !keys || keys.has(target);
   const missing = new Map<string, Uncounted>();
   for (const m of offline) if (ours(m.target)) missing.set(m.name, { name: m.name, why: 'offline' });
   for (const list of asked)
     for (const a of list) if (a.why && ours(a.target) && !missing.has(a.name)) missing.set(a.name, { name: a.name, why: a.why });
-  const unpriced = only === undefined ? j.unpriced : j.unpriced.filter((u) => u.key === only).map((u) => ({
-    ...u, tokens: j.view.days.filter((d) => d.project === project && typeof d.value_usd !== 'number').reduce((t, d) => t + d.tokens.total, 0),
+  const unpriced = !ids ? j.unpriced : j.unpriced.filter((u) => ours(u.key)).map((u) => ({
+    ...u, tokens: j.view.days.filter((d) => d.project !== null && ids.includes(d.project) && projectOf(d.project).key === u.key && typeof d.value_usd !== 'number')
+      .reduce((t, d) => t + d.tokens.total, 0),
   })).filter((u) => u.tokens > 0);
   return uncountedWords([...missing.values()], unpriced);
 }

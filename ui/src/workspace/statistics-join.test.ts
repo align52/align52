@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Tokens, UsageSession, UsageShare, UsageView } from '../../../core/proto/protocol.ts';
 import {
-  dayTotals, farProject, hasFigures, joinViews, leftOut, machineView, ownHours, projectOf, shownView, uncountedWords,
+  asOne, countedIn, dayTotals, farProject, hasFigures, joinViews, leftOut, machineView, ownHours, projectOf, shownView, uncountedWords,
 } from './statistics-join.ts';
 import { projectRows, totalOf, usageRows, type DayRow } from './statistics-usage.ts';
 
@@ -163,8 +163,8 @@ test('a project on a far machine is that machine\'s: its bars, its figures and w
   assert.equal(totalOf(j.view, DEC).total, 1840);
   // Another machine dropping out leaves nothing out of a project on this machine, and is named for a project on it.
   const silent = [[{ target: 'env-3', name: 'lab', why: 'silent' as const }]];
-  assert.equal(leftOut(j, [{ target: 'env-1', name: 'devbox' }], silent, 'p1'), undefined);
-  assert.equal(leftOut(j, [{ target: 'env-1', name: 'devbox' }], silent, far), 'devbox is offline, not counted');
+  assert.equal(leftOut(j, [{ target: 'env-1', name: 'devbox' }], silent, ['p1']), undefined);
+  assert.equal(leftOut(j, [{ target: 'env-1', name: 'devbox' }], silent, [far]), 'devbox is offline, not counted');
   // Tokens without a price are the project's own, not its machine's whole.
   const bare = view({
     days: [row('2026-12-10', 'claude', 'p1', 300), row('2026-12-13', 'codex', 'p2', 40)],
@@ -172,8 +172,8 @@ test('a project on a far machine is that machine\'s: its bars, its figures and w
   });
   const u = joinViews(HERE(here), [DEV(bare)]);
   assert.equal(leftOut(u, [], [[]]), '340 tokens from devbox have no price');
-  assert.equal(leftOut(u, [], [[]], far), '300 tokens from devbox have no price');
-  assert.equal(leftOut(u, [], [[]], 'p1'), undefined);
+  assert.equal(leftOut(u, [], [[]], [far]), '300 tokens from devbox have no price');
+  assert.equal(leftOut(u, [], [[]], ['p1']), undefined);
 });
 
 test('a project of this machine keeps its own hours: the other machines were asked for all of theirs', () => {
@@ -183,4 +183,30 @@ test('a project of this machine keeps its own hours: the other machines were ask
   assert.deepEqual(j.view.instrument?.hours, { claude: [16, 9] });
   assert.deepEqual(ownHours(j, mine).view.instrument?.hours, { claude: [7, 0] });
   assert.equal(ownHours(j, mine).view.instrument?.earliest_month, '2026-10-01');
+});
+const sessionsOfProject = (v: UsageView, p: string) => v.sessions.filter((s) => s.project === p).length;
+test('a project linked to another machine\'s in Project environments is one project over both machines', () => {
+  // This computer's p1 and devbox's p1 are the same repository, linked by the person; devbox's p2 is not linked.
+  const linked = [['p1', farProject('env-1', 'p1')]];
+  const j = joinViews(HERE(here), [DEV(devbox)]);
+  const one = asOne(j.view, linked);
+  // One row in Projects, named as this machine's, with both machines' tokens and sessions; the unlinked one stays apart.
+  assert.deepEqual(projectRows(one, DEC).map((r) => [r.project, r.total, r.sessions]), [['p1', 1800, 3], [farProject('env-1', 'p2'), 40, 1]]);
+  assert.equal(usageRows(one, DEC, 'project', '2026-12-14', names).length, 2);
+  // Nothing added twice: the whole stays the whole.
+  assert.equal(totalOf(one, DEC).total, totalOf(j.view, DEC).total);
+  // Its Statistics: both machines' figures, the picker with both machines, its bars over both.
+  assert.equal(totalOf(one, DEC, 'p1').total, 1800);
+  assert.equal(totalOf(one, DEC, 'p1').sessions, 3);
+  assert.equal(sessionsOfProject(one, 'p1'), 3);
+  assert.deepEqual(countedIn(j, linked[0]!).map((m) => [m.name, m.total]), [['This computer', 1500], ['devbox', 300]]);
+  assert.deepEqual(countedIn(j, ['p1']).map((m) => m.name), ['This computer']);
+  assert.deepEqual([...dayTotals(months(true), 'p1', undefined, linked)].sort(), [['2026-11-20', 75], ['2026-12-10', 1300], ['2026-12-11', 500]]);
+  assert.deepEqual([...dayTotals(months(true), 'p1', 'env-1', linked)].sort(), [['2026-11-20', 5], ['2026-12-10', 300]]);
+  // Its hours: devbox has figures in it, and devbox was asked for all its projects, so no hour is known.
+  assert.deepEqual(ownHours(j).view.instrument?.hours, {});
+  // Beside its total: devbox is one of its machines now.
+  assert.equal(leftOut(j, [{ target: 'env-1', name: 'devbox' }], [[]], linked[0]), 'devbox is offline, not counted');
+  // Not linked: nothing changes.
+  assert.equal(asOne(j.view, []), j.view);
 });
