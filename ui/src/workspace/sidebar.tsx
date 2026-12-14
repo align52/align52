@@ -32,6 +32,8 @@ import { StatisticsIcon, useUsageView } from './statistics.tsx';
 import { useFarLimits } from './far-limits.ts';
 import { makerName } from './statistics-usage.ts';
 import { notice, UpdateNotice } from './update.tsx';
+import { keyWidth, readWidth, sideMax, sideMin, sideWidth, textScale, widthKey } from './side-width.ts';
+import { holdFits } from './terminal.ts';
 
 const ORDER = { asks: 0, working: 1, ready: 2, failed: 3, ended: 4, shell: 5 } as Record<string, number>;
 
@@ -204,7 +206,7 @@ function Session({ project, id, bg, source = records.activeTarget }: { project: 
   );
 }
 
-function Workspace({ id, name, folder, loose = false, members }: { id: string; name: string; folder?: string; loose?: boolean; members?: Checkout[] }) {
+function Workspace({ id, name, folder, loose = false, scratch = false, members }: { id: string; name: string; folder?: string; loose?: boolean; scratch?: boolean; members?: Checkout[] }) {
   const first = members?.[0];
   const foldKey = first && first.target !== LOCAL_TARGET ? memberKey(first) : id;
   const folded = ui.folded.has(foldKey);
@@ -254,7 +256,7 @@ function Workspace({ id, name, folder, loose = false, members }: { id: string; n
     ...(id === LOOSE ? [] : [{ text: 'Open project in new window', ...(selected ? { key: '⇧⌘N' } : {}), do: () => popOut(activeId) }, '-' as const, { text: 'Close project', do: () => closeWorkspace(activeId) }]),
   ];
   return (
-    <section class="ws" data-workspace={id} data-environment={first?.target}>
+    <section class={scratch ? 'ws scratch' : 'ws'} data-workspace={id} data-environment={first?.target}>
       <div class={`row w${selected ? ' on' : ''}${out ? ' out' : ''}`} onContextMenu={(e) => (!member || pageLive(member.target)) && popup(e, menu)}>
         <button type="button" class="fold" aria-expanded={!folded} aria-label={`${folded ? 'Show' : 'Hide'} the sessions of ${name}`}
           onClick={() => (folded ? ui.folded.delete(foldKey) : ui.folded.add(foldKey), redraw())}>
@@ -425,10 +427,78 @@ export function SidebarFoot() {
   </>;
 }
 
+// The sidebar's width (side-width.ts): the one the person dragged its edge to, kept for this window (the main window, or a
+// project's own window), drawn between the smallest and the largest this window's width allows. It is set before the
+// first paint and again as the window's width changes, so a narrower window pulls the sidebar in and a wider one gives
+// the chosen width back. The window's grid, the sidebar that stands over a narrow window and its slide all read it. The
+// smallest width grows with the large text size, and the sidebar with it when it stood at the smallest.
+const keptAt = widthKey(ui.only);
+let chosen = (() => { try { return readWidth(localStorage.getItem(keptAt)); } catch { return undefined; } })();
+const scale = () => textScale(pref('text_size'));
+const drawnWidth = () => sideWidth(chosen, innerWidth, scale());
+const drawWidth = () => document.documentElement.style.setProperty('--side-w', drawnWidth() + 'px');
+const keepWidth = () => {
+  try { chosen === undefined ? localStorage.removeItem(keptAt) : localStorage.setItem(keptAt, String(chosen)); } catch { /* A page that may not keep anything keeps the width until it closes. */ }
+};
+drawWidth();
+addEventListener('resize', drawWidth);
+
+/** The edge between the sidebar and the workspace: dragged, the sidebar follows the pointer, which it keeps over a
+ *  terminal or a page; the terminals keep their size until the edge is let go, then take the new one once. A double
+ *  click gives back the default width. From the keyboard: the arrows a step, Home the smallest, End the largest. Hiding
+ *  the sidebar is the sidebar key's, not the edge's: the edge stops at the smallest width. */
+function SideEdge() {
+  const set = (width: number | undefined) => { chosen = width; drawWidth(); keepWidth(); redraw(); };
+  // A text size chosen since (Settings, in this window or another) moves the smallest width.
+  useLayoutEffect(drawWidth);
+  return <div class="side-edge" role="separator" tabIndex={0} aria-orientation="vertical" aria-controls="sidebar" aria-label="Sidebar width"
+    aria-valuemin={sideMin(scale())} aria-valuemax={sideMax(innerWidth, scale())} aria-valuenow={drawnWidth()}
+    title="Drag to change the sidebar's width; double-click for its usual width"
+    onDblClick={() => set(undefined)}
+    onKeyDown={(e) => {
+      const width = keyWidth(e.key, drawnWidth(), innerWidth, scale());
+      if (width === undefined) return;
+      e.preventDefault();
+      set(width);
+    }}
+    onPointerDown={(e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const el = e.currentTarget as HTMLElement, start = e.clientX, from = drawnWidth();
+      el.setPointerCapture(e.pointerId);
+      el.classList.add('held');
+      document.body.dataset.resize = 'x';
+      holdFits(true);
+      const move = (m: PointerEvent) => {
+        chosen = sideWidth(from + m.clientX - start, innerWidth, scale());
+        drawWidth();
+        el.setAttribute('aria-valuenow', String(chosen));
+      };
+      const up = () => {
+        el.removeEventListener('pointermove', move);
+        el.removeEventListener('pointerup', up);
+        el.removeEventListener('pointercancel', up);
+        el.classList.remove('held');
+        delete document.body.dataset.resize;
+        holdFits(false);
+        keepWidth();
+        redraw();
+      };
+      el.addEventListener('pointermove', move);
+      el.addEventListener('pointerup', up);
+      el.addEventListener('pointercancel', up);
+    }} />;
+}
+
 export function Sidebar() {
   const open_ = workspaces().filter((p) => p.kind === 'folder' || L.tabs(layout(p.id)).length + layout(p.id).background.length > 0);
   const scratch = [...records.projects.values()].find((p) => p.kind === 'scratch');
   const sidebarAction = ui.slide === 'out' ? 'Show sidebar' : 'Hide sidebar';
+  const projects = envStore.hasRemoteEnvironments() ? projectGroups().map(members => {
+    const first = members[0]!;
+    return <Workspace key={memberKey(first)} id={first.project_id} name={first.name} folder={first.checkout} members={members} />;
+  }) : open_.filter((p) => p.kind === 'folder').map((p) => <Workspace key={p.id} id={p.id} name={p.name} folder={p.folder} />);
+  const newProject = () => open({ kind: 'open-workspace' });
   return (
     <aside class="side" id="sidebar" aria-label="Sidebar">
       <div class="side-top" data-tauri-drag-region>
@@ -437,19 +507,21 @@ export function Sidebar() {
         <ActionKey rank="quiet" square type="button" class="ib" title={tip(sidebarAction, '⌃⌘S')} aria-label={sidebarAction} onClick={() => command('sidebar')}><I n="sidebar" /></ActionKey>
       </div>
       <nav class="tree" aria-label="Projects">
-        <div class="sec"><span>Projects</span></div>
-        {envStore.hasRemoteEnvironments() ? projectGroups().map(members => {
-          const first = members[0]!;
-          return <Workspace key={memberKey(first)} id={first.project_id} name={first.name} folder={first.checkout} members={members} />;
-        }) : open_.filter((p) => p.kind === 'folder').map((p) => <Workspace key={p.id} id={p.id} name={p.name} folder={p.folder} />)}
-        <ActionKey rank="quiet" type="button" class="new-project" title={tip('New project', '⌘O')} onClick={() => open({ kind: 'open-workspace' })}><I n="plus" /><span class="lbl">New project</span></ActionKey>
+        {/* "+" at the end of the head line, beside the word it adds to, while there is a project; with none, the key in
+            the list says in words what it does, so a person new to the app finds it where the projects will stand. */}
+        <div class="sec"><span class="sec-name">Projects</span>
+          {projects.length > 0 && <ActionKey rank="quiet" square type="button" class="sec-add" title={tip('New project', '⌘O')} aria-label="New project" onClick={newProject}><I n="plus" /></ActionKey>}
+        </div>
+        {projects}
+        {projects.length === 0 && <ActionKey rank="quiet" type="button" class="new-project" title={tip('New project', '⌘O')} onClick={newProject}><I n="plus" /><span class="lbl">New project</span></ActionKey>}
         {records.allRecords('projects').filter(({target,row}) => target !== records.activeTarget && row.kind === 'scratch' &&
           [...records.forTarget(target).terminals.values()].some(t => t.project_id === row.id || t.project_id == null)).map(({target,row}) =>
-          <Workspace key={recordKey(target,row.id)} id={row.id} name={row.name} loose
+          <Workspace key={recordKey(target,row.id)} id={row.id} name={row.name} loose scratch
             members={[{target, project_id:row.id, checkout:row.folder, name:row.name}]} />)}
-        <Workspace id={scratch?.id ?? LOOSE} name={scratch?.name ?? 'Scratch'} loose={!!scratch} />
+        <Workspace id={scratch?.id ?? LOOSE} name={scratch?.name ?? 'Scratch'} loose={!!scratch} scratch />
       </nav>
       <SidebarFoot />
+      <SideEdge />
     </aside>
   );
 }

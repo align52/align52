@@ -388,10 +388,17 @@ export class Engine {
 // Reflow once the pointer pauses rather than on every frame of a drag (1.2's queueFit).
 const pending = new Set<Engine>();
 let fitTimer = 0;
+// While the person drags the sidebar's edge the terminals keep their size, however long the pointer pauses, and take the
+// new one once when the edge is let go (sidebar.tsx SideEdge).
+let fitsHeld = false;
 export function queueFit(e: Engine) {
   pending.add(e);
   clearTimeout(fitTimer);
-  fitTimer = window.setTimeout(flushFits, 100);
+  if (!fitsHeld) fitTimer = window.setTimeout(flushFits, 100);
+}
+export function holdFits(on: boolean) {
+  fitsHeld = on;
+  if (!on) flushFits();
 }
 export function flushFits() {
   clearTimeout(fitTimer);

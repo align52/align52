@@ -25,7 +25,7 @@ html{background:var(--bg)}
 .tree{flex:0 1 auto;min-height:0;overflow:auto;padding:var(--sp2) 0 var(--sp2);
   --fold-w:20px;
   --side-indent:calc(var(--sp1) + var(--fold-w) + var(--optical-inset));
-  --project-gap:18px;
+  --project-gap:var(--sp2);
   --told-mark:26px;
   --compact-state-w:round(48px * var(--ts), 1px)}
 .row{position:relative;display:flex;align-items:center;gap:var(--sp2);width:100%;min-width:0;height:var(--row-h);padding:0 var(--sp3) 0 var(--sp4);font:var(--f-small);color:var(--fg2);white-space:nowrap}
@@ -37,8 +37,18 @@ button.row:active{background:var(--sel)}
 :is(.row,.tab,.line,.file,.tree button,.tabs .tab-add,.tabs .x,.pv-h button,.terminal-find button,.set-nav button):focus-visible{outline-offset:-2px}
 .row.s{align-items:baseline;align-content:center}
 .row.s>:is(.i,.st,.bgi){align-self:center}
-.sec{display:flex;align-items:center;justify-content:space-between;height:30px;margin-top:var(--sp2);padding:0 var(--sp2) 0 var(--sp4);font:var(--f-section);color:var(--fg2)}
+.sec{display:flex;align-items:center;justify-content:space-between;gap:var(--sp1);height:30px;margin-top:var(--sp2);padding:0 var(--sp2) 0 var(--sp4);font:var(--f-section);color:var(--fg2);white-space:nowrap}
 .tree>.sec:first-child{margin-top:0}
+.sec-name{min-width:0;overflow:hidden;text-overflow:ellipsis}
+/* "New project" at the end of the Projects head line (sidebar.tsx Sidebar), always there while a project is: quiet, its
+   plus in the row's trailing place where a project's own keys stand. */
+.sec>.sec-add{flex:none;color:var(--fg2)}
+/* The edge between the sidebar and the workspace (sidebar.tsx SideEdge): a band over the sidebar's border that a pane's
+   divider has too (.divider), lit under the pointer and while held; the keyboard's ring when focused. */
+.side-edge{position:absolute;z-index:var(--layer-menu);top:0;bottom:0;right:-5px;width:9px;cursor:col-resize;outline-offset:-2px;touch-action:none;app-region:no-drag}
+.side-edge::after{content:"";position:absolute;inset:0 3px}
+.side-edge:is(:hover,.held)::after{background:color-mix(in srgb,var(--accent) 35%,transparent)}
+.win[data-slide] .side-edge{pointer-events:none}
 .sec .ib{opacity:0}
 .side:hover .sec .ib,.sec .ib:focus-visible{opacity:1}
 /* The update notice (update.tsx): one row the foot's height above the sidebar's foot, there only while a new version or
@@ -68,8 +78,11 @@ button.row:active{background:var(--sel)}
 /* Grouping by nearness only: no vertical guide line and no hairline under a project name. Sessions sit tight under
    their project name; the next project stands clearly further away. */
 .ws{position:relative;padding-bottom:0}
-.ws+.ws,.ws+.new-project{margin-top:var(--project-gap)}
-.new-project+.ws{margin-top:var(--sp3)}
+.ws+.ws{margin-top:var(--project-gap)}
+/* Scratch, the place for sessions in no project, is the last group and not a project: after a full-width hairline, its
+   name in the quieter colour until it is the place in front. */
+.tree>:not(.scratch)+.ws.scratch{margin-top:var(--sp2);padding-top:var(--sp2);border-top:var(--hairline) solid var(--line)}
+.ws.scratch>.row.w:not(.on,:hover) .name{color:var(--fg2)}
 .ws>.row.w+.srow{margin-top:var(--optical-inset)}
 .row.w{padding:0 var(--sp3) 0 var(--sp1);gap:0;color:var(--fg)}
 .row.w .fold{flex:none;display:inline-grid;place-items:center;width:var(--fold-w);height:var(--row-h);margin-right:var(--optical-inset);color:var(--fg3)}
@@ -78,7 +91,8 @@ button.row:active{background:var(--sel)}
 .row.w .name{display:grid;grid-template-columns:minmax(0,1fr);grid-auto-flow:column;grid-auto-columns:max-content;column-gap:var(--sp1);align-items:center;align-content:center;flex:1;min-width:0;height:100%;font:var(--f-label);text-align:left}
 .row.w .name>.lbl{display:block;line-height:inherit}
 .row.w.on .name{color:var(--fg)}
-.new-project{align-self:flex-start}
+.new-project{align-self:flex-start;max-width:calc(100% - var(--sp2));margin-left:var(--sp1);white-space:nowrap}
+.new-project>.lbl{min-width:0;overflow:hidden;text-overflow:ellipsis}
 /* Sessions start at the left edge of their project's name (not under the fold chevron). */
 .row.s{display:grid;grid-template-columns:16px minmax(0,1fr);grid-auto-flow:column;grid-auto-columns:max-content;padding-left:var(--side-indent);gap:var(--sp1)}
 .row.s>.st{width:16px;height:16px;--ring-px:16}
