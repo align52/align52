@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { offersSignIn, signInArgv, signInCommand, signInStrip, signInWaits, signInWords } from './agent-signin.ts';
+
+const out = { supported: true, installed: true, command_fails: null, checks: true, signed_in: false };
+const ssh = { hop: 'ssh', sandbox: false };
+
+test('the sign-in is offered only where the agent is there, runs, and says it is not signed in', () => {
+  assert.equal(offersSignIn('claude', out, ssh), true);
+  assert.equal(offersSignIn('codex', out, { hop: 'wsl', sandbox: false }), true);
+  // Signed in, or it could not be told: nothing is offered.
+  assert.equal(offersSignIn('claude', { ...out, signed_in: true }, ssh), false);
+  assert.equal(offersSignIn('claude', { ...out, signed_in: null }, ssh), false);
+  assert.equal(offersSignIn('claude', { ...out, checks: false }, ssh), false);
+  // Not there, not running there, or started with a command of the person's that fails: the set-up's business.
+  assert.equal(offersSignIn('claude', { ...out, installed: false }, ssh), false);
+  assert.equal(offersSignIn('claude', { ...out, supported: false }, ssh), false);
+  assert.equal(offersSignIn('claude', { ...out, command_fails: 'No program claude.' }, ssh), false);
+  assert.equal(offersSignIn('claude', undefined, ssh), false);
+  // A sandbox, a person's own container, this computer: never.
+  assert.equal(offersSignIn('claude', out, { hop: 'ssh', sandbox: true }), false);
+  assert.equal(offersSignIn('claude', out, { hop: 'docker', sandbox: false }), false);
+  assert.equal(offersSignIn('claude', out, { hop: undefined, sandbox: false }), false);
+  // An agent that signs in when it starts, or one Align52 has no command for.
+  assert.equal(offersSignIn('pi', out, ssh), false);
+  assert.equal(offersSignIn('agy', out, ssh), false);
+  assert.equal(offersSignIn('fixture', out, ssh), false);
+});
+
+test('the terminal runs the agent’s own sign-in command and carries no secret', () => {
+  assert.equal(signInCommand('claude'), 'claude auth login');
+  assert.equal(signInCommand('codex'), 'codex login');
+  assert.equal(signInCommand('opencode'), 'opencode auth login');
+  assert.equal(signInArgv('pi'), undefined);
+  const argv = signInArgv('claude')!;
+  const script = argv[2] ?? '';
+  assert.deepEqual(argv.slice(0, 2), ['sh', '-c']);
+  assert.equal(argv.length, 3);
+  assert.ok(script.startsWith("printf '$ %s\\n' 'claude auth login';"), script);
+  assert.ok(script.endsWith('; exec claude auth login'), script);
+  assert.ok(script.includes('PATH="$PATH:$HOME/.local/bin:$HOME/.opencode/bin"'), script);
+  // Nothing in it sets an opener, a token or a key: the environment's terminals have the opener already.
+  assert.ok(!/BROWSER|TOKEN|KEY|https?:/i.test(script), script);
+});
+
+test('the strip says what the key does, where the sign-in is kept and who can use it', () => {
+  const offer = signInStrip(undefined, 'Claude Code', 'build-box');
+  assert.deepEqual(offer, {
+    tone: 'asks',
+    title: 'Claude Code is not signed in on build-box',
+    sub: 'Its own sign-in runs on build-box and opens its page in your browser here. The sign-in is then kept on build-box, where every program that runs as you can use it.',
+    keys: ['sign-in'],
+    waits: true,
+    closes: true,
+  });
+  assert.equal(signInWords.key('build-box'), 'Sign in on build-box');
+  const signing = signInStrip({ phase: 'signing' }, 'Claude Code', 'build-box');
+  assert.equal(signing.title, 'Signing in to Claude Code on build-box');
+  assert.deepEqual(signing.keys, ['stop']);
+  assert.equal(signing.closes, false);
+  // While it runs, the line of the page it opened shows over it; the offer and an unfinished sign-in wait.
+  assert.equal(signing.waits, false);
+  assert.equal(signInWaits({ phase: 'signing' }), false);
+  assert.equal(signInWaits(undefined), true);
+  assert.equal(signInWaits({ phase: 'ended' }), true);
+  assert.equal(signInWaits({ phase: 'signed-in' }), false);
+  const done = signInStrip({ phase: 'signed-in' }, 'Claude Code', 'build-box');
+  assert.equal(done.title, 'Claude Code is signed in on build-box');
+  assert.equal(done.waits, false, 'a line that only tells leaves by itself');
+  assert.ok(/kept on build-box, where every program that runs as you can use it/.test(done.sub), done.sub);
+  const late = signInStrip({ phase: 'timed-out' }, 'Claude Code', 'build-box');
+  assert.equal(late.title, 'Claude Code is not signed in on build-box');
+  assert.ok(/did not answer in ten minutes/.test(late.sub), late.sub);
+  assert.deepEqual(late.keys, ['again']);
+  const ended = signInStrip({ phase: 'ended' }, 'Codex', 'build-box');
+  assert.ok(/Codex still says it is not signed in/.test(ended.sub), ended.sub);
+});

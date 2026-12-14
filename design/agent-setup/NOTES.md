@@ -332,7 +332,8 @@ Five points where a core that copies itself onto other machines usually fails, e
 **2. Signing an agent in on a machine without a browser.**
 
 - Sections 1 and 6 are the answer: the page opens in the person's browser on this computer and the answer is carried to the environment's port. No sign-in file is ever copied.
-- Not handled: the offer to sign in when an agent on an environment is not signed in; signing in once for all sandboxes; a key through Align52. None of it was tried with a real sign-in.
+- Built (package `signin`): the offer to sign in. A session on a WSL distribution or an SSH machine whose agent (Claude Code, Codex, OpenCode) is there and whose own status command says it is not signed in carries one line at the foot of its pane: "{agent} is not signed in on {environment}", "Its own sign-in runs on {environment} and opens its page in your browser here. The sign-in is then kept on {environment}, where every program that runs as you can use it.", with "Sign in on {environment}" and a close key. The key runs the agent's own sign-in command (`claude auth login`, `codex login`, `opencode auth login`) in a new tab there; its page opens and its answer comes back as in sections 1 and 6. When the command ends the agent's status is looked at once: signed in, the tab leaves and a line says so and leaves by itself; not, the offer returns with why. Align52 ends a command that waited ten minutes. It holds no secret: the agent writes its sign-in itself (`ui/src/workspace/agent-signin.ts`). Proven with a stand-in agent in a container; not tried in the app against a real environment, nor with a real sign-in.
+- Not handled: signing in once for all sandboxes; a key through Align52. How the token reaches a sandbox and how it reaches the vault are open (the report of package `signin`).
 
 **3. A project on a Windows drive under WSL is slow.**
 
@@ -362,7 +363,7 @@ Five points where a core that copies itself onto other machines usually fails, e
 6. Sandboxes on a Linux computer: make files in `/work` belong to the person (run as their id, or Podman's `keep-id`), with a test on Linux.
 7. A person's own container as an environment: say at adding that the core's data and the agents' sign-ins are gone when the container is built again, or keep them in a volume the person agrees to. The telling is built (package `notices`); the volume is not.
 8. A proof case for a preview in a sandbox; sweep volumes after a crash.
-9. From sections 1 and 7: the sign-in offer on environments, one sign-in for all sandboxes, a key through Align52.
+9. From sections 1 and 7: one sign-in for all sandboxes, a key through Align52. (The sign-in offer on environments is built: section "Where a design like this breaks", 2.)
 10. Statistics across environments (below; the joining in the window is built, the sandbox's hand-over and the price list for environments are not).
 11. Two accounts for one agent (below).
 12. Agents that run on another maker's subscription (below).

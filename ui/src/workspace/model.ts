@@ -11,6 +11,7 @@ import { pageClient, pageLive, laptopSettingsReady } from './target-pages.ts';
 import { envStore, type MissingAgentView } from './environments.ts';
 import { offersSetup, setupReason, setupStopped, setupWords, type SetupView } from './agent-setup.ts';
 import { bringEnded, bringSetup, bringsTo, offersBring, planHolds, type BringPlace, type BringStep } from './agent-bring.ts';
+import { offersSignIn, SIGN_IN_LIMIT_MS, SIGNED_IN_MS, signInArgv, signInWords, type SignInRun } from './agent-signin.ts';
 import { cancelEnvironment, connectEnvironment, isRemoteTab, tabTargetOf } from './environments-live.ts';
 import { isSandboxDiffTab, sandboxIdFromDiffTab, sandboxStore } from './sandbox.ts';
 import { startSandboxRequest } from './sandbox-live.ts';
@@ -409,6 +410,7 @@ export function reconcile(widening?: boolean) {
     ui.openErrors.delete(id);
   }
   followSetups();
+  followSignIns();
 }
 
 // ——— What a terminal is doing ———
@@ -1383,7 +1385,8 @@ function followSetups() {
  *  leaves. Anything else: the failure, with its reason, under the installer's last lines.
  *
  *  The second half of “Bring my agents”: once the agent has started, the foot of its pane may offer to bring the
- *  person's setup (`offerBring`), which waits for the person's key. Signing the agent in is not built here. */
+ *  person's setup (`offerBring`), which waits for the person's key. Where it says it is not signed in there, the
+ *  foot offers that first (`signInAt`). */
 async function setupEnded(setup: SetupView, state: 'exited' | 'lost', exit: number | null) {
   const { id, project, offer } = setup;
   if (!envStore.setups.has(id)) return;
@@ -1493,6 +1496,103 @@ export function closeBring(pane: string) {
   if (brings.get(pane)?.step.phase === 'bringing') return;
   brings.delete(pane);
   redraw();
+}
+
+// ——— Signing an agent in on an environment (design/agent-setup/NOTES.md §1; agent-signin.ts) ———
+
+/** The sign-ins started from the offer, by `target/agent`. Each holds only where its terminal is: no secret. */
+export const signIns = new Map<string, SignInRun>();
+/** The offers the person closed, by `target/agent`, until the window is opened again. */
+const signInsClosed = new Set<string>();
+const signInKey = (target: TargetId, agent: string) => `${target}/${agent}`;
+
+/** What the foot of a pane shows of signing in, for the tab `id` in front on `target`: the sign-in started for its agent
+ *  (also under the sign-in's own tab), or the offer when the environment's core says the session's agent is not signed
+ *  in. The offer leaves by itself as soon as that core says it is signed in. */
+export function signInAt(id: string, target: TargetId, agent: string | undefined) {
+  if (target === LOCAL_TARGET) return undefined;
+  const run = [...signIns.values()].find((r) => r.target === target && (r.terminal === id || r.agent === agent));
+  const env = envStore.environmentById(target);
+  const name = agentName(run?.agent ?? agent ?? '');
+  const where = env?.name ?? 'the environment';
+  if (run) return { key: signInKey(target, run.agent), run, agent: run.agent, name, env: where };
+  if (!agent || signInsClosed.has(signInKey(target, agent))) return undefined;
+  const found = records.forTarget(target).agents.get(agent);
+  if (!offersSignIn(agent, found, { hop: env?.hops.at(-1)?.kind, sandbox: !!env?.sandbox })) return undefined;
+  return { key: signInKey(target, agent), run: undefined, agent, name, env: where };
+}
+
+/** “Sign in on {environment}”: the agent's own sign-in command in a new tab of `pane`, on the environment, as the
+ *  person. Its page opens by itself, since its terminal is the session in front (host targets/pages.rs). */
+export function signInOnEnvironment(target: TargetId, agent: string, project: string, pane: string) {
+  const argv = signInArgv(agent);
+  const key = signInKey(target, agent);
+  if (!argv || signIns.get(key)?.phase === 'signing') return;
+  const id = uuid7();
+  envStore.tabTarget.set(id, target);
+  ui.starting.set(id, { project: project === LOOSE ? null : project, argv, title: signInWords.tab(agentName(agent)) });
+  setLayout(project, (l) => L.open(l, id, pane));
+  focusTerminal(id);
+  signIns.set(key, { target, agent, project, terminal: id, phase: 'signing', started: Date.now() });
+  signInsClosed.delete(key);
+  redraw();
+  // Claude Code waits for the browser without end: Align52 ends its command after ten minutes.
+  setTimeout(() => {
+    const run = signIns.get(key);
+    if (run?.terminal !== id || run.phase !== 'signing') return;
+    signIns.set(key, { ...run, phase: 'timed-out' });
+    redraw();
+    void closeTerminal(run.project, id, 'stop');
+  }, SIGN_IN_LIMIT_MS);
+}
+
+/** “Stop”: ends the sign-in command as any running terminal is ended; nothing is kept, and the offer returns. */
+export function stopSignIn(key: string) {
+  const run = signIns.get(key);
+  if (run?.phase === 'signing') void closeTerminal(run.project, run.terminal, 'stop');
+}
+
+/** The close key: the offer, or a sign-in that did not finish, goes from the pane until the window opens again. */
+export function closeSignIn(key: string) {
+  if (signIns.get(key)?.phase === 'signing') return;
+  signIns.delete(key);
+  signInsClosed.add(key);
+  redraw();
+}
+
+const signInSettling = new Set<string>();
+/** The sign-in terminals whose end was looked at: each is looked at once. */
+const signInLooked = new Set<string>();
+/** Follows the sign-in commands: one that has ended is followed by one look at whether the agent is signed in there
+ *  now. Signed in: its tab leaves, and a line says so and leaves by itself. Not: the offer again, with why. */
+function followSignIns() {
+  for (const [key, run] of signIns) {
+    if (run.target !== records.activeTarget || (run.phase !== 'signing' && run.phase !== 'timed-out') || signInSettling.has(key)) continue;
+    if (signInLooked.has(run.terminal)) continue;
+    const t = records.terminals.get(run.terminal);
+    if (!t || t.state === 'running') continue;
+    signInSettling.add(key);
+    signInLooked.add(run.terminal);
+    // Only looks: the agent's own status command on the environment (“What Align52 keeps to” 3).
+    void call('agents.detect', { agents: [run.agent], unchecked: false })
+      .then((r) => r.agents.find((a) => a.id === run.agent), () => undefined)
+      .then((found) => {
+        if (signIns.get(key)?.terminal !== run.terminal) return;
+        if (found?.signed_in === true) {
+          const done: SignInRun = { ...run, phase: 'signed-in' };
+          signIns.set(key, done);
+          closed(run.project, run.terminal);
+          setTimeout(() => { if (signIns.get(key) === done) { signIns.delete(key); redraw(); } }, SIGNED_IN_MS);
+        } else if (run.phase === 'signing') {
+          // Stopped by the person, or ended by itself without a sign-in: the offer again, with what happened.
+          const stopped = t.exit === null || t.exit === 129 || t.exit === 130 || t.exit === 143;
+          if (stopped) signIns.delete(key);
+          else signIns.set(key, { ...run, phase: 'ended' });
+        }
+        redraw();
+      })
+      .finally(() => signInSettling.delete(key));
+  }
 }
 
 export function textSizeBy(id: string, change: 1 | -1 | 0) {

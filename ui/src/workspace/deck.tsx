@@ -13,6 +13,8 @@ import { PageStripAt, pageFootLine } from './page-strips.tsx';
 import { footLine } from './strips.ts';
 import { BringStrip } from './agent-bring-strip.tsx';
 import { DriveStripAt, considerDrive, driveFootLine } from './drive-strip.tsx';
+import { SignInStrip } from './agent-signin-strip.tsx';
+import { signInWaits } from './agent-signin.ts';
 // A workspace on screen: panes placed from the layout tree, each a tab bar over its terminal, with the question or
 // the result its session has in a strip under the terminal; dividers that resize and balance; tabs that drag onto a
 // terminal to share its space, or onto tabs to join them. Nothing else: no per-pane toolbar, no status strip, no
@@ -32,6 +34,7 @@ import {
   endedSays, readSoon, records, redraw, rememberProjectPages, resultOf, resumeSession, retryRemoteTab, runs, sessionOf, setLayout, show, store, startAgent, textSize, textSizeBy, thoughtOf, ui, unheard,
   homeLabel, moveToOpenWindow, moveToWindow, putBack, tabWindow, setUpAgent, setUpAgain, stopSetup,
   sandboxAsks, openSandboxAsk, closeSandboxAsk, brings, bringMySetup, closeBring,
+  signInAt, signInOnEnvironment, stopSignIn, closeSignIn,
 } from './model.ts';
 import { COMMANDS } from '../keys.ts';
 import { EndingRows } from './countdown.tsx';
@@ -261,8 +264,12 @@ function Pane({ project, pane, index, sizes, focused, boardPages }: { boardPages
   const folder = records.projects.get(project)?.folder;
   useEffect(() => { if (focused) considerDrive(project); }, [focused, project, folder]);
   const driveLine = focused ? driveFootLine(project) : undefined;
-  const foot = footLine<'sandbox' | 'bring' | 'page' | 'drive'>([
+  // The offer to sign the session's agent in where it runs, or the sign-in it started (agent-signin.ts).
+  const signIn = id && !isSpecialTab && !hasRemotePane && !setup ? signInAt(id, activeTarget, s?.agent) : undefined;
+  const foot = footLine<'sandbox' | 'bring' | 'page' | 'drive' | 'signin'>([
     sandboxAsk && { key: `sandbox:${sandboxAsk.id}`, waits: true, value: 'sandbox' },
+    // While its command runs it gives way to the line of the page it opened, which says where that page opened.
+    signIn && { key: `signin:${signIn.key}`, waits: signInWaits(signIn.run), value: 'signin' },
     bring && { key: `bring:${pane.id}:${bring.target}`, waits: bring.step.phase !== 'done', value: 'bring' },
     pageLine && { ...pageLine, value: 'page' },
     driveLine && { ...driveLine, value: 'drive' },
@@ -359,6 +366,9 @@ function Pane({ project, pane, index, sizes, focused, boardPages }: { boardPages
         onOpen={() => openSandboxAsk(sandboxAsk)} onClose={() => closeSandboxAsk(sandboxAsk)} />}
       {foot === 'page' && id && <PageStripAt terminal={id} />}
       {foot === 'drive' && <DriveStripAt project={project} />}
+      {foot === 'signin' && signIn && <SignInStrip run={signIn.run} name={signIn.name} env={signIn.env}
+        onSignIn={() => signInOnEnvironment(activeTarget, signIn.agent, project, pane.id)} onStop={() => stopSignIn(signIn.key)}
+        onClose={() => closeSignIn(signIn.key)} />}
       {foot === 'bring' && bring && <BringStrip step={bring.step} env={envStore.environmentById(bring.target)?.name ?? 'the environment'}
         onBring={() => void bringMySetup(pane.id)} onClose={() => closeBring(pane.id)} />}
     </section>
