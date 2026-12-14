@@ -46,6 +46,7 @@ import {
 } from './model.ts';
 import { envStore } from './environments.ts';
 import { loadEnvironments, setCueSnapshotter, tabTargetOf, wireEnvironmentEvents } from './environments-live.ts';
+import { tellFront, wirePageStrips } from './page-strips.tsx';
 import { isSandboxDiffTab, sandboxDiffTab, sandboxStore } from './sandbox.ts';
 import { consumePendingSandboxDiff, loadSandboxes, wireSandboxEvents } from './sandbox-live.ts';
 import type { Where } from '../client.ts';
@@ -475,6 +476,7 @@ function App() {
       sidebarKeyFocus = undefined;
     }
     tellShows(project);
+    tellFront();
   });
   // A workspace's own window is named for its workspace, and goes when the workspace is closed.
   const name = ui.only ? records.projects.get(ui.only)?.name : undefined;
@@ -642,6 +644,7 @@ void listen<{ do: string; at?: string; id?: string; low?: boolean; url?: string;
 });
 void askUpdate();
 wireEnvironmentEvents();
+wirePageStrips();
 wireSandboxEvents();
 setCueSnapshotter(() => [...records.terminals.keys()].map((id) => ({ target: tabTargetOf(id), id, cue: cue(id) })));
 const environmentsLoaded = loadEnvironments().catch(() => []);

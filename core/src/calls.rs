@@ -96,13 +96,16 @@ fn handler(name: Name) -> Option<Handler> {
         }
         #[cfg(unix)]
         Name::RemoteOpen => |cx, args| later::<call::RemoteOpen>(cx, args, crate::remote::open),
+        #[cfg(unix)]
+        Name::RemotePage => |cx, args| later::<call::RemotePage>(cx, args, crate::remote::page),
         #[cfg(not(unix))]
         Name::FsList
         | Name::RemoteBind
         | Name::RemoteKeyGrant
         | Name::RemoteKeyInput
         | Name::RemoteKeyOutput
-        | Name::RemoteOpen => return None,
+        | Name::RemoteOpen
+        | Name::RemotePage => return None,
         Name::Sub => |cx, args| now::<call::Sub>(cx, args, records::sub),
         Name::Put => |cx, args| {
             let network = args

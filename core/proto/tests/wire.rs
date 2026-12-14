@@ -734,6 +734,13 @@ fn every_call_round_trips() {
         (),
         seen,
     );
+    let page = remote::OpenPage {
+        address: "https://example.com/login/device?code=made-up".into(),
+        program: Some("gh".into()),
+    };
+    // The address carries one-time values: `Debug` never prints it.
+    assert!(!format!("{page:?}").contains("example.com"));
+    round_trip::<call::RemotePage>(page, (), seen);
     for (unless, stream) in [
         (None, Some(diff.stream)),
         (Some("18a9c2f0-4d2".to_owned()), None),
@@ -1003,7 +1010,7 @@ fn every_call_round_trips() {
 
     seen.dedup();
     assert_eq!(seen.as_slice(), Name::ALL, "every call in table order");
-    assert_eq!(Name::ALL.len(), 94);
+    assert_eq!(Name::ALL.len(), 95);
 }
 
 #[test]
@@ -1118,6 +1125,7 @@ fn access_follows_the_authorization_table() {
             "session.page_hook",
             "session.usage",
             "session.turn_usage",
+            "remote.page",
         ]
     );
     assert_eq!(

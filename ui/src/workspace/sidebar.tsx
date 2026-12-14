@@ -16,6 +16,7 @@ import { pageLive } from './target-pages.ts';
 import { LOCAL_TARGET, recordKey } from '../client.ts';
 import { type SessionEnvPresentation, envStore } from './environments.ts';
 import { isRemoteTab, tabTargetOf } from './environments-live.ts';
+import { pageWaits, reopenPage } from './page-strips.tsx';
 import { BrandMark, I, Key, Ring, Seat, madeAt, when } from '../ui.tsx';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { Clock, Shimmer, fontOf, roomBeside, wholeWords } from '../craft/index.tsx';
@@ -150,6 +151,9 @@ function Session({ project, id, bg, source = records.activeTarget }: { project: 
     ...(live ? [{ text: 'Stop session', do: act('stop') }] : []),
     '-' as const, { text: 'Close tab', ...(selected ? { key: '⌘W' } : {}), do: act('close') },
   ];
+  // A page a program asked for waits in this session: a quiet sign on the row, and choosing the row shows its strip again.
+  const pageAsks = pageWaits(target, id);
+  const choose = pageAsks ? () => (reopenPage(target, id), primary?.()) : primary;
   const seatState = envPres.missingAgent || remoteTab
     ? 'shell' as const
     : envPres.offline && envPres.lastSeenState
@@ -166,7 +170,7 @@ function Session({ project, id, bg, source = records.activeTarget }: { project: 
   return (
     <><div class="srow" data-id={id} data-target={target !== LOCAL_TARGET ? target : undefined}>
       <button type="button" class={`row s${selected ? ' sel' : ''}${bg ? ' bg' : ''}${shell ? ' shl' : ''}${told ? ' told' : ''}${compact ? ' compact' : ''}${envPres.offline ? ' offline' : ''}`}
-        data-s={seatState} data-offline={envPres.offline || undefined} data-remote-state={hasRemoteState || undefined} data-id={id} disabled={!available && !remoteTab} onClick={primary}
+        data-s={seatState} data-offline={envPres.offline || undefined} data-remote-state={hasRemoteState || undefined} data-id={id} disabled={!available && !remoteTab} onClick={choose}
         data-reveal={told ? 'down' : undefined}
         onContextMenu={(e) => available && popup(e, menu)} onKeyDown={(e) => {
           if (available && s && e.key.toLowerCase() === 'i' && !e.metaKey && !e.ctrlKey) { e.preventDefault(); act('details')(); }
@@ -186,6 +190,7 @@ function Session({ project, id, bg, source = records.activeTarget }: { project: 
           <span class="lbl" title={name}>{name}</span>
         )}
         {!told && envPres.tag && <span class="env-tag">{envPres.tag}</span>}
+        {pageAsks && <span class="page-asks" role="img" aria-label="Asks to open a page" title="Asks to open a page. Choose the session to see which, and to open it or not." />}
         {bg && <span class="bgi" title="Running in background"><I n="bg" /></span>}
         {told && !hasRemoteState && !envPres.tag && <ToldTime target={source} id={id} />}
         {compact && <CompactState target={source} id={id} envPres={envPres} />}

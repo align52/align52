@@ -58,6 +58,26 @@ pub struct OpenFolder {
     pub path: String,
 }
 
+/// `remote.page`: a program in a session on an environment asked for a
+/// browser. The address goes to the laptop, which alone decides whether it
+/// opens (`host/src/targets/pages.rs`). It carries one-time values, so it is
+/// never printed: not in a log, and not by `Debug`.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable))]
+pub struct OpenPage {
+    pub address: String,
+    /// The program that asked, as the stand-in opener found it. Only shown.
+    pub program: Option<String>,
+}
+
+impl std::fmt::Debug for OpenPage {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("OpenPage")
+            .field("program", &self.program)
+            .finish_non_exhaustive()
+    }
+}
+
 /// The ordinary command and a presence bit suffice on a remote environment.
 /// Only an explicitly selected agent in a registered sandbox can receive a prefix.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]

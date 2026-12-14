@@ -127,6 +127,8 @@ export class Engine {
     // Queue those keys with the launch text. Replies to queries in history stay muted.
     this.term.onData((data) => {
       if (!this.reply && (this.stream || this.opening)) this.type(data);
+      // A strip that only tells at the foot of this session's pane leaves when the person types (page-strips.tsx).
+      if (!this.reply) dispatchEvent(new CustomEvent('align52-typed', { detail: this.id }));
     });
     this.term.onBinary((data) => this.write(Uint8Array.from(data, (c) => c.charCodeAt(0))));
     // The app's keys are the application menu's and the page's, never input (keys.ts `ours`).

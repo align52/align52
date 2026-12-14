@@ -1393,6 +1393,18 @@ export type Offset = number;
 export type OpenFolder = { path: string, };
 
 /**
+ * `remote.page`: a program in a session on an environment asked for a
+ * browser. The address goes to the laptop, which alone decides whether it
+ * opens (`host/src/targets/pages.rs`). It carries one-time values, so it is
+ * never printed: not in a log, and not by `Debug`.
+ */
+export type OpenPage = { address: string,
+/**
+ * The program that asked, as the stand-in opener found it. Only shown.
+ */
+program?: string | null, };
+
+/**
  * `preview.open`: shows a file, or a web address of this machine, beside
  * a terminal. The same target beside the same terminal again is the
  * preview it already has.
@@ -3016,6 +3028,7 @@ export type Calls = {
   "remote.key_input": { args: KeyStream; result: Opened; access: "device" };
   "remote.key_output": { args: KeyStream; result: Opened; access: "device" };
   "remote.open": { args: OpenFolder; result: null; access: "anyone" };
+  "remote.page": { args: OpenPage; result: null; access: "session" };
   "file.read": { args: ReadFile; result: FileRead; access: "device" };
   "preview.open": { args: OpenPreview; result: PreviewId; access: "either" };
   "input": { args: Input; result: null; access: "device" };

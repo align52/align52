@@ -271,6 +271,7 @@ async fn serve_mux(
                 "containers".into(),
                 "key_use".into(),
                 "open_folder".into(),
+                "open_page".into(),
             ],
             link: Some(link),
         })?,
@@ -330,6 +331,7 @@ async fn serve_mux(
                 }
                 reply @ (Message::KeyResult { .. }
                 | Message::FolderOpened { .. }
+                | Message::PageTaken { .. }
                 | Message::Error {
                     id: Some(_),
                     channel: None,

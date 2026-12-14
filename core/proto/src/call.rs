@@ -148,6 +148,10 @@ table! {
     RemoteKeyInput "remote.key_input" Device (crate::remote::KeyStream) -> crate::frame::Opened;
     RemoteKeyOutput "remote.key_output" Device (crate::remote::KeyStream) -> crate::frame::Opened;
     RemoteOpen "remote.open" Anyone (crate::remote::OpenFolder) -> ();
+    // A stand-in opener's request, with its terminal's session token: the
+    // laptop is asked to open a page, and decides alone. (A doc comment here
+    // would mark the call deprecated in protocol.ts.)
+    RemotePage "remote.page" Session (crate::remote::OpenPage) -> ();
     FileRead "file.read" Device (crate::args::ReadFile) -> crate::args::FileRead;
     PreviewOpen "preview.open" Either (crate::args::OpenPreview) -> crate::ids::PreviewId;
     // Input

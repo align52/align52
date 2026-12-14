@@ -9,6 +9,7 @@ import { MissingAgentPane, RolloutPane, SetupStrip, SignInPane } from './remote-
 import { isSandboxDiffTab, sandboxIdFromDiffTab } from './sandbox.ts';
 import { PendingSandboxStrip, SandboxBar, SandboxDiffPane } from './sandbox-pane.tsx';
 import { SandboxAskStrip } from './sandbox-ask-strip.tsx';
+import { PageStripAt } from './page-strips.tsx';
 // A workspace on screen: panes placed from the layout tree, each a tab bar over its terminal, with the question or
 // the result its session has in a strip under the terminal; dividers that resize and balance; tabs that drag onto a
 // terminal to share its space, or onto tabs to join them. Nothing else: no per-pane toolbar, no status strip, no
@@ -336,6 +337,7 @@ function Pane({ project, pane, index, sizes, focused, boardPages }: { boardPages
       ) : q ? <QuestionStrip q={q} terminal={id} /> : hasResultChanges(th) && <ResultStrip t={th} />}
       {sandboxAsk && <SandboxAskStrip agent={agentName(sandboxAsk.agent)} project={projectName(sandboxAsk.project)} network={sandboxAsk.network}
         onOpen={() => openSandboxAsk(sandboxAsk)} onClose={() => closeSandboxAsk(sandboxAsk)} />}
+      {id && <PageStripAt terminal={id} />}
     </section>
   );
 }

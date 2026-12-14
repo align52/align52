@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { Strips, TELL_MS, pageStrip, stripKey, type PageSaid } from './strips.ts';
+
+function clock() {
+  let at = 1000;
+  return { now: () => at, pass: (ms: number) => { at += ms; } };
+}
+
+test('a strip that only tells leaves after six seconds or when the person types', () => {
+  const c = clock();
+  const strips = new Strips<string>(c.now);
+  let changes = 0;
+  strips.onchange = () => changes++;
+  strips.tell('a', 'Opened github.com in your browser');
+  assert.equal(strips.shown('a')?.value, 'Opened github.com in your browser');
+  assert.equal(strips.waits('a'), false, 'a telling strip puts no sign on the row');
+  c.pass(TELL_MS - 1);
+  assert.ok(strips.shown('a'));
+  c.pass(1);
+  assert.equal(strips.shown('a'), undefined, 'gone at six seconds, even before the timer runs');
+  strips.expire();
+  assert.equal(strips.shown('a'), undefined);
+
+  strips.tell('b', 'Not opened: http://192.168.1.20:8080');
+  strips.typed('other');
+  assert.ok(strips.shown('b'), 'typing in another session leaves it');
+  const before = changes;
+  strips.typed('b');
+  assert.equal(strips.shown('b'), undefined);
+  assert.ok(changes > before);
+  strips.expire();
+});
+
+test('a strip that asks waits, closes to the row sign, and comes back from the row', () => {
+  const c = clock();
+  const strips = new Strips<string>(c.now);
+  strips.ask('a', 'build-box asks to open github.com');
+  c.pass(TELL_MS * 10);
+  strips.typed('a');
+  assert.equal(strips.shown('a')?.asks, true, 'neither time nor typing takes a question away');
+  strips.close('a');
+  assert.equal(strips.shown('a'), undefined, 'closed, it is gone from the pane');
+  assert.equal(strips.waits('a'), true, 'and the row keeps its quiet sign');
+  strips.reopen('a');
+  assert.equal(strips.shown('a')?.value, 'build-box asks to open github.com');
+  // A newer strip in the same session takes the place of the question.
+  strips.tell('a', 'Opened example.com in your browser');
+  assert.equal(strips.waits('a'), false);
+  strips.ask('a', 'again');
+  strips.dropWhere((value) => value === 'again');
+  assert.equal(strips.waits('a'), false);
+  strips.close('a');
+  strips.expire();
+});
+
+const base: PageSaid = { target: 't1', terminal: 'x1', kind: 'opened', host: 'github.com', program: 'gh', environment: 'build-box', sandbox: false };
+
+test('the words of a page strip are the mockup’s', () => {
+  assert.deepEqual(pageStrip(base), {
+    tone: 'done', title: 'Opened github.com in your browser', sub: 'gh asked for it in this session on build-box.',
+    stop: { target: 't1', environment: 'build-box' },
+  });
+  assert.equal(pageStrip({ ...base, program: null })?.sub, 'A program asked for it in this session on build-box.');
+  // The line beside “Open in my browser” names the program, the environment and the host.
+  const behind = pageStrip({ ...base, kind: 'asks', why: 'behind', ask: 'q1' });
+  assert.equal(behind?.title, 'gh on build-box wants to open github.com');
+  assert.equal(behind?.sub, 'It asked while this session was not in front. Nothing was opened.');
+  assert.equal(behind?.ask, 'q1');
+  assert.equal(behind?.host, 'github.com');
+  assert.equal(pageStrip({ ...base, kind: 'asks', why: 'sandbox', ask: 'q2' })?.sub, 'It asked in a sandbox, which never opens a page by itself. Nothing was opened.');
+  assert.equal(pageStrip({ ...base, kind: 'asks', why: 'off', ask: 'q3' })?.sub, 'It asked while opening pages from build-box is switched off. Nothing was opened.');
+  assert.equal(pageStrip({ ...base, program: null, kind: 'asks', why: 'many', ask: 'q4' })?.title, 'A program on build-box wants to open github.com');
+  assert.equal(pageStrip({ ...base, kind: 'asks' }), undefined, 'a question without its key shows nothing');
+  const held = pageStrip({ ...base, kind: 'held', host: '192.168.1.20:8080', not_https: true, local: true, address: 'http://192.168.1.20:8080' });
+  assert.equal(held?.title, 'Not opened: http://192.168.1.20:8080');
+  assert.equal(held?.sub, 'gh on build-box asked for it; it is not https and points into the local network.');
+  assert.equal(held?.address, 'http://192.168.1.20:8080');
+  assert.equal(held?.stop, undefined);
+  assert.equal(pageStrip({ ...base, kind: 'settled' }), undefined);
+  assert.equal(stripKey('t1', 'x1'), 't1/x1');
+});

@@ -149,6 +149,13 @@ export interface EnvironmentBack {
   generation: number;
 }
 
+/** Settings › Agents › Open pages from environments in my browser, and the environments it is off for
+ *  (`host.environment_pages`, event `environment_pages_changed`). */
+export interface EnvironmentPages {
+  on: boolean;
+  off: TargetId[];
+}
+
 export interface EnvironmentsChanged {
   environments: Environment[];
 }
@@ -243,6 +250,12 @@ export type HostCalls = HostUpdateCalls & {
   'host.environment_answer': { args: { target: TargetId; attempt: string; prompt: string; answer: string | null }; result: Record<string, never> };
   'host.environment_folders': { args: { target: TargetId; path?: string; cursor?: string }; result: { path: string; entries: RemoteFolderEntry[]; next?: string; warning?: string } };
   'host.environment_containers': { args: { target: TargetId; runtime: Runtime }; result: { containers: RemoteContainer[] } };
+  /** Pages programs on environments ask for (host/src/targets/pages.rs): the switch, the session in front of this
+   *  window (none without a target), and the key of a page that waits. */
+  'host.environment_pages': { args: Record<string, never>; result: EnvironmentPages };
+  'host.environment_pages_set': { args: { on?: boolean; target?: TargetId; open?: boolean }; result: EnvironmentPages };
+  'host.environment_front': { args: { target?: TargetId; terminal?: string }; result: null };
+  'host.environment_page_open': { args: { ask: string }; result: { host: string | null } };
   /** Package R6 ephemeral container sandbox host calls. */
   'host.sandbox_list': { args: { project_id?: string }; result: { sandboxes: SandboxSummary[] } };
   'host.sandbox_start': {

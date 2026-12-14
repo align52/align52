@@ -58,7 +58,7 @@ type Frame =                                   // kind 0: one JSON object
 
 Calls without a mark are built in Phase 1; (2) and (3) name the phase that added the rest; "not built" marks those no phase has added yet. The protocol crate's test checks this table against the call names in `core/proto/src/call.rs`. The rebuild calls use the typed contract in `core/proto/src/project.rs`. Their implementations are listed below.
 
-| Area | Core calls (90: 71 built, 0 contract only, 14 retired, 5 not built) |
+| Area | Core calls (91: 72 built, 0 contract only, 14 retired, 5 not built) |
 | --- | --- |
 | Records | `sub`, `put`, `delete`, `history` |
 | Thoughts | `thought.capture`, `thought.stop`, `thought.retry`, `thought.read`, `thought.settle`, `thought.changes` |
@@ -71,7 +71,7 @@ Calls without a mark are built in Phase 1; (2) and (3) name the phase that added
 | Retired wire names | `look.add`, `projects.offer`, `projects.look`, `projects.find`, `route.hint`, `route.guess`, `route.preview`, `route.terms`, `placings.count`, `placings.clear`, `thought.start`, `question.focus`, `session.write_hint`, `project.scan` |
 | Project workspace | `agents.usage`, `usage.read`, `project.startup` |
 | Usage | `session.usage`, `session.turn_usage` |
-| Remote targets | `remote.project_bind`, `remote.board_apply`, `remote.board_anchor`, `remote.board_transfer`, `remote.board_give`, `remote.board_pending`, `fs.list`, `remote.agent_capture`, `remote.capture`, `remote.terminal`, `remote.bind`, `remote.key_grant`, `remote.key_input`, `remote.key_output`, `remote.open` |
+| Remote targets | `remote.project_bind`, `remote.board_apply`, `remote.board_anchor`, `remote.board_transfer`, `remote.board_give`, `remote.board_pending`, `fs.list`, `remote.agent_capture`, `remote.capture`, `remote.terminal`, `remote.bind`, `remote.key_grant`, `remote.key_input`, `remote.key_output`, `remote.open`, `remote.page` |
 | Files | `preview.open`, `file.read`, `result.export` (not built) |
 | Input and voice | `input`, `dictation.start`, `dictation.report`, `dictation.finish`, `dictation.cancel`, `speech.terms` |
 | Agent and model connections | `key.set`, `key.remove`, `connection.login` (not built), `connection.models` (not built), `agents.detect`, `agents.login` (not built) |

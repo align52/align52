@@ -560,6 +560,8 @@ fn the_proxy_rejects_an_unlisted_operation_and_a_reply_from_the_wrong_direction(
     for request in [
         br#"{"v":1,"op":"ui.do","action":"open"}"#.as_slice(),
         br#"{"v":1,"op":"open_folder","id":9,"path":"/"}"#.as_slice(),
+        // A page is asked for by the environment, never sent to it.
+        br#"{"v":1,"op":"open_page","id":9,"terminal":"8f2b1c3e-0d4a-4b6e-9a51-2c7d8e9f0a1b","address":"https://example.com/"}"#.as_slice(),
     ] {
         let home = common::Folder::new("remote-direction");
         let mut wire = local_proxy(&home.0);

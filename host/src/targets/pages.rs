@@ -1,0 +1,701 @@
+//! Pages a program on an environment asks for (`design/agent-setup/NOTES.md` §6): what this computer does with each
+//! request. The rule is decided here, on this computer, from what this computer knows: which session is in front,
+//! its own switch, and which environments are sandboxes it made. Of what the environment says only the address is
+//! read, and the asking program's name is shown as it is, as a name.
+//!
+//! A page opens by itself only if its address is `https`, its host is no machine's own address and none of a local
+//! network, the session that asks is the one in front (the selected pane of the window that has the keyboard), the
+//! switch is on, the environment is not switched off, and the environment is not a sandbox. Anything else waits in
+//! its session behind one key, or is said not to have opened. The same address again within five seconds is
+//! dropped: a tool whose opener seemed to fail calls the next one with it.
+//!
+//! An address carries one-time values. It is written to no log, and kept only while its question waits.
+use super::Manager;
+use align52_proto::mux::ErrorCode;
+use align52_proto::{Uuid, Web};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeSet, HashMap};
+use std::hash::{Hash, Hasher};
+use std::io::{self, Write};
+use std::net::{Ipv4Addr, Ipv6Addr};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tauri::AppHandle;
+use url::{Host, Url};
+
+/// How long the same address from one environment is dropped.
+pub const REPEAT: Duration = Duration::from_secs(5);
+/// At most this many pages open by themselves from one environment within [`BURST`]; the next ones wait.
+const MOST: usize = 3;
+const BURST: Duration = Duration::from_secs(10);
+/// The questions kept at once. A session has one: a newer request takes its place.
+const WAITING: usize = 32;
+/// The longest program name shown.
+const MAX_PROGRAM: usize = 32;
+
+/// Why a page waits behind its key.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Why {
+    /// Its session was not the one in front.
+    Behind,
+    /// It was asked from a sandbox.
+    Sandbox,
+    /// Opening pages is switched off, for every environment or for this one.
+    Off,
+    /// Several pages were asked for at once.
+    Many,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Verdict {
+    Open,
+    Ask(Why),
+    /// Not opened, from the session in front either: the address itself is why.
+    Hold {
+        not_https: bool,
+        local: bool,
+    },
+}
+
+/// What this computer knows when a request arrives.
+#[derive(Clone, Copy, Debug)]
+pub struct Situation {
+    /// The asking session is the selected pane of the window that has the keyboard.
+    pub front: bool,
+    /// Settings › Agents › Open pages from environments in my browser.
+    pub on: bool,
+    /// The environment was not switched off by “Stop opening pages from …”.
+    pub environment_on: bool,
+    pub sandbox: bool,
+    /// Pages opened by themselves from this environment a moment ago.
+    pub burst: bool,
+}
+
+/// The rule. The address is judged first: what it forbids no situation allows.
+pub fn decide(address: &str, s: Situation) -> Verdict {
+    let https = address.get(..8).is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"));
+    // What is no whole address counts as local: it is held whatever it names.
+    let local = page(address).as_ref().is_none_or(local);
+    if !https || local {
+        return Verdict::Hold { not_https: !https, local };
+    }
+    if s.sandbox {
+        Verdict::Ask(Why::Sandbox)
+    } else if !s.on || !s.environment_on {
+        Verdict::Ask(Why::Off)
+    } else if !s.front {
+        Verdict::Ask(Why::Behind)
+    } else if s.burst {
+        Verdict::Ask(Why::Many)
+    } else {
+        Verdict::Open
+    }
+}
+
+/// The address as a browser reads it (the URL standard's parser, the one browsers follow): a whole `http` or `https`
+/// address, or None. Its host is the one the browser goes to: after a user before an `@`, with `%` escapes, full-width
+/// signs and international names made plain, and any number a browser reads as an IPv4 address (`127.1`,
+/// `0x7f.0.0.1`, `2130706433`, `0177.0.0.1`) made that address.
+fn page(address: &str) -> Option<Url> {
+    if !matches!(align52_proto::web(address), Web::Local | Web::Remote) {
+        return None;
+    }
+    let url = Url::parse(address).ok()?;
+    matches!(url.scheme(), "http" | "https").then_some(url)
+}
+
+/// The host an address names, as a browser reads it, with its port when it has one: what a strip shows. An
+/// international name is shown as the browser sends it (`xn--…`), so a look-alike shows as what it is. None when the
+/// address is not a whole web address.
+pub fn host(address: &str) -> Option<String> {
+    let url = page(address)?;
+    let host = url.host_str().filter(|host| !host.is_empty())?;
+    Some(match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    })
+}
+
+/// Whether the host a browser would go to is a machine's own address or one of a local network: `localhost`, a name
+/// with no dot or under `.localhost`, `.local`, `.internal`, `.lan`, `.home`, `.corp`, `.intranet` or `.arpa`, an
+/// IPv4 address that is loopback, private, link-local, shared, reserved, multicast or of "this network", and an IPv6
+/// address that is loopback, unspecified, unique-local, link-local, site-local or multicast, or that carries such an
+/// IPv4 address (mapped, compatible, NAT64 or 6to4), and a public name made to answer with such an address written in
+/// it (`127.0.0.1.nip.io`) or with this computer's (`lvh.me`). Another name may still resolve to such an address: the
+/// browser and the network decide that, as for a link clicked anywhere.
+fn local(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Ipv4(ip)) => local_v4(ip),
+        Some(Host::Ipv6(ip)) => local_v6(ip),
+        Some(Host::Domain(name)) => local_name(name),
+        None => true,
+    }
+}
+
+fn local_name(name: &str) -> bool {
+    let name = name.trim_end_matches('.').to_ascii_lowercase();
+    let last = name.rsplit('.').next().unwrap_or_default();
+    // A number the browser did not read as an address is no name either.
+    let number = last.is_empty() || last.bytes().all(|b| b.is_ascii_digit()) || last.starts_with("0x");
+    let own = ["localhost", "local", "localdomain", "internal", "lan", "home", "corp", "intranet", "arpa"];
+    // Public names made to answer with this computer's address, or with the address written in them
+    // (`127.0.0.1.nip.io`, `10-0-0-5.sslip.io`).
+    let loopback =
+        ["localtest.me", "lvh.me", "vcap.me"].iter().any(|own| name == *own || name.ends_with(&format!(".{own}")));
+    let first = name.split('.').take(4).collect::<Vec<_>>().join(".");
+    let written = [first.as_str(), name.split('.').next().unwrap_or_default()]
+        .iter()
+        .any(|part| part.replace('-', ".").parse::<Ipv4Addr>().is_ok_and(local_v4));
+    number || loopback || written || own.contains(&last) || !name.contains('.')
+}
+
+fn local_v4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    a == 0
+        || ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || a >= 240
+        || (a == 100 && (64..128).contains(&b))
+        || (a == 192 && b == 0 && c == 0)
+        || (a == 198 && (18..20).contains(&b))
+}
+
+fn local_v6(ip: Ipv6Addr) -> bool {
+    let s = ip.segments();
+    let carried = |high: u16, low: u16| Ipv4Addr::from((u32::from(high) << 16) | u32::from(low));
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return local_v4(v4);
+    }
+    // `::`, `::1` and the old `::a.b.c.d`; NAT64's `64:ff9b::a.b.c.d`; 6to4's `2002:aabb:ccdd::`.
+    s[..6] == [0; 6]
+        || (s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] && local_v4(carried(s[6], s[7])))
+        || (s[0] == 0x2002 && local_v4(carried(s[1], s[2])))
+        || s[0] & 0xfe00 == 0xfc00
+        || s[0] & 0xffc0 == 0xfe80
+        || s[0] & 0xffc0 == 0xfec0
+        || s[0] & 0xff00 == 0xff00
+}
+
+/// The asking program's name as it is shown: letters, digits and `. _ + -`, and short. Anything else is not shown.
+pub fn program(name: Option<&str>) -> Option<String> {
+    let name = name?;
+    let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-');
+    (!name.is_empty() && name.len() <= MAX_PROGRAM && name.chars().all(plain)).then(|| name.to_owned())
+}
+
+/// What was asked for a moment ago, by environment. An address is kept as a number made from it, never as itself.
+#[derive(Default)]
+pub struct Recent {
+    asked: Vec<(Uuid, u64, Instant)>,
+    opened: Vec<(Uuid, Instant)>,
+}
+
+impl Recent {
+    /// Whether `address` came from `target` within [`REPEAT`]: then it is dropped. Otherwise it is remembered.
+    pub fn repeats(&mut self, target: Uuid, address: &str, now: Instant) -> bool {
+        let mut hasher = DefaultHasher::new();
+        address.hash(&mut hasher);
+        let key = hasher.finish();
+        self.asked.retain(|(_, _, at)| now.saturating_duration_since(*at) < REPEAT);
+        if self.asked.iter().any(|(from, asked, _)| *from == target && *asked == key) {
+            return true;
+        }
+        self.asked.push((target, key, now));
+        false
+    }
+
+    /// Whether `target` had [`MOST`] pages open by themselves within [`BURST`].
+    pub fn burst(&mut self, target: Uuid, now: Instant) -> bool {
+        self.opened.retain(|(_, at)| now.saturating_duration_since(*at) < BURST);
+        self.opened.iter().filter(|(from, _)| *from == target).count() >= MOST
+    }
+
+    pub fn opened(&mut self, target: Uuid, now: Instant) {
+        self.opened.push((target, now));
+    }
+}
+
+/// The switch, kept on this computer in `pages.json` beside `environments.json`: an environment cannot change it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Switch {
+    v: u8,
+    /// Open pages from environments in my browser: on unless the person turned it off.
+    #[serde(default)]
+    off: bool,
+    /// The environments “Stop opening pages from …” was chosen for.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    environments_off: BTreeSet<Uuid>,
+}
+
+impl Default for Switch {
+    fn default() -> Self {
+        Self { v: 1, off: false, environments_off: BTreeSet::new() }
+    }
+}
+
+impl Switch {
+    /// As saved; on when nothing was saved. A file that cannot be read turns it off: nothing opens by itself on a
+    /// guess.
+    pub fn load(data: &Path) -> Self {
+        let off = Self { off: true, ..Self::default() };
+        match std::fs::read(data.join("pages.json")) {
+            Ok(bytes) => serde_json::from_slice::<Self>(&bytes).ok().filter(|saved| saved.v == 1).unwrap_or(off),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Self::default(),
+            Err(_) => off,
+        }
+    }
+
+    fn save(&self, data: &Path) -> Result<(), String> {
+        let write = || -> io::Result<()> {
+            let mut next = tempfile::NamedTempFile::new_in(data)?;
+            serde_json::to_writer(&mut next, self)?;
+            next.write_all(b"\n")?;
+            next.as_file().sync_all()?;
+            next.persist(data.join("pages.json"))?;
+            Ok(())
+        };
+        write().map_err(|_| "The setting could not be saved.".into())
+    }
+
+    pub fn on(&self) -> bool {
+        !self.off
+    }
+
+    pub fn environment_on(&self, id: Uuid) -> bool {
+        !self.environments_off.contains(&id)
+    }
+
+    fn said(&self) -> Value {
+        json!({"on": self.on(), "off": self.environments_off})
+    }
+}
+
+/// A page that waits behind its key.
+struct Waiting {
+    id: Uuid,
+    target: Uuid,
+    terminal: Uuid,
+    address: String,
+}
+
+/// What this computer keeps for pages from environments.
+pub struct Opener {
+    switch: Switch,
+    recent: Recent,
+    waiting: Vec<Waiting>,
+    /// The session in front in each workspace window, as its page says it: the environment and the terminal of its
+    /// selected pane.
+    front: HashMap<String, (Uuid, Uuid)>,
+}
+
+impl Opener {
+    pub fn load(data: &Path) -> Self {
+        Self { switch: Switch::load(data), recent: Recent::default(), waiting: Vec::new(), front: HashMap::new() }
+    }
+
+    /// Keeps a page for its key. A session has one question: a newer one takes its place, and the oldest of too
+    /// many is forgotten.
+    fn wait(&mut self, target: Uuid, terminal: Uuid, address: String) -> Uuid {
+        self.waiting.retain(|w| !(w.target == target && w.terminal == terminal));
+        if self.waiting.len() >= WAITING {
+            self.waiting.remove(0);
+        }
+        let id = Uuid::new_v4();
+        self.waiting.push(Waiting { id, target, terminal, address });
+        id
+    }
+
+    fn take(&mut self, id: Uuid) -> Option<Waiting> {
+        let at = self.waiting.iter().position(|w| w.id == id)?;
+        Some(self.waiting.remove(at))
+    }
+
+    /// Whether `terminal` on `target` is the selected pane of the window `label`.
+    fn shows(&self, label: &str, target: Uuid, terminal: Uuid) -> bool {
+        self.front.get(label) == Some(&(target, terminal))
+    }
+}
+
+fn uuid(args: &Value, name: &str) -> Option<Uuid> {
+    serde_json::from_value(args[name].clone()).ok()
+}
+
+/// Opens `address` in the default browser, as a clicked link in a terminal does (`open.rs`). The browser is handed the
+/// address as it was judged, written out again by the same parser: it cannot read another host from it.
+fn browse(address: &str) -> bool {
+    let Some(url) = page(address) else { return false };
+    crate::open::open(&json!({ "target": url.as_str() }), &[], crate::passive_run()).is_ok()
+}
+
+impl Manager {
+    /// The environment's name as this computer has it, and whether it is a sandbox this computer made.
+    fn named(&self, id: Uuid) -> Option<(String, bool)> {
+        let s = self.inner.lock().unwrap();
+        if let Some(sandbox) = s.sandboxes.get(&id) {
+            return Some((sandbox.target.name.clone(), true));
+        }
+        let saved = s.saved.as_ref().ok()?;
+        saved.environments.iter().find(|t| t.id == id).map(|t| (t.name.clone(), false))
+    }
+
+    /// A stand-in opener on the environment `id` handed over an address. The environment is told only that the
+    /// request arrived. What happens with it is decided here ([`decide`]) and said in the session's pane.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn open_page(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        id: Uuid,
+        attempt: Uuid,
+        generation: u64,
+        mux: &Arc<super::mux::Mux>,
+        request: u32,
+        terminal: Uuid,
+        address: String,
+        asked_by: Option<String>,
+    ) -> io::Result<()> {
+        if host(&address).is_none() {
+            return mux.error(request, ErrorCode::Invalid);
+        }
+        if self.attempt(id, attempt, |a| a.bound && a.online) != Some(true) {
+            return mux.error(request, ErrorCode::Denied);
+        }
+        let Some((environment, sandbox)) = self.named(id) else {
+            return mux.error(request, ErrorCode::Denied);
+        };
+        mux.page_taken(request)?;
+        let now = Instant::now();
+        let label = crate::presence::last();
+        let in_front = crate::presence::front();
+        let mut said = json!({
+            "terminal": terminal,
+            "host": host(&address),
+            "program": program(asked_by.as_deref()),
+            "environment": environment,
+            "sandbox": sandbox,
+        });
+        let mut opened = false;
+        {
+            let mut o = self.opener.lock().unwrap();
+            if o.recent.repeats(id, &address, now) {
+                return Ok(());
+            }
+            let situation = Situation {
+                front: in_front && o.shows(&label, id, terminal),
+                on: o.switch.on(),
+                environment_on: o.switch.environment_on(id),
+                sandbox,
+                burst: o.recent.burst(id, now),
+            };
+            match decide(&address, situation) {
+                Verdict::Open if browse(&address) => {
+                    o.recent.opened(id, now);
+                    opened = true;
+                    said["kind"] = json!("opened");
+                }
+                // This computer could not open it: the address is given to the person instead.
+                Verdict::Open => {
+                    said["kind"] = json!("held");
+                    said["failed"] = json!(true);
+                    said["address"] = json!(address);
+                }
+                Verdict::Ask(why) => {
+                    said["kind"] = json!("asks");
+                    said["why"] = json!(why);
+                    said["ask"] = json!(o.wait(id, terminal, address.clone()));
+                }
+                Verdict::Hold { not_https, local } => {
+                    said["kind"] = json!("held");
+                    said["not_https"] = json!(not_https);
+                    said["local"] = json!(local);
+                    said["address"] = json!(address);
+                }
+            }
+        }
+        if opened {
+            self.page_opened(id, terminal, &address);
+        }
+        Self::emit(app, "environment_page", said, id, attempt, generation);
+        Ok(())
+    }
+
+    /// A page a program on the environment `target` asked for opened in the browser on this computer, by itself or by
+    /// the person's “Open”. This is the one place that knows: what a sign-in's page needs carried back to its
+    /// environment starts here (`design/agent-setup/NOTES.md` §1). The address is not kept or written anywhere.
+    fn page_opened(&self, _target: Uuid, _terminal: Uuid, _address: &str) {}
+
+    /// The page's calls: the switch as it stands or changed, the session in front, and the key of a page that waits.
+    pub(super) fn pages_call(&self, app: &AppHandle, page: &str, name: &str, args: &Value) -> Result<Value, String> {
+        let mut o = self.opener.lock().unwrap();
+        match name {
+            "host.environment_pages" => Ok(o.switch.said()),
+            "host.environment_pages_set" => {
+                let mut next = o.switch.clone();
+                if let Some(on) = args["on"].as_bool() {
+                    next.off = !on;
+                }
+                if let (Some(target), Some(open)) = (uuid(args, "target"), args["open"].as_bool()) {
+                    match open {
+                        true => next.environments_off.remove(&target),
+                        false => next.environments_off.insert(target),
+                    };
+                }
+                next.save(&self.data)?;
+                o.switch = next;
+                let said = o.switch.said();
+                drop(o);
+                for label in tauri::Manager::webview_windows(app).keys().filter(|l| crate::workspace::is_window(l)) {
+                    let _ = tauri::Emitter::emit_to(app, label.as_str(), "environment_pages_changed", &said);
+                }
+                Ok(said)
+            }
+            "host.environment_front" => {
+                match (uuid(args, "target"), uuid(args, "terminal")) {
+                    (Some(target), Some(terminal)) => o.front.insert(page.to_owned(), (target, terminal)),
+                    _ => o.front.remove(page),
+                };
+                Ok(Value::Null)
+            }
+            // The person chose “Open” on a page that waited: it opens whatever window they chose it in.
+            "host.environment_page_open" => {
+                let ask = uuid(args, "ask").ok_or("Choose a page to open.")?;
+                let waiting = o.take(ask).ok_or("This page no longer waits. Ask for it again in the session.")?;
+                drop(o);
+                let shown = host(&waiting.address);
+                if !browse(&waiting.address) {
+                    return Err("This computer could not open the page.".into());
+                }
+                self.page_opened(waiting.target, waiting.terminal, &waiting.address);
+                let said =
+                    json!({"kind": "settled", "ask": ask, "target": waiting.target, "terminal": waiting.terminal});
+                for label in tauri::Manager::webview_windows(app).keys().filter(|l| crate::workspace::is_window(l)) {
+                    let _ = tauri::Emitter::emit_to(app, label.as_str(), "environment_page", &said);
+                }
+                Ok(json!({ "host": shown }))
+            }
+            _ => Err("The environment command is unavailable.".into()),
+        }
+    }
+
+    /// A workspace window closed: it has no session in front any more.
+    pub(super) fn forget_front(&self, page: &str) {
+        self.opener.lock().unwrap().front.remove(page);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FRONT: Situation = Situation { front: true, on: true, environment_on: true, sandbox: false, burst: false };
+
+    #[test]
+    fn a_page_opens_by_itself_only_from_the_session_in_front_with_everything_on() {
+        let page = "https://github.com/login/device";
+        let table = [
+            (FRONT, Verdict::Open),
+            (Situation { front: false, ..FRONT }, Verdict::Ask(Why::Behind)),
+            (Situation { on: false, ..FRONT }, Verdict::Ask(Why::Off)),
+            (Situation { environment_on: false, ..FRONT }, Verdict::Ask(Why::Off)),
+            (Situation { sandbox: true, ..FRONT }, Verdict::Ask(Why::Sandbox)),
+            (Situation { burst: true, ..FRONT }, Verdict::Ask(Why::Many)),
+            // A sandbox is said first, whatever else holds: it never opens a page by itself.
+            (Situation { sandbox: true, front: false, on: false, ..FRONT }, Verdict::Ask(Why::Sandbox)),
+            (Situation { front: false, on: false, ..FRONT }, Verdict::Ask(Why::Off)),
+        ];
+        for (situation, verdict) in table {
+            assert_eq!(decide(page, situation), verdict, "{situation:?}");
+        }
+    }
+
+    #[test]
+    fn an_address_that_is_not_https_or_is_local_never_opens() {
+        let held = |not_https, local| Verdict::Hold { not_https, local };
+        let table = [
+            ("https://github.com/login/device", Verdict::Open),
+            ("HTTPS://GitHub.com/login/device", Verdict::Open),
+            ("https://dash.cloudflare.com/oauth2/auth?redirect_uri=http%3A%2F%2Flocalhost%3A8976%2Fcb", Verdict::Open),
+            ("https://[2606:4700::1111]/", Verdict::Open),
+            ("https://8.8.8.8/", Verdict::Open),
+            ("http://example.com/", held(true, false)),
+            ("http://192.168.1.20:8080", held(true, true)),
+            ("http://localhost:8000/", held(true, true)),
+            ("https://localhost:8443/", held(false, true)),
+            ("https://127.0.0.1/", held(false, true)),
+            ("https://10.0.0.5/", held(false, true)),
+            ("https://172.16.4.1/", held(false, true)),
+            ("https://169.254.169.254/latest/meta-data", held(false, true)),
+            ("https://100.64.0.1/", held(false, true)),
+            ("https://0.0.0.0/", held(false, true)),
+            ("https://[::1]:3000/", held(false, true)),
+            ("https://[fd00::1]/", held(false, true)),
+            ("https://[fe80::1]/", held(false, true)),
+            ("https://[::ffff:192.168.1.1]/", held(false, true)),
+            ("https://nas/", held(false, true)),
+            ("https://printer.local/", held(false, true)),
+            ("https://build.internal/", held(false, true)),
+            ("https://router.lan/", held(false, true)),
+            ("https://app.localhost/", held(false, true)),
+            // What a browser still reads as an address of this computer or of a local network.
+            ("https://127.1/", held(false, true)),
+            ("https://2130706433/", held(false, true)),
+            ("https://0x7f.0.0.1/", held(false, true)),
+            ("https://0177.0.0.1/", held(false, true)),
+            ("https://0x7f000001/", held(false, true)),
+            ("https://127.0.0.%31/", held(false, true)),
+            ("https://%31%39%32.168.0.1/", held(false, true)),
+            ("https://\u{ff11}\u{ff12}\u{ff17}\u{3002}\u{ff10}\u{3002}\u{ff10}\u{3002}\u{ff11}/", held(false, true)),
+            ("https://192.168.0.1./", held(false, true)),
+            ("https://localhost./", held(false, true)),
+            ("https://LOCALHOST/", held(false, true)),
+            ("https://xn--localhost/", held(false, true)),
+            ("https://0.1.2.3/", held(false, true)),
+            ("https://224.0.0.1/", held(false, true)),
+            ("https://255.255.255.255/", held(false, true)),
+            ("https://[::]/", held(false, true)),
+            ("https://[0:0:0:0:0:0:0:1]/", held(false, true)),
+            ("https://[::127.0.0.1]/", held(false, true)),
+            ("https://[::ffff:7f00:1]/", held(false, true)),
+            ("https://[64:ff9b::10.0.0.1]/", held(false, true)),
+            ("https://[2002:c0a8:101::1]/", held(false, true)),
+            ("https://[fec0::1]/", held(false, true)),
+            ("https://[ff02::1]/", held(false, true)),
+            ("https://[fe80::1%25eth0]/", held(false, true)),
+            // Public names that answer with a local address written in them, or with this computer's.
+            ("https://127.0.0.1.nip.io/", held(false, true)),
+            ("https://10-0-0-5.sslip.io/", held(false, true)),
+            ("https://app.lvh.me/", held(false, true)),
+            ("https://8.8.8.8.nip.io/", Verdict::Open),
+            // A name before an `@` is not the host, and a backslash ends the host as a slash does.
+            ("https://github.com@192.168.1.20/", held(false, true)),
+            ("https://github.com:x@localhost/", held(false, true)),
+            ("https://localhost\\@github.com/", held(false, true)),
+            ("https://github.com\\@localhost/", Verdict::Open),
+            // A public address in another spelling, and an international name, open like any other.
+            ("https://[64:ff9b::808:808]/", Verdict::Open),
+            ("https://0x08.8.8.8/", Verdict::Open),
+            ("https://b\u{fc}cher.example/", Verdict::Open),
+            // Nothing a browser is for.
+            ("file:///etc/passwd", held(true, true)),
+            ("javascript:alert(1)", held(true, true)),
+            ("https://", held(false, true)),
+        ];
+        for (address, verdict) in table {
+            assert_eq!(decide(address, FRONT), verdict, "{address}");
+        }
+        // No situation opens what the address forbids.
+        let behind = Situation { front: false, ..FRONT };
+        assert_eq!(decide("http://192.168.1.20:8080", behind), held(true, true));
+    }
+
+    #[test]
+    fn the_host_shown_is_the_one_a_browser_goes_to() {
+        assert_eq!(host("https://github.com/login/device?code=ABCD").as_deref(), Some("github.com"));
+        assert_eq!(host("https://GitHub.com:8443/x").as_deref(), Some("github.com:8443"));
+        assert_eq!(host("https://github.com@evil.example/login").as_deref(), Some("evil.example"));
+        assert_eq!(host("https://[::1]:3000/").as_deref(), Some("[::1]:3000"));
+        assert_eq!(host("https://github.com:443/").as_deref(), Some("github.com"));
+        assert_eq!(host("https://127.1/").as_deref(), Some("127.0.0.1"));
+        assert_eq!(host("https://github.com\\@evil.example/").as_deref(), Some("github.com"));
+        // The browser is handed the address written out again: it reads the host that was judged.
+        let sent = |address: &str| page(address).map(|url| url.to_string());
+        assert_eq!(
+            sent("https://GitHub.com/login/device?code=AB-12").as_deref(),
+            Some("https://github.com/login/device?code=AB-12")
+        );
+        assert_eq!(sent("https://github.com\\@evil.example/").as_deref(), Some("https://github.com/@evil.example/"));
+        assert_eq!(sent("javascript:alert(1)"), None);
+        // A look-alike name shows as the name the browser sends.
+        assert_eq!(host("https://g\u{43e}\u{43e}gle.com/").as_deref(), Some("xn--ggle-55da.com"));
+        assert_eq!(host("ftp://example.com"), None);
+        assert_eq!(host("https://exa mple.com"), None);
+    }
+
+    #[test]
+    fn a_program_is_named_only_in_plain_letters() {
+        assert_eq!(program(Some("gh")).as_deref(), Some("gh"));
+        assert_eq!(program(Some("git-credential-oauth")).as_deref(), Some("git-credential-oauth"));
+        assert_eq!(program(Some("Align52 itself")), None);
+        assert_eq!(program(Some("gh\u{1b}[31m")), None);
+        assert_eq!(program(Some("")), None);
+        assert_eq!(program(Some(&"x".repeat(MAX_PROGRAM + 1))), None);
+        assert_eq!(program(None), None);
+    }
+
+    #[test]
+    fn the_same_address_again_within_five_seconds_is_dropped() {
+        let (box_a, box_b) = (Uuid::new_v4(), Uuid::new_v4());
+        let page = "https://github.com/login/device";
+        let start = Instant::now();
+        let mut recent = Recent::default();
+        assert!(!recent.repeats(box_a, page, start));
+        // A failing opener is called again under other names: up to eight times with one address.
+        for ms in [10, 200, 4999] {
+            assert!(recent.repeats(box_a, page, start + Duration::from_millis(ms)), "{ms}");
+        }
+        // Another address, and the same one from another environment, are their own.
+        assert!(!recent.repeats(box_a, "https://github.com/login/oauth", start + Duration::from_millis(300)));
+        assert!(!recent.repeats(box_b, page, start + Duration::from_millis(300)));
+        // Five seconds after the first, it is a new request; the dropped ones did not push that out.
+        assert!(!recent.repeats(box_a, page, start + REPEAT));
+        assert!(recent.repeats(box_a, page, start + REPEAT + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn a_burst_of_pages_from_one_environment_waits() {
+        let (box_a, box_b) = (Uuid::new_v4(), Uuid::new_v4());
+        let start = Instant::now();
+        let mut recent = Recent::default();
+        for n in 0..MOST {
+            assert!(!recent.burst(box_a, start), "{n}");
+            recent.opened(box_a, start);
+        }
+        assert!(recent.burst(box_a, start + Duration::from_secs(1)));
+        assert!(!recent.burst(box_b, start + Duration::from_secs(1)));
+        assert!(!recent.burst(box_a, start + BURST));
+    }
+
+    #[test]
+    fn the_switch_is_on_until_turned_off_and_a_broken_file_turns_it_off() {
+        let data = align52_test_folder::root().join(format!("align52-pages-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(&data).unwrap();
+        let build_box = Uuid::new_v4();
+        let mut switch = Switch::load(&data);
+        assert!(switch.on() && switch.environment_on(build_box));
+        switch.environments_off.insert(build_box);
+        switch.save(&data).unwrap();
+        let saved = Switch::load(&data);
+        assert!(saved.on() && !saved.environment_on(build_box) && saved.environment_on(Uuid::new_v4()));
+        assert_eq!(saved.said(), json!({"on": true, "off": [build_box]}));
+        std::fs::write(data.join("pages.json"), "{").unwrap();
+        assert!(!Switch::load(&data).on());
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn a_session_keeps_one_waiting_page_and_its_key_takes_it() {
+        let data = align52_test_folder::root().join(format!("align52-pages-wait-{}", std::process::id()));
+        let mut opener = Opener::load(&data);
+        let (target, terminal) = (Uuid::new_v4(), Uuid::new_v4());
+        let first = opener.wait(target, terminal, "https://example.com/one".into());
+        let second = opener.wait(target, terminal, "https://example.com/two".into());
+        assert!(opener.take(first).is_none());
+        assert_eq!(opener.take(second).map(|w| w.address).as_deref(), Some("https://example.com/two"));
+        assert!(opener.take(second).is_none());
+        for _ in 0..WAITING + 4 {
+            opener.wait(target, Uuid::new_v4(), "https://example.com/".into());
+        }
+        assert_eq!(opener.waiting.len(), WAITING);
+        // The session in front is the one its window's page named last.
+        assert!(!opener.shows("main", target, terminal));
+        opener.front.insert("main".into(), (target, terminal));
+        assert!(opener.shows("main", target, terminal) && !opener.shows("other", target, terminal));
+    }
+}

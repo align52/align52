@@ -23,6 +23,8 @@ mod folder;
 
 pub mod shim;
 
+pub mod opener;
+
 #[cfg(feature = "fixtures")]
 pub mod fixture;
 

@@ -126,6 +126,18 @@ pub enum Message {
     FolderOpened {
         id: u32,
     },
+    /// A program in `terminal` asked for a browser. The laptop decides, and
+    /// its answer says only that the request arrived.
+    OpenPage {
+        id: u32,
+        terminal: crate::Uuid,
+        address: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        program: Option<String>,
+    },
+    PageTaken {
+        id: u32,
+    },
     KeyRequest {
         id: u32,
         grant: crate::Uuid,

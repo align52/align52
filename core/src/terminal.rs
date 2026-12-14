@@ -72,6 +72,9 @@ pub struct Terminals {
     /// The shim folder a shell puts first on its PATH, installed when the
     /// first shell starts.
     shims: std::cell::OnceCell<Option<PathBuf>>,
+    /// The stand-in openers' folder, which only a core on an environment has
+    /// (`roles::opener`), installed when its first terminal starts.
+    openers: std::cell::OnceCell<Option<PathBuf>>,
     /// The core is shutting down: nothing new starts.
     closing: bool,
     /// True while boot relaunch is reopening remembered terminals, so it does
@@ -187,6 +190,7 @@ impl Terminals {
             live: HashMap::new(),
             data: data.to_owned(),
             shims: Default::default(),
+            openers: Default::default(),
             closing: false,
             relaunching: false,
             relaunch_dirty: false,
@@ -233,6 +237,21 @@ impl Terminals {
                 .or_else(|| (cfg!(windows) && folder.is_dir()).then_some(folder))
         });
         shims.as_deref()
+    }
+
+    /// The folder of stand-in openers, on an environment only: a program
+    /// there that asks for a browser gets the page opened on the person's
+    /// computer. A terminal on that computer itself keeps the real opener.
+    fn openers(&self) -> Option<&Path> {
+        let openers = self.openers.get_or_init(|| {
+            if !crate::secrets::remote() {
+                return None;
+            }
+            let shims = self.shims()?;
+            let exe = crate::roles::program().ok()?;
+            crate::roles::opener::install(shims, &exe).ok()
+        });
+        openers.as_deref()
     }
 
     /// Live terminals, which keep the core running (design §3).
@@ -475,7 +494,22 @@ impl Terminals {
         } else {
             path
         };
+        // On an environment the stand-in openers come first, for a shell and
+        // an agent alike, and `BROWSER` names one: tools ask either way.
+        let browser = self
+            .openers()
+            .map(|openers| openers.join(crate::roles::opener::BROWSER));
+        let path = match self.openers() {
+            Some(openers) => {
+                let dirs = std::iter::once(openers.to_owned()).chain(std::env::split_paths(&path));
+                std::env::join_paths(dirs).unwrap_or(path)
+            }
+            None => path,
+        };
         let mut env = process::environment(&self.data, token, path);
+        if let Some(browser) = &browser {
+            env.push(("BROWSER".into(), browser.into()));
+        }
         #[cfg(unix)]
         if shell {
             let shell_path = t
@@ -510,6 +544,10 @@ impl Terminals {
                 })
                 .collect::<Vec<_>>();
             child.extend(more);
+            // The person's own `BROWSER` names a program of a desktop this terminal does not have.
+            if browser.is_some() {
+                child.retain(|(key, _)| key != "BROWSER");
+            }
             child
         } else {
             more

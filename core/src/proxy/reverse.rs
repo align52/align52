@@ -27,6 +27,7 @@ const IO_LIMIT: Duration = Duration::from_secs(5);
 enum RequestKind {
     Key,
     Folder,
+    Page,
 }
 
 async fn read_core(mut peer: UnixStream, core_socket: PathBuf) -> Option<(UnixStream, Message)> {
@@ -95,6 +96,7 @@ impl Listener {
                     let (slot, kind) = match &mut request {
                         Message::KeyRequest { id, .. } => (id, RequestKind::Key),
                         Message::OpenFolder { id, .. } => (id, RequestKind::Folder),
+                        Message::OpenPage { id, .. } => (id, RequestKind::Page),
                         _ => continue,
                     };
                     *slot = next;
@@ -111,6 +113,7 @@ impl Listener {
                     let (id, kind) = match &reply {
                         Message::KeyResult { id, .. } => (*id, Some(RequestKind::Key)),
                         Message::FolderOpened { id } => (*id, Some(RequestKind::Folder)),
+                        Message::PageTaken { id } => (*id, Some(RequestKind::Page)),
                         Message::Error { id: Some(id), channel: None, .. } => (*id, None),
                         _ => return Err(super::invalid()),
                     };

@@ -215,6 +215,8 @@ impl Mux {
                 request @ Message::KeyRequest { .. } if self.supports("key_use") => reverse(request),
                 request @ Message::OpenFolder { .. } if self.supports("open_folder") => reverse(request),
                 Message::OpenFolder { id, .. } => self.error(id, ErrorCode::Denied),
+                request @ Message::OpenPage { .. } if self.supports("open_page") => reverse(request),
+                Message::OpenPage { id, .. } => self.error(id, ErrorCode::Denied),
                 Message::KeyRequest { id, .. } => self.error(id, ErrorCode::Denied),
                 _ => Err(invalid()),
             };
@@ -246,6 +248,10 @@ impl Mux {
     }
     pub fn folder_opened(&self, id: u32) -> io::Result<()> {
         self.send(Control::encode(Message::FolderOpened { id })?)
+    }
+    /// Says only that a request for a page arrived: what this computer does with it is not the environment's to know.
+    pub fn page_taken(&self, id: u32) -> io::Result<()> {
+        self.send(Control::encode(Message::PageTaken { id })?)
     }
     pub fn key_result(&self, id: u32, result: String) -> io::Result<()> {
         self.send(Control::encode(Message::KeyResult { id, result })?)

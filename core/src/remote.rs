@@ -399,6 +399,65 @@ pub(crate) fn open(cx: &mut Cx, args: OpenFolder) -> Option<Control> {
     None
 }
 
+/// `remote.page`: a stand-in opener in one of this core's terminals asks the
+/// laptop to open a page. The caller is told at once that the request left;
+/// whether the page opens is decided on the laptop and never said here. The
+/// address carries one-time values and is written to no log.
+pub(crate) fn page(cx: &mut Cx, args: OpenPage) -> Option<Control> {
+    let Caller::Session(terminal) = cx.who else {
+        return Some(call::RemotePage::reply(cx.id, Err(denied())));
+    };
+    let bindings: Vec<_> = cx
+        .core
+        .links
+        .iter()
+        .filter_map(|l| l.remote.borrow().clone())
+        .collect();
+    let b = match bindings.as_slice() {
+        [one] => one,
+        [] => return Some(call::RemotePage::reply(cx.id, Err(offline()))),
+        _ => {
+            return Some(call::RemotePage::reply(
+                cx.id,
+                Err(invalid(
+                    "Several laptops are connected. Open this page from its link.",
+                )),
+            ));
+        }
+    };
+    if !matches!(p::web(&args.address), p::Web::Local | p::Web::Remote) {
+        return Some(call::RemotePage::reply(
+            cx.id,
+            Err(invalid("That is not a web address.")),
+        ));
+    }
+    if b.openings.get() + b.work.borrow().len() >= LIMIT {
+        return Some(call::RemotePage::reply(cx.id, Err(busy())));
+    }
+    b.openings.set(b.openings.get() + 1);
+    let program = args
+        .program
+        .as_deref()
+        .and_then(crate::roles::opener::program_name);
+    let request = exchange(
+        b,
+        Message::OpenPage {
+            id: 0,
+            terminal: terminal.uuid(),
+            address: args.address,
+            program,
+        },
+    );
+    let binding = Rc::downgrade(b);
+    tokio::task::spawn_local(async move {
+        let _ = request.await;
+        if let Some(b) = binding.upgrade() {
+            b.openings.set(b.openings.get() - 1);
+        }
+    });
+    Some(call::RemotePage::reply(cx.id, Ok(())))
+}
+
 pub(crate) fn key(
     core: &Core,
     caller: Caller,

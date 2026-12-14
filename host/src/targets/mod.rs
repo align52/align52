@@ -6,6 +6,7 @@ mod discovery;
 mod keys;
 mod launch;
 pub mod mux;
+mod pages;
 mod preview;
 pub(crate) mod preview_proxy;
 mod rollout;
@@ -158,6 +159,8 @@ pub struct Manager {
     local_board: std::sync::OnceLock<std::sync::Weak<Link>>,
     data: PathBuf,
     inner: Mutex<State>,
+    /// Pages programs on environments ask for: the switch, the session in front, and what waits (pages.rs).
+    opener: Mutex<pages::Opener>,
 }
 fn arg(v: &Value, name: &str) -> Result<Uuid, String> {
     serde_json::from_value(v[name].clone()).map_err(|_| format!("The {name} identity is invalid."))
@@ -205,6 +208,7 @@ impl Manager {
                 selected: Default::default(),
                 generation: 0,
             }),
+            opener: Mutex::new(pages::Opener::load(&data)),
             data,
         }
     }
@@ -275,6 +279,7 @@ impl Manager {
         self.inner.lock().unwrap().active.get(&id).is_some_and(|a| a.online)
     }
     pub fn close_window(&self, app: &AppHandle, page: &str) {
+        self.forget_front(page);
         let mut s = self.inner.lock().unwrap();
         s.pages.remove(page);
         s.selected.remove(page);
@@ -532,6 +537,9 @@ impl Manager {
                         align52_proto::mux::Message::OpenFolder { id: request, path } => {
                             me.open_folder(&handle, id, attempt, &reader, request, path)
                         }
+                        align52_proto::mux::Message::OpenPage { id: request, terminal, address, program } => {
+                            me.open_page(&handle, id, attempt, generation, &reader, request, terminal, address, program)
+                        }
                         _ => Err(io::Error::other("The reverse request is unavailable.")),
                     })
                     .is_err()
@@ -715,6 +723,10 @@ impl Manager {
             return Err("Only a workspace window can manage environments.".into());
         }
         match name {
+            "host.environment_pages"
+            | "host.environment_pages_set"
+            | "host.environment_front"
+            | "host.environment_page_open" => self.pages_call(app, page, name, args),
             "host.environment_projects" => self.project_membership(),
             "host.environment_project_decide" => self.decide_membership(app, args),
             "host.environment_board_pending" => self.board_pending(args),

@@ -268,6 +268,19 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 .strip .said{font:var(--f-small);color:var(--fg2)}
 .strip .said b{color:var(--fg);overflow-wrap:anywhere}
 .strip>.said{margin-top:var(--sp1);max-width:72ch;text-wrap:pretty}
+/* A strip at the foot of a session's pane (strip.tsx): one line of sign, words and keys. */
+.strip.foot-strip{display:flex;align-items:center;gap:var(--sp3);flex:none;overflow:hidden;padding:var(--sp3) var(--sp4)}
+.strip.foot-strip[data-s=asks]::before{background:var(--asks)}
+.strip.foot-strip[data-s=done]::before{background:var(--lit-ice)}
+.foot-strip .strip-words{min-width:0;margin-right:auto}
+.foot-strip .strip-words b{display:block;font:var(--f-label);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.foot-strip .strip-words span{display:block;font:var(--f-small);color:var(--fg2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.foot-sign{flex:none;width:8px;height:8px;border-radius:50%;background:var(--fg3)}
+.foot-sign[data-s=asks]{background:var(--asks)}
+.foot-sign[data-s=done]{background:var(--lit-ice)}
+.foot-strip>.kit-key{flex:none}
+/* A page question waits in the session (page-strips.tsx): a quiet open ring on its row. */
+.row.s .page-asks{flex:none;width:10px;height:10px;margin-inline:var(--sp1);border-radius:50%;border:1.5px solid var(--asks);border-right-color:transparent;transform:rotate(-50deg)}
 
 /* A preview (preview.tsx): beside its terminal, in the terminals' place under the tabs. A line that says what is shown
    and holds what can be done with it; then the thing itself, which scrolls without a bar like everything else. Its

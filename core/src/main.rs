@@ -25,6 +25,10 @@ fn main() -> ExitCode {
     if program.as_deref().is_some_and(roles::fixture::named) {
         return roles::fixture::run(args.collect());
     }
+    // A stand-in opener is this file named `xdg-open`, `wslview`, …: only an environment has them.
+    if let Some(standin) = program.as_deref().and_then(roles::opener::named) {
+        return roles::opener::run(standin, args.collect());
+    }
     // A shim is this file named `claude`, `codex`, …
     if let Some(rules) = program.as_deref().and_then(shim::named) {
         return shim::run(rules, args.collect());
