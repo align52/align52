@@ -23,7 +23,10 @@ import { spell, tip } from '../keys.ts';
 import { mac } from '../system.ts';
 import { MenuButton } from './chrome.tsx';
 import { serves } from '../page.ts';
-import { StatisticsIcon } from './statistics.tsx';
+import type { AgentLimits } from '../../../core/proto/protocol.ts';
+import { footRings, waitHint, waitWords } from './sidebar-foot.ts';
+import { StatisticsIcon, useUsageView } from './statistics.tsx';
+import { makerName } from './statistics-usage.ts';
 import { notice, UpdateNotice } from './update.tsx';
 
 const ORDER = { asks: 0, working: 1, ready: 2, failed: 3, ended: 4, shell: 5 } as Record<string, number>;
@@ -261,9 +264,10 @@ function Workspace({ id, name, folder, loose = false, members }: { id: string; n
   );
 }
 
-/** The live sessions in the foot, using the same scoped records as the tree. */
-export function footSessions() {
-  const active = [];
+/** The sessions that wait on the person, the one whose question is oldest first and those that wait at their own
+ *  prompt after them, using the same scoped records as the tree. */
+export function footWaits() {
+  const waits = [];
   for (const target of records.targets()) {
     if (!pageLive(target)) continue;
     const waiting = waitingTerminals(target);
@@ -271,32 +275,68 @@ export function footSessions() {
       if (term.state !== 'running') continue;
       const source = target === records.activeTarget ? tabTargetOf(term.id) : target;
       if (envStore.isTargetOffline(source) || envStore.isTargetReconnecting(source)) continue;
-      const session = sessionOf(term.id,target), agent = session?.agent ?? term.agent;
-      if (!agent) continue;
-      const state = waiting.has(term.id) ? 'asks' : cue(term.id,target).s;
-      if (state !== 'asks' && state !== 'working') continue;
-      active.push({target, id:term.id, project:term.project_id ?? LOOSE, agent, state, name:label(term.id,target)});
+      if (!(sessionOf(term.id,target)?.agent ?? term.agent)) continue;
+      const question = waiting.get(term.id);
+      if (!question && cue(term.id,target).s !== 'asks') continue;
+      waits.push({target, id:term.id, project:term.project_id ?? LOOSE, name:label(term.id,target), since:question ? madeAt(question.id) : Number.MAX_SAFE_INTEGER});
     }
   }
-  return active.sort((a,b) => ORDER[a.state]! - ORDER[b.state]!);
+  return waits.sort((a,b) => a.since - b.since);
 }
 
+/** An agent as Statistics names it; one the person added, by the name they gave it. */
+const agentName = (agent: string) => {
+  const maker = makerName(agent);
+  return maker !== agent ? maker : records.agents.get(agent)?.name ?? agent;
+};
+// The last readings, so a foot shown again draws its rings at once while the next read is under way.
+let lastLimits: AgentLimits[] | undefined;
+
+/** The sidebar's foot: one ring per agent with a weekly reading, filled to the share of its week used, and each the
+ *  way into Statistics; “1 waits” only while a session waits on the person, the way to it; Settings. A bar-chart key
+ *  opens Statistics while no agent has a reading. A new version's notice stands above the foot, never in its place. */
 export function SidebarFoot() {
-  const gear = <span class="settings-gear"><ActionKey square rank="quiet" icon={<I n="gear"/>} disabled={!ui.ready}
-    aria-label="Settings" title={'Settings ' + spell('⌘,')} onClick={() => command('settings')}>Settings</ActionKey><span class="gear-hint" aria-hidden="true">Settings<Key k="⌘,"/></span></span>;
-  if (!page.error && core.in && notice()) return <UpdateNotice gear={gear}/>;
-  const sessions = ui.ready && !page.error ? footSessions() : [];
-  return <footer class="side-foot">
-    {page.error ? <span class="foot-error" title={page.error}><Failed as="span">{page.error}</Failed></span> :
-      !core.in ? <span role="status">Starting…</span> : sessions.length > 0 && <>
-        <div class="foot-sessions">{sessions.map(s => {
-          const title = s.name + (s.state === 'asks' ? ', waiting for you' : ', working');
-          return <span class="foot-agent" data-terminal={s.id} key={recordKey(s.target,s.id)}><ActionKey square rank="quiet" aria-label={title} title={title}
-            icon={<Ring agent={s.agent} s={s.state} size={22} tone={s.state === 'asks' ? 'asks' : undefined}/>}
-            onClick={() => rowAction(s.target,s.project,s.id,'open')}>{s.name}</ActionKey></span>;
-        })}</div><span class="foot-count">{sessions.length}</span></>}
-    {gear}
-  </footer>;
+  const live = ui.ready && core.in && !page.error;
+  const reading = useUsageView(undefined, undefined, undefined, live);
+  if (reading.view) lastLimits = reading.view.limits;
+  const at = Date.now(), zone = -new Date(at).getTimezoneOffset(), limits = reading.view?.limits ?? lastLimits;
+  const rings = live && serves('usage.read') ? footRings(limits, at, zone, agentName) : [];
+  // Before the first answer the foot cannot tell whether an agent has a reading: it draws no bar-chart key that would
+  // leave again under the pointer a moment later.
+  const statKey = live && serves('usage.read') && !rings.length && (limits !== undefined || reading.error !== undefined);
+  const waits = live ? footWaits() : [];
+  const first = waits[0], waitsHint = waitHint(waits.map(w => w.name));
+  // The rings are marked together while Statistics is the page in front, the way a selected row is.
+  const shown = ui.view === 'statistics' ? 'page' as const : undefined;
+  return <>
+    {!page.error && core.in && notice() && <UpdateNotice/>}
+    <footer class="side-foot">
+      {page.error ? <span class="foot-error" title={page.error}><Failed as="span">{page.error}</Failed></span> :
+        !core.in ? <span role="status">Starting…</span> : <>
+          {rings.length > 0 && <div class="foot-limits">{rings.map(r =>
+            <span class="foot-key" data-agent={r.agent} data-used={r.used === null ? undefined : Math.round(r.used)} key={r.agent}>
+              <ActionKey square rank="quiet" aria-label={[r.name, ...r.lines].join(', ')} aria-current={shown} onClick={() => show('statistics')}>
+                <Ring agent={r.agent} s="" size={22} used={r.used}/>
+              </ActionKey>
+              <span class="foot-hint lines" aria-hidden="true"><b>{r.name}</b>{r.lines.map(line => <span key={line}>{line}</span>)}</span>
+            </span>)}</div>}
+          {first && <span class="foot-key">
+            <ActionKey rank="quiet" class="foot-waits" aria-label={waitsHint} onClick={() => rowAction(first.target,first.project,first.id,'open')}>{waitWords(waits.length)}</ActionKey>
+            <span class="foot-hint cut" aria-hidden="true"><span>{waitsHint}</span></span>
+          </span>}
+        </>}
+      <span class="foot-keys">
+        {statKey && <span class="foot-key">
+          <ActionKey square rank="quiet" aria-label="Statistics" aria-current={shown} onClick={() => show('statistics')}><StatisticsIcon/></ActionKey>
+          <span class="foot-hint" aria-hidden="true">Statistics</span>
+        </span>}
+        <span class="foot-key foot-settings">
+          <ActionKey square rank="quiet" disabled={!ui.ready} aria-label="Settings" title={'Settings ' + spell('⌘,')} onClick={() => command('settings')}><I n="sliders"/></ActionKey>
+          <span class="foot-hint" aria-hidden="true">Settings<Key k="⌘,"/></span>
+        </span>
+      </span>
+    </footer>
+  </>;
 }
 
 export function Sidebar() {
@@ -311,8 +351,6 @@ export function Sidebar() {
         <ActionKey rank="quiet" square type="button" class="ib" title={tip(sidebarAction, '⌃⌘S')} aria-label={sidebarAction} onClick={() => command('sidebar')}><I n="sidebar" /></ActionKey>
       </div>
       <nav class="tree" aria-label="Projects">
-        {serves('usage.read') && <button type="button" class={`row stat-place${ui.view === 'statistics' ? ' sel' : ''}`} aria-current={ui.view === 'statistics' ? 'page' : undefined}
-          onClick={() => show('statistics')}><StatisticsIcon/><span class="lbl">Statistics</span></button>}
         <div class="sec"><span>Projects</span></div>
         {envStore.hasRemoteEnvironments() ? projectGroups().map(members => {
           const first = members[0]!;

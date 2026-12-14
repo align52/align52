@@ -22,7 +22,8 @@ const icons = {
   reload: () => <path d="M13 3v4H9m3.3-.9A4.9 4.9 0 1 0 13 10"/>,
   external: () => <path d="M9 2.5h4.5V7m0-4.5L7 9m-1-5H3v9h9v-3"/>,
   window: () => <><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.25" /><path d="M1.75 6.25h12.5" /></>,
-  gear: () => <><circle cx="8" cy="8" r="4.1"/><circle cx="8" cy="8" r="1.6"/><path d="M8 2v2m0 8v2M2 8h2m8 0h2M3.8 3.8l1.4 1.4m5.6 5.6 1.4 1.4m0-8.4-1.4 1.4m-5.6 5.6-1.4 1.4"/></>,
+  /** Settings: two sliders, things one can adjust. */
+  sliders: () => <><path d="M2 5h5.25M11.25 5H14M2 11h2.75M8.75 11H14"/><circle cx="9.25" cy="5" r="2"/><circle cx="6.75" cy="11" r="2"/></>,
   sidebar: () => <><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.25" /><path d="M5.75 2.75v10.5" /></>,
   splitr: () => <><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.25" /><path d="M8 2.75v10.5" /></>,
   splitd: () => <><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.25" /><path d="M1.75 8h12.5" /></>,
@@ -131,8 +132,8 @@ export { letters };
 /** What a ring says about its agent: nothing (it can run), it is not signed in, its sessions work, one of them asks. */
 export type RingState = '' | 'off' | 'working' | 'asks';
 /** An agent's ring: its mark in a fine circle on a 24 px grid. The circle is whole when the agent can run and open
- *  when it is not signed in; a second arc turns on it while its sessions work. The circle is `--arc` of a turn, so it
- *  can show a share of something later.
+ *  when it is not signed in; a second arc turns on it while its sessions work. With `used`, a share of a limit from 0
+ *  to 100, a brighter arc lies on the circle from its top, that share of a turn long (the sidebar's foot).
  *  What stands around a ring gives it these and reaches for nothing inside it: `size`, its width in px (22 where none
  *  is given; a place may also set `--ring-px`), at which its circle is drawn at the icons' weight; `tone`, what its
  *  circle says of a session (it asks, its result is new, it failed); and whether its mark is `one` letter, which a
@@ -172,13 +173,14 @@ function glyph(agent: string, one: boolean) {
   const lettered = [...records.agents.keys()].filter((id) => !hasMark(productOf(id))).map(word);
   return MARKS[product] ? <path style={paint} d={MARKS[product]} transform="translate(5.5 5.5) scale(.542)" /> : <text style={paint} class={one ? 'one' : undefined} x="12" y={one ? 17 : 15.6} text-anchor="middle">{lettersOf(lettered, one).get(word(agent)) ?? letters(word(agent)).slice(0, one ? 1 : 2)}</text>;
 }
-export function Ring({ agent, s, turns = s === 'working', size, tone, one = (size ?? 22) < 20 }: {
-  agent: string; s: RingState; turns?: boolean; size?: number; tone?: RingTone; one?: boolean;
+export function Ring({ agent, s, turns = s === 'working', size, tone, one = (size ?? 22) < 20, used }: {
+  agent: string; s: RingState; turns?: boolean; size?: number; tone?: RingTone; one?: boolean; used?: number | null;
 }) {
   return (
     <svg class="ring-o" viewBox="0 0 24 24" aria-hidden="true" data-tone={tone} data-sign={turns && s !== 'asks' ? 'working' : undefined} style={size ? { '--ring-px': size } : undefined}>
       {lit()}
       <circle cx="12" cy="12" r="11" pathLength="100" />
+      {used != null && used > 0 && <circle class="used" cx="12" cy="12" r="11" pathLength="100" style={{ '--arc': Math.min(1, used / 100) }} />}
       {turns && s !== 'asks' ? <Turning bounds={turnOf(productOf(agent))} draw={() => <g>{glyph(agent, one)}</g>} /> : <g>{glyph(agent, one)}</g>}
     </svg>
   );

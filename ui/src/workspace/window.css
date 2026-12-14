@@ -38,9 +38,10 @@ button.row:active{background:var(--sel)}
 .row.s{align-items:baseline;align-content:center}
 .row.s>:is(.i,.st,.bgi){align-self:center}
 .sec{display:flex;align-items:center;justify-content:space-between;height:30px;margin-top:var(--sp2);padding:0 var(--sp2) 0 var(--sp4);font:var(--f-section);color:var(--fg2)}
+.tree>.sec:first-child{margin-top:0}
 .sec .ib{opacity:0}
 .side:hover .sec .ib,.sec .ib:focus-visible{opacity:1}
-/* The update notice (update.tsx): the sidebar's foot, there only while a new version or a restart waits. Flat rows
+/* The update notice (update.tsx): above the sidebar's foot, there only while a new version or a restart waits. Flat rows
    between hairlines: the version row, a line of the release notes when it is short, the failure in columns, one key. */
 .side-update{position:relative;flex:none;margin-top:auto;border-top:1px solid var(--line);white-space:nowrap;--un-indent:26px}
 .un-bar{position:absolute;left:0;top:-1px;height:1px;background:var(--fg2)}
@@ -333,27 +334,36 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 .pv-b.md th{font:var(--f-section);color:var(--fg2);white-space:nowrap}
 .said code,.sheet code{font:var(--f-num);color:var(--fg);-webkit-user-select:text;user-select:text}
 
-.side-foot{margin-top:auto;flex:none;display:flex;align-items:center;gap:var(--compact-gap);min-height:36px;padding:0 var(--compact-gap) 0 var(--sp3);
+/* The sidebar's foot (sidebar.tsx SidebarFoot): one ring per agent with a weekly reading, filled to the share used and
+   marked together while Statistics is the page in front; “1 waits” in the waiting colour only while a session waits on
+   the person; Settings, and a Statistics key while no agent has a reading, at its end. Rings that do not fit beside
+   the rest wrap onto a further row, so none is cut off. A key's hint stands above its group while the pointer or the
+   keyboard is on the key. The update notice stands above the foot. */
+.side-foot{position:relative;margin-top:auto;flex:none;display:flex;align-items:center;gap:var(--compact-gap);min-height:36px;padding:var(--sp1) var(--compact-gap) var(--sp1) var(--sp3);
   border-top:var(--hairline) solid var(--line);font:var(--f-small);color:var(--fg2);white-space:nowrap}
-.settings-gear{position:relative;margin-left:auto;flex:none}
-.gear-hint{position:absolute;bottom:calc(100% + var(--sp1));right:0;display:none;align-items:center;gap:var(--sp2);
+.side-update+.side-foot{margin-top:0}
+.foot-limits{position:relative;display:flex;flex-wrap:wrap;align-items:center;flex:0 1 auto;min-width:0;border-radius:var(--r-key)}
+.foot-limits:has([aria-current=page]){background:var(--sel)}
+.foot-key{display:inline-flex;flex:none}
+.foot-keys{position:relative;display:flex;align-items:center;gap:var(--sp1);margin-left:auto;flex:none}
+.foot-keys .kit-key[data-rank][aria-current=page]{background:var(--sel);color:var(--fg)}
+.foot-hint{position:absolute;z-index:var(--layer-menu);bottom:calc(100% + var(--sp1));left:0;display:none;align-items:center;gap:var(--sp2);
   padding:var(--sp1) var(--sp2);border-radius:var(--r-hint);border:var(--edge-w) solid transparent; background:linear-gradient(var(--pane),var(--pane)) padding-box,var(--action-surface-edge) border-box; box-shadow:var(--surface-shadow);color:var(--fg);font:var(--f-small);pointer-events:none}
-.settings-gear:hover .gear-hint,.settings-gear:focus-within .gear-hint{display:flex}
-.settings-gear .kit-key,.foot-agent .kit-key{width:var(--action-h);height:var(--action-h)}
-.settings-gear .kit-key>.i{width:26px;height:26px}
-.settings-gear .kit-key>span,.foot-agent .kit-key>span{display:none}
-.foot-sessions{display:flex;align-items:center;min-width:0;overflow-x:auto;scrollbar-width:none}
-.foot-agent{position:relative;flex:none}
-.foot-agent:has([data-sign=working])::after{content:"";position:absolute;inset:2px;pointer-events:none;border-radius:var(--r-round);
-  border:1px solid transparent;border-top-color:var(--fg2);transform:rotate(30deg)}
-.foot-agent .ring-o{width:22px;height:22px}
-.foot-count{font:var(--f-num)}
+.foot-key:is(:hover,:has(:focus-visible))>.foot-hint{display:flex}
+.foot-keys .foot-hint{left:auto;right:0}
+/* A ring's hint: the agent's name over its lines, figures under figures. */
+.foot-hint.lines{flex-direction:column;align-items:flex-start;gap:0}
+.foot-hint.lines b{font:var(--f-label)}
+.foot-hint.lines span{color:var(--fg2);font-variant-numeric:tabular-nums}
+/* The waiting session's name may be long: its hint keeps inside the sidebar and ends in an ellipsis. */
+.foot-hint.cut{left:var(--sp2);max-width:calc(100% - 2 * var(--sp2))}
+.foot-hint.cut>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.side-foot .kit-key.foot-waits[data-rank]{padding-inline:var(--sp2);font:var(--f-small);color:var(--asks)}
 .foot-error{min-width:0;overflow:hidden;text-overflow:ellipsis}
 .un-h{height:34px;padding-inline:var(--sp2) var(--compact-gap);gap:var(--sp1)}
 .un-notes{margin-left:auto}
 .un-h .un-v{margin:0}
 .un-h .un-m{width:16px;margin:0}
-.un-notes+.settings-gear,.un-end+.settings-gear{margin-left:0}
 .un-keys{padding:var(--optical-inset) var(--sp3) var(--sp3) var(--entry-text-inset);border:0}
 
 .room{position:relative;min-height:0;display:grid;background:var(--bg);overflow:hidden;container-type:inline-size}

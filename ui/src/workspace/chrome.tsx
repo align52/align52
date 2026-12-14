@@ -4,7 +4,7 @@ import { Key as ActionKey } from '../kit/key.tsx';
 // one quiet menu button at its left, which opens the same commands grouped as the Mac's menus are, each with its
 // Windows key (Alt alone or F10 opens it from the keyboard), and the three caption buttons at its right.
 import { COMMANDS, spell } from '../keys.ts';
-import { call, fail, redraw } from '../page.ts';
+import { call, fail, redraw, serves } from '../page.ts';
 import { I } from '../ui.tsx';
 import { type Item, popup } from './menu.ts';
 import { current, layout, open, ui } from './model.ts';
@@ -44,7 +44,9 @@ export function menus(run: Run): Item[] {
       edits('Select all', '⌃A', 'selectAll'), '-', does('Find in terminal', 'find')] },
     { text: 'View', items: [does((ui.narrow ? ui.peek : ui.sidebar) ? 'Hide sidebar' : 'Show sidebar', 'sidebar'), does(layout(ui.view).focus ? 'Show all panes' : 'Focus pane', 'focus'), does('Split right', 'split-right'), does('Split down', 'split-down'), '-',
       does('Switch between Project and terminal', 'project-tab'), does('Open the board beside the terminal', 'open-beside'), does('Switch between terminal and preview', 'preview'), does('Reload preview', 'reload-preview'), '-',
-      does('Increase terminal text size', 'bigger'), does('Decrease terminal text size', 'smaller'), does('Reset terminal text size', 'reset'), '-', does('Settings', 'settings')] },
+      does('Increase terminal text size', 'bigger'), does('Decrease terminal text size', 'smaller'), does('Reset terminal text size', 'reset'), '-',
+      // Statistics is opened from the sidebar's foot; this line reaches it while the sidebar is hidden.
+      ...(!ui.only && serves('usage.read') ? [does('Statistics', 'statistics')] : []), does('Settings', 'settings')] },
     { text: 'Window', items: [{ text: 'Minimize', do: () => windowDoes('minimize') }, { text: caption.max ? 'Restore' : 'Maximize', do: () => windowDoes('maximize') }] },
     '-',
     { text: 'About Align52', do: () => open({ kind: 'settings', at: 'general' }) },

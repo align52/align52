@@ -89,6 +89,8 @@ kbd.keycap{background:var(--raised);color:var(--fg2);box-shadow:none;display:inl
 .ring-o[data-tone=lit]{--ring:url(#ring-lit)}
 .ring-o[data-tone=fail]{--ring:var(--fail)}
 .ring-o circle{fill:none;stroke:var(--ring,var(--line2));stroke-width:calc(var(--i-w) * 24 / var(--ring-px,22));stroke-dasharray:calc(var(--arc,1) * 100) 100;transform-origin:center;transform:rotate(-50deg)}
+/* The share of a limit used (ui.tsx Ring `used`): a brighter, heavier arc on the whole circle, from its top. */
+.ring-o .used{stroke:var(--fg);stroke-width:calc(var(--i-w) * 1.5 * 24 / var(--ring-px,22));transform:rotate(-90deg)}
 .ring-o path,.ring-o text{fill:currentColor}
 .ring-o text{font:var(--f-key)}
 /* One letter, in a ring too small for two: larger, so that it reads at 16 px on a plain display. */

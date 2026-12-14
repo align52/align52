@@ -2,7 +2,7 @@ import { Key as ActionKey } from '../kit/key.tsx';
 import { Key as Action } from '../kit/index.ts';
 import { Failed } from '../signs/index.tsx';
 // New versions, as the host tells them (host/src/update.rs), and a newer core that waits to take over from the running
-// one (core.retire): one notice at the foot of the sidebar while either waits, the restart window behind its key
+// one (core.retire): one notice above the foot of the sidebar while either waits, the restart window behind its key
 // (restart.tsx), and a row in Settings › General that says the same. About asks when it is shown while the person lets
 // Align52 ask by itself (the `update_checks` preference, its switch). Nothing is installed and nothing restarts but at
 // the person's word; nothing interrupts. On a Mac installing restarts nothing: the restart waits for its own key. On
@@ -73,14 +73,15 @@ const openNotes = (version: string) => {
   open({ kind: 'settings', at: 'general' });
 };
 
-/** The foot of the sidebar while a new version or a restart waits: the version row, and one key. */
-export function UpdateNotice({gear}: {gear: ComponentChildren}) {
+/** Above the foot of the sidebar while a new version or a restart waits: the version row, and one key. The foot stays
+ *  where it is under it (sidebar.tsx SidebarFoot). */
+export function UpdateNotice() {
   const n = notice();
   if (!n) return null;
   const head = (end?: ComponentChildren) => (
     <div class="un-h">
       <span class="un-m" aria-hidden="true"><BrandMark size={16} /></span>
-      <span class="un-n">Align52</span>{n.version && <>{' '}<span class="un-v">{n.version}</span></>}{end}{gear}
+      <span class="un-n">Align52</span>{n.version && <>{' '}<span class="un-v">{n.version}</span></>}{end}
     </div>
   );
   switch (n.mode) {

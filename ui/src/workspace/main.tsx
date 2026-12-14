@@ -105,6 +105,9 @@ export function command(id: string) {
     // Settings opens where it was last, and stays as it is when it is open already.
     case 'settings':
       return ui.sheet?.kind !== 'settings' && open({ kind: 'settings', at: 'general' });
+    // The Windows menu's line under View: the way to Statistics while the sidebar, and its foot, is hidden.
+    case 'statistics':
+      return show('statistics');
     // ⌘W closes what is in front: a sheet, when one is.
     case 'close-tab': {
       if (ui.sheet) return dismiss();
