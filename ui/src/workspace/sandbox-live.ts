@@ -48,11 +48,16 @@ export async function startSandboxRequest(
   prompt?: string,
   shown?: (tabId: string) => void,
 ): Promise<{ target: string; tabId: string; attempt: string; sandbox: SandboxSummary }> {
-  return enterSandbox(project, agent, await openSandbox(project, agent), pick, prompt);
+  return enterSandbox(project, agent, await openSandbox(project, agent), pick, prompt, shown);
 }
 
 /** A sandbox started for a project, not entered yet: `enterSandbox` takes this window there. */
-export type OpenedSandbox = { env: { id: string }; sandbox: SandboxSummary };
+export type OpenedSandbox = {
+  env: { id: string };
+  sandbox: SandboxSummary;
+  /** The agent whose shared install is filled before the page connects, when one is. */
+  preparing?: { name: string; refresh: boolean } | null;
+};
 
 /** Starts a sandbox for a project with the project's image and network (a copy of the project may carry another
  *  network for this one sandbox), and lists it; this window stays where it is. */
@@ -74,16 +79,17 @@ export async function openSandbox(project: Project, agent: string): Promise<Open
   if (env && !envStore.environments.some((e) => e.id === env.id)) {
     envStore.setEnvironments([...envStore.environments, env]);
   }
-  return { env, sandbox };
+  return { env, sandbox, preparing: res.preparing ?? null };
 }
 
 /** Takes this window to a started sandbox, where `agent` starts in the project. */
 export async function enterSandbox(
   project: Project,
   agent: string,
-  { env, sandbox }: OpenedSandbox,
+  { env, sandbox, preparing }: OpenedSandbox,
   pick?: SessionPick,
   prompt?: string,
+  shown?: (tabId: string) => void,
 ): Promise<{ target: string; tabId: string; attempt: string; sandbox: SandboxSummary }> {
   const tabId = uuid7();
   const launch = {
@@ -103,7 +109,6 @@ export async function enterSandbox(
     title: agent ? agentName(agent) : 'Terminal',
     connecting: true,
   });
-  const preparing = res.preparing;
   if (preparing) {
     // The start stages show at once, with one more row while the agent's install is filled.
     const row = { name: preparing.name, refresh: preparing.refresh };
