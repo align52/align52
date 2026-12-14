@@ -2,6 +2,7 @@ import { Key as ActionKey } from '../kit/key.tsx';
 // In-pane views for remote environments: first-connection rollout steps, SSH sign-in prompts,
 // and the container-without-agent notice. Typed secrets stay strictly in an uncontrolled DOM input
 // and are cleared the instant they are sent to host.environment_answer or cancelled.
+import { Fragment } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { EnvironmentPrompt } from '../client.ts';
 import { Failed, Loading } from '../signs/index.tsx';
@@ -69,7 +70,7 @@ export function RolloutPane({
   // A new sandbox that makes its agent ready has started by then: that row follows its start.
   const preparing = env.sandbox ? envStore.preparing.get(rollout.target) : undefined;
   const prep = preparing && preparingStage(preparing);
-  const stages: Array<{ num: string; name: string; detail: string; done: boolean; active: boolean }> = [
+  const stages: Array<{ num: string; name: string; detail: string; done: boolean; active: boolean; said?: string }> = [
     { name: env.sandbox ? 'Start sandbox' : 'Sign in', detail: firstDetail, done: rollout.done.auth || !!preparing, active: activeStep === 1 && !preparing },
     ...(prep ? [prep] : []),
     { name: `Probe ${env.name}`, detail: machine, done: rollout.done.probe, active: activeStep === 2 },
@@ -86,18 +87,21 @@ export function RolloutPane({
       {rollout.showSteps && (
         <div class="rt-stages" role="list" aria-label="Connection steps">
           {stages.map((s) => (
-            <div key={s.num} class="rt-stage" role="listitem" data-done={s.done || undefined} data-active={s.active || undefined}>
-              <span class="rt-num mono">{s.num}</span>
-              <span class="rt-stage-name">{s.name}</span>
-              <span class="rt-stage-detail mono" title={s.detail}>{s.detail}</span>
-              <span class="rt-stage-mark" aria-hidden={!s.done && !s.active}>
-                {s.done ? <I n="check" /> : s.active ? <Loading local label={s.name} /> : null}
-              </span>
-            </div>
+            <Fragment key={s.num}>
+              <div class="rt-stage" role="listitem" data-done={s.done || undefined} data-active={s.active || undefined}>
+                <span class="rt-num mono">{s.num}</span>
+                <span class="rt-stage-name">{s.name}</span>
+                <span class="rt-stage-detail mono" title={s.detail}>{s.detail}</span>
+                <span class="rt-stage-mark" aria-hidden={!s.done && !s.active}>
+                  {s.done ? <I n="check" /> : s.active ? <Loading local label={s.name} /> : null}
+                </span>
+              </div>
+              {/* A stage that failed and was passed over says so in one sentence under its own row. */}
+              {s.said && <div class="rt-fail-body" role="listitem"><Failed>{s.said}</Failed></div>}
+            </Fragment>
           ))}
         </div>
       )}
-      {prep?.said && rollout.phase !== 'failed' && <div class="rt-fail-body"><Failed>{prep.said}</Failed></div>}
       {connecting && (
         <div class="rt-pane-foot">
           <ActionKey rank="quiet"

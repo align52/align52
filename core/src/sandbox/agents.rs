@@ -349,8 +349,12 @@ impl Shared {
             }
             let volume = family.volume(&prefix);
             let state = volume_state(runtime, &volume);
-            if Some(family) == wanted && state != Volume::Other {
-                let fill = decide(false, state == Volume::Ours, stamps.get(&volume), now());
+            let stamp = stamps.get(&volume);
+            if !mounts(Some(family) == wanted, state, stamp) {
+                continue;
+            }
+            if Some(family) == wanted {
+                let fill = decide(false, state == Volume::Ours, stamp, now());
                 if state == Volume::Missing && create_volume(runtime, family, &volume).is_err() {
                     continue;
                 }
@@ -360,8 +364,6 @@ impl Shared {
                         refresh: fill == Fill::Refresh,
                     });
                 }
-            } else if state != Volume::Ours {
-                continue;
             }
             plan.mounts.push(Mount { family, volume });
         }
@@ -391,9 +393,40 @@ impl Shared {
             said: waiting.failed(),
             detail,
         };
-        let stamp = fill(runtime, waiting.family, &volume, app_tag, now).map_err(failed)?;
-        stamps.0.insert(volume, stamp);
-        stamps.save(data).map_err(failed)
+        // The record loses the stamp while the helper writes: a fill cut off by a quit or a
+        // crash leaves a volume that is mounted nowhere but in the next sandbox of its own
+        // agent, which fills it again first.
+        let before = stamps.0.remove(&volume);
+        if before.is_some() {
+            stamps.save(data).map_err(failed)?;
+        }
+        match fill(runtime, waiting.family, &volume, app_tag, now) {
+            Ok(stamp) => {
+                stamps.0.insert(volume, stamp);
+                stamps.save(data).map_err(failed)
+            }
+            Err(detail) => {
+                // An installer that stops with an error leaves the copy it found (the makers'
+                // installers download first, then switch), so a refresh keeps its old stamp
+                // and is tried again by the next start.
+                if let Some(before) = before {
+                    stamps.0.insert(volume, before);
+                    let _ = stamps.save(data);
+                }
+                Err(failed(detail))
+            }
+        }
+    }
+}
+
+/// Whether a new sandbox mounts a family's volume. The session's own agent's is mounted when
+/// it is ours or can be made, because it is filled after the sandbox starts; any other only
+/// after a fill this computer saw finish. A name taken by something else is never mounted.
+fn mounts(wanted: bool, state: Volume, stamp: Option<&Stamp>) -> bool {
+    match state {
+        Volume::Other => false,
+        Volume::Missing => wanted,
+        Volume::Ours => wanted || stamp.is_some(),
     }
 }
 
@@ -452,10 +485,12 @@ fn create_volume(runtime: Runtime, family: Family, volume: &str) -> Result<(), S
 /// installer with the volume as its home, everything readable by all (a sandbox's root has no
 /// capabilities, and a sandbox may run as any user), then the stamp. What the installer prints
 /// stays in the helper but its last lines when it fails: the core reads only so much of it.
+/// The helper's root has no capabilities, so `tar` must not give files the owner the archive
+/// names (Codex's does, and failed with "Cannot change ownership").
 fn fill_script(family: Family) -> String {
     format!(
         r#"set -euo pipefail
-export HOME="$1"
+export HOME="$1" TAR_OPTIONS=--no-same-owner
 cd "$HOME"
 if ! ( {installer} ) >/tmp/align52-install.log 2>&1; then tail -n 5 /tmp/align52-install.log >&2; exit 1; fi
 version=$("$HOME/{program}" --version 2>/dev/null | head -n 1 | tr -cd '[:alnum:] ._()+-' | cut -c1-64)
@@ -529,6 +564,23 @@ fn fill(
         family.id(),
         &Uuid::new_v4().simple().to_string()[..8]
     );
+    // A helper of an app that quit mid-fill still runs in the runtime: two installers must not
+    // write the same volume.
+    let leftover = format!(
+        "name=^{}agent-fill-{}-",
+        container::name_prefix(),
+        family.id()
+    );
+    let role = format!("label={LABEL_ROLE}={ROLE}");
+    if let Ok(out) = container::run_cmd(
+        container::runtime_program(runtime),
+        &["ps", "-aq", "--filter", &leftover, "--filter", &role],
+        CMD_TIMEOUT,
+    ) {
+        for old in String::from_utf8_lossy(&out).split_whitespace() {
+            let _ = container::remove_container(runtime, old);
+        }
+    }
     let args = build_fill_args(runtime, family, volume, app_tag, &helper, now);
     let rest: Vec<&str> = args[1..].iter().map(String::as_str).collect();
     let out = container::run_cmd(&args[0], &rest, FILL_TIMEOUT).inspect_err(|_| {
@@ -762,6 +814,37 @@ mod tests {
         let alpine = ImageAgents::default();
         let plan = shared.plan(Runtime::Docker, data.path(), &alpine, Some("claude"));
         assert!(plan.mounts.is_empty() && plan.wait.is_none());
+    }
+
+    #[test]
+    fn a_volume_whose_fill_never_finished_is_mounted_only_where_it_is_filled_again() {
+        let done = stamp(5);
+        // The session's own agent: mounted to be filled after the start, unless the name is
+        // someone else's.
+        assert!(mounts(true, Volume::Missing, None));
+        assert!(mounts(true, Volume::Ours, None));
+        assert!(mounts(true, Volume::Ours, Some(&done)));
+        assert!(!mounts(true, Volume::Other, Some(&done)));
+        // Another agent's: only after a fill this computer saw finish. A fill cut off by a
+        // quit leaves no stamp in the record, so its half volume is not mounted here...
+        assert!(mounts(false, Volume::Ours, Some(&done)));
+        assert!(!mounts(false, Volume::Ours, None));
+        assert!(!mounts(false, Volume::Missing, Some(&done)));
+        assert!(!mounts(false, Volume::Other, Some(&done)));
+        // ...and the next start of its own agent fills it again.
+        assert_eq!(decide(false, true, None, 10 * DAY), Fill::First);
+    }
+
+    #[test]
+    fn the_helper_never_needs_to_change_an_owner() {
+        // The helper has no capabilities; Codex's archive names owners (uid 1001).
+        for family in Family::ALL {
+            let script = fill_script(family);
+            assert_eq!(
+                script.lines().nth(1),
+                Some("export HOME=\"$1\" TAR_OPTIONS=--no-same-owner")
+            );
+        }
     }
 
     #[test]

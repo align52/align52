@@ -25,12 +25,12 @@ test('sandbox helpers offer Sandbox only for git projects with a configured imag
 
 test('a sandbox that makes its agent ready shows one stage for it, and a failed fill in one sentence', () => {
   const first = preparingStage({ name: 'Claude Code', refresh: false, done: false });
-  assert.deepEqual(first, { name: 'Getting Claude Code ready for sandboxes', detail: 'Once, for every sandbox', said: '', done: false, active: true });
+  assert.deepEqual(first, { name: 'Getting Claude Code ready for sandboxes', detail: 'Once, for every sandbox: up to a few minutes', said: '', done: false, active: true });
   const weekly = preparingStage({ name: 'Codex', refresh: true, done: true });
-  assert.deepEqual(weekly, { name: 'Getting Codex ready for sandboxes', detail: 'Its weekly refresh', said: '', done: true, active: false });
+  assert.deepEqual(weekly, { name: 'Getting Codex ready for sandboxes', detail: 'Its weekly refresh: up to a few minutes', said: '', done: true, active: false });
   const said = 'Claude Code could not be made ready for sandboxes, so this sandbox starts without it.';
   const failed = preparingStage({ name: 'Claude Code', refresh: false, done: true, said });
-  assert.deepEqual(failed, { name: 'Getting Claude Code ready for sandboxes', detail: 'Once, for every sandbox', said, done: false, active: false });
+  assert.deepEqual(failed, { name: 'Getting Claude Code ready for sandboxes', detail: 'Once, for every sandbox: up to a few minutes', said, done: false, active: false });
 });
 
 test('the preparing row leaves with the environment and once the sandbox is connected', () => {

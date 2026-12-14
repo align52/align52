@@ -28,7 +28,8 @@ export interface SandboxPreparing {
 export function preparingStage(p: { name: string; refresh: boolean; done: boolean; said?: string | null }) {
   return {
     name: `Getting ${p.name} ready for sandboxes`,
-    detail: p.refresh ? 'Its weekly refresh' : 'Once, for every sandbox',
+    // A fill took 22 s (Codex) to 122 s (Claude Code) on a home line: the row says what it waits for and how long.
+    detail: p.refresh ? 'Its weekly refresh: up to a few minutes' : 'Once, for every sandbox: up to a few minutes',
     said: p.said || '',
     done: p.done && !p.said,
     active: !p.done,
