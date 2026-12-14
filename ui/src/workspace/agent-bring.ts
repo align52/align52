@@ -124,7 +124,27 @@ export function planHolds(parts: readonly Plan[]): string | null {
     files.includes('keybindings.json') ? 'keybindings' : '',
     count(settings.size, 'setting'),
   ].filter(Boolean).join(', ');
-  return said ? `${said.charAt(0).toUpperCase()}${said.slice(1)}.` : null;
+  const left = leftLine(parts.flatMap(part => part.left));
+  return said ? `${said.charAt(0).toUpperCase()}${said.slice(1)}.${left ? ` ${left}` : ''}` : null;
+}
+
+const KEY_LEFT = / holds a (private )?key, so it is not brought\.$/;
+const LINK_LEFT = ' is a link that leads outside Claude Code’s folder, so it is not brought.';
+
+/** What was left out of a bring (the core's sentences, each with its why), in one line: by name when there are one or
+ *  two, by kind and count when more; nothing when nothing was left out. */
+export function leftLine(left: readonly string[]): string | undefined {
+  if (!left.length) return undefined;
+  if (left.length <= 2) return left.join(' ');
+  const keys = left.filter(line => KEY_LEFT.test(line)).length;
+  const links = left.filter(line => line.endsWith(LINK_LEFT)).length;
+  const rest = left.length - keys - links;
+  const said = [
+    keys ? `${keys} ${keys === 1 ? 'file that holds' : 'files that hold'} a key` : '',
+    links ? `${links} ${links === 1 ? 'link that leads' : 'links that lead'} outside Claude Code’s folder` : '',
+    rest ? `${rest} ${rest === 1 ? 'other thing' : 'other things'}` : '',
+  ].filter(Boolean);
+  return `Left out: ${said.join(', ')}.`;
 }
 
 /** Whether the strip offers to bring the setup: only Claude Code, the one agent whose setup Align52 brings, only on a
@@ -168,7 +188,7 @@ export function bringStrip(step: BringStep, env: string): {
       return { title: bringWords.bringing(env), lines: [bringWords.progress(step.done, step.parts)], failed: false, leaves: false, keys: [] };
     case 'done': {
       const { view } = step;
-      const lines = [view.stayed, view.kept, view.key].filter((line): line is string => !!line);
+      const lines = [view.stayed, view.kept, view.key, leftLine(view.left)].filter((line): line is string => !!line);
       return { title: view.title, lines, rows: view.rows, failed: false, leaves: true, keys: [] };
     }
     case 'failed':

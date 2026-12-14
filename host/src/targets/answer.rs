@@ -87,10 +87,12 @@ fn written_port(digits: &str) -> Option<u16> {
 ///
 /// Not under WSL alone: the browser on this computer reaches a distribution's loopback by itself
 /// (measured with mirrored networking), and a listener here on the same port would stand in its
-/// way. Not on this computer itself. Every other route needs it: an SSH machine, a container, a
-/// sandbox, and anything reached through a distribution.
-pub fn needs_carry(hops: &[Hop]) -> bool {
-    !matches!(hops, [] | [Hop::Wsl { .. }])
+/// way. Not on this computer itself. Never into a `sandbox`, whatever its route: no sandbox gets a
+/// sign-in from Align52 (`design/agent-setup/NOTES.md`), so its page's answer stays in the browser
+/// and a code the page shows is pasted there ([`Answer::Withheld`]). Every other route needs it: an
+/// SSH machine, a container the person added, and anything reached through a distribution.
+pub fn needs_carry(hops: &[Hop], sandbox: bool) -> bool {
+    !sandbox && !matches!(hops, [] | [Hop::Wsl { .. }])
 }
 
 /// Why a carry ended.
@@ -432,6 +434,9 @@ pub enum Answer {
     Carried(u16),
     /// The page names this port and nothing is carried to it: only the pasted code is left.
     PasteOnly(u16, Refused),
+    /// The page names this port in a sandbox, and nothing is ever carried into a sandbox: its
+    /// answer does not reach it, and only a code the page shows can be pasted there.
+    Withheld(u16),
 }
 
 /// The answer on its way back to one environment: one sign-in at a time.
@@ -537,10 +542,19 @@ impl Opener {
     /// `ended` is told once, from another thread, when that carry ended by itself: the answer
     /// passed ([`Ended::Answered`]) or ten minutes went by without one ([`Ended::Limit`]). It is
     /// not told when a later page or [`Answers::clear`] ended it, and never when nothing is carried.
-    pub fn opened(self, hops: &[Hop], address: &str, ended: impl FnOnce(Ended) + Send + 'static) -> Answer {
-        let Some(port) = return_port(address).filter(|_| needs_carry(hops)) else {
+    pub fn opened(
+        self,
+        hops: &[Hop],
+        sandbox: bool,
+        address: &str,
+        ended: impl FnOnce(Ended) + Send + 'static,
+    ) -> Answer {
+        let Some(port) = return_port(address) else {
             return Answer::NotCarried;
         };
+        if !needs_carry(hops, sandbox) {
+            return if sandbox { Answer::Withheld(port) } else { Answer::NotCarried };
+        }
         // Pages of this one connection wait for each other here, and nothing else does.
         let mut carrying = lock(&self.held.carrying);
         if carrying.closed || carrying.newest > self.ticket {
@@ -676,16 +690,39 @@ mod tests {
     fn only_a_route_the_browser_cannot_follow_needs_a_carry() {
         let wsl = || Hop::Wsl { distro: "Ubuntu".into() };
         let ssh = || Hop::Ssh { host: "build-box".into() };
-        let sandbox = || Hop::Docker {
+        let container = || Hop::Docker {
             container: "a52dev-carry-made-up".into(),
             runtime: align52_proto::target::Runtime::Docker,
         };
-        assert!(!needs_carry(&[]));
-        assert!(!needs_carry(&[wsl()]));
-        assert!(needs_carry(&[ssh()]));
-        assert!(needs_carry(&[sandbox()]));
-        assert!(needs_carry(&[wsl(), ssh()]));
-        assert!(needs_carry(&[wsl(), sandbox()]));
+        assert!(!needs_carry(&[], false));
+        assert!(!needs_carry(&[wsl()], false));
+        assert!(needs_carry(&[ssh()], false));
+        assert!(needs_carry(&[container()], false), "a container the person added");
+        assert!(needs_carry(&[wsl(), ssh()], false));
+        assert!(needs_carry(&[wsl(), container()], false));
+        // A sandbox never, whatever its route: it gets no sign-in from Align52.
+        assert!(!needs_carry(&[container()], true));
+        assert!(!needs_carry(&[wsl(), container()], true));
+    }
+
+    #[test]
+    fn a_sandbox_never_gets_the_browsers_answer() {
+        let able = Mux::new(mpsc::sync_channel(32).0, serde_json::json!({ "capabilities": ["port"] }));
+        let sandbox =
+            [Hop::Docker { container: "a52dev-carry-made-up".into(), runtime: align52_proto::target::Runtime::Docker }];
+        let port = free_port();
+        let page = format!("https://auth.example/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A{port}%2Fcallback");
+        let answers = Answers::default();
+        // Opened for a sandbox: nothing listens here, and the person is told the answer does not reach it.
+        let opened = answers.opener(able.clone()).opened(&sandbox, true, &page, |_| {});
+        assert_eq!(opened, Answer::Withheld(port));
+        assert_eq!(answers.carrying(), None);
+        drop(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap());
+        // A page with no return address says nothing more.
+        let plain = answers.opener(able.clone()).opened(&sandbox, true, "https://docs.example/", |_| {});
+        assert_eq!(plain, Answer::NotCarried);
+        // The same route, for a container the person added, is carried.
+        assert_eq!(answers.opener(able).opened(&sandbox, false, &page, |_| {}), Answer::Carried(port));
     }
 
     /// A port that nothing listens on at this moment, on either loopback.
@@ -944,7 +981,7 @@ mod tests {
             format!("https://dash.example/oauth2/auth?redirect_uri=http%3A%2F%2Flocalhost%3A{port}%2Foauth%2Fcallback");
         let mut answers = Answers::default();
         let opened = |answers: &Answers, mux: &Arc<Mux>, hops: &[Hop], page: &str| {
-            answers.opener(mux.clone()).opened(hops, page, |_| {})
+            answers.opener(mux.clone()).opened(hops, false, page, |_| {})
         };
         // Nothing to carry: no port in the page, or a route the browser follows by itself.
         assert_eq!(opened(&answers, &able, &ssh, "https://github.example/login/device"), Answer::NotCarried);
@@ -1056,14 +1093,14 @@ mod tests {
         let mut answers = Answers::default();
         // Both openers are taken under the caller's lock, in that order; the newer one starts first.
         let (older, newer) = (answers.opener(able.clone()), answers.opener(able.clone()));
-        assert_eq!(newer.opened(&ssh, &page(newer_port), |_| {}), Answer::Carried(newer_port));
-        assert_eq!(older.opened(&ssh, &page(older_port), |_| {}), Answer::NotCarried);
+        assert_eq!(newer.opened(&ssh, false, &page(newer_port), |_| {}), Answer::Carried(newer_port));
+        assert_eq!(older.opened(&ssh, false, &page(older_port), |_| {}), Answer::NotCarried);
         assert_eq!(answers.carrying(), Some(newer_port));
         drop(TcpListener::bind((Ipv4Addr::LOCALHOST, older_port)).unwrap());
         // The connection stops between the opener and its carry: nothing is carried, nothing kept.
         let late = answers.opener(able.clone());
         answers.clear();
-        assert_eq!(late.opened(&ssh, &page(older_port), |_| {}), Answer::NotCarried);
+        assert_eq!(late.opened(&ssh, false, &page(older_port), |_| {}), Answer::NotCarried);
         assert_eq!(answers.carrying(), None);
         drop(free_again(newer_port));
         drop(TcpListener::bind((Ipv4Addr::LOCALHOST, older_port)).unwrap());
@@ -1073,7 +1110,7 @@ mod tests {
         let held = answers.held.clone();
         let binding = lock(&held.carrying);
         let page_now = page(older_port);
-        let started = std::thread::spawn(move || opening.opened(&ssh, &page_now, |_| {}));
+        let started = std::thread::spawn(move || opening.opened(&ssh, false, &page_now, |_| {}));
         let begun = Instant::now();
         answers.clear();
         assert!(begun.elapsed() < Duration::from_secs(1));

@@ -5,6 +5,14 @@ import { offersSignIn, signInArgv, signInCommand, signInStage, signInStrip, sign
 const out = { supported: true, installed: true, command_fails: null, checks: true, signed_in: false };
 const ssh = { hop: 'ssh', sandbox: false };
 
+test('an agent named after what every object has gets no offer and no command', () => {
+  for (const agent of ['constructor', '__proto__', 'toString', 'hasOwnProperty']) {
+    assert.equal(offersSignIn(agent, out, ssh), false, agent);
+    assert.equal(signInCommand(agent), undefined, agent);
+    assert.equal(signInArgv(agent), undefined, agent);
+  }
+});
+
 test('the sign-in is offered only where the agent is there, runs, and says it is not signed in', () => {
   assert.equal(offersSignIn('claude', out, ssh), true);
   assert.equal(offersSignIn('codex', out, { hop: 'wsl', sandbox: false }), true);

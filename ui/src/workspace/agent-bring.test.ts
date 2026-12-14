@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Brought, Plan, PlanPage } from '../../../core/proto/protocol.ts';
-import { bringEnded, bringSetup, bringStrip, bringView, bringWords, offersBring, planHolds, SHARED, STAYED, type BringPlace, type SetupCaller } from './agent-bring.ts';
+import { bringEnded, bringSetup, bringStrip, bringView, bringWords, leftLine, offersBring, planHolds, SHARED, STAYED, type BringPlace, type SetupCaller } from './agent-bring.ts';
 
 const plan = (files: string[], first = false): Plan => ({
   files: files.map(path => ({ path, text: 'x\n' })),
@@ -90,6 +90,27 @@ test('the lines name only kinds there are, and say how many servers need their k
 
 const WSL: BringPlace = { agent: 'claude', hop: 'wsl', sandbox: false, live: true };
 
+test('what was left out is said, by name when few and by kind and count when many, and only when there is some', () => {
+  const key = 'commands/deploy.md holds a key, so it is not brought.';
+  const link = 'skills/linked is a link that leads outside Claude Code’s folder, so it is not brought.';
+  assert.equal(leftLine([]), undefined);
+  assert.equal(leftLine([key, link]), `${key} ${link}`);
+  assert.equal(
+    leftLine([key, 'skills/keys/id_fake holds a private key, so it is not brought.', link, 'The plugin mine@local-dev comes from this computer only, so it is not brought.']),
+    'Left out: 2 files that hold a key, 1 link that leads outside Claude Code’s folder, 1 other thing.',
+  );
+  // The offer says it after what it brings, and the result after what was brought.
+  assert.equal(planHolds([{ ...plan(['commands/plain.md']), left: [key] }]), `1 command. ${key}`);
+  const view = { ...bringView({ ...emptyBroughtForTest(), files: ['commands/plain.md'], left: [key] }, 'build-box') };
+  assert.ok(bringStrip({ phase: 'done', view }, 'build-box').lines.includes(key));
+  const clean = bringView({ ...emptyBroughtForTest(), files: ['commands/plain.md'] }, 'build-box');
+  assert.ok(!bringStrip({ phase: 'done', view: clean }, 'build-box').lines.some(line => line.includes('not brought')));
+});
+
+function emptyBroughtForTest(): Brought {
+  return { files: [], plugins: [], servers: [], written: [], kept: [], needs_key: [], failed: [], left: [] };
+}
+
 test('the offer says what the plan holds in its own counts, and nothing is offered when there is nothing to bring', () => {
   const steps: Plan['steps'] = [
     { kind: 'marketplace', name: 'team-tools', source: 'acme/team-tools' },
@@ -100,7 +121,7 @@ test('the offer says what the plan holds in its own counts, and nothing is offer
   const first: Plan = { ...plan(['CLAUDE.md', 'skills/a/SKILL.md', 'skills/a/notes.md', 'skills/b/SKILL.md', 'commands/x.md']), steps };
   const second = plan(['skills/c/SKILL.md', 'commands/y.md']);
   assert.equal(planHolds([first, second]), 'Instructions, 3 skills, 2 commands, 1 plugin, 2 MCP servers.');
-  assert.equal(planHolds([plan(['agents/r.md', 'keybindings.json'], true)]), '1 subagent, 1 plugin, keybindings, 1 setting.');
+  assert.equal(planHolds([plan(['agents/r.md', 'keybindings.json'], true)]), '1 subagent, 1 plugin, keybindings, 1 setting. The marketplace local-dev is on this computer only, so it is not brought.');
   assert.equal(planHolds([plan([])]), null);
   assert.equal(offersBring(WSL, null), false);
   const strip = bringStrip({ phase: 'offer', holds: 'Instructions, 3 skills, 2 commands, 1 plugin, 2 MCP servers.' }, 'build-box');

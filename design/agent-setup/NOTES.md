@@ -285,9 +285,9 @@ The first mockup had rules a person set. Under the direction they became what Al
 2. After installing, Align52 leaves an agent's version alone. Agents update themselves as their makers intend. (In a sandbox an agent cannot write next to itself, so Align52 refreshes the shared install: section 7.)
 3. Finding out whether an agent is there and signed in only looks. It starts no server, no hook and no sign-in.
 4. A page opens by itself only when a program in the session in front asks for it, only if it is `https`, and the session says which host opened. Anything else waits behind one key.
-5. An answer is carried back only to the port the opened page names, only for that sign-in, for at most ten minutes.
+5. An answer is carried back only to the port the opened page names, only for that sign-in, for at most ten minutes, and never into a sandbox: a page a sandbox asked for opens only when the person chooses it, its answer does not reach the sandbox, and the line before and after the key says so and that a code the page shows can be pasted into the session (host `answer::needs_carry`, `Answer::Withheld`). The carry is not ended when its terminal ends or its sign-in is stopped: the host hears of neither where the carry lives, so it ends when the answer has passed, a newer page or the connection ends it, or after its ten minutes.
 6. Keys and sign-ins stay on this computer. A sandbox gets a sign-in only the way its maker documents, and a key only through Align52.
-7. A setup is brought only into the agent's own configuration place, and Align52 keeps a record of what it wrote.
+7. A setup is brought only into the agent's own configuration place, and Align52 keeps a record of what it wrote. What it reads is the agent's own folder too: a link there is followed only when what it fully resolves to lies inside that folder (a link to a folder that holds it is not followed), and a file that holds a key (the test for MCP servers, `secrets::redact`, or a private key) is not brought. What was left out is named: by name when one or two, by kind and count when more, after the offer's list and in the result. On the environment it writes only inside the agent's folder and never through a link (`check_path`, `apply`; tests `a_link_there_is_never_written_through` and the links test of `apply`).
 8. A machine's identity, its trust in folders, its history and its servers' keys are never brought. Only in a sandbox does Align52 answer an agent's folder question itself: it made the sandbox and put the one folder there.
 9. What a person changed on an environment is kept. A difference is said once, and never put right silently.
 10. A machine marked as used by other people gets no setup and no help with signing in.
@@ -313,7 +313,15 @@ A third point came up the same evening and is settled too:
 
 3. **The maker's warning when an agent works without asking.** Claude Code shows it at every start in a fresh home, with "No, exit" as its first answer, and its words are "you accept all responsibility for actions taken while running in Bypass Permissions mode". Align52 writes the setting that accepts it, inside a sandbox only. The app already starts every sandboxed agent in this mode, so the choice was made when sandboxes were built; the warning would only add a click to every sandbox. The owner: "I go with your recommendation."
 
-Nothing is left open.
+Open since then:
+
+- A request for an environment whose removal has no known outcome joins the connection the person started from Settings while it is being made (`life::may_join`); it never starts one.
+- The helper image for the shared agent installs is pulled by its tag, not by a digest: the owner's decision.
+- The setup's "no administrator rights" holds for a `sudo` or `doas` found on the PATH (`core/src/agents/install.rs`); an installer that called `/usr/bin/sudo` by its full path would reach the real one, in the visible tab. None of the five makers' installers does today.
+- A refresh of a shared agent install that was stopped or failed leaves no stamp in the record: the volume may hold part of a new version, so no sandbox of another agent mounts it and the next sandbox with that agent makes it ready again first (`agents::record_fill`).
+- Open decision: should the bring follow links that lead outside the agent's folder, as a dotfiles setup has them? Meanwhile they are left out and named.
+- Open decision: should the helper image for the shared agent installs be pinned by digest? Meanwhile it is pulled by its tag.
+- Open decision: should a worktree that comes back from a sandbox be marked, so that project settings an agent wrote there (hooks in `.claude/settings.json`, `.envrc`, package scripts) are not trusted outside the sandbox without a look? Meanwhile they are ordinary files in the worktree, and on Linux with Docker Engine they now belong to the person.
 
 And one thing to keep in view, with no decision needed now: with the network on Full, the two accepted points meet. A program in the sandbox, or text that talks the agent into it, could send the sandbox sign-in anywhere. The design says so in one sentence at that setting. For software that is suspect, None is the one setting through which nothing leaves. Model providers lets the sandbox reach those hosts only; whether a program there could pass something to a provider under another account was not tried.
 

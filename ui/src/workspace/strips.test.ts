@@ -81,6 +81,21 @@ test('the words of a page strip are the mockup’s', () => {
   assert.equal(stripKey('t1', 'x1'), 't1/x1');
 });
 
+test('a page a sandbox asked for says, before and after its key, that its answer does not reach the sandbox, only when it has a return address', () => {
+  const sandboxed: PageSaid = { ...base, environment: 'Sandbox 1', sandbox: true, kind: 'asks', why: 'sandbox', ask: 'q9' };
+  // No return address: the words as they were.
+  assert.equal(pageStrip(sandboxed)?.sub, 'It asked in a sandbox, which never opens a page by itself. Nothing was opened.');
+  // A return address on the sandbox's own machine: before the key, what to do instead.
+  const before = pageStrip({ ...sandboxed, withheld: true });
+  assert.equal(before?.title, 'gh on Sandbox 1 wants to open github.com');
+  assert.equal(before?.sub, 'Asked in a sandbox: its answer will not reach it. If the page shows a code, paste it into the session.');
+  // After “Open in my browser”: the host carried nothing, and the strip stays until the person types.
+  const after = pageStrip({ ...sandboxed, kind: 'opened', paste: { port: 8085, taken: false, sandbox: true } });
+  assert.equal(after?.title, 'Opened github.com in your browser');
+  assert.equal(after?.sub, 'Its answer does not reach the sandbox. If the page shows a code, paste it into the session.');
+  assert.equal(after?.keep, true);
+});
+
 test('an opened sign-in whose answer cannot come back says to paste the code, and stays until the person types', () => {
   const taken = pageStrip({ ...base, paste: { port: 8976, taken: true } });
   assert.equal(taken?.title, 'Opened github.com in your browser');

@@ -119,9 +119,13 @@ export type PageSaid = {
   /** Only for a page that opened: its sign-in's answer cannot come back by itself to the port it names, because another
    *  program on this computer has that port (`taken`) or the environment cannot take it (host answer.rs). */
   paste?: PastePort | null;
+  /** Only for a page a sandbox asked for that names a return address on its own machine: its answer would not reach
+   *  the sandbox, which gets no sign-in from Align52 (host answer.rs `Withheld`). */
+  withheld?: boolean;
 };
 
-export type PastePort = { port: number; taken: boolean };
+/** `sandbox`: the page was asked for in a sandbox, and its answer is never carried there. */
+export type PastePort = { port: number; taken: boolean; sandbox?: boolean };
 
 /** A page strip as the pane draws it. */
 export type PageStrip = {
@@ -142,13 +146,17 @@ export type PageStrip = {
 };
 
 /** The second line of an opened page whose sign-in's answer has to be pasted. */
-const pasteWords = (paste: PastePort, where: string) => (paste.taken
+const pasteWords = (paste: PastePort, where: string) => paste.sandbox
+  ? 'Its answer does not reach the sandbox. If the page shows a code, paste it into the session.'
+  : (paste.taken
   ? `Port ${paste.port} is in use on this computer, so the sign-in’s answer cannot come back by itself.`
   : `The sign-in’s answer cannot come back to ${where} by itself.`) + ' Paste the code the page shows into the session.';
 
 const why = (said: PageSaid, where: string) => {
   switch (said.why) {
-    case 'sandbox': return 'It asked in a sandbox, which never opens a page by itself. Nothing was opened.';
+    case 'sandbox': return said.withheld
+      ? 'Asked in a sandbox: its answer will not reach it. If the page shows a code, paste it into the session.'
+      : 'It asked in a sandbox, which never opens a page by itself. Nothing was opened.';
     case 'off': return `It asked while opening pages from ${where} is switched off. Nothing was opened.`;
     case 'many': return 'It asked for several pages at once. Nothing was opened.';
     default: return 'It asked while this session was not in front. Nothing was opened.';

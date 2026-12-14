@@ -50,13 +50,13 @@ test('a fill tells its step and the bytes so far, never a share, and its stop sa
     key: 'Stop and end sandbox',
     means: 'What was downloaded is thrown away; the next sandbox with Claude Code starts over.',
   });
-  assert.equal(fillStopWords('Codex', true).means, 'Codex keeps its last copy; the next sandbox refreshes it.');
+  assert.equal(fillStopWords('Codex', true).means, 'The next sandbox with Codex makes it ready again first.');
 });
 
 test('the stop says so when another sandbox waits for the same fill, and only then', () => {
   // Nobody else waits: the words as they were.
   assert.deepEqual(fillStopWords('Claude Code', false, 0), fillStopWords('Claude Code', false));
-  assert.equal(fillStopWords('Codex', true, 0).means, 'Codex keeps its last copy; the next sandbox refreshes it.');
+  assert.equal(fillStopWords('Codex', true, 0).means, 'The next sandbox with Codex makes it ready again first.');
   // Others wait: the key does what its words say, and the line says what it does to them.
   assert.equal(fillStopWords('Claude Code', false, 1).key, 'Stop and end sandbox');
   assert.equal(
@@ -69,7 +69,7 @@ test('the stop says so when another sandbox waits for the same fill, and only th
   );
   assert.equal(
     fillStopWords('Codex', true, 1).means,
-    'Codex keeps its last copy; the other sandbox waiting for it starts the download over.',
+    'The other sandbox waiting for Codex starts the download over.',
   );
 });
 

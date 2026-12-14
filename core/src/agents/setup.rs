@@ -103,6 +103,10 @@ pub struct Inventory {
     /// Files too large to be brought, by their paths.
     #[serde(default)]
     pub large: Vec<String>,
+    /// Links that lead outside the agent's folder, by their paths: left
+    /// out, file or folder, and named.
+    #[serde(default)]
+    pub outside: Vec<String>,
     /// Each key of `settings.json` with the SHA-256 of its value, except
     /// `env`, which is named in `env_names` only.
     pub settings: BTreeMap<String, String>,
@@ -281,12 +285,14 @@ pub fn inventory_of(home: &Home) -> Inventory {
     let mut inventory = Inventory::default();
     let mut paths = Vec::new();
     for file in FILES {
-        if home.folder.join(file).is_file() {
-            paths.push((*file).to_owned());
+        match inside(&home.folder, file) {
+            Ok(Some(meta)) if meta.is_file() => paths.push((*file).to_owned()),
+            Err(()) => inventory.outside.push((*file).to_owned()),
+            _ => {}
         }
     }
     for folder in FOLDERS {
-        walk(&home.folder, folder, 0, &mut paths);
+        walk(&home.folder, folder, 0, &mut paths, &mut inventory.outside);
     }
     for path in paths {
         let full = home.folder.join(&path);
@@ -376,11 +382,14 @@ pub fn plan_from(home: &Home, inventory: &Inventory) -> Plan {
             continue;
         }
         match String::from_utf8(bytes) {
-            // A skill's folder may be a link the person made, and one that
-            // leads to their keys brings none of them.
+            // No sign-in and no key is copied: a file that holds one stays,
+            // by the same test as a server's definition.
             Ok(text) if text.contains("PRIVATE KEY-----") => plan
                 .left
                 .push(format!("{path} holds a private key, so it is not brought.")),
+            Ok(text) if holds_key(&text) => plan
+                .left
+                .push(format!("{path} holds a key, so it is not brought.")),
             Ok(text) => plan.files.push(Write {
                 path: path.clone(),
                 text,
@@ -392,6 +401,9 @@ pub fn plan_from(home: &Home, inventory: &Inventory) -> Plan {
     }
     plan.left
         .extend(inventory.large.iter().map(|path| too_large(path)));
+    plan.left.extend(inventory.outside.iter().map(|path| {
+        format!("{path} is a link that leads outside Claude Code’s folder, so it is not brought.")
+    }));
 
     let settings = object(&home.folder.join("settings.json"));
     for key in SETTINGS {
@@ -821,11 +833,49 @@ fn with_user(url: &str) -> bool {
         .is_some_and(|host| host.contains('@'))
 }
 
+/// What `folder/path` is, as the bring may take it: a link is followed only
+/// when what it fully resolves to lies inside the agent's own folder, and a
+/// link to a folder that holds it (a loop) is not followed at all. `None`
+/// for what is neither a file nor a folder; `Err` for a link that leads
+/// outside, which is left out and named.
+fn inside(folder: &Path, path: &str) -> Result<Option<std::fs::Metadata>, ()> {
+    let full = folder.join(path);
+    let Ok(own) = std::fs::symlink_metadata(&full) else {
+        return Ok(None);
+    };
+    if !own.file_type().is_symlink() {
+        return Ok(Some(own));
+    }
+    let (Ok(root), Ok(target)) = (folder.canonicalize(), full.canonicalize()) else {
+        return Err(());
+    };
+    if !target.starts_with(&root) {
+        return Err(());
+    }
+    let parent = full.parent().and_then(|p| p.canonicalize().ok());
+    if parent.is_some_and(|parent| parent.starts_with(&target)) {
+        return Ok(None);
+    }
+    Ok(std::fs::metadata(&full).ok())
+}
+
 /// Adds the files below `folder/rel` to `paths`, by their paths with `/`,
-/// in order, skipping hidden names (a skill's `.git` among them).
-fn walk(folder: &Path, rel: &str, depth: usize, paths: &mut Vec<String>) {
+/// in order, skipping hidden names (a skill's `.git` among them). A link
+/// that leads outside the agent's folder goes to `outside` instead.
+fn walk(
+    folder: &Path,
+    rel: &str,
+    depth: usize,
+    paths: &mut Vec<String>,
+    outside: &mut Vec<String>,
+) {
     if depth > MAX_DEPTH || paths.len() >= MAX_FILES {
         return;
+    }
+    match inside(folder, rel) {
+        Ok(Some(meta)) if meta.is_dir() => {}
+        Err(()) => return outside.push(rel.to_owned()),
+        _ => return,
     }
     let Ok(entries) = std::fs::read_dir(folder.join(rel)) else {
         return;
@@ -837,9 +887,10 @@ fn walk(folder: &Path, rel: &str, depth: usize, paths: &mut Vec<String>) {
     names.sort();
     for name in names {
         let path = format!("{rel}/{name}");
-        match std::fs::metadata(folder.join(&path)) {
-            Ok(meta) if meta.is_dir() => walk(folder, &path, depth + 1, paths),
-            Ok(meta) if meta.is_file() && paths.len() < MAX_FILES => paths.push(path),
+        match inside(folder, &path) {
+            Ok(Some(meta)) if meta.is_dir() => walk(folder, &path, depth + 1, paths, outside),
+            Ok(Some(meta)) if meta.is_file() && paths.len() < MAX_FILES => paths.push(path),
+            Err(()) => outside.push(path),
             _ => {}
         }
     }
@@ -1173,6 +1224,71 @@ mod tests {
             "something was written before the check"
         );
         assert!(!dir.path().join("env/outside.md").exists());
+    }
+
+    #[test]
+    fn a_file_that_holds_a_key_is_left_out_and_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::under(dir.path());
+        put(
+            &home.folder,
+            "commands/deploy.md",
+            "Deploy with --token sk-FAKEARGSECRETa52a52a52a52\n",
+        );
+        put(&home.folder, "commands/plain.md", "Say hello.\n");
+        let plan = plan_from(&home, &inventory_of(&home));
+        let brought: Vec<&str> = plan.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(brought, ["commands/plain.md"]);
+        assert_eq!(
+            plan.left,
+            ["commands/deploy.md holds a key, so it is not brought."]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_followed_only_inside_the_agents_folder_and_one_outside_is_named() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("dotfiles");
+        put(&outside, "skills/theirs/SKILL.md", "theirs\n");
+        put(&outside, "CLAUDE.md", "mine elsewhere\n");
+        let home = Home::under(&dir.path().join("home"));
+        put(&home.folder, "skills/own/SKILL.md", "own\n");
+        symlink(
+            outside.join("skills/theirs"),
+            home.folder.join("skills/linked"),
+        )
+        .unwrap();
+        symlink(outside.join("CLAUDE.md"), home.folder.join("CLAUDE.md")).unwrap();
+        // Inside the folder a link is followed; one to a folder that holds it ends there.
+        symlink(
+            home.folder.join("skills/own"),
+            home.folder.join("skills/again"),
+        )
+        .unwrap();
+        symlink(
+            home.folder.join("skills"),
+            home.folder.join("skills/own/loop"),
+        )
+        .unwrap();
+        let inventory = inventory_of(&home);
+        let files: Vec<&str> = inventory.files.keys().map(String::as_str).collect();
+        assert_eq!(files, ["skills/again/SKILL.md", "skills/own/SKILL.md"]);
+        assert_eq!(inventory.outside, ["CLAUDE.md", "skills/linked"]);
+        let plan = plan_from(&home, &inventory);
+        assert!(
+            plan.files
+                .iter()
+                .all(|f| !f.text.contains("theirs") && !f.text.contains("elsewhere"))
+        );
+        assert_eq!(
+            plan.left,
+            [
+                "CLAUDE.md is a link that leads outside Claude Code’s folder, so it is not brought.",
+                "skills/linked is a link that leads outside Claude Code’s folder, so it is not brought."
+            ]
+        );
     }
 
     #[cfg(unix)]

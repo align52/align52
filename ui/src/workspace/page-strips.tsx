@@ -69,7 +69,7 @@ export function PageStripAt({ terminal }: { terminal: string }) {
   const done = () => pageStrips.drop(key);
   const stop = s.stop;
   const keys = <>
-    {s.ask && <ActionKey type="button" title={`Opens ${s.host} in the browser on this computer.`}
+    {s.ask && <ActionKey type="button" title={`Opens ${s.host} in the browser on this computer.${s.said?.withheld ? ' Its answer does not reach the sandbox.' : ''}`}
       onClick={() => void call('host.environment_page_open', { ask: s.ask! }).then(({ paste }) => {
         // Opened, and its sign-in's answer has to be pasted: the strip says so in the question's place.
         const opened = paste && s.said && pageStrip({ ...s.said, kind: 'opened', paste });

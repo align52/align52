@@ -685,30 +685,30 @@ impl Shared {
         // The record loses the stamp while the helper writes: a fill cut off by a quit or a
         // crash leaves a volume that is mounted nowhere but in the next sandbox of its own
         // agent, which fills it again first.
-        let before = stamps.0.remove(&volume);
-        if before.is_some() {
+        if stamps.0.remove(&volume).is_some() {
             stamps.save(data).map_err(failed)?;
         }
-        match fill(runtime, waiting.family, &volume, app_tag, now, helper) {
-            Ok(stamp) => {
-                // Read again: other sandboxes started during the fill and noted their use.
-                let mut stamps = Stamps::load(data);
-                stamps.0.insert(volume, stamp);
-                stamps.save(data).map_err(failed)
-            }
-            Err(detail) => {
-                // An installer that stops with an error leaves the copy it found (the makers'
-                // installers download first, then switch), so a refresh keeps its old stamp
-                // and is tried again by the next start.
-                // A stopped one alike.
-                if let Some(before) = before {
-                    let mut stamps = Stamps::load(data);
-                    stamps.0.insert(volume, before);
-                    let _ = stamps.save(data);
-                }
-                Err(failed(detail))
-            }
+        let filled = fill(runtime, waiting.family, &volume, app_tag, now, helper);
+        let detail = filled.as_ref().err().cloned();
+        record_fill(data, &volume, filled.ok()).map_err(failed)?;
+        detail.map_or(Ok(()), |detail| Err(failed(detail)))
+    }
+}
+
+/// What the record says once a fill ended, read again (other sandboxes started meanwhile and
+/// noted their use): a fill that finished, its stamp; one that failed or was stopped, none, a
+/// refresh too. Such a volume may hold part of a new version, whatever the installer meant to
+/// leave, so no sandbox of another agent mounts it and the next of its own agent fills it again
+/// first ([`mounts`], [`decide`]).
+fn record_fill(data: &Path, volume: &str, filled: Option<Stamp>) -> Result<(), String> {
+    let mut stamps = Stamps::load(data);
+    match filled {
+        Some(stamp) => {
+            stamps.0.insert(volume.to_owned(), stamp);
+            stamps.save(data)
         }
+        None if stamps.0.remove(volume).is_some() => stamps.save(data),
+        None => Ok(()),
     }
 }
 
@@ -1466,6 +1466,41 @@ mod tests {
             refresh.failed(),
             "OpenCode for sandboxes could not be refreshed, so this sandbox uses the copy it already had."
         );
+    }
+
+    #[test]
+    fn a_refresh_that_did_not_finish_leaves_no_stamp_so_its_volume_is_filled_again_before_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let volume = Family::Claude.volume("a52dev-test-");
+        let old = Stamp {
+            agent: "claude".into(),
+            version: "2.0.0".into(),
+            filled: now() - 8 * 24 * 3600,
+        };
+        let mut stamps = Stamps::load(dir.path());
+        stamps.0.insert(volume.clone(), old);
+        stamps.save(dir.path()).unwrap();
+        // Stopped or failed: whatever the old copy was, the record no longer vouches for it.
+        record_fill(dir.path(), &volume, None).unwrap();
+        let after = Stamps::load(dir.path());
+        assert!(!after.0.contains_key(&volume));
+        assert!(
+            !mounts(false, Volume::Ours, after.0.get(&volume)),
+            "no sandbox of another agent mounts it"
+        );
+        assert_eq!(
+            decide(false, true, after.0.get(&volume), now()),
+            Fill::First,
+            "its own fills it first"
+        );
+        // A fill that finished is stamped.
+        let new = Stamp {
+            agent: "claude".into(),
+            version: "2.1.0".into(),
+            filled: now(),
+        };
+        record_fill(dir.path(), &volume, Some(new.clone())).unwrap();
+        assert_eq!(Stamps::load(dir.path()).0.get(&volume), Some(&new));
     }
 
     #[test]

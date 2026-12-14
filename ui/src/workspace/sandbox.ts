@@ -39,21 +39,20 @@ export function fillProgressWords(name: string, p: SandboxFillProgress): string 
 }
 
 /** The stop key at that stage, and what pressing it means, beside it. A first fill's half install is thrown away
- *  (core: `discard`); a refresh keeps the copy it had. `others`: the other sandboxes that wait for this fill
- *  (host: `others` of the progress answer), which then fill from the start; the line says so only when there are. */
+ *  (core: `discard`); a stopped refresh may have left part of a new version, so the record no longer vouches for that
+ *  copy and the next sandbox with the agent makes it ready again before it is used (core: `record_fill`). `others`:
+ *  the other sandboxes that wait for this fill (host: `others` of the progress answer), which then fill from the
+ *  start; the line says so only when there are. */
 export function fillStopWords(name: string, refresh: boolean, others = 0) {
-  const kept = refresh ? `${name} keeps its last copy` : 'What was downloaded is thrown away';
-  const whom = refresh ? 'it' : name;
   const waiting = others === 1
-    ? `the other sandbox waiting for ${whom} starts`
-    : `the ${others} other sandboxes waiting for ${whom} start`;
+    ? `the other sandbox waiting for ${name} starts`
+    : `the ${others} other sandboxes waiting for ${name} start`;
+  const over = `${waiting} the download over.`;
   return {
     key: 'Stop and end sandbox',
-    means: others > 0
-      ? `${kept}; ${waiting} the download over.`
-      : refresh
-        ? `${kept}; the next sandbox refreshes it.`
-        : `${kept}; the next sandbox with ${name} starts over.`,
+    means: refresh
+      ? (others > 0 ? over.charAt(0).toUpperCase() + over.slice(1) : `The next sandbox with ${name} makes it ready again first.`)
+      : `What was downloaded is thrown away; ${others > 0 ? over : `the next sandbox with ${name} starts over.`}`,
   };
 }
 

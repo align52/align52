@@ -45,12 +45,13 @@ export const SIGN_IN_LIMIT_MS = 10 * 60 * 1000;
 export const SIGNED_IN_MS = 6000;
 
 /** The agent's sign-in command, as shown at the top of its terminal. None for an agent without one. */
-export const signInCommand = (agent: string): string | undefined => COMMANDS[agent];
+export const signInCommand = (agent: string): string | undefined => (Object.hasOwn(COMMANDS, agent) ? COMMANDS[agent] : undefined);
 
 /** The program and arguments of the terminal that signs `agent` in on the environment: a shell that shows the command
  *  and then becomes it. It carries no secret and no address: the agent makes both itself. */
 export function signInArgv(agent: string): string[] | undefined {
-  const command = COMMANDS[agent];
+  // Only the table's own names: an agent a far end calls `constructor` or `__proto__` has no command.
+  const command = signInCommand(agent);
   if (!command) return undefined;
   return ['sh', '-c', `printf '$ %s\\n' '${command}'; PATH="$PATH:${PLACES}"; export PATH; exec ${command}`];
 }
@@ -59,7 +60,7 @@ export function signInArgv(agent: string): string[] | undefined {
  *  it is not signed in (an answer of none, or no such command, offers nothing), and the place is a machine of the
  *  person's that is not a sandbox. */
 export function offersSignIn(agent: string, found: SignInFound, place: SignInPlace): boolean {
-  if (!COMMANDS[agent] || place.sandbox || (place.hop !== 'wsl' && place.hop !== 'ssh')) return false;
+  if (!Object.hasOwn(COMMANDS, agent) || place.sandbox || (place.hop !== 'wsl' && place.hop !== 'ssh')) return false;
   return !!found && found.supported && found.installed && !found.command_fails && found.checks !== false && found.signed_in === false;
 }
 

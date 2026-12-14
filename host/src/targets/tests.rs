@@ -1054,7 +1054,7 @@ fn an_opened_page_carries_its_answer_only_where_needed_until_a_newer_page_or_the
     let (first, second) = (free_loopback_port(), free_loopback_port());
     let mut a = Active::new(Uuid::new_v4(), 1, "workspace", mpsc::sync_channel(1).0);
     let opened = |a: &Active, hops: &[Hop], address: &str| {
-        a.page_opener().map_or(Answer::NotCarried, |opener| opener.opened(hops, address, |_| {}))
+        a.page_opener().map_or(Answer::NotCarried, |opener| opener.opened(hops, false, address, |_| {}))
     };
     // Not connected: there is nothing to carry it over.
     assert_eq!(opened(&a, &ssh, &page(first)), Answer::NotCarried);

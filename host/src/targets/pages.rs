@@ -340,6 +340,7 @@ fn browse(address: &str) -> bool {
 fn paste(answer: Answer) -> Value {
     match answer {
         Answer::PasteOnly(port, why) => json!({ "port": port, "taken": why == Refused::Taken }),
+        Answer::Withheld(port) => json!({ "port": port, "taken": false, "sandbox": true }),
         Answer::NotCarried | Answer::Carried(_) => Value::Null,
     }
 }
@@ -418,6 +419,10 @@ impl Manager {
                 Verdict::Ask(why) => {
                     said["kind"] = json!("asks");
                     said["why"] = json!(why);
+                    // Its answer would not reach the sandbox: the question says so before the key.
+                    if sandbox && super::answer::return_port(&address).is_some() {
+                        said["withheld"] = json!(true);
+                    }
                     said["ask"] = json!(o.wait(id, terminal, address.clone()));
                 }
                 Verdict::Hold { not_https, local } => {
@@ -443,8 +448,10 @@ impl Manager {
     /// Only the route and what the carry needs are taken under the Manager's lock: letting go of an older carry and
     /// binding the port wait, and happen after it is let go. The `ended` callback takes no lock.
     fn page_opened(&self, target: Uuid, _terminal: Uuid, address: &str) -> Answer {
-        let (hops, opener) = {
+        let (hops, sandbox, opener) = {
             let s = self.inner.lock().unwrap();
+            // A sandbox gets no sign-in from Align52: nothing is carried into it (`answer::needs_carry`).
+            let sandbox = s.sandboxes.contains_key(&target);
             let hops = match s.sandboxes.get(&target) {
                 Some(sandbox) => sandbox.target.hops.clone(),
                 None => {
@@ -454,9 +461,9 @@ impl Manager {
                     }
                 }
             };
-            (hops, s.active.get(&target).and_then(super::Active::page_opener))
+            (hops, sandbox, s.active.get(&target).and_then(super::Active::page_opener))
         };
-        opener.map_or(Answer::NotCarried, |opener| opener.opened(&hops, address, |_| {}))
+        opener.map_or(Answer::NotCarried, |opener| opener.opened(&hops, sandbox, address, |_| {}))
     }
 
     /// The page's calls: the switch as it stands or changed, the session in front, and the key of a page that waits.
