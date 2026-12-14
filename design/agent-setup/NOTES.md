@@ -365,6 +365,17 @@ Five points where a core that copies itself onto other machines usually fails, e
 9. From sections 1 and 7: the sign-in offer on environments, one sign-in for all sandboxes, a key through Align52.
 10. Statistics across environments (below).
 11. Two accounts for one agent (below).
+12. Agents that run on another maker's subscription (below).
+
+**Agents that run on another maker's subscription** (looked up on 2026-12-14 on the makers' own pages, which show no date).
+
+- Pi sells no plan. It signs in to other makers' plans (ChatGPT, GitHub Copilot, Google AI Ultra and others), and "Usage counts against the plan's limits". It shows only its own accumulated usage and cost.
+- OpenCode signs in to a ChatGPT plan, GitHub Copilot and Google AI Ultra, and to Claude by running Claude Code on the machine ("Claude Agent"). It also sells plans of its own: "Go" has a five-hour, a weekly and a monthly limit, readable from OpenCode's server with the Go key; "Console" (once "Zen") is paid by use and has no windows.
+- The core reads a limit only for Claude Code, Codex and Antigravity (`core/src/usage.rs:1035-1042`). So Pi and OpenCode have no ring, and that is right: the limit belongs to the account they signed in to, not to the tool.
+- Wrong today: only an agent's own turns enter "This device" (`core/src/usage.rs:1454-1467`), so use of a ChatGPT plan through OpenCode or Pi on this computer is counted as "Elsewhere" of Codex's limit.
+- What could attribute it: OpenCode's history already gives each turn's model as `providerID/modelID` (`core/src/usage/history.rs:1175-1196`); Pi's hook gives no provider yet (`core/src/agents/pi.rs:135-144`).
+
+Not built, and why: a provider's id names the maker, not always whether a plan or a key paid (`openai/` can be either), and it is not known whether Claude Code, when OpenCode runs it, writes a transcript of its own that the Claude reader already counts, which would count those turns twice. Both need one real session to look at. A ring for OpenCode Go needs the app to read the Go key, which is the owner's decision.
 
 **Two accounts for one agent** (read on the same day). The app has no notion of an account. Limits are one row per agent (`usage_limits (agent TEXT PRIMARY KEY, …)`, `core/src/store.rs:2341`); the newest reading replaces the one before, whichever account it came from. Claude Code's limits are always asked of a plain `claude`, so they are the default sign-in's (`core/src/usage.rs:920-929`). History is read from one folder per agent: the core's own `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, else the usual place (`core/src/usage.rs:104-123`).
 
