@@ -108,13 +108,11 @@ impl Active {
             answers: Default::default(),
         }
     }
-    /// A page a session here asked for opened in the browser on this computer: its sign-in's answer is carried back
-    /// when the route `hops` needs it, and a newer page takes the place of an older one (answer.rs).
-    fn page_opened(&mut self, hops: &[Hop], address: &str) -> answer::Answer {
-        match &self.mux {
-            Some(mux) => self.answers.opened(mux, hops, address, |_| {}),
-            None => answer::Answer::NotCarried,
-        }
+    /// A page a session here asked for opened in the browser on this computer: what carrying its sign-in's answer
+    /// back needs, taken under the Manager's lock. The carry starts once that lock is let go (answer.rs), and a newer
+    /// page takes the place of an older one. Nothing when not connected.
+    fn page_opener(&self) -> Option<answer::Opener> {
+        self.mux.as_ref().map(|mux| self.answers.opener(mux.clone()))
     }
     fn detach(&mut self, page: &str, app: &AppHandle) {
         self.requested.remove(page);

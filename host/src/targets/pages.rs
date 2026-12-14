@@ -439,16 +439,24 @@ impl Manager {
     /// the person's “Open”. This is the one place that knows: what a sign-in's page needs carried back to its
     /// environment starts here (`design/agent-setup/NOTES.md` §1, `answer.rs`), only where the browser cannot reach
     /// the environment's loopback by itself. The address is not kept or written anywhere.
+    ///
+    /// Only the route and what the carry needs are taken under the Manager's lock: letting go of an older carry and
+    /// binding the port wait, and happen after it is let go. The `ended` callback takes no lock.
     fn page_opened(&self, target: Uuid, _terminal: Uuid, address: &str) -> Answer {
-        let mut s = self.inner.lock().unwrap();
-        let hops = match s.sandboxes.get(&target) {
-            Some(sandbox) => sandbox.target.hops.clone(),
-            None => match s.saved.as_ref().ok().and_then(|saved| saved.environments.iter().find(|t| t.id == target)) {
-                Some(saved) => saved.hops.clone(),
-                None => return Answer::NotCarried,
-            },
+        let (hops, opener) = {
+            let s = self.inner.lock().unwrap();
+            let hops = match s.sandboxes.get(&target) {
+                Some(sandbox) => sandbox.target.hops.clone(),
+                None => {
+                    match s.saved.as_ref().ok().and_then(|saved| saved.environments.iter().find(|t| t.id == target)) {
+                        Some(saved) => saved.hops.clone(),
+                        None => return Answer::NotCarried,
+                    }
+                }
+            };
+            (hops, s.active.get(&target).and_then(super::Active::page_opener))
         };
-        s.active.get_mut(&target).map_or(Answer::NotCarried, |active| active.page_opened(&hops, address))
+        opener.map_or(Answer::NotCarried, |opener| opener.opened(&hops, address, |_| {}))
     }
 
     /// The page's calls: the switch as it stands or changed, the session in front, and the key of a page that waits.

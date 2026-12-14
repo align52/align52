@@ -1018,33 +1018,40 @@ fn an_opened_page_carries_its_answer_only_where_needed_until_a_newer_page_or_the
     let wsl = [Hop::Wsl { distro: "Ubuntu".into() }];
     let (first, second) = (free_loopback_port(), free_loopback_port());
     let mut a = Active::new(Uuid::new_v4(), 1, "workspace", mpsc::sync_channel(1).0);
+    let opened = |a: &Active, hops: &[Hop], address: &str| {
+        a.page_opener().map_or(Answer::NotCarried, |opener| opener.opened(hops, address, |_| {}))
+    };
     // Not connected: there is nothing to carry it over.
-    assert_eq!(a.page_opened(&ssh, &page(first)), Answer::NotCarried);
+    assert_eq!(opened(&a, &ssh, &page(first)), Answer::NotCarried);
     let (out, frames) = mpsc::sync_channel(32);
     a.mux = Some(mux::Mux::new(out, json!({"capabilities":["port"]})));
     // This computer itself, and WSL alone, whose loopback the browser reaches by itself: no listener here.
-    assert_eq!(a.page_opened(&[], &page(first)), Answer::NotCarried);
-    assert_eq!(a.page_opened(&wsl, &page(first)), Answer::NotCarried);
+    assert_eq!(opened(&a, &[], &page(first)), Answer::NotCarried);
+    assert_eq!(opened(&a, &wsl, &page(first)), Answer::NotCarried);
     assert_eq!(a.answers.carrying(), None);
     // A page without a return port carries nothing either.
-    assert_eq!(a.page_opened(&ssh, "https://github.example/login/device"), Answer::NotCarried);
+    assert_eq!(opened(&a, &ssh, "https://github.example/login/device"), Answer::NotCarried);
     assert_eq!(a.answers.carrying(), None);
     // An SSH machine needs it.
-    assert_eq!(a.page_opened(&ssh, &page(first)), Answer::Carried(first));
+    assert_eq!(opened(&a, &ssh, &page(first)), Answer::Carried(first));
     assert_eq!(a.answers.carrying(), Some(first));
     // A newer page takes its place, and the older port is free again.
-    assert_eq!(a.page_opened(&ssh, &page(second)), Answer::Carried(second));
+    assert_eq!(opened(&a, &ssh, &page(second)), Answer::Carried(second));
     assert_eq!(a.answers.carrying(), Some(second));
     drop(TcpListener::bind((Ipv4Addr::LOCALHOST, first)).unwrap());
     // Another program has the port on this computer: only the pasted code is left, and the strip says so.
     let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, first)).unwrap();
-    assert_eq!(a.page_opened(&ssh, &page(first)), Answer::PasteOnly(first, Refused::Taken));
+    assert_eq!(opened(&a, &ssh, &page(first)), Answer::PasteOnly(first, Refused::Taken));
     drop(taken);
-    // The end of the connection ends the carry.
-    assert_eq!(a.page_opened(&ssh, &page(second)), Answer::Carried(second));
+    // The end of the connection ends the carry, without waiting for its port: that is free again shortly after.
+    assert_eq!(opened(&a, &ssh, &page(second)), Answer::Carried(second));
     a.stop();
     assert_eq!(a.answers.carrying(), None);
-    drop(TcpListener::bind((Ipv4Addr::LOCALHOST, second)).unwrap());
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while TcpListener::bind((Ipv4Addr::LOCALHOST, second)).is_err() {
+        assert!(std::time::Instant::now() < until, "The port of a stopped connection's carry is still held.");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
     drop(frames);
 }
 #[cfg(unix)]
