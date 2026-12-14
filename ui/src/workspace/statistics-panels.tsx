@@ -12,8 +12,8 @@ import {
 } from './statistics-usage.ts';
 
 import { ink, LimitMeter } from './meter.tsx';
-import { byAgent, type Limits } from './accounts.ts';
-import { accountOrder } from './sidebar-foot.ts';
+import { byAgent, type Placed } from './accounts.ts';
+import { accountOrder, signedIn } from './sidebar-foot.ts';
 
 export { ink };
 const left = <svg width="5" height="8" viewBox="0 0 5 8" aria-hidden="true"><path d="M4.25 .75 .75 4 4.25 7.25" /></svg>;
@@ -227,12 +227,12 @@ export function RunningPanel({ lanes, at, zone, compact = false }: { lanes: RunL
 
 // ——— Limits ———
 
-export function LimitsPanel({ limits, at, zone, running }: { limits: Limits[]; at: number; zone: number; running: Set<string> }) {
+export function LimitsPanel({ limits, at, zone, running }: { limits: Placed[]; at: number; zone: number; running: Set<string> }) {
   // An agent's accounts, where the service told more than one apart (accounts.ts): each its own group of rows under a
   // quiet line with its name, the account the foot's ring shows first. With one account nothing is grouped or named.
   const agents = byAgent(limits).map(({ agent, accounts }) => {
     const several = accounts.length > 1;
-    const groups = (several ? accountOrder(accounts) : accounts).map((a) => ({ account: several ? a.account : undefined, current: several && !!a.current, rows: limitRows(a) })).filter((g) => g.rows.length);
+    const groups = (several ? accountOrder(accounts) : accounts).map((a) => ({ account: several ? a.account : undefined, current: several && !!a.current, on: several ? a.on ?? [] : [], rows: limitRows(a) })).filter((g) => g.rows.length);
     return { agent, groups, rows: groups.flatMap((g) => g.rows) };
   }).filter((a) => a.rows.length);  if (!agents.length) return null;
   const split = agents.some((a) => a.rows.some((r) => r.elsewhere !== undefined));
@@ -271,7 +271,7 @@ export function LimitsPanel({ limits, at, zone, running }: { limits: Limits[]; a
                   );
                 });
                 return g.account ? <div class="st-l3g" key={g.account.key} data-account={g.account.key}>
-                  <div class="st-l3a"><span class="st-ell">{g.account.name}</span>{g.current && <em>signed in</em>}</div>
+                  <div class="st-l3a"><span class="st-ell">{g.account.name}</span>{(g.current || g.on.length > 0) && <em>{signedIn(g.current, g.on)}</em>}</div>
                   {rowsOf}
                 </div> : rowsOf;
               })}

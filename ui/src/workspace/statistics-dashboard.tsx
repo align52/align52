@@ -13,6 +13,7 @@ import {
   type Selection,
 } from './statistics-usage.ts';
 import './statistics.css';
+import type { Placed } from './accounts.ts';
 
 export type Names = {
   project: (id: ProjectId | null) => string;
@@ -153,9 +154,11 @@ export function RangeCalendar({ end, chosen, totals, today, earliest, choose }: 
 /** Whether the Statistics were drawn in this window already: a closed window comes back as a new page. */
 let drawn = false;
 
-export function Dashboard({ view, sel, picking, change, today, zone, at, project, back, open, names, totals }: {
+export function Dashboard({ view, sel, picking, change, today, zone, at, project, back, open, names, totals, far = [] }: {
   view: UsageView; sel: Selection; picking: boolean; change: (s: Selection, picking?: boolean) => void; today: string; zone: number; at: number;
   project?: ProjectId; back?: () => void; open?: (id: ProjectId) => void; names: Names; totals?: Map<string, number>;
+  /** Other machines' limits (far-limits.ts), for the Limits panel only: every other figure is this core's. */
+  far?: Placed[];
 }) {
   const [group, setGroup] = useState<Group>('day');
   const earliest = view.instrument?.earliest_month;
@@ -199,7 +202,7 @@ export function Dashboard({ view, sel, picking, change, today, zone, at, project
         {project !== undefined ? (
           (runningPanel || total.agents.length > 0) && <div class={'st-g75' + (runningPanel && has ? '' : ' one')}>{runningPanel}{has && <AgentsPanel total={total} />}</div>
         ) : runningPanel}
-        {project === undefined && <LimitsPanel limits={byUse(view.limits, total.agents)} at={at} zone={zone} running={new Set(running.map((l) => l.agent))} />}
+        {project === undefined && <LimitsPanel limits={byUse([...view.limits, ...far], total.agents)} at={at} zone={zone} running={new Set(running.map((l) => l.agent))} />}
         {project !== undefined ? <>{usagePanel}{tokensPanel}</> : <>{tokensPanel}{usagePanel}</>}
         {projects && open && <ProjectsPanel rows={projects} name={names.project} folder={names.folder} open={open} />}
       </div>

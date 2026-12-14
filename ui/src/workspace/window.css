@@ -398,7 +398,7 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 /* Only with more than one account: a quiet line with the account's name over its rows, cut short rather than wider. */
 .fc-group{display:flex;align-items:baseline;gap:var(--sp2);min-width:0;padding-top:var(--sp1);color:var(--fg2)}
 .fc-acct{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.fc-in{flex:none;color:var(--fg3)}
+.fc-in{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--fg3)}
 .fc-rows+.fc-rows{margin-top:var(--sp1)}
 .foot-card .st-l3row{grid-template-columns:var(--fc-name) var(--fc-meter) var(--fc-used) var(--fc-resets);font:400 round(13px*var(--ts),1px)/round(18px*var(--ts),1px) var(--ui)}
 .foot-card .st-num{font:400 round(12px*var(--ts),1px)/round(16px*var(--ts),1px) var(--mono);color:var(--fg2)}

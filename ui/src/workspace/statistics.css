@@ -183,7 +183,7 @@
 .st-l3row { height:28px; color:var(--fg2); }
 /* an agent's account, only where the service told more than one apart: a quiet line with its name over its rows */
 .st-l3a { display:flex; align-items:center; gap:var(--sp2); height:22px; min-width:0; font:400 11px/14px var(--ui); color:var(--fg2); }
-.st-l3a em { flex:none; color:var(--st-hint); }
+.st-l3a em { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; color:var(--st-hint); }
 .st-l3g + .st-l3g { margin-top:var(--sp1); }
 
 /* Agents of one project */

@@ -4,6 +4,7 @@ import { call, records, serves } from '../page.ts';
 import { Failed, Loading } from '../signs/index.tsx';
 import { Key } from '../kit/index.ts';
 import { Dashboard, type Names } from './statistics-dashboard.tsx';
+import { useFarLimits } from './far-limits.ts';
 import { sessionOf, thoughtOf } from './model.ts';
 import {
   MINUTE, askedOf, dayOf, homePath, makerName, monthOf, periodOf, rowsIn, type NowRow, type Selection,
@@ -100,6 +101,8 @@ function StatisticsPage({ project: fixed }: { project?: string }) {
   const period = periodOf(sel, today), asked = askedOf(period, today);
   const reading = useUsageView(project, asked.from, asked.to, true, sel.range === 'day' ? asked.from : undefined);
   const view = reading.view;
+  // Other machines' limits, for the Limits panel only; asked when this core's are.
+  const far = useFarLimits(project === undefined && serves('usage.read'), records.glance?.usage ?? 0);
   const earliest = view?.instrument?.earliest_month;
   const ranged = picking || sel.range === 'range';
   const end = sel.range === 'range' && sel.to ? (period.to < today ? period.to : today) : today;
@@ -129,7 +132,7 @@ function StatisticsPage({ project: fixed }: { project?: string }) {
       ) : view ? (
         <Dashboard view={view} sel={sel} picking={picking} change={change} today={today} zone={reading.zone} at={at}
           project={project} back={fixed === undefined && opened !== undefined ? () => open(undefined) : undefined}
-          open={fixed === undefined ? open : undefined} names={names(view)} totals={totals} />
+          open={fixed === undefined ? open : undefined} names={names(view)} totals={totals} far={far} />
       ) : (
         !reading.error && <Loading label="Reading the figures" />
       )}

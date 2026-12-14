@@ -1,7 +1,7 @@
 // The sidebar's foot (sidebar.tsx), read from what the app already has: one ring per agent with a known weekly figure,
 // in the words of Statistics' Limits panel (statistics-usage.ts), and how the foot keeps to its one row.
 // Pure: no page state, so node's test runner reads it as it is.
-import { byAgent, type Limits } from './accounts.ts';
+import { byAgent, type Account, type Placed } from './accounts.ts';
 import { limitRows, makerName, points, resetWords, type LimitRow } from './statistics-usage.ts';
 
 /** One limit in a ring's card: its name as the service gives it, the share used ("59 %"), when it resets, and the
@@ -9,8 +9,9 @@ import { limitRows, makerName, points, resetWords, type LimitRow } from './stati
  *  tells them apart, the share used here and elsewhere. */
 export type FootLimit = { label: string; percent: string; resets: string | null; used: number; here?: number; elsewhere?: number };
 /** One account of an agent in its card, where the service told more than one apart: its name, whether this machine's
- *  agent is signed in to it now, and its limits with a known figure, the week first where it is known. */
-export type FootAccount = { key: string; name: string; current: boolean; week: FootLimit | null; others: FootLimit[] };
+ *  agent is signed in to it now, the other machines whose agent is (`on`, by name, only where this one is not), and its
+ *  limits with a known figure, the week first where it is known. */
+export type FootAccount = { key: string; name: string; current: boolean; on: string[]; week: FootLimit | null; others: FootLimit[] };
 /** An agent's ring in the foot: its name, the share of its week used (0 to 100), the week as its card shows it first,
  *  every other limit the service knows a figure for, and all of them in one line each (weekly first) for the words a
  *  key and the "+N" key say. With more than one account these are the figures of the account the ring shows, and
@@ -24,8 +25,8 @@ const limit = (label: string, row: LimitRow, at: number, zone: number): FootLimi
 export const limitLine = (l: FootLimit) => `${l.label} ${l.percent}${l.resets === null ? '' : ' · resets ' + l.resets}`;
 
 /** An account's figures as the foot reads them: its known rows, the week among them, and when the week resets. */
-type Read = { entry: Limits; rows: LimitRow[]; week: LimitRow | undefined };
-const read = (entry: Limits): Read => {
+type Read = { entry: Account; rows: LimitRow[]; week: LimitRow | undefined };
+const read = (entry: Account): Read => {
   const rows = limitRows(entry).filter((r) => Number.isFinite(r.used));
   return { entry, rows, week: rows.find((r) => r.key.startsWith('weekly:')) };
 };
@@ -52,7 +53,7 @@ export function ringAccount(weeks: readonly { used?: number; resets?: number; cu
  *  model's own week). An agent whose figures are still being read, one with no weekly figure, and one without a weekly
  *  limit (an API key) have no ring: a ring stands only for a figure, and Statistics shows the rest. With more than one
  *  account (accounts.ts) the ring shows the one `ringAccount` chooses, and its card every account with a known figure. */
-export function footRings(limits: readonly Limits[] | undefined, at: number, zone: number, name: (agent: string) => string = makerName): FootRing[] {
+export function footRings(limits: readonly Placed[] | undefined, at: number, zone: number, name: (agent: string) => string = makerName): FootRing[] {
   return byAgent(limits).flatMap(({ agent, accounts }): FootRing[] => {
     const reads = accounts.map(read);
     const shown = ringAccount(reads.map((r) => ({ used: r.week?.used, resets: r.week?.resets, current: r.entry.current })));
@@ -60,18 +61,23 @@ export function footRings(limits: readonly Limits[] | undefined, at: number, zon
     const figures = (r: Read) => ({ week: r.week ? limit('Weekly', r.week, at, zone) : null, others: r.rows.filter((x) => x !== r.week).map((x) => limit(x.label, x, at, zone)) });
     const it = reads[shown]!, { week, others } = figures(it), first = week!;
     const several = reads.length > 1 ? [it, ...reads.filter((r) => r !== it && r.rows.length)].map((r): FootAccount =>
-      ({ key: r.entry.account?.key ?? '', name: r.entry.account?.name ?? '', current: !!r.entry.current, ...figures(r) })) : undefined;
+      ({ key: r.entry.account?.key ?? '', name: r.entry.account?.name ?? '', current: !!r.entry.current, on: r.entry.on ?? [], ...figures(r) })) : undefined;
     return [{ agent, name: name(agent), used: Math.min(100, it.week!.used), week: first, others, lines: [first, ...others].map(limitLine),
       ...(several ? { accounts: several } : {}) }];
   });
 }
+
+/** Where an account is signed in now, in the quiet words of its group line: "signed in" on the machine the window is
+ *  on, else "signed in on WSL Ubuntu" with the other machines by name; nothing where none is. */
+export const signedIn = (current: boolean | undefined, on: readonly string[] | undefined) =>
+  current ? 'signed in' : on?.length ? 'signed in on ' + on.join(', ') : '';
 
 /** The account a ring shows, where its agent has more than one: in its card first, and named in its words. */
 export const shownAccount = (r: FootRing) => r.accounts?.[0];
 
 /** The order Statistics lists an agent's accounts in, the same as the card's: the account its ring shows first, then
  *  the rest in the service's order. */
-export function accountOrder(accounts: readonly Limits[]): Limits[] {
+export function accountOrder(accounts: readonly Account[]): Account[] {
   const shown = ringAccount(accounts.map((a) => { const w = read(a).week; return { used: w?.used, resets: w?.resets, current: a.current }; }));
   return shown < 0 ? [...accounts] : [accounts[shown]!, ...accounts.filter((_, i) => i !== shown)];
 }

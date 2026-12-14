@@ -3,8 +3,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { AgentLimits, UsageLimit } from '../../../core/proto/protocol.ts';
-import { CLOSE_KEY, MORE_KEY, RING_KEY, accountOrder, foldLines, footFit, footRings, ringAccount, ringWords } from './sidebar-foot.ts';
-import { byAgent, type Limits } from './accounts.ts';
+import { CLOSE_KEY, MORE_KEY, RING_KEY, accountOrder, foldLines, footFit, footRings, ringAccount, ringWords, signedIn } from './sidebar-foot.ts';
+import { byAgent, type Limits, type Placed } from './accounts.ts';
 import { DAY, HOUR, MINUTE } from './statistics-usage.ts';
 
 const plain = (s: string) => s.replace(/ /g, ' ');
@@ -171,4 +171,43 @@ test('entries from more than one machine group by agent, then by account; one ac
   const again = byAgent([account('claude', 'ada', 45, {}, null, AT), account('claude', 'ada', 40, {}, null, AT - HOUR)]);
   assert.equal((again[0]!.accounts[0]!.windows[0]!.state as { percent: number }).percent, 45);
   assert.deepEqual(byAgent(undefined), []);
+});
+
+// ——— Accounts on more than one machine ———
+
+const far = (l: Limits, from = 'WSL Ubuntu'): Placed => ({ ...l, from });
+
+test('another machine joins only with a named account; this machine\'s entries stay as they are', () => {
+  // A nameless figure from another machine belongs to nobody anyone can say: left out, never a second account.
+  assert.deepEqual(byAgent([account('claude', 'ada', 40), far(agent('claude', [used('weekly', 'seven_day', 90, null)]))]).map((g) => g.accounts.length), [1]);
+  assert.deepEqual(footRings([account('claude', 'ada', 40), far(agent('claude', [used('weekly', 'seven_day', 90, null)]))], AT, 0)[0]!.used, 40);
+  // Nor does a named far account join where this machine's own entry names none: nobody can say they differ.
+  assert.equal(byAgent([agent('claude', [used('weekly', 'seven_day', 40, null)]), far(account('claude', 'studio', 70))])[0]!.accounts.length, 1);
+  // An agent read only on another machine, with its account named, shows.
+  assert.equal(footRings([far(account('codex', 'x', 20, { current: true }))], AT, 0)[0]!.used, 20);
+});
+
+test('a far account joins and says where it is signed in; signed in here as well says only "signed in"', () => {
+  const [ring] = footRings([account('claude', 'ada', 40, { current: true }), far(account('claude', 'studio', 70, { current: true }))], AT, 0);
+  assert.deepEqual(ring!.accounts!.map((a) => [a.name, a.current, a.on, signedIn(a.current, a.on)]),
+    [['studio@example.com', false, ['WSL Ubuntu'], 'signed in on WSL Ubuntu'], ['ada@example.com', true, [], 'signed in']]);
+  // The same account signed in on both machines: "signed in", no place.
+  const [both] = byAgent([account('claude', 'ada', 40, { current: true }), far(account('claude', 'ada', 41, { current: true }), 'build box'), account('claude', 'studio', 10)]);
+  assert.deepEqual(both!.accounts.map((a) => [a.account!.key, a.current ?? false, a.on ?? []]), [['ada', true, []], ['studio', false, []]]);
+});
+
+test('one account read on two machines is one: the newer reading wins, and a machine that drops out takes its figures', () => {
+  const older = account('claude', 'ada', 40, { current: true }, null, AT - HOUR), newer = far(account('claude', 'ada', 55, {}, null, AT));
+  const [one] = byAgent([older, newer]);
+  assert.equal(one!.accounts.length, 1);
+  assert.equal((one!.accounts[0]!.windows[0]!.state as { percent: number }).percent, 55);
+  assert.equal(one!.accounts[0]!.current, true, 'signed in here stays this machine\'s word');
+  // One account from two machines is not grouped or named.
+  const [ring] = footRings([older, newer], AT, 0);
+  assert.equal(ring!.accounts, undefined);
+  assert.equal(plain(ringWords(ring!)), 'Claude Code: Weekly 55 %. Opens Statistics.');
+  // Two accounts while both machines answer; one, ungrouped, once the far one is gone.
+  const studio = far(account('claude', 'studio', 70));
+  assert.equal(footRings([older, studio], AT, 0)[0]!.accounts!.length, 2);
+  assert.equal(footRings([older], AT, 0)[0]!.accounts, undefined);
 });

@@ -26,9 +26,10 @@ import { mac } from '../system.ts';
 import { MenuButton } from './chrome.tsx';
 import { serves } from '../page.ts';
 import type { AgentLimits } from '../../../core/proto/protocol.ts';
-import { type FootFit, type FootLimit, type FootRing, foldLines, footFit, footRings, ringWords } from './sidebar-foot.ts';
+import { type FootFit, type FootLimit, type FootRing, foldLines, footFit, footRings, ringWords, signedIn } from './sidebar-foot.ts';
 import { ink, LimitMeter } from './meter.tsx';
 import { StatisticsIcon, useUsageView } from './statistics.tsx';
+import { useFarLimits } from './far-limits.ts';
 import { makerName } from './statistics-usage.ts';
 import { notice, UpdateNotice } from './update.tsx';
 
@@ -325,7 +326,7 @@ function RingCard({ r, anchor }: { r: FootRing; anchor: () => HTMLElement | null
     {r.accounts ? r.accounts.map((a, i) => <div class="st-l3 fc-rows" key={a.key}>
       {/* Only with more than one account: a quiet line with the account's name, and "signed in" on the one this
           machine's agent is signed in to now. The account the ring shows comes first, its week heavier. */}
-      <div class="fc-group"><span class="fc-acct">{a.name}</span>{a.current && <span class="fc-in">signed in</span>}</div>
+      <div class="fc-group"><span class="fc-acct">{a.name}</span>{(a.current || a.on.length > 0) && <span class="fc-in">{signedIn(a.current, a.on)}</span>}</div>
       {a.week && <CardRow l={a.week} week={i === 0}/>}
       {a.others.map(o => <CardRow l={o} key={o.label}/>)}
     </div>) : <div class="st-l3 fc-rows">
@@ -355,7 +356,10 @@ export function SidebarFoot() {
   const reading = useUsageView(undefined, undefined, undefined, live);
   if (reading.view) lastLimits = reading.view.limits;
   const at = Date.now(), zone = -new Date(at).getTimezoneOffset(), limits = reading.view?.limits ?? lastLimits;
-  const rings = live && serves('usage.read') ? footRings(limits, at, zone, agentName) : [];
+  // Every other online machine's limits join this core's (far-limits.ts): this machine's show at once, the others when
+  // they answer.
+  const far = useFarLimits(live && serves('usage.read'), records.glance?.usage ?? 0);
+  const rings = live && serves('usage.read') ? footRings(limits && [...limits, ...far], at, zone, agentName) : [];
   // Before the first answer the foot cannot tell whether an agent has a reading: it draws no bar-chart key that would
   // leave again under the pointer a moment later.
   const statKey = live && serves('usage.read') && !rings.length && (limits !== undefined || reading.error !== undefined);
