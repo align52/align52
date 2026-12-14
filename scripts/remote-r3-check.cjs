@@ -927,7 +927,6 @@ async function checkSidebarStates(browser, url, shots) {
 
     // Offline and reconnecting remote sessions must not be counted as live waiting/working in the rail or project header.
     assert.equal(await page.locator('.ws .needs-you, .ws [aria-label="A terminal waits"]').count(), 0);
-    assert.equal(await page.locator('.side-foot .foot-waits').count(), 0);
     const rowOrder = await page.locator('.ws .srow').evaluateAll((els) => els.map((e) => e.dataset.id));
     assert.deepEqual(rowOrder, [TERM_LOCAL, TERM_STAGING, TERM_DEVBOX, TERM_API_DEV]);
 

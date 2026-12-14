@@ -8,7 +8,7 @@ import { Failed } from '../signs/index.tsx';
 // the person's word; nothing interrupts. On a Mac installing restarts nothing: the restart waits for its own key. On
 // Windows the installer closes Align52 itself, so installing is the restart of the app there.
 import type { ComponentChildren } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { getVersion } from '@tauri-apps/api/app';
 import type { HostUpdate } from '../client.ts';
 import { Key as Press } from '../kit/key.tsx';
@@ -73,53 +73,125 @@ const openNotes = (version: string) => {
   open({ kind: 'settings', at: 'general' });
 };
 
-/** Above the foot of the sidebar while a new version or a restart waits: the version row, and one key. The foot stays
- *  where it is under it (sidebar.tsx SidebarFoot). */
+/** What the notice's keys say and do, in words a person can judge them by before pressing. Installing never stops a
+ *  session: the core that runs them stays (host/src/core.rs abandon), and a newer one waits for the restart window. */
+const installs = (version: string) => mac
+  ? [`Installs Align52 ${version}.`, 'Align52 restarts only when you say.', 'Your sessions keep running.']
+  : [`Installs Align52 ${version}.`, 'Align52 closes and opens again by itself.', 'Your sessions keep running.'];
+/** The word on the key that installs: on Windows the installer closes Align52 and opens it again, so it says so. */
+const installWord = mac ? 'Install' : 'Install and restart';
+const restarts = (version: string | null) =>
+  [`Shows what stops and what comes back first.`, `${restartLabel(version)} from there, when you say.`];
+
+/** A key of the notice with its hint above it, as the foot's keys have theirs (window.css .foot-hint). */
+function Hinted({ lines, children }: { lines: string[]; children: ComponentChildren }) {
+  return <span class="foot-key">{children}
+    <span class="foot-hint lines" aria-hidden="true"><b>{lines[0]}</b>{lines.slice(1).map(line => <span key={line}>{line}</span>)}</span>
+  </span>;
+}
+
+/** Where the notice's one row gives way, as its parts measure: `name`, the word "Align52" before the version; then
+ *  `notes`, the Notes key (the notes stay in Settings › General). A part given way stands out of the row, unseen and
+ *  measured, so the answer is the same whatever is drawn. Never a second row, never a key cut off. */
+type Give = 'name' | 'notes' | 'mark' | undefined;
+function measureNotice(row: HTMLElement): Give {
+  const style = getComputedStyle(row), gap = parseFloat(style.columnGap) || 0;
+  const width = (e: Element | null) => (e ? e.getBoundingClientRect().width : 0);
+  const room = row.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  const mark = row.querySelector<HTMLElement>(':scope>.un-m'), notes = row.querySelector(':scope>.un-end>.un-notes');
+  const end = row.querySelector<HTMLElement>(':scope>.un-end'), endGap = end ? parseFloat(getComputedStyle(end).columnGap) || 0 : 0;
+  const markW = mark ? width(mark) + (parseFloat(getComputedStyle(mark).marginRight) || 0) + gap : 0;
+  // A failure's sentence keeps its words before the mark keeps its place: the mark gives way, the sentence stays whole.
+  const why = row.querySelector<HTMLElement>(':scope>.un-fail>.un-why');
+  if (why) return markW + why.scrollWidth + gap + width(end) <= room ? undefined : 'mark';
+  const name = row.querySelector<HTMLElement>(':scope>.un-t>.un-n');
+  if (!name) return undefined;
+  const nameW = width(name) + (parseFloat(getComputedStyle(name).marginRight) || 0);
+  const notesW = notes ? width(notes) + endGap : 0;
+  // The keys and words at the end, less the Notes key, whether it is drawn or not.
+  const rest = [...(end?.children ?? [])].filter(e => e !== notes).reduce((sum, e, i) => sum + width(e) + (i ? endGap : 0), 0);
+  const fixed = markW + width(row.querySelector(':scope>.un-t>.un-v')) + gap + rest;
+  if (fixed + nameW + notesW <= room) return undefined;
+  if (fixed + notesW <= room) return 'name';
+  return 'notes';
+}
+
+/** Above the foot of the sidebar while a new version or a restart waits: one row the foot's height, lined up with it.
+ *  At the left the mark and the version, or the one sentence of a failure; at the right Notes and the one key whose
+ *  word says what pressing does, read with the version beside it; while it downloads or installs, how far it is. */
 export function UpdateNotice() {
   const n = notice();
+  const row = useRef<HTMLElement>(null);
+  const [give, setGive] = useState<Give>(undefined);
+  const shape = n ? n.mode + (n.mode === 'ready' ? (n.notes.trim() ? '+notes' : '') : n.mode === 'installing' ? n.label.replace(/\d+/g, '') : '') : '';
+  useLayoutEffect(() => {
+    const el = row.current;
+    if (!el) return;
+    const measure = () => setGive(measureNotice(el));
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(el);
+    for (const part of el.querySelectorAll(':scope>.un-t>span,:scope>.un-end>*')) watch.observe(part);
+    return () => watch.disconnect();
+  }, [shape]);
   if (!n) return null;
-  const head = (end?: ComponentChildren) => (
-    <div class="un-h">
+  const version = (
+    <span class="un-t">
+      <span class="un-n">Align52</span>{n.version && <span class="un-v">{n.version}</span>}
+    </span>
+  );
+  const section = (body: ComponentChildren, extra: Record<string, unknown> = {}) => (
+    <section ref={row} class="side-update" aria-label="New version" data-give={give} {...extra}>
       <span class="un-m" aria-hidden="true"><BrandMark size={16} /></span>
-      <span class="un-n">Align52</span>{n.version && <>{' '}<span class="un-v">{n.version}</span></>}{end}
-    </div>
+      {body}
+    </section>
   );
   switch (n.mode) {
     case 'ready':
-      return (
-        <section class="side-update" aria-label="New version">
-          {head(n.notes.trim() && <span class="un-notes"><Press trailing={<I n="chev"/>} title={`Release notes for ${n.version}`} onClick={() => openNotes(n.version)}>Notes</Press></span>)}
-          <div class="un-keys"><Press rank="primary" onClick={install}>{`Install Align52 ${n.version}`}</Press></div>
-        </section>
-      );
+      return section(<>
+        {version}
+        <span class="un-end">
+          {n.notes.trim() && <span class="un-notes"><Hinted lines={[`Release notes for ${n.version}`, 'In Settings › General.']}>
+            <Press rank="quiet" class="un-q" aria-label={`Notes. Release notes for ${n.version}, in Settings › General.`} onClick={() => openNotes(n.version)}>Notes</Press>
+          </Hinted></span>}
+          <Hinted lines={installs(n.version)}>
+            <Press rank="primary" class="un-go" aria-label={`${installWord}. ${installs(n.version).join(' ')}`} onClick={install}>{installWord}</Press>
+          </Hinted>
+        </span>
+      </>);
     case 'installing':
-      return (
-        <section class="side-update" aria-label="New version" aria-busy="true">
-          {n.percent != null && <i class="un-bar" style={{ width: `${n.percent}%` }} />}
-          {head(<span class="un-end">{n.label}</span>)}
-        </section>
-      );
+      // How far it is, as the host measures it: the share downloaded in figures and along the hairline. The host has no
+      // way to stop a download or an install once begun, so the row offers none.
+      return section(<>
+        {n.percent != null && <i class="un-bar" style={{ width: `${n.percent}%` }} />}
+        {version}
+        <span class="un-end" role="status">
+          {n.percent != null ? <span class="un-say">Downloading <span class="un-pc">{n.percent}%</span></span> : <span class="un-say">{n.label}…</span>}
+        </span>
+      </>, { 'aria-busy': 'true' });
     case 'restart':
-      return (
-        <section class="side-update" aria-label="New version">
-          {head()}
-          <div class="un-keys"><Press rank="primary" onClick={openRestart}>{restartLabel(n.version)}</Press></div>
-        </section>
-      );
+      return section(<>
+        {version}
+        <span class="un-end">
+          <Hinted lines={restarts(n.version)}>
+            <Press rank="primary" class="un-go" aria-label={`Restart. ${restarts(n.version).join(' ')}`} onClick={openRestart}>Restart</Press>
+          </Hinted>
+        </span>
+      </>);
     case 'failed': {
       const again = n.operation === 'restart';
-      return (
-        <section class="side-update failed" aria-label="New version">
-          {head()}
-          <div class="un-kvs">
-            <div class="un-kv"><span>{n.operationLabel}</span><span class="un-fail" title={[n.why, n.details].filter(Boolean).join('\n')}>{n.kind}</span></div>
-            {n.running && <div class="un-kv"><span>Running</span><span class="un-t">{n.running}</span></div>}
-          </div>
-          <div class="un-keys">
-            <Press rank="primary" onClick={again ? openRestart : install}>{again ? restartLabel(n.version) : `Install Align52 ${n.version}`}</Press>
-          </div>
-        </section>
-      );
+      const lines = again ? restarts(n.version) : installs(n.version);
+      return section(<>
+        <span class="un-fail" tabIndex={0} aria-label={[`${n.operationLabel} failed.`, n.why, n.details].filter(Boolean).join(' ')}>
+          <Failed as="span" class="un-why">{`${n.operationLabel} failed.`}</Failed>
+          <span class="foot-hint lines" aria-hidden="true"><b>{n.kind}</b>{[n.why, n.details, n.running && `This copy is Align52 ${n.running}.`].filter(Boolean).map(line => <span key={line as string}>{line}</span>)}</span>
+        </span>
+        <span class="un-end">
+          <Hinted lines={lines}>
+            <Press rank="primary" class="un-go" aria-label={'Try again. ' + lines.join(' ')} onClick={again ? openRestart : install}>Try again</Press>
+          </Hinted>
+        </span>
+      </>);
     }
   }
 }

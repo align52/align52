@@ -41,26 +41,29 @@ button.row:active{background:var(--sel)}
 .tree>.sec:first-child{margin-top:0}
 .sec .ib{opacity:0}
 .side:hover .sec .ib,.sec .ib:focus-visible{opacity:1}
-/* The update notice (update.tsx): above the sidebar's foot, there only while a new version or a restart waits. Flat rows
-   between hairlines: the version row, a line of the release notes when it is short, the failure in columns, one key. */
-.side-update{position:relative;flex:none;margin-top:auto;border-top:1px solid var(--line);white-space:nowrap;--un-indent:26px}
-.un-bar{position:absolute;left:0;top:-1px;height:1px;background:var(--fg2)}
-.un-h{display:flex;align-items:center;height:32px;padding:0 var(--sp3) 0 var(--sp1)}
-.un-m{flex:none;display:inline-grid;place-items:center;width:20px;margin-right:var(--optical-inset);color:var(--fg)}
-.un-n{font:var(--f-label);color:var(--fg)}
-.un-v{margin-left:var(--compact-gap);font:var(--f-num);color:var(--arrived)}
-.side-update.failed .un-v{color:var(--fail)}
-.un-end{margin-left:auto;font:var(--f-num);color:var(--fg2)}
-.un-q{margin-left:auto;margin-right:calc(-1 * var(--sp1));display:inline-flex;align-items:center;height:var(--ctl-h);padding:0 var(--sp2);border-radius:var(--r1);font:var(--f-small);color:var(--fg2)}
-.un-q:hover{background:var(--hover);color:var(--fg)}
-.un-line{height:24px;margin-top:calc(-1 * var(--sp1));padding:0 var(--sp3) 0 var(--un-indent);font:var(--f-small);line-height:20px;color:var(--fg2);overflow:hidden;text-overflow:ellipsis}
-.un-kvs{padding:var(--sp1) 0;border-top:1px solid var(--line)}
-.un-kv{display:flex;align-items:center;justify-content:space-between;gap:var(--sp3);height:24px;padding:0 var(--sp3) 0 var(--un-indent);font:var(--f-small);color:var(--fg2)}
-.un-kv>:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.un-fail{color:var(--fail)}
-.un-t{font:var(--f-num);color:var(--fg)}
-.un-keys{display:flex;padding:var(--sp2) var(--sp3) var(--sp2) var(--sp4);border-top:1px solid var(--line)}
-.un-keys .key{min-width:0;overflow:hidden;text-overflow:ellipsis}
+/* The update notice (update.tsx): one row the foot's height above the sidebar's foot, there only while a new version or
+   a restart waits, with the foot's insets so the two rows line up. At the left the mark and the version, or a failure's
+   one sentence; at the right Notes and the one key, or how far a download is. Where room is short the word "Align52"
+   gives way first, then the Notes key (data-give): a part given way stands out of the row, unseen and measured. */
+.side-update{position:relative;flex:none;margin-top:auto;display:flex;align-items:center;gap:var(--compact-gap);height:36px;padding:0 var(--compact-gap) 0 var(--sp3);
+  border-top:var(--hairline) solid var(--line);font:var(--f-small);color:var(--fg2);white-space:nowrap}
+.un-bar{position:absolute;left:0;top:calc(-1 * var(--hairline));height:var(--hairline);background:var(--fg2)}
+/* The mark centred where the foot's first ring stands (a 28 px key, sidebar-foot.ts RING_KEY). */
+.un-m{flex:none;display:inline-grid;place-items:center;width:var(--action-h);margin-right:calc(var(--optical-inset) - var(--compact-gap));color:var(--fg)}
+.un-t{flex:0 1 auto;min-width:0;display:flex;align-items:baseline;overflow:hidden}
+.un-n{margin-right:var(--sp1);font:var(--f-label);color:var(--fg)}
+.un-v{font:var(--f-num);color:var(--arrived)}
+.side-update[data-give] .un-n,.side-update[data-give=notes] .un-notes,.side-update[data-give=mark] .un-m{position:absolute;left:0;top:0;visibility:hidden}
+/* The keys' hints stand above the row from its left inset, on one line each, and may reach past the sidebar's edge. */
+.un-end{display:flex;align-items:center;gap:var(--sp1);margin-left:auto;flex:none}
+.side-update .foot-hint{left:var(--sp3)}
+.side-update .kit-key[data-rank]{height:var(--ctl-h);min-height:0;padding-inline:var(--sp2);font:var(--f-small)}
+.side-update .kit-key.un-q[data-rank]{padding-inline:var(--sp1);color:var(--fg2)}
+.un-say{padding-right:var(--sp1);color:var(--fg2)}
+.un-pc{font:var(--f-num);color:var(--fg);font-variant-numeric:tabular-nums}
+.un-fail{flex:0 1 auto;min-width:0;display:flex;outline-offset:2px}
+.un-why{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--fail)}
+.un-fail:is(:hover,:focus-visible)>.foot-hint{display:flex}
 /* Grouping by nearness only: no vertical guide line and no hairline under a project name. Sessions sit tight under
    their project name; the next project stands clearly further away. */
 .ws{position:relative;padding-bottom:0}
@@ -348,13 +351,12 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 .pv-b.md th{font:var(--f-section);color:var(--fg2);white-space:nowrap}
 .said code,.sheet code{font:var(--f-num);color:var(--fg);-webkit-user-select:text;user-select:text}
 
-/* The sidebar's foot (sidebar.tsx SidebarFoot): one ring per agent with a weekly reading, filled to the share used and
-   marked together while Statistics is the page in front; “1 waits” in the waiting colour only while a session waits on
-   the person; Settings, and a Statistics key while no agent has a reading, at its end. Always one row of one height,
-   never wrapped and nothing cut off: where room is short (sidebar-foot.ts footFit) the rings stand closer and smaller
-   (`data-close`), then the waits key shows its count alone (`data-short`), then the last rings fold into one "+N" key.
-   A key's hint stands above its group while the pointer or the keyboard is on the key. The update notice stands above
-   the foot. */
+/* The sidebar's foot (sidebar.tsx SidebarFoot): one ring per agent with a known weekly figure, filled to the share used
+   and marked together while Statistics is the page in front; Settings, and a Statistics key while no agent has a known
+   weekly figure, at its end. Always one row of one height, never wrapped and nothing cut off: where room is short
+   (sidebar-foot.ts footFit) the rings stand closer and smaller (`data-close`), then the last rings fold into one "+N"
+   key. A ring's card, or a key's hint, stands above its group while the pointer or the keyboard is on the key. The
+   update notice stands above the foot. */
 .side-foot{position:relative;margin-top:auto;flex:none;display:flex;align-items:center;gap:var(--compact-gap);height:36px;padding:0 var(--compact-gap) 0 var(--sp3);
   border-top:var(--hairline) solid var(--line);font:var(--f-small);color:var(--fg2);white-space:nowrap}
 .side-update+.side-foot{margin-top:0}
@@ -370,23 +372,32 @@ body.dragging,body.dragging *{cursor:grabbing!important}
   padding:var(--sp1) var(--sp2);border-radius:var(--r-hint);border:var(--edge-w) solid transparent; background:linear-gradient(var(--pane),var(--pane)) padding-box,var(--action-surface-edge) border-box; box-shadow:var(--surface-shadow);color:var(--fg);font:var(--f-small);pointer-events:none}
 .foot-key:is(:hover,:has(:focus-visible))>.foot-hint{display:flex}
 .foot-keys .foot-hint{left:auto;right:0}
-/* A ring's hint: the agent's name over its lines, figures under figures. */
+/* A hint in lines (the update notice's keys): its first line over the rest. */
 .foot-hint.lines{flex-direction:column;align-items:flex-start;gap:0}
 .foot-hint.lines b{font:var(--f-label)}
 .foot-hint.lines span{color:var(--fg2);font-variant-numeric:tabular-nums}
-/* The waiting session's name may be long: its hint keeps inside the sidebar and ends in an ellipsis. */
-.foot-hint.cut{left:var(--sp2);max-width:calc(100% - 2 * var(--sp2))}
-.foot-hint.cut>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.side-foot .kit-key.foot-waits[data-rank]{position:relative;padding-inline:var(--sp1);font:var(--f-small);color:var(--asks);font-variant-numeric:tabular-nums}
-/* Its words, or its count alone where room is short: the other form stands out of the row, unseen, measured. */
-.foot-waits>.w-count,.foot-waits[data-short]>.w-words{position:absolute;left:0;top:0;visibility:hidden}
-.foot-waits[data-short]>.w-count{position:static;visibility:visible}
+/* A ring's card (sidebar.tsx RingCard) and the "+N" key's: a floating surface (docs/ui-rules.md Depth) above the rings,
+   at the foot's left inset, never over the ring it tells of. It grows from its key as a menu does and is there only while
+   the pointer or the keyboard is on the key: a click leaves nothing standing. */
+.foot-card{position:absolute;z-index:var(--layer-menu);bottom:calc(100% + var(--sp2));left:0;display:none;flex-direction:column;gap:var(--sp1);
+  width:max-content;min-width:184px;padding:var(--sp2) var(--sp3);border-radius:var(--r-menu);background:var(--raised);
+  box-shadow:var(--floating-edge),var(--floating-shadow);color:var(--fg);font:var(--f-small);white-space:nowrap;pointer-events:none;transform-origin:left bottom}
+.foot-key:is(:hover,:has(:focus-visible))>.foot-card{display:flex}
+@media (prefers-reduced-motion:no-preference){.foot-key:is(:hover,:has(:focus-visible))>.foot-card{animation:foot-card-in var(--t-menu-in) var(--ease)}}
+@keyframes foot-card-in{from{opacity:0;transform:translateY(var(--sp1)) scale(.97)}}
+.fc-who{display:flex;align-items:center;gap:var(--sp2);margin-bottom:var(--sp1)}
+.fc-who b{font:var(--f-label)}
+.fc-week{display:flex;justify-content:space-between;gap:var(--sp4);font:var(--f-label)}
+.fc-pc{font-variant-numeric:tabular-nums}
+.fc-bar{display:block;height:var(--sp1);border-radius:var(--sp1);background:var(--line);overflow:hidden}
+.fc-bar>i{display:block;height:100%;background:var(--fg)}
+.fc-q{display:flex;justify-content:space-between;gap:var(--sp4);color:var(--fg2)}
+.fc-n{font-variant-numeric:tabular-nums}
+.fc-go{margin-top:var(--sp1);padding-top:var(--sp2);border-top:var(--hairline) solid var(--line);color:var(--fg3)}
+.fc-agent{display:flex;align-items:center;justify-content:space-between;gap:var(--sp4)}
+.fc-agent .fc-who{margin:0}
+.fc-agent .fc-pc{color:var(--fg2)}
 .foot-error{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.un-h{height:34px;padding-inline:var(--sp2) var(--compact-gap);gap:var(--sp1)}
-.un-notes{margin-left:auto}
-.un-h .un-v{margin:0}
-.un-h .un-m{width:16px;margin:0}
-.un-keys{padding:var(--optical-inset) var(--sp3) var(--sp3) var(--entry-text-inset);border:0}
 
 .room{position:relative;min-height:0;display:grid;background:var(--bg);overflow:hidden;container-type:inline-size}
 .sx-m{margin-left:var(--sp3);color:var(--fg3)}

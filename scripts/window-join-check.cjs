@@ -309,41 +309,50 @@ async function updateNotice(browser, url) {
   try {
     await page.emulateMedia({reducedMotion:'reduce'});
     const notice=page.locator('.side-update');
-    // Ready: the version and its notes one press away, the key that installs.
-    await button(page,'Install Align52 4.0.2').waitFor();
+    // Ready: one row the foot's height above the foot, the version, and the key whose word says what pressing does
+    // (on Windows installing closes Align52 and opens it again: "Install and restart"); its name says the whole of it.
+    const installKey=notice.getByRole('button',{name:/^Install( and restart)?\. Installs Align52 4\.0\.2\. .*Your sessions keep running\.$/});
+    await installKey.waitFor();
     assert.equal(await notice.locator('.un-v').innerText(),'4.0.2');
-    assert(await notice.getByRole('button',{name:'Settings',exact:true}).isVisible());
-    assert(await notice.getByRole('button',{name:'Notes'}).isVisible());
-    const side=await page.locator('.side').boundingBox(), box=await notice.boundingBox();
-    assert(Math.abs(box.y+box.height-(side.y+side.height))<1 && Math.abs(box.x-side.x)<1,'The notice is the foot of the sidebar, bottom left');
+    // Notes stands in the row where it fits; at the sidebar's one width "Install and restart" leaves it to Settings › General.
+    assert.equal(await notice.getByRole('button',{name:/^Notes\. Release notes for 4\.0\.2/}).count(),1);
+    const side=await page.locator('.side').boundingBox(), box=await notice.boundingBox(), footBox=await page.locator('.side-foot').boundingBox();
+    assert(Math.abs(box.height-36)<1 && Math.abs(box.y+box.height-footBox.y)<1 && Math.abs(box.x-side.x)<1,'The notice is one row of the foot\'s height, just above the foot');
+    assert(await page.evaluate(()=>{
+      const u=document.querySelector('.side-update'), f=document.querySelector('.side-foot'), su=getComputedStyle(u), sf=getComputedStyle(f);
+      return su.paddingLeft===sf.paddingLeft && su.paddingRight===sf.paddingRight && [...u.querySelectorAll('button')].filter(b=>getComputedStyle(b).visibility!=='hidden').every(b=>b.scrollWidth<=b.clientWidth+1);
+    }),'The notice and the foot share their insets, and no key is cut');
     assert.equal(await page.locator('.rail').count(),0,'The rail keeps no line of its own about a new version');
     await oneLine(notice);
     await foot('ready');
-    await button(page,'Install Align52 4.0.2').click();
+    await installKey.click();
     assert.deepEqual(await page.evaluate(()=>__fake.updates.filter(a=>a.install)),[{install:true}]);
-    // Downloading, then installing: the hairline above the foot fills, and Settings stays available.
+    // Downloading, then installing: the same row says how far, the hairline above it fills, and no key stands there
+    // (the host has no way to stop a download once begun).
     await page.evaluate(()=>__fake.emit({do:'update',state:'downloading',version:'4.0.2',percent:62}));
     await notice.getByText('62%',{exact:true}).waitFor();
+    assert.equal((await notice.locator('.un-say').innerText()).replace(/\s+/g,' '),'Downloading 62%');
     assert.equal(await notice.locator('.un-bar').evaluate(el=>Math.round(el.offsetWidth/el.parentElement.offsetWidth*100)),62);
-    assert.equal(await notice.locator('button').count(),1);
+    assert.equal(await notice.locator('button').count(),0);
     await foot('installing');
     await page.evaluate(()=>__fake.emit({do:'update',state:'installing',version:'4.0.2'}));
-    await notice.getByText('Installing',{exact:true}).waitFor();
-    // Installed: the version row and one key, nothing about what ends.
+    await notice.getByText('Installing…',{exact:true}).waitFor();
+    // Installed: the version row and one key, "Restart", that first shows what stops and what comes back.
     await page.evaluate(()=>__fake.emit({do:'update',state:'installed',version:'4.0.2'}));
-    await button(page,'Restart Align52 4.0.2').waitFor();
-    assert.equal((await notice.innerText()).replace(/\s+/g,' ').trim(),'Align52 4.0.2 Restart Align52 4.0.2');
+    const restartKey=notice.getByRole('button',{name:/^Restart\. Shows what stops and what comes back first\./});
+    await restartKey.waitFor();
+    assert.equal((await notice.innerText()).replace(/\s+/g,' ').trim(),'Align52 4.0.2 Restart');
     await foot('restart');
-    // Failed: the step and its short cause, the version that keeps running, the key that tries again.
+    // Failed: one plain sentence in the version's place, its cause in the hint and the key's name, and "Try again".
     await page.evaluate(()=>__fake.emit({do:'update',state:'failed',operation:'download',kind:'GitHub not reached',why:'Align52 could not reach GitHub, where new versions are published',details:'timeout',version:'4.0.2'}));
-    await notice.getByText('GitHub not reached',{exact:true}).waitFor();
-    assert.deepEqual(await notice.locator('.un-kv').evaluateAll(rows=>rows.map(r=>r.innerText.replace(/\s+/g,' '))),['Download GitHub not reached','Running 0.1.0']);
-    assert(await button(page,'Install Align52 4.0.2').isVisible());
+    await notice.getByText('Download failed.',{exact:true}).waitFor();
+    assert.match(await notice.locator('.un-fail').getAttribute('aria-label'),/^Download failed\. Align52 could not reach GitHub/);
+    assert(await notice.getByRole('button',{name:/^Try again\. Installs Align52 4\.0\.2\./}).isVisible());
     await oneLine(notice);
     await foot('failed');
     // The restart window: what stops, the agents that resume in their panes, the shells that reopen in their folder.
     await page.evaluate(()=>__fake.emit({do:'update',state:'installed',version:'4.0.2'}));
-    await button(page,'Restart Align52 4.0.2').click();
+    await restartKey.click();
     const dialog=page.getByRole('dialog',{name:'Align52 4.0.2'});
     await dialog.waitFor();
     const group=name=>dialog.getByRole('region',{name}).locator('.rs-row').evaluateAll(rows=>rows.map(r=>[...r.children].map(c=>c.innerText.trim())));
@@ -364,12 +373,12 @@ async function updateNotice(browser, url) {
     await page.keyboard.press('Escape');
     await dialog.waitFor({state:'detached'});
     assert.deepEqual(await page.evaluate(()=>__fake.retirements ?? []),[]);
-    await button(page,'Restart Align52 4.0.2').click();
+    await restartKey.click();
     await dialog.getByRole('button',{name:'Not now'}).click();
     await dialog.waitFor({state:'detached'});
     assert.deepEqual(await page.evaluate(()=>__fake.retirements ?? []),[]);
     // Restart: the core remembers the terminals shown and ends, then the host starts the installed version.
-    await button(page,'Restart Align52 4.0.2').click();
+    await restartKey.click();
     await dialog.getByRole('button',{name:'Restart Align52 4.0.2'}).click();
     await dialog.waitFor({state:'detached'});
     assert.deepEqual(await page.evaluate(()=>__fake.retireArgs),[{when:'now',relaunch:true,expected_terminal_set:'fixture-set-5'}]);

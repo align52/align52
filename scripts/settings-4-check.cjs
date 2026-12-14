@@ -141,27 +141,23 @@ async function check(browser, url, width, theme, live) {
   if (width<800) await p.getByRole('button',{name:'Show sidebar'}).click();
   const foot = p.locator('.side-foot');
   await foot.waitFor();
-  // The foot names the sessions that wait, not each session; working ones have no key of their own.
-  const waitsKey = foot.locator('.foot-waits');
-  const words = await waitsKey.locator('.w-words').textContent();
-  assert.match(words,/^\d+ waits?$/,words);
-  assert.equal(await waitsKey.locator('.w-count').textContent(),words.split(' ')[0]);
-  assert.match(await waitsKey.getAttribute('aria-label'),/wait on you$|waits on you$/);
+  // The session rows say which session waits; the foot says nothing of it: no key there for waiting or working sessions.
+  assert.equal(await foot.locator('.foot-key[data-terminal]').count(),0);
   assert(await foot.evaluate(f=>{
     const b=f.getBoundingClientRect(), keys=[...f.querySelectorAll('.foot-key')].map(k=>k.getBoundingClientRect());
     return keys.every(k=>k.right<=b.right+.5 && k.top>=b.top && k.bottom<=b.bottom);
   }),'the foot is one row with nothing cut off');
   assert(await p.locator('.main').evaluate(el=>el.getBoundingClientRect().bottom===innerHeight),'panes use the freed row');
   await shot(p,'mixed');
-  const expected = await waitsKey.evaluate(b=>b.parentElement.dataset.terminal);
-  await waitsKey.click();
-  await p.waitForFunction(id => __ws.current()?.id === id,expected);
-  if (!(await foot.count())) await p.getByRole('button',{name:'Show sidebar'}).click();
   await p.evaluate(()=>__fake.emit({do:'update',state:'available',version:'4.1.1',notes:'Fixture release notes'}));
-  await p.getByRole('button',{name:'Install Align52 4.1.1'}).waitFor();
+  await p.locator('.side-update').getByRole('button',{name:/^Install( and restart)?\. Installs Align52 4\.1\.1\./}).waitFor();
+  // Notes and the key that installs; at the sidebar's one width Notes may give way to the longer "Install and restart".
   assert.equal(await p.locator('.side-update button').count(),2);
   assert.equal(await p.locator('.side-foot .foot-settings button').count(),1,'the foot stays under the update notice');
-  assert(await p.locator('.side-update').evaluate(foot=>[...foot.querySelectorAll('button')].every(b=>b.getBoundingClientRect().right<=foot.getBoundingClientRect().right)));
+  assert(await p.locator('.side-update').evaluate(row=>{
+    const r=row.getBoundingClientRect(), f=row.nextElementSibling.getBoundingClientRect();
+    return Math.round(r.height)===36 && Math.abs(r.bottom-f.top)<1 && [...row.querySelectorAll('button')].every(b=>b.getBoundingClientRect().right<=r.right && b.getBoundingClientRect().top>=r.top && b.getBoundingClientRect().bottom<=r.bottom);
+  }),'the update notice is one row of the foot\'s height, just above it, its keys inside it');
   await shot(p,'update');
   await close(p);
 
@@ -169,7 +165,7 @@ async function check(browser, url, width, theme, live) {
   p = await make({records:quiet});
   await p.emulateMedia({reducedMotion:'reduce'});
   if (width<800) await p.getByRole('button',{name:'Show sidebar'}).click();
-  assert.equal(await p.locator('.side-foot .foot-limits,.side-foot .foot-waits').count(),0,'no rings and no waits key without readings or waiting sessions');
+  assert.equal(await p.locator('.side-foot .foot-limits').count(),0,'no rings without a known weekly figure');
   assert.equal(await p.locator('.side-foot .foot-settings button').getAttribute('title'),'Settings ⌘,');
   await p.locator('.foot-settings button').hover();
   await shot(p,'idle');
@@ -206,9 +202,9 @@ async function check(browser, url, width, theme, live) {
     rows.questions = rows.questions.filter(q => chosen.some(s => s.id === q.session_id));
     p = await make({records:rows});
     if (width<800) await p.getByRole('button',{name:'Show sidebar'}).click();
-    // Working sessions alone have no key in the foot; a waiting one has "1 waits".
-    assert.equal(await p.locator('.side-foot .foot-waits').count(),state==='waiting' ? 1 : 0);
-    if (state==='waiting') assert.equal(await p.locator('.side-foot .foot-waits .w-words').textContent(),count+' waits');
+    // Working or waiting, a session has no key in the foot: its row says it, and a waiting one's project header marks it.
+    assert.equal(await p.locator('.side-foot .foot-key[data-terminal]').count(),0);
+    if (state==='waiting') assert.equal(await p.locator('.ws .project-wait').first().getAttribute('aria-label'),'A terminal waits');
     await shot(p,state);
     await close(p);
   }
