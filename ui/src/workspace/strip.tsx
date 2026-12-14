@@ -16,13 +16,15 @@ export type FootStripProps = {
   onClose?: () => void;
   /** What closing does, on the close key: say what is left undone. */
   closeHint?: string;
+  /** The second line wraps instead of being cut: for a line whose every word matters. */
+  wrap?: boolean;
 };
 
-export function FootStrip({ tone, title, sub, keys, onClose, closeHint = 'Close. The sign on the session’s row brings it back.' }: FootStripProps) {
+export function FootStrip({ tone, title, sub, keys, onClose, closeHint = 'Close. The sign on the session’s row brings it back.', wrap }: FootStripProps) {
   return (
     <div class="strip foot-strip" data-s={tone} role={onClose ? 'group' : 'status'} aria-label={title}>
       <span class="foot-sign" data-s={tone} aria-hidden="true" />
-      <div class="strip-words"><b title={title}>{title}</b><span title={sub}>{sub}</span></div>
+      <div class="strip-words"><b title={title}>{title}</b><span class={wrap ? 'wrap' : undefined} title={sub}>{sub}</span></div>
       {keys}
       {onClose && (
         <ActionKey rank="quiet" square type="button" aria-label={closeHint} title={closeHint} onClick={onClose}>

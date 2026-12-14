@@ -275,6 +275,7 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 .foot-strip .strip-words{min-width:0;margin-right:auto}
 .foot-strip .strip-words b{display:block;font:var(--f-label);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .foot-strip .strip-words span{display:block;font:var(--f-small);color:var(--fg2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.foot-strip .strip-words span.wrap{overflow:visible;white-space:normal;text-wrap:pretty}
 .foot-sign{flex:none;width:8px;height:8px;border-radius:50%;background:var(--fg3)}
 .foot-sign[data-s=asks]{background:var(--asks)}
 .foot-sign[data-s=done]{background:var(--lit-ice)}
