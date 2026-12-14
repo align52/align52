@@ -96,6 +96,13 @@ test('a page a sandbox asked for says, before and after its key, that its answer
   assert.equal(after?.keep, true);
 });
 
+test('a page past four carried at once on its environment says, as a sandbox’s does, that its answer does not reach it', () => {
+  const many = pageStrip({ ...base, paste: { port: 1455, taken: false, many: true } });
+  assert.equal(many?.title, 'Opened github.com in your browser');
+  assert.equal(many?.sub, 'Its answer does not reach build-box while four other pages wait for theirs. If the page shows a code, paste it into the session.');
+  assert.equal(many?.keep, true);
+});
+
 test('an opened sign-in whose answer cannot come back says to paste the code, and stays until the person types', () => {
   const taken = pageStrip({ ...base, paste: { port: 8976, taken: true } });
   assert.equal(taken?.title, 'Opened github.com in your browser');

@@ -336,9 +336,11 @@ fn browse(address: &str) -> bool {
 }
 
 /// What the opened strip must say when a sign-in's answer cannot come back by itself (`environment_page`'s `paste`):
-/// the port the page names, and whether another program on this computer has it. Nothing when nothing is left to do.
+/// the port the page names, and whether another program on this computer has it, or four other terminals of the
+/// environment have their answers carried already (`many`). Nothing when nothing is left to do.
 fn paste(answer: Answer) -> Value {
     match answer {
+        Answer::PasteOnly(port, Refused::Many) => json!({ "port": port, "taken": false, "many": true }),
         Answer::PasteOnly(port, why) => json!({ "port": port, "taken": why == Refused::Taken }),
         Answer::Withheld(port) => json!({ "port": port, "taken": false, "sandbox": true }),
         Answer::NotCarried | Answer::Carried(_) => Value::Null,
@@ -742,6 +744,7 @@ mod tests {
     fn the_opened_strip_hears_of_an_answer_that_cannot_come_back_by_itself() {
         assert_eq!(paste(Answer::PasteOnly(8976, Refused::Taken)), json!({"port": 8976, "taken": true}));
         assert_eq!(paste(Answer::PasteOnly(9005, Refused::Unsupported)), json!({"port": 9005, "taken": false}));
+        assert_eq!(paste(Answer::PasteOnly(1455, Refused::Many)), json!({"port": 1455, "taken": false, "many": true}));
         assert_eq!(paste(Answer::Carried(8976)), Value::Null);
         assert_eq!(paste(Answer::NotCarried), Value::Null);
     }

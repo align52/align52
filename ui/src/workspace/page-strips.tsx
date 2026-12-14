@@ -9,7 +9,7 @@ import { Failed } from '../signs/index.tsx';
 import { tabTargetOf } from './environments-live.ts';
 import { envStore } from './environments.ts';
 import { Row, Switch } from './form.tsx';
-import { call, current, fail, redraw, ui } from './model.ts';
+import { call, current, fail, redraw, signInPastes, ui } from './model.ts';
 import { FootStrip } from './strip.tsx';
 import { Strips, pageStrip, stopped, stripKey, type PageSaid, type PageStrip } from './strips.ts';
 
@@ -23,6 +23,7 @@ export function wirePageStrips() {
   void listen<PageSaid>('environment_page', ({ payload }) => {
     // Opened from another window: its question is answered here too.
     if (payload.kind === 'settled') return pageStrips.dropWhere((s) => !!payload.ask && s.ask === payload.ask);
+    if (payload.kind === 'opened' && payload.paste) signInPastes(payload.target, payload.terminal);
     const strip = pageStrip(payload);
     if (!strip) return;
     const key = stripKey(payload.target, payload.terminal);
@@ -73,6 +74,7 @@ export function PageStripAt({ terminal }: { terminal: string }) {
       onClick={() => void call('host.environment_page_open', { ask: s.ask! }).then(({ paste }) => {
         // Opened, and its sign-in's answer has to be pasted: the strip says so in the question's place.
         const opened = paste && s.said && pageStrip({ ...s.said, kind: 'opened', paste });
+        if (paste && s.said) signInPastes(s.said.target, s.said.terminal);
         if (opened) pageStrips.tell(key, opened, true);
         else done();
       }, (e: unknown) => (done(), fail(e)))}>Open in my browser</ActionKey>}

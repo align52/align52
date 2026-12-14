@@ -8,8 +8,8 @@
 //! (`preview.rs`, `mux.rs`). Never for a sandbox ([`needs_carry`]).
 //!
 //! What it keeps to: only the port the opened page names, only loopback on both sides, only while
-//! the terminal that asked for the page runs, one carry per connection at a time, for at most ten
-//! minutes. The port is never tried from here to see whether a program waits on it: one stray
+//! the terminal that asked for the page runs, one carry per terminal and at most four per
+//! connection at a time, for at most ten minutes. The port is never tried from here to see whether a program waits on it: one stray
 //! request ends a waiting sign-in.
 //!
 //! For the caller: keep one [`Answers`] with each connection to an environment. When a page was
@@ -120,7 +120,16 @@ pub enum Refused {
     Taken,
     /// The environment's core cannot open a loopback port.
     Unsupported,
+    /// [`CARRIES`] other terminals of the environment have their pages' answers carried already.
+    Many,
 }
+
+/// The carries kept at once for one connection, each for a terminal of its own. A person who sets
+/// up a new machine signs in to a few agents one after another, each in a tab of its own (the offer
+/// knows three: Claude Code, Codex and OpenCode), and a tool's own sign-in may wait beside them. No
+/// more, so that a far end can hold at most four loopback ports here, each only while its terminal
+/// runs and for ten minutes at most.
+const CARRIES: usize = 4;
 
 /// The environment's end of one carried connection.
 trait Far: Read + Write + Send + Sized + 'static {
@@ -223,7 +232,6 @@ impl Carry {
     }
 
     /// Why it ended, once it has.
-    #[cfg(test)]
     pub fn ended(&self) -> Option<Ended> {
         self.shared.state.lock().unwrap().ended
     }
@@ -438,7 +446,7 @@ pub enum Answer {
     /// reaches the environment's loopback by itself.
     NotCarried,
     /// The answer is carried back to this port of the environment, while the terminal that asked
-    /// for the page runs and no newer page takes its place.
+    /// for the page runs and no newer page of that terminal takes its place.
     Carried(u16),
     /// The page names this port and nothing is carried to it: only the pasted code is left.
     PasteOnly(u16, Refused),
@@ -447,8 +455,8 @@ pub enum Answer {
     Withheld(u16),
 }
 
-/// The answer on its way back to one environment: one page's at a time, and only while the
-/// terminal that asked for that page runs.
+/// The answers on their way back to one environment: for each terminal there, its newest page's,
+/// only while that terminal runs, and for at most [`CARRIES`] terminals at once.
 ///
 /// Kept with the connection, under a lock that other work needs too. Nothing here that can wait
 /// is done under that lock: [`Answers::opener`] only takes what a page needs, the carry starts
@@ -469,11 +477,9 @@ struct Held {
 
 #[derive(Default)]
 struct Carrying {
-    carry: Option<Carry>,
-    /// The terminal on the environment that asked for the page being carried.
-    terminal: Option<Uuid>,
-    /// The latest page whose carry started, or was refused.
-    newest: u64,
+    /// The carry of each terminal on the environment that asked for a page, with that page's
+    /// ticket ([`Answers::opener`]).
+    carries: HashMap<Uuid, (u64, Carry)>,
     /// The connection ended: nothing is carried for it any more.
     closed: bool,
     /// Terminals of this connection heard to have ended, the newest last, at most [`ENDED`].
@@ -481,8 +487,8 @@ struct Carrying {
 }
 
 impl Carrying {
-    /// Remembers `terminals` as ended, and hands back the carry when it is for one of them.
-    fn end(&mut self, terminals: &[Uuid]) -> Option<Carry> {
+    /// Remembers `terminals` as ended, and hands back their carries.
+    fn end(&mut self, terminals: &[Uuid]) -> Vec<Carry> {
         for terminal in terminals {
             if !self.ended.contains(terminal) {
                 if self.ended.len() >= ENDED {
@@ -491,12 +497,25 @@ impl Carrying {
                 self.ended.push_back(*terminal);
             }
         }
-        if !self.terminal.is_some_and(|terminal| terminals.contains(&terminal)) {
-            return None;
-        }
-        self.terminal = None;
-        self.carry.take()
+        terminals.iter().filter_map(|terminal| self.carries.remove(terminal)).map(|(_, carry)| carry).collect()
     }
+
+    /// The connection ended: hands back every carry.
+    fn close(&mut self) -> Vec<Carry> {
+        self.closed = true;
+        self.carries.drain().map(|(_, (_, carry))| carry).collect()
+    }
+}
+
+/// Ends `carries` now, and lets them close in a thread of their own: their listeners take a moment.
+fn let_go(carries: Vec<Carry>) {
+    if carries.is_empty() {
+        return;
+    }
+    for carry in &carries {
+        carry.cancel();
+    }
+    std::thread::spawn(move || drop(carries));
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -531,24 +550,27 @@ impl Answers {
             Err(TryLockError::WouldBlock) => {
                 let held = self.held.clone();
                 std::thread::spawn(move || {
-                    let mut carrying = lock(&held.carrying);
-                    let carry = carrying.end(&terminals);
-                    drop(carrying);
-                    drop(carry);
+                    let carries = lock(&held.carrying).end(&terminals);
+                    drop(carries);
                 });
                 return;
             }
         };
-        if let Some(carry) = carrying.end(&terminals) {
-            carry.cancel();
-            std::thread::spawn(move || drop(carry));
-        }
+        let_go(carrying.end(&terminals));
     }
 
-    /// The port being carried at this moment, if any.
+    /// The ports being carried at this moment, lowest first.
     #[cfg(test)]
-    pub fn carrying(&self) -> Option<u16> {
-        lock(&self.held.carrying).carry.as_ref().filter(|carry| carry.ended().is_none()).map(Carry::port)
+    pub fn carrying(&self) -> Vec<u16> {
+        let carrying = lock(&self.held.carrying);
+        let mut ports: Vec<u16> = carrying
+            .carries
+            .values()
+            .filter(|(_, carry)| carry.ended().is_none())
+            .map(|(_, carry)| carry.port())
+            .collect();
+        ports.sort_unstable();
+        ports
     }
 
     /// Ends the carry, if one is on, without waiting for its port to be free. Call when the
@@ -570,20 +592,13 @@ impl Drop for Answers {
             Err(TryLockError::WouldBlock) => {
                 let held = self.held.clone();
                 std::thread::spawn(move || {
-                    let mut carrying = lock(&held.carrying);
-                    carrying.closed = true;
-                    let carry = carrying.carry.take();
-                    drop(carrying);
-                    drop(carry);
+                    let carries = lock(&held.carrying).close();
+                    drop(carries);
                 });
                 return;
             }
         };
-        carrying.closed = true;
-        if let Some(carry) = carrying.carry.take() {
-            carry.cancel();
-            std::thread::spawn(move || drop(carry));
-        }
+        let_go(carrying.close());
     }
 }
 
@@ -601,11 +616,13 @@ impl Opener {
     ///
     /// If the page names a loopback return port and the route needs it ([`needs_carry`]), the
     /// answer is carried from now on, while the terminal that asked runs and for at most ten
-    /// minutes, and [`Answer::Carried`] names the port. A carry started for an earlier page ends,
-    /// from this terminal or another: the newest page has it. A page whose opener was taken before
-    /// another's that has started already carries nothing, and nor does a page whose connection
-    /// ended meanwhile, or whose terminal was heard to have ended ([`Answers::ended`]): no program
-    /// waits there for its answer. All three get [`Answer::NotCarried`].
+    /// minutes, and [`Answer::Carried`] names the port. A carry started for an earlier page of the
+    /// same terminal ends: its newest page has it. The carries of other terminals stay, up to
+    /// [`CARRIES`] at once; past that the page carries nothing ([`Refused::Many`]). A page whose
+    /// opener was taken before another's of its terminal that has started already carries nothing,
+    /// and nor does a page whose connection ended meanwhile, or whose terminal was heard to have
+    /// ended ([`Answers::ended`]): no program waits there for its answer. All three get
+    /// [`Answer::NotCarried`].
     ///
     /// `ended` is told once, from another thread, when that carry ended by itself: the answer
     /// passed ([`Ended::Answered`]) or ten minutes went by without one ([`Ended::Limit`]). It is
@@ -618,6 +635,18 @@ impl Opener {
         address: &str,
         ended: impl FnOnce(Ended) + Send + 'static,
     ) -> Answer {
+        let mux = self.mux.clone();
+        self.carry(hops, sandbox, address, move |port| Carry::start(mux, port, ended))
+    }
+
+    /// [`Opener::opened`], with `start` making the carry on the port the page names.
+    fn carry(
+        self,
+        hops: &[Hop],
+        sandbox: bool,
+        address: &str,
+        start: impl FnOnce(u16) -> Result<Carry, Refused>,
+    ) -> Answer {
         let Some(port) = return_port(address) else {
             return Answer::NotCarried;
         };
@@ -626,17 +655,20 @@ impl Opener {
         }
         // Pages of this one connection wait for each other here, and nothing else does.
         let mut carrying = lock(&self.held.carrying);
-        if carrying.closed || carrying.newest > self.ticket || carrying.ended.contains(&self.terminal) {
+        let newer = carrying.carries.get(&self.terminal).is_some_and(|(ticket, _)| *ticket > self.ticket);
+        if carrying.closed || newer || carrying.ended.contains(&self.terminal) {
             return Answer::NotCarried;
         }
-        carrying.newest = self.ticket;
-        // Let go of the earlier one first: a tool with a fixed port names the same one again.
-        carrying.terminal = None;
-        carrying.carry = None;
-        match Carry::start(self.mux, port, ended) {
+        // Let go of this terminal's earlier one first: a tool with a fixed port names the same one again.
+        drop(carrying.carries.remove(&self.terminal));
+        // A carry that ended by itself (its answer passed, or ten minutes) holds no port and counts for nothing.
+        carrying.carries.retain(|_, (_, carry)| carry.ended().is_none());
+        if carrying.carries.len() >= CARRIES {
+            return Answer::PasteOnly(port, Refused::Many);
+        }
+        match start(port) {
             Ok(carry) => {
-                carrying.carry = Some(carry);
-                carrying.terminal = Some(self.terminal);
+                carrying.carries.insert(self.terminal, (self.ticket, carry));
                 Answer::Carried(port)
             }
             Err(why) => Answer::PasteOnly(port, why),
@@ -790,7 +822,7 @@ mod tests {
         // Opened for a sandbox: nothing listens here, and the person is told the answer does not reach it.
         let opened = answers.opener(able.clone(), TERMINAL).opened(&sandbox, true, &page, |_| {});
         assert_eq!(opened, Answer::Withheld(port));
-        assert_eq!(answers.carrying(), None);
+        assert_eq!(answers.carrying(), Vec::<u16>::new());
         drop(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap());
         // A page with no return address says nothing more.
         let plain = answers.opener(able.clone(), TERMINAL).opened(&sandbox, true, "https://docs.example/", |_| {});
@@ -1073,22 +1105,22 @@ mod tests {
         // Nothing to carry: no port in the page, or a route the browser follows by itself.
         assert_eq!(opened(&answers, &able, &ssh, "https://github.example/login/device"), Answer::NotCarried);
         assert_eq!(opened(&answers, &able, &wsl, &page), Answer::NotCarried);
-        assert_eq!(answers.carrying(), None);
+        assert_eq!(answers.carrying(), Vec::<u16>::new());
         TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
         // An environment that cannot carry leaves the pasted code, and no listener here.
         assert_eq!(opened(&answers, &unable, &ssh, &page), Answer::PasteOnly(port, Refused::Unsupported));
         TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
         // Carried: this computer listens on the port, on loopback.
         assert_eq!(opened(&answers, &able, &ssh, &page), Answer::Carried(port));
-        assert_eq!(answers.carrying(), Some(port));
+        assert_eq!(answers.carrying(), vec![port]);
         assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err());
         // A page without a port leaves the sign-in in progress alone.
         assert_eq!(opened(&answers, &able, &ssh, "https://docs.example/"), Answer::NotCarried);
-        assert_eq!(answers.carrying(), Some(port));
+        assert_eq!(answers.carrying(), vec![port]);
         // The same fixed port named again starts anew, and the end of the connection ends it.
         assert_eq!(opened(&answers, &able, &ssh, &page), Answer::Carried(port));
         answers.clear();
-        assert_eq!(answers.carrying(), None);
+        assert_eq!(answers.carrying(), Vec::<u16>::new());
         let taken = free_again(port);
         // Taken by another program: only the pasted code is left.
         assert_eq!(opened(&answers, &able, &ssh, &page), Answer::PasteOnly(port, Refused::Taken));
@@ -1149,7 +1181,7 @@ mod tests {
         assert_eq!(program.recv_timeout(Duration::from_secs(5)), Ok("reached"));
         // The connection's lock, as the Manager's, holds the carry; its close is stuck.
         let answers = Answers::default();
-        lock(&answers.held.carrying).carry = Some(carry);
+        lock(&answers.held.carrying).carries.insert(TERMINAL, (1, carry));
         let manager = Arc::new(Mutex::new(answers));
         let (tell, told) = mpsc::channel();
         let stopping = manager.clone();
@@ -1182,13 +1214,13 @@ mod tests {
         let (older, newer) = (answers.opener(able.clone(), TERMINAL), answers.opener(able.clone(), TERMINAL));
         assert_eq!(newer.opened(&ssh, false, &page(newer_port), |_| {}), Answer::Carried(newer_port));
         assert_eq!(older.opened(&ssh, false, &page(older_port), |_| {}), Answer::NotCarried);
-        assert_eq!(answers.carrying(), Some(newer_port));
+        assert_eq!(answers.carrying(), vec![newer_port]);
         drop(TcpListener::bind((Ipv4Addr::LOCALHOST, older_port)).unwrap());
         // The connection stops between the opener and its carry: nothing is carried, nothing kept.
         let late = answers.opener(able.clone(), TERMINAL);
         answers.clear();
         assert_eq!(late.opened(&ssh, false, &page(older_port), |_| {}), Answer::NotCarried);
-        assert_eq!(answers.carrying(), None);
+        assert_eq!(answers.carrying(), Vec::<u16>::new());
         drop(free_again(newer_port));
         drop(TcpListener::bind((Ipv4Addr::LOCALHOST, older_port)).unwrap());
         // The connection stops while one of its pages is mid-bind (its lock is held here): the stop
@@ -1205,7 +1237,7 @@ mod tests {
         assert!(matches!(started.join().unwrap(), Answer::Carried(_) | Answer::NotCarried));
         drop(free_again(older_port));
         let carrying = lock(&held.carrying);
-        assert!(carrying.closed && carrying.carry.is_none());
+        assert!(carrying.closed && carrying.carries.is_empty());
     }
 
     fn sign_in_page(port: u16) -> String {
@@ -1226,17 +1258,17 @@ mod tests {
         assert_eq!(opened(signing), Answer::Carried(port));
         // Another terminal there ends, or one this connection never named: the carry stays.
         answers.ended(vec![other, Uuid::new_v4()]);
-        assert_eq!(answers.carrying(), Some(port));
+        assert_eq!(answers.carrying(), vec![port]);
         // The terminal that asked ends, by itself or by the person's Stop: no ten minutes, the port is free again now.
         answers.ended(vec![signing]);
-        assert_eq!(answers.carrying(), None);
+        assert_eq!(answers.carrying(), Vec::<u16>::new());
         drop(free_again(port));
         // Its page waited behind its key and opens only now: no program waits for its answer, nothing listens.
         assert_eq!(opened(signing), Answer::NotCarried);
         drop(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap());
         // A sign-in typed by hand in another terminal is carried as before.
         assert_eq!(opened(typed), Answer::Carried(port));
-        assert_eq!(answers.carrying(), Some(port));
+        assert_eq!(answers.carrying(), vec![port]);
     }
 
     #[test]
@@ -1247,12 +1279,12 @@ mod tests {
         let opened = |port| answers.opener(mux.clone(), TERMINAL).opened(&ssh, false, &sign_in_page(port), |_| {});
         assert_eq!(opened(first), Answer::Carried(first));
         assert_eq!(opened(second), Answer::Carried(second));
-        // The first port is free as soon as the second page opened: one carry at a time.
+        // The first port is free as soon as the second page opened: one carry per terminal.
         drop(TcpListener::bind((Ipv4Addr::LOCALHOST, first)).unwrap());
-        assert_eq!(answers.carrying(), Some(second));
+        assert_eq!(answers.carrying(), vec![second]);
         // The carry that took its place belongs to the same terminal, and ends with it.
         answers.ended(vec![TERMINAL]);
-        assert_eq!(answers.carrying(), None);
+        assert_eq!(answers.carrying(), Vec::<u16>::new());
         drop(free_again(second));
     }
 
@@ -1273,7 +1305,7 @@ mod tests {
         there.ended(vec![TERMINAL]);
         drop(free_again(theirs));
         // Only the connection whose records said so ends its carry.
-        assert_eq!(here.carrying(), Some(mine));
+        assert_eq!(here.carrying(), vec![mine]);
         assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, mine)).is_err());
     }
 
@@ -1293,6 +1325,78 @@ mod tests {
         drop(binding);
         assert!(matches!(started.join().unwrap(), Answer::Carried(_) | Answer::NotCarried));
         drop(free_again(port));
-        assert_eq!(answers.carrying(), None);
+        assert_eq!(answers.carrying(), Vec::<u16>::new());
+    }
+
+    /// Opens `terminal`'s page on `port`, carried to the made-up program at `far`.
+    fn opened_to(answers: &Answers, terminal: Uuid, port: u16, far: SocketAddr) -> Answer {
+        let ssh = [Hop::Ssh { host: "build-box".into() }];
+        answers.opener(able(), terminal).carry(&ssh, false, &sign_in_page(port), |port| {
+            Carry::listen(port, LIMIT, GRACE, move || TcpStream::connect(far), |_| {})
+        })
+    }
+
+    #[test]
+    fn two_terminals_on_one_environment_each_keep_their_carry_and_the_first_answer_still_arrives() {
+        let ((claude, _), (codex, _)) = (waiting_program(), waiting_program());
+        let (first, second) = (free_port(), free_port());
+        let (one, two) = (Uuid::new_v4(), Uuid::new_v4());
+        let answers = Answers::default();
+        // Two agents signed in one after the other, each in a tab of its own.
+        assert_eq!(opened_to(&answers, one, first, claude), Answer::Carried(first));
+        assert_eq!(opened_to(&answers, two, second, codex), Answer::Carried(second));
+        let mut both = vec![first, second];
+        both.sort_unstable();
+        assert_eq!(answers.carrying(), both);
+        // The first page's answer still reaches the first program, after the second page opened.
+        let answer = ask((Ipv4Addr::LOCALHOST, first).into(), "/callback?code=made-up&state=made-up");
+        assert!(answer.ends_with("answered GET /callback?code=made-up&state=made-up HTTP/1.1"), "{answer}");
+        let answer = ask((Ipv4Addr::LOCALHOST, second).into(), "/auth/callback?code=made-up");
+        assert!(answer.ends_with("answered GET /auth/callback?code=made-up HTTP/1.1"), "{answer}");
+    }
+
+    #[test]
+    fn past_four_terminals_a_page_gets_no_carry_and_its_line_can_say_so() {
+        let (far, reached) = waiting_program();
+        let answers = Answers::default();
+        let terminals: Vec<Uuid> = (0..=CARRIES).map(|_| Uuid::new_v4()).collect();
+        let ports: Vec<u16> = (0..=CARRIES).map(|_| free_port()).collect();
+        for (terminal, port) in terminals.iter().zip(&ports).take(CARRIES) {
+            assert_eq!(opened_to(&answers, *terminal, *port, far), Answer::Carried(*port));
+        }
+        // The fifth: nothing listens on its port here, and the person is told to paste the code.
+        let fifth = ports[CARRIES];
+        assert_eq!(opened_to(&answers, terminals[CARRIES], fifth, far), Answer::PasteOnly(fifth, Refused::Many));
+        drop(TcpListener::bind((Ipv4Addr::LOCALHOST, fifth)).unwrap());
+        assert_eq!(answers.carrying().len(), CARRIES);
+        // A newer page of a terminal that has a carry takes its own place, and is no fifth.
+        let again = free_port();
+        assert_eq!(opened_to(&answers, terminals[0], again, far), Answer::Carried(again));
+        drop(TcpListener::bind((Ipv4Addr::LOCALHOST, ports[0])).unwrap());
+        // A carry whose answer passed holds no port and counts for nothing.
+        let answer = ask((Ipv4Addr::LOCALHOST, ports[1]).into(), "/callback?code=made-up");
+        assert!(answer.ends_with("answered GET /callback?code=made-up HTTP/1.1"), "{answer}");
+        drop(free_again(ports[1]));
+        assert_eq!(opened_to(&answers, terminals[CARRIES], fifth, far), Answer::Carried(fifth));
+        assert_eq!(reached.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_terminals_end_frees_only_its_own_port() {
+        let (far, _) = waiting_program();
+        let (first, second) = (free_port(), free_port());
+        let (one, two) = (Uuid::new_v4(), Uuid::new_v4());
+        let answers = Answers::default();
+        assert_eq!(opened_to(&answers, one, first, far), Answer::Carried(first));
+        assert_eq!(opened_to(&answers, two, second, far), Answer::Carried(second));
+        assert_eq!(answers.carrying().len(), 2);
+        assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, first)).is_err());
+        answers.ended(vec![one]);
+        drop(free_again(first));
+        assert_eq!(answers.carrying(), vec![second]);
+        assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, second)).is_err());
+        answers.ended(vec![two]);
+        drop(free_again(second));
+        assert_eq!(answers.carrying(), Vec::<u16>::new());
     }
 }

@@ -75,6 +75,9 @@ export interface SignInRun {
    *  Align52 ended a command that waited ten minutes; `ended` when it ended and the agent is still not signed in. */
   phase: 'signing' | 'signed-in' | 'timed-out' | 'ended';
   started: number;
+  /** Its page opened and its answer is not carried back (the host's `paste`: the port is in use here, the environment
+   *  cannot take it, or four other pages there wait for theirs): the strip asks for the code instead. */
+  pastes?: boolean;
 }
 
 /** The words of the offer and its states (design/agent-setup: `viewStep` "Not signed in", `viewSignIn`). Every line
@@ -90,6 +93,8 @@ export const signInWords = {
   tab: (agent: string) => `Sign in to ${agent}`,
   signing: (agent: string, env: string) => `Signing in to ${agent} on ${env}`,
   signingMeans: (env: string) => `Finish in your browser. Its last page answers the agent on ${env}, and this leaves by itself.`,
+  /** While it runs and its page's answer is not carried back: only the code the page shows is left. */
+  signingPastes: 'Finish in your browser, then paste the code its last page shows into the sign-in tab.',
   stop: 'Stop',
   stopHint: (agent: string) => `Ends ${agent}’s sign-in command. Nothing is kept.`,
   signedIn: (agent: string, env: string) => `${agent} is signed in on ${env}`,
@@ -114,7 +119,7 @@ export const signInStage = (run: Pick<SignInRun, 'terminal' | 'phase'> | undefin
 
 /** What the strip says for a session of `agent` (named `name`) on `env`: the offer when no sign-in was started, else
  *  the state of the one that was. `waits` while it asks or runs; a line that only tells leaves by itself. */
-export function signInStrip(run: Pick<SignInRun, 'phase'> | undefined, name: string, env: string): {
+export function signInStrip(run: Pick<SignInRun, 'phase' | 'pastes'> | undefined, name: string, env: string): {
   tone: 'asks' | 'done' | undefined;
   title: string;
   sub: string;
@@ -123,7 +128,10 @@ export function signInStrip(run: Pick<SignInRun, 'phase'> | undefined, name: str
   closes: boolean;
 } {
   if (!run) return { tone: 'asks', title: signInWords.offer(name, env), sub: signInWords.offerMeans(env), keys: ['sign-in'], waits: true, closes: true };
-  if (run.phase === 'signing') return { tone: undefined, title: signInWords.signing(name, env), sub: signInWords.signingMeans(env), keys: ['stop'], waits: true, closes: false };
+  if (run.phase === 'signing') {
+    const sub = run.pastes ? signInWords.signingPastes : signInWords.signingMeans(env);
+    return { tone: undefined, title: signInWords.signing(name, env), sub, keys: ['stop'], waits: true, closes: false };
+  }
   if (run.phase === 'signed-in') return { tone: 'done', title: signInWords.signedIn(name, env), sub: signInWords.signedInMeans(env), keys: [], waits: false, closes: false };
   const sub = run.phase === 'timed-out' ? signInWords.timedOutMeans(name) : signInWords.endedMeans(name);
   return { tone: 'asks', title: signInWords.offer(name, env), sub, keys: ['again'], waits: true, closes: true };

@@ -1053,8 +1053,10 @@ fn an_opened_page_carries_its_answer_only_where_needed_until_a_newer_page_or_the
     let wsl = [Hop::Wsl { distro: "Ubuntu".into() }];
     let (first, second) = (free_loopback_port(), free_loopback_port());
     let mut a = Active::new(Uuid::new_v4(), 1, "workspace", mpsc::sync_channel(1).0);
+    // Every page here is asked for by one terminal.
+    let terminal = Uuid::new_v4();
     let opened = |a: &Active, hops: &[Hop], address: &str| {
-        a.page_opener(Uuid::new_v4()).map_or(Answer::NotCarried, |opener| opener.opened(hops, false, address, |_| {}))
+        a.page_opener(terminal).map_or(Answer::NotCarried, |opener| opener.opened(hops, false, address, |_| {}))
     };
     // Not connected: there is nothing to carry it over.
     assert_eq!(opened(&a, &ssh, &page(first)), Answer::NotCarried);
@@ -1063,16 +1065,16 @@ fn an_opened_page_carries_its_answer_only_where_needed_until_a_newer_page_or_the
     // This computer itself, and WSL alone, whose loopback the browser reaches by itself: no listener here.
     assert_eq!(opened(&a, &[], &page(first)), Answer::NotCarried);
     assert_eq!(opened(&a, &wsl, &page(first)), Answer::NotCarried);
-    assert_eq!(a.answers.carrying(), None);
+    assert_eq!(a.answers.carrying(), Vec::<u16>::new());
     // A page without a return port carries nothing either.
     assert_eq!(opened(&a, &ssh, "https://github.example/login/device"), Answer::NotCarried);
-    assert_eq!(a.answers.carrying(), None);
+    assert_eq!(a.answers.carrying(), Vec::<u16>::new());
     // An SSH machine needs it.
     assert_eq!(opened(&a, &ssh, &page(first)), Answer::Carried(first));
-    assert_eq!(a.answers.carrying(), Some(first));
-    // A newer page takes its place, and the older port is free again.
+    assert_eq!(a.answers.carrying(), vec![first]);
+    // A newer page of the same terminal takes its place, and the older port is free again.
     assert_eq!(opened(&a, &ssh, &page(second)), Answer::Carried(second));
-    assert_eq!(a.answers.carrying(), Some(second));
+    assert_eq!(a.answers.carrying(), vec![second]);
     drop(TcpListener::bind((Ipv4Addr::LOCALHOST, first)).unwrap());
     // Another program has the port on this computer: only the pasted code is left, and the strip says so.
     let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, first)).unwrap();
@@ -1081,7 +1083,7 @@ fn an_opened_page_carries_its_answer_only_where_needed_until_a_newer_page_or_the
     // The end of the connection ends the carry, without waiting for its port: that is free again shortly after.
     assert_eq!(opened(&a, &ssh, &page(second)), Answer::Carried(second));
     a.stop();
-    assert_eq!(a.answers.carrying(), None);
+    assert_eq!(a.answers.carrying(), Vec::<u16>::new());
     let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while TcpListener::bind((Ipv4Addr::LOCALHOST, second)).is_err() {
         assert!(std::time::Instant::now() < until, "The port of a stopped connection's carry is still held.");
@@ -1127,11 +1129,11 @@ fn the_stop_of_a_sign_in_heard_from_the_environments_records_frees_its_port() {
     // Another terminal there is stopped, lost or gone: the sign-in's carry stays.
     hear(&mut a, json!([{"c":"terminals","put":[row(shell, "exited")],"del":[gone]}]));
     hear(&mut a, json!([{"c":"terminals","put":[row(gone, "lost")],"del":[]}]));
-    assert_eq!(a.answers.carrying(), Some(port));
+    assert_eq!(a.answers.carrying(), vec![port]);
     assert!(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err());
     // The person pressed Stop: the core ends the command, and its row says the terminal exited with no code.
     hear(&mut a, json!([{"c":"terminals","put":[row(signing, "exited")],"del":[]}]));
-    assert_eq!(a.answers.carrying(), None);
+    assert_eq!(a.answers.carrying(), Vec::<u16>::new());
     let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_err() {
         assert!(std::time::Instant::now() < until, "The port of a stopped sign-in is still held.");

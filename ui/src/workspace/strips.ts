@@ -124,8 +124,9 @@ export type PageSaid = {
   withheld?: boolean;
 };
 
-/** `sandbox`: the page was asked for in a sandbox, and its answer is never carried there. */
-export type PastePort = { port: number; taken: boolean; sandbox?: boolean };
+/** `sandbox`: the page was asked for in a sandbox, and its answer is never carried there. `many`: four other terminals
+ *  of the environment have their pages' answers carried already, the most at once (host answer.rs `Refused::Many`). */
+export type PastePort = { port: number; taken: boolean; sandbox?: boolean; many?: boolean };
 
 /** A page strip as the pane draws it. */
 export type PageStrip = {
@@ -148,6 +149,8 @@ export type PageStrip = {
 /** The second line of an opened page whose sign-in's answer has to be pasted. */
 const pasteWords = (paste: PastePort, where: string) => paste.sandbox
   ? 'Its answer does not reach the sandbox. If the page shows a code, paste it into the session.'
+  : paste.many
+  ? `Its answer does not reach ${where} while four other pages wait for theirs. If the page shows a code, paste it into the session.`
   : (paste.taken
   ? `Port ${paste.port} is in use on this computer, so the sign-in’s answer cannot come back by itself.`
   : `The sign-in’s answer cannot come back to ${where} by itself.`) + ' Paste the code the page shows into the session.';

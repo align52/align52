@@ -1555,6 +1555,16 @@ export function stopSignIn(key: string) {
   if (run?.phase === 'signing') void closeTerminal(run.project, run.terminal, 'stop');
 }
 
+/** A page the sign-in's terminal asked for opened, and the host carries no answer back for it (its `paste`): the
+ *  strip no longer says the page answers the agent, it asks for the code the page shows. */
+export function signInPastes(target: string, terminal: string) {
+  for (const [key, run] of signIns) {
+    if (run.target !== target || run.terminal !== terminal || run.phase !== 'signing' || run.pastes) continue;
+    signIns.set(key, { ...run, pastes: true });
+    redraw();
+  }
+}
+
 /** The close key: the offer, or a sign-in that did not finish, goes from the pane until the window opens again. */
 export function closeSignIn(key: string) {
   if (signIns.get(key)?.phase === 'signing') return;

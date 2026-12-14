@@ -122,7 +122,8 @@ impl Active {
     }
     /// A page the terminal `terminal` here asked for opened in the browser on this computer: what carrying its
     /// sign-in's answer back needs, taken under the Manager's lock. The carry starts once that lock is let go
-    /// (answer.rs), a newer page takes the place of an older one, and it ends with that terminal ([`Self::hear`]).
+    /// (answer.rs), a newer page of the same terminal takes the place of an older one, and it ends with that terminal
+    /// ([`Self::hear`]).
     /// Nothing when not connected.
     fn page_opener(&self, terminal: Uuid) -> Option<answer::Opener> {
         self.mux.as_ref().map(|mux| self.answers.opener(mux.clone(), terminal))

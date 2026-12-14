@@ -69,6 +69,12 @@ test('the strip says what the key does, where the sign-in is kept and who can us
   assert.equal(signing.title, 'Signing in to Claude Code on build-box');
   assert.deepEqual(signing.keys, ['stop']);
   assert.equal(signing.closes, false);
+  assert.equal(signing.sub, 'Finish in your browser. Its last page answers the agent on build-box, and this leaves by itself.');
+  // Its page opened and its answer is not carried back (port in use here, or four other pages wait there): the line
+  // claims no answer, it asks for the code.
+  const pastes = signInStrip({ phase: 'signing', pastes: true }, 'Claude Code', 'build-box');
+  assert.equal(pastes.sub, 'Finish in your browser, then paste the code its last page shows into the sign-in tab.');
+  assert.deepEqual(pastes.keys, ['stop']);
   // The offer, a running sign-in (the person started it) and an unfinished one wait; while it runs, the line of the page
   // it opened shows in its place (strips.ts `behind`).
   assert.equal(signing.waits, true);

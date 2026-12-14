@@ -7,7 +7,7 @@ import { signInStrip, signInWords, type SignInRun } from './agent-signin.ts';
 import { FootStrip } from './strip.tsx';
 
 export function SignInStrip({ run, name, env, onSignIn, onStop, onClose }: {
-  run: Pick<SignInRun, 'phase'> | undefined; name: string; env: string; onSignIn: () => void; onStop: () => void; onClose: () => void;
+  run: Pick<SignInRun, 'phase' | 'pastes'> | undefined; name: string; env: string; onSignIn: () => void; onStop: () => void; onClose: () => void;
 }) {
   const s = signInStrip(run, name, env);
   const keys = s.keys.map((k) => k === 'stop'
