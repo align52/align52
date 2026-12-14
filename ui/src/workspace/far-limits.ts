@@ -54,8 +54,9 @@ export function useFarLimits(enabled: boolean, notice: number): Placed[] {
 
 /** The environments that are known and offline now (not those still connecting): Statistics says they are not
  *  counted. */
-function offlineMachines(): string[] {
-  return envStore.environments.filter((e) => e.id !== records.activeTarget && (e.offline || envStore.isTargetOffline(e.id))).map((e) => e.name);
+function offlineMachines(): { target: string; name: string }[] {
+  return envStore.environments.filter((e) => e.id !== records.activeTarget && (e.offline || envStore.isTargetOffline(e.id)))
+    .map((e) => ({ target: e.id, name: e.name }));
 }
 
 /** Whether the window shows: a hidden window asks no far machine, and asks again when it shows. */
@@ -72,7 +73,8 @@ function useShown() {
 export type FarAnswer = { target: string; name: string; view?: UsageView; why?: 'silent' | 'older'; question: string };
 
 /** Statistics' question, the same period in the same zone, put to every other online machine: the dashboard joins
- *  their figures with this core's (statistics-join.ts). Asked with `refresh: false`, as the limits are, so nothing is
+ *  their figures with this core's (statistics-join.ts); the range calendar asks it once more for each of its two
+ *  months. Asked with `refresh: false`, as the limits are, so nothing is
  *  started there; again only when this core says its figures changed, the period changes, a machine comes or goes, or
  *  the window shows again. Each machine has two seconds; its answer joins the page when it comes, so this machine's
  *  figures are drawn at once and a slow machine never holds them up. A machine that did not answer, or answers without

@@ -35,7 +35,7 @@ export type Joined = {
   /** The machines that have tokens in the period, this one first. */
   counted: { key: string; name: string; total: number }[];
   /** Machines whose tokens carry no value at list prices while this machine's do: their core has no price list. */
-  unpriced: { name: string; tokens: number }[];
+  unpriced: { key: string; name: string; tokens: number }[];
 };
 
 const zero = (): Tokens => ({ input: null, output: null, cache_read: null, cache_write: null, reasoning: null, total: 0 });
@@ -94,7 +94,7 @@ export function joinViews(here: MachineView, far: MachineView[]): Joined {
     if (total > 0) counted.push({ key, name: m.name, total });
     if (key && herePriced) {
       const bare = mine.filter((d) => d.tokens.total > 0 && typeof d.value_usd !== 'number').reduce((t, d) => t + d.tokens.total, 0);
-      if (bare > 0) unpriced.push({ name: m.name, tokens: bare });
+      if (bare > 0) unpriced.push({ key, name: m.name, tokens: bare });
     }
   }
   projects.sort((a, b) => b.tokens.total - a.tokens.total);
@@ -111,6 +111,54 @@ export function joinViews(here: MachineView, far: MachineView[]): Joined {
 
 /** One machine's figures alone, as its core counts them. */
 export const machineView = (m: MachineView): UsageView => joinViews(m, []).view;
+
+/** A project of this machine's, joined: its hours are this core's, which was asked for that project alone; the other
+ *  machines were asked for all of theirs, and none of their hours is the project's. */
+export function ownHours(j: Joined, here: UsageView): Joined {
+  if (!j.view.instrument || !here.instrument) return j;
+  return { ...j, view: { ...j.view, instrument: { ...j.view.instrument, hours: here.instrument.hours } } };
+}
+
+/** The figures one machine picker choice shows: every machine joined, or one machine alone (`key`, empty for this
+ *  one). None while the machine looked at alone has not answered. */
+export function shownView(here: MachineView, far: MachineView[], machine?: string): UsageView | undefined {
+  if (machine === undefined) return joinViews(here, far).view;
+  const one = machine ? far.find((m) => m.key === machine) : here;
+  return one && machineView(one);
+}
+
+/** The range calendar's day bars: each day's tokens in the months it shows, joined as the total is joined, so a bar
+ *  and the total never count differently. A month whose own machine has not answered yet has no bars. */
+export function dayTotals(months: { here?: MachineView; far: MachineView[]; from: string; to: string }[], project?: ProjectId, machine?: string) {
+  const out = new Map<string, number>();
+  for (const m of months) {
+    const view = m.here && shownView(m.here, m.far, machine);
+    for (const d of view?.days ?? [])
+      if (d.day >= m.from && d.day <= m.to && (project === undefined || d.project === project) && d.tokens.total > 0)
+        out.set(d.day, (out.get(d.day) ?? 0) + d.tokens.total);
+  }
+  return out;
+}
+
+/** A far machine's answer to one of the page's questions, as the page holds it. */
+export type Answer = { target: string; name: string; view?: UsageView; why?: 'silent' | 'older' };
+
+/** What the figures on the page leave out, each machine named once: one that is offline, then one that did not answer
+ *  or runs an older core in any of the page's questions (the period's, and the calendar's two months while it shows).
+ *  A project's figures are its own machine's only, so in a project's view only that machine is named, and only that
+ *  project's tokens without a price: a project on this machine leaves nothing out. */
+export function leftOut(j: Joined, offline: { target: string; name: string }[], asked: Answer[][], project?: ProjectId) {
+  const only = project === undefined ? undefined : projectOf(project).key;
+  const ours = (target: string) => only === undefined || target === only;
+  const missing = new Map<string, Uncounted>();
+  for (const m of offline) if (ours(m.target)) missing.set(m.name, { name: m.name, why: 'offline' });
+  for (const list of asked)
+    for (const a of list) if (a.why && ours(a.target) && !missing.has(a.name)) missing.set(a.name, { name: a.name, why: a.why });
+  const unpriced = only === undefined ? j.unpriced : j.unpriced.filter((u) => u.key === only).map((u) => ({
+    ...u, tokens: j.view.days.filter((d) => d.project === project && typeof d.value_usd !== 'number').reduce((t, d) => t + d.tokens.total, 0),
+  })).filter((u) => u.tokens > 0);
+  return uncountedWords([...missing.values()], unpriced);
+}
 
 /** Whether a far core's answer holds the dashboard's figures: an older core answers without them. */
 export const hasFigures = (view: UsageView) => !(view.read != null && !view.instrument);

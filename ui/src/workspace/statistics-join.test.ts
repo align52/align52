@@ -3,7 +3,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { Tokens, UsageSession, UsageShare, UsageView } from '../../../core/proto/protocol.ts';
-import { farProject, hasFigures, joinViews, machineView, projectOf, uncountedWords } from './statistics-join.ts';
+import {
+  dayTotals, farProject, hasFigures, joinViews, leftOut, machineView, ownHours, projectOf, shownView, uncountedWords,
+} from './statistics-join.ts';
 import { projectRows, totalOf, usageRows, type DayRow } from './statistics-usage.ts';
 
 const T = (n: number): Tokens => ({ input: n, output: 0, cache_read: 0, cache_write: 0, reasoning: 0, total: n });
@@ -96,9 +98,89 @@ test('tokens a far core could not price are counted as tokens and named, never p
   const total = totalOf(j.view, DEC);
   assert.equal(total.total, 5500);
   assert.equal(total.value, 1.5);
-  assert.deepEqual(j.unpriced, [{ name: 'devbox', tokens: 4000 }]);
+  assert.deepEqual(j.unpriced, [{ key: 'env-1', name: 'devbox', tokens: 4000 }]);
   assert.equal(uncountedWords([], j.unpriced), '4,000 tokens from devbox have no price');
   // Where this machine has no price either, nothing is said: the value is absent on the page as a whole.
   const plain = view({ days: [row('2026-12-10', 'claude', 'p1', 10)] });
   assert.deepEqual(joinViews({ key: '', name: 'This computer', view: plain }, [{ key: 'env-1', name: 'devbox', view: bare }]).unpriced, []);
+});
+
+// The range calendar's day bars and a project's own Statistics count what the total counts, by the same join.
+const NOV = { from: '2026-11-01', to: '2026-11-30' };
+const nov = view({ days: [row('2026-11-20', 'claude', 'p1', 70, 0.07)], sessions: [session('claude', 'c-0', 'p1', 70)], projects: [share('p1', 70, 1)] });
+const devbox = view({
+  days: [row('2026-12-10', 'claude', 'p1', 300, 0.3), row('2026-12-13', 'codex', 'p2', 40, 0.04)],
+  sessions: [session('claude', 'c-9', 'p1', 300), session('codex', 'x-9', 'p2', 40)],
+  projects: [share('p1', 300, 1), share('p2', 40, 1)],
+});
+const devNov = view({ days: [row('2026-11-20', 'claude', 'p1', 5, 0.005)], sessions: [session('claude', 'c-8', 'p1', 5)], projects: [share('p1', 5, 1)] });
+const HERE = (v: UsageView) => ({ key: '', name: 'This computer', view: v });
+const DEV = (v: UsageView) => ({ key: 'env-1', name: 'devbox', view: v });
+const months = (far: boolean) => [
+  { here: HERE(nov), far: far ? [DEV(devNov)] : [], ...NOV },
+  { here: HERE(here), far: far ? [DEV(devbox)] : [], ...DEC },
+];
+
+test('the calendar\'s day bars add the machines up as the total does: a day with work on both is one bar of both', () => {
+  const bars = dayTotals(months(true));
+  assert.deepEqual([...bars].sort(), [['2026-11-20', 75], ['2026-12-10', 1300], ['2026-12-11', 500], ['2026-12-13', 40]]);
+  // The bars of the period hold exactly the total's tokens.
+  const total = totalOf(joinViews(HERE(here), [DEV(devbox)]).view, DEC).total;
+  assert.equal([...bars].filter(([d]) => d >= DEC.from).reduce((t, [, n]) => t + n, 0), total);
+  // One machine looked at alone: its days only.
+  assert.deepEqual([...dayTotals(months(true), undefined, 'env-1')].sort(), [['2026-11-20', 5], ['2026-12-10', 300], ['2026-12-13', 40]]);
+  assert.deepEqual([...dayTotals(months(true), undefined, '')].sort(), [['2026-11-20', 70], ['2026-12-10', 1000], ['2026-12-11', 500]]);
+  assert.equal(totalOf(shownView(HERE(here), [DEV(devbox)], 'env-1')!, DEC).total, 340);
+  // A month this machine has not answered yet has no bars.
+  assert.deepEqual([...dayTotals([{ far: [DEV(devNov)], ...NOV }])], []);
+});
+
+test('the calendar counts a shared history folder once', () => {
+  const wsl = view({ days: [row('2026-12-10', 'claude', 'w1', 1000, 1)], sessions: [session('claude', 'c-1', 'w1', 1000)], projects: [share('w1', 1000, 1)] });
+  assert.equal(dayTotals([{ here: HERE(here), far: [{ key: 'wsl', name: 'Ubuntu', view: wsl }], ...DEC }]).get('2026-12-10'), 1000);
+});
+
+test('an offline machine and one that did not answer are left out of the bars and named once beside the total', () => {
+  // devbox is offline; lab answered the period but not the calendar's months.
+  const bars = dayTotals(months(false));
+  assert.equal(bars.get('2026-12-10'), 1000);
+  const j = joinViews(HERE(here), [{ key: 'env-2', name: 'lab', view: devbox }]);
+  const offline = [{ target: 'env-1', name: 'devbox' }];
+  assert.equal(leftOut(j, offline, [[{ target: 'env-2', name: 'lab', view: devbox }], [{ target: 'env-2', name: 'lab', why: 'silent' }], [{ target: 'env-2', name: 'lab', why: 'silent' }]]),
+    'devbox is offline, not counted · lab did not answer, not counted');
+  assert.equal(leftOut(j, [], [[]]), undefined);
+});
+
+test('a project on a far machine is that machine\'s: its bars, its figures and what it leaves out are that machine\'s only', () => {
+  const far = farProject('env-1', 'p1');
+  assert.deepEqual([...dayTotals(months(true), far)].sort(), [['2026-11-20', 5], ['2026-12-10', 300]]);
+  // The project on this machine with the same id is another project: devbox adds nothing to it.
+  assert.deepEqual([...dayTotals(months(true), 'p1')].sort(), [['2026-11-20', 70], ['2026-12-10', 1000], ['2026-12-11', 500]]);
+  const j = joinViews(HERE(here), [DEV(devbox)]);
+  assert.equal(totalOf(j.view, DEC, far).total, 300);
+  assert.equal(totalOf(j.view, DEC, 'p1').total, 1500);
+  // Its share of all is of the total the whole page counts.
+  assert.equal(totalOf(j.view, DEC).total, 1840);
+  // Another machine dropping out leaves nothing out of a project on this machine, and is named for a project on it.
+  const silent = [[{ target: 'env-3', name: 'lab', why: 'silent' as const }]];
+  assert.equal(leftOut(j, [{ target: 'env-1', name: 'devbox' }], silent, 'p1'), undefined);
+  assert.equal(leftOut(j, [{ target: 'env-1', name: 'devbox' }], silent, far), 'devbox is offline, not counted');
+  // Tokens without a price are the project's own, not its machine's whole.
+  const bare = view({
+    days: [row('2026-12-10', 'claude', 'p1', 300), row('2026-12-13', 'codex', 'p2', 40)],
+    sessions: [session('claude', 'c-9', 'p1', 300)], projects: [share('p1', 300, 1), share('p2', 40, 1)],
+  });
+  const u = joinViews(HERE(here), [DEV(bare)]);
+  assert.equal(leftOut(u, [], [[]]), '340 tokens from devbox have no price');
+  assert.equal(leftOut(u, [], [[]], far), '300 tokens from devbox have no price');
+  assert.equal(leftOut(u, [], [[]], 'p1'), undefined);
+});
+
+test('a project of this machine keeps its own hours: the other machines were asked for all of theirs', () => {
+  const mine = view({ ...here, instrument: { hours: { claude: [7, 0] }, previous: 0, earliest_month: '2026-11-01', areas: [], page_writes: 0, lines_incomplete: false } });
+  const dev = view({ ...devbox, instrument: { hours: { claude: [9, 9] }, previous: 0, earliest_month: '2026-10-01', areas: [], page_writes: 0, lines_incomplete: false } });
+  const j = joinViews(HERE(mine), [DEV(dev)]);
+  assert.deepEqual(j.view.instrument?.hours, { claude: [16, 9] });
+  assert.deepEqual(ownHours(j, mine).view.instrument?.hours, { claude: [7, 0] });
+  assert.equal(ownHours(j, mine).view.instrument?.earliest_month, '2026-10-01');
 });
