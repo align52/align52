@@ -31,11 +31,13 @@ pub(crate) fn call(cx: &mut Cx, args: Remove) -> Option<Control> {
         cx,
         move || run(&data, apply),
         move |core, found| {
-            let found = found?;
+            // Once applied the sessions were ended and nothing more is written to the data folder, so this core ends
+            // whatever the removal managed; the next connection starts afresh.
             if apply {
                 core.retire = Some(When::Now);
                 core.events.notify_one();
             }
+            let found = found?;
             Ok(Removal {
                 applied: apply,
                 terminals,
@@ -91,6 +93,18 @@ fn parse(text: &str) -> Removal {
 
 #[cfg(test)]
 mod tests {
+    /// A terminal that ends during or after the removal would write its history and make the data folder again.
+    #[test]
+    fn once_align52_is_being_removed_no_history_is_written_and_nothing_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut terminals = crate::terminal::Terminals::new(dir.path()).unwrap();
+        let id = align52_proto::TerminalId::mint();
+        assert!(terminals.history_to_write(id).is_some());
+        terminals.removing();
+        assert_eq!(terminals.history_to_write(id), None);
+        assert!(terminals.is_closing());
+    }
+
     #[test]
     fn the_scripts_lines_become_what_goes_what_is_kept_and_what_stays() {
         let found = super::parse(

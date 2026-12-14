@@ -232,3 +232,13 @@ test('after the removal Settings says what went and what stays, and when the env
     'devbox stays in this computer’s list. It is a member of a linked project.',
   ]);
 });
+
+test('after the removal Settings says that the branches of removed or kept worktrees stay', () => {
+  const gone = { remove: ['/h/.local/share/align52/worktrees/0123456789ab'], keep: [], left: [] };
+  assert.deepEqual(removedLines('devbox', gone), [
+    'Removed Align52 from devbox: 1 item.',
+    'The branches of Align52’s worktrees stay in the projects’ repositories, named align52/….',
+  ]);
+  const kept = { remove: [], keep: ['/h/.local/share/align52/worktrees/0123456789ab'], left: [] };
+  assert.ok(removedLines('devbox', kept).includes('The branches of Align52’s worktrees stay in the projects’ repositories, named align52/….'));
+});

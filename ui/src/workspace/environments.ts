@@ -233,9 +233,13 @@ export function removedLines(name: string, r: Pick<EnvironmentRemoval, 'remove' 
   // A folder that stays only because something named here stays inside it is not named again.
   const inside = [...r.left, ...r.keep];
   const left = r.left.filter((p) => !inside.some((o) => o.startsWith(p + '/'))).map((p) => p.slice(p.lastIndexOf('/') + 1));
+  // The removal never deletes a branch: said only when there were worktrees, whose branches these are.
+  const worktree = /\/worktrees\/[0-9a-f]{12}$/;
+  const branches = [...r.remove, ...r.keep].some((p) => worktree.test(p));
   return [
     `Removed Align52 from ${name}: ${plural(r.remove.length, 'item', 'items')}.`,
     keptWorktreesLine(r.keep),
+    branches ? 'The branches of Align52’s worktrees stay in the projects’ repositories, named align52/….' : '',
     left.length ? `${plural(left.length, 'item', 'items')} Align52 did not make or could not remove ${left.length === 1 ? 'stays' : 'stay'} there: ${left.join(', ')}.` : '',
     why ? `${name} stays in this computer’s list. ${why}` : '',
   ].filter(Boolean);

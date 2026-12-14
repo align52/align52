@@ -77,6 +77,9 @@ pub struct Terminals {
     openers: std::cell::OnceCell<Option<PathBuf>>,
     /// The core is shutting down: nothing new starts.
     closing: bool,
+    /// Align52 is being removed from this environment (`remote.remove`): no history and no relaunch list is written
+    /// to the data folder any more, which would otherwise make it again after the removal.
+    removed: bool,
     /// True while boot relaunch is reopening remembered terminals, so it does
     /// not overwrite the in-flight attempt marker on disk.
     relaunching: bool,
@@ -192,6 +195,7 @@ impl Terminals {
             shims: Default::default(),
             openers: Default::default(),
             closing: false,
+            removed: false,
             relaunching: false,
             relaunch_dirty: false,
             relaunch_task: None,
@@ -222,6 +226,11 @@ impl Terminals {
 
     pub(crate) fn is_closing(&self) -> bool {
         self.closing
+    }
+
+    /// Where an ended terminal's history is written, or nowhere once Align52 is being removed.
+    pub(crate) fn history_to_write(&self, id: TerminalId) -> Option<PathBuf> {
+        (!self.removed).then(|| self.history(id))
     }
 
     /// The shim folder, filled from this program. Where it cannot be, as on
@@ -795,9 +804,10 @@ fn end(core: &mut Core, id: TerminalId, exit: Option<u32>) {
     live.process.end();
     core.terminals.saving.insert(id, live.term);
     schedule_relaunch(core);
-    let path = core.terminals.history(id);
+    let path = core.terminals.history_to_write(id);
     // A history that cannot be written is lost; the terminal still ends.
     let write = move || {
+        let Some(path) = path else { return };
         if let Err(e) = ring::write(&path, &history) {
             crate::serve::say(format_args!(
                 "align52: cannot save scrollback to {}: {e}",
@@ -1106,10 +1116,20 @@ pub fn stop(core: &mut Core, id: TerminalId) -> bool {
     }
 }
 
-/// Asks every live terminal to stop, as retiring does, without waiting for them to end (`remote.remove`).
+/// Asks every live terminal to stop, as retiring does, without waiting for them to end (`remote.remove`). From now
+/// on nothing new starts and nothing more is written to the data folder: a terminal that ends during or after the
+/// removal would otherwise write its history there and make the folder again.
 pub(crate) fn stop_all(core: &mut Core) {
+    core.terminals.removing();
     for live in core.terminals.live.values_mut() {
         live.stop();
+    }
+}
+
+impl Terminals {
+    pub(crate) fn removing(&mut self) {
+        self.closing = true;
+        self.removed = true;
     }
 }
 
@@ -1354,7 +1374,7 @@ fn snapshot_relaunch(core: &mut Core) -> Vec<Remembered> {
 }
 
 fn write_relaunch(core: &mut Core, force: bool) {
-    if core.terminals.relaunching || (!force && core.terminals.closing) {
+    if core.terminals.relaunching || core.terminals.removed || (!force && core.terminals.closing) {
         return;
     }
     let remembered = snapshot_relaunch(core);
@@ -1816,7 +1836,9 @@ pub async fn shutdown(core: &Rc<RefCell<Core>>) {
         let mut core = core.borrow_mut();
         let left: Vec<_> = core.terminals.live.drain().collect();
         for (id, live) in left {
-            let _ = live.term.borrow().save(&core.terminals.history(id));
+            if let Some(path) = core.terminals.history_to_write(id) {
+                let _ = live.term.borrow().save(&path);
+            }
             live.process.end();
         }
         core.terminals.kills.clone()
