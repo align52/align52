@@ -3,7 +3,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { AgentLimits, UsageLimit } from '../../../core/proto/protocol.ts';
-import { CLOSE_KEY, MORE_KEY, RING_KEY, foldLines, footFit, footRings, ringWords } from './sidebar-foot.ts';
+import { CLOSE_KEY, MORE_KEY, RING_KEY, accountOrder, foldLines, footFit, footRings, ringAccount, ringWords } from './sidebar-foot.ts';
+import { byAgent, type Limits } from './accounts.ts';
 import { DAY, HOUR, MINUTE } from './statistics-usage.ts';
 
 const plain = (s: string) => s.replace(/ /g, ' ');
@@ -115,4 +116,59 @@ test('the foot keeps to one row: the rings stand closer first, then the last rin
 test('the "+N" key names each folded agent with its weekly reading', () => {
   const rings = shown([agent('opencode', [used('weekly', 'week', 12, null)]), agent('pi', [used('weekly', 'week', 40.5, null)])]);
   assert.deepEqual(foldLines(rings).map(plain), ['OpenCode · Weekly 12 %', 'Pi · Weekly 40.5 %']);
+});
+
+// ——— Two accounts for one agent ———
+
+const account = (id: string, key: string, weekly: number | null, extra: Partial<Limits> = {}, resets: number | null = null, read = AT): Limits =>
+  ({ ...agent(id, weekly === null ? [used('five_hour', 'five_hour', 40, null)] : [{ ...used('weekly', 'seven_day', weekly, resets), read }]), account: { key, name: key + '@example.com' }, ...extra });
+
+test('the ring shows the account used most below 100 %, the next one once it is full, and the one that resets first when all are', () => {
+  assert.equal(ringAccount([{ used: 40 }, { used: 70 }, { used: 10 }]), 1, 'the account used most');
+  assert.equal(ringAccount([{ used: 100 }, { used: 70 }, { used: 80 }]), 2, 'a full account gives the ring to the next below 100 %');
+  assert.equal(ringAccount([{ used: 100, resets: AT + 3 * DAY }, { used: 104, resets: AT + DAY }]), 1, 'all full: the one that resets first, the ring full');
+  assert.equal(ringAccount([{ used: 100, resets: AT + DAY }, { used: 100 }]), 0, 'a known reset comes before an unknown one');
+  assert.equal(ringAccount([{}, { used: 5 }]), 1, 'an account without a known weekly figure never holds the ring');
+  assert.equal(ringAccount([{}, {}]), -1);
+  // Ties: the account signed in now, then the service's order.
+  assert.equal(ringAccount([{ used: 50 }, { used: 50, current: true }]), 1);
+  assert.equal(ringAccount([{ used: 50 }, { used: 50 }]), 0);
+  assert.equal(ringAccount([{ used: 100, resets: AT + DAY }, { used: 100, resets: AT + DAY, current: true }]), 1);
+});
+
+test('one ring per agent with several accounts: the chosen account\'s figures, every account in its card, that one first', () => {
+  const [ring] = footRings([account('claude', 'ada', 40), account('claude', 'studio', 70, { current: true }), account('claude', 'none', null)], AT, 0);
+  assert.equal(ring!.used, 70);
+  assert.deepEqual(ring!.accounts!.map((a) => [a.name, a.current, a.week?.used ?? null, a.others.length]),
+    [['studio@example.com', true, 70, 0], ['ada@example.com', false, 40, 0], ['none@example.com', false, null, 1]]);
+  assert.equal(plain(ringWords(ring!)), 'Claude Code, studio@example.com: Weekly 70 %. Opens Statistics.');
+  assert.deepEqual(foldLines([ring!]).map(plain), ['Claude Code · Weekly 70 %']);
+  // The first account full: the ring goes to the second.
+  assert.equal(footRings([account('claude', 'ada', 100), account('claude', 'studio', 30)], AT, 0)[0]!.accounts![0]!.name, 'studio@example.com');
+  // With one account, even one the service named, nothing is grouped or named.
+  const [one] = footRings([account('claude', 'ada', 40)], AT, 0);
+  assert.equal(one!.accounts, undefined);
+  assert.equal(plain(ringWords(one!)), 'Claude Code: Weekly 40 %. Opens Statistics.');
+  // An agent whose accounts have no weekly figure has no ring.
+  assert.deepEqual(footRings([account('claude', 'ada', null), account('claude', 'studio', null)], AT, 0), []);
+  // Statistics lists the accounts in the card's order.
+  assert.deepEqual(accountOrder([account('claude', 'ada', 40), account('claude', 'studio', 70)]).map((a) => a.account!.key), ['studio', 'ada']);
+});
+
+test('entries from more than one machine group by agent, then by account; one account read twice keeps the newer reading', () => {
+  const grouped = byAgent([
+    account('claude', 'ada', 40, {}, null, AT - HOUR),
+    account('codex', 'x', 10),
+    account('claude', 'studio', 70),
+    account('claude', 'ada', 45, { current: true }, null, AT),
+    agent('agy', [used('weekly', 'gemini-weekly', 12, null)]),
+  ]);
+  assert.deepEqual(grouped.map((g) => [g.agent, g.accounts.map((a) => a.account?.key ?? null)]), [['claude', ['ada', 'studio']], ['codex', ['x']], ['agy', [null]]]);
+  const ada = grouped[0]!.accounts[0]!;
+  assert.equal((ada.windows[0]!.state as { percent: number }).percent, 45, 'the newer reading wins');
+  assert.equal(ada.current, true);
+  // An older reading that comes later does not replace a newer one.
+  const again = byAgent([account('claude', 'ada', 45, {}, null, AT), account('claude', 'ada', 40, {}, null, AT - HOUR)]);
+  assert.equal((again[0]!.accounts[0]!.windows[0]!.state as { percent: number }).percent, 45);
+  assert.deepEqual(byAgent(undefined), []);
 });

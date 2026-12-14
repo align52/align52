@@ -322,10 +322,16 @@ function FootCard({ anchor, class: cls, style, children }: { anchor: () => HTMLE
 function RingCard({ r, anchor }: { r: FootRing; anchor: () => HTMLElement | null }) {
   return <FootCard anchor={anchor} class="fc-lim" style={{ '--c': ink(r.agent) }}>
     <span class="fc-who"><Glyph agent={r.agent} size={16}/><b>{r.name}</b></span>
-    <div class="st-l3 fc-rows">
+    {r.accounts ? r.accounts.map((a, i) => <div class="st-l3 fc-rows" key={a.key}>
+      {/* Only with more than one account: a quiet line with the account's name, and "signed in" on the one this
+          machine's agent is signed in to now. The account the ring shows comes first, its week heavier. */}
+      <div class="fc-group"><span class="fc-acct">{a.name}</span>{a.current && <span class="fc-in">signed in</span>}</div>
+      {a.week && <CardRow l={a.week} week={i === 0}/>}
+      {a.others.map(o => <CardRow l={o} key={o.label}/>)}
+    </div>) : <div class="st-l3 fc-rows">
       <CardRow l={r.week} week/>
       {r.others.map(o => <CardRow l={o} key={o.label}/>)}
-    </div>
+    </div>}
     <span class="fc-go">Opens Statistics</span>
   </FootCard>;
 }

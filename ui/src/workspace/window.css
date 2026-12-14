@@ -395,6 +395,11 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 .fc-who b{font:var(--f-label)}
 .fc-who>span{overflow:hidden;text-overflow:ellipsis}
 .fc-rows{display:flex;flex-direction:column;font-variant-numeric:tabular-nums}
+/* Only with more than one account: a quiet line with the account's name over its rows, cut short rather than wider. */
+.fc-group{display:flex;align-items:baseline;gap:var(--sp2);min-width:0;padding-top:var(--sp1);color:var(--fg2)}
+.fc-acct{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.fc-in{flex:none;color:var(--fg3)}
+.fc-rows+.fc-rows{margin-top:var(--sp1)}
 .foot-card .st-l3row{grid-template-columns:var(--fc-name) var(--fc-meter) var(--fc-used) var(--fc-resets);font:400 round(13px*var(--ts),1px)/round(18px*var(--ts),1px) var(--ui)}
 .foot-card .st-num{font:400 round(12px*var(--ts),1px)/round(16px*var(--ts),1px) var(--mono);color:var(--fg2)}
 /* The week, the row the ring shows: the same form, its words heavier and brighter. */

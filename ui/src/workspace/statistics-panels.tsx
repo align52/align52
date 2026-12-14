@@ -3,7 +3,7 @@ import { Key as ActionKey } from '../kit/key.tsx';
 // Projects. A piece with nothing to show is not drawn; a column without figures has no heading.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { Component, type ComponentChildren } from 'preact';
-import type { AgentLimits, ProjectId } from '../../../core/proto/protocol.ts';
+import type { ProjectId } from '../../../core/proto/protocol.ts';
 import { Mark } from '../kit/mark.tsx';
 import { Count, PixelFigure, figureWidth } from '../kit/stat-figure.tsx';
 import {
@@ -12,6 +12,8 @@ import {
 } from './statistics-usage.ts';
 
 import { ink, LimitMeter } from './meter.tsx';
+import { byAgent, type Limits } from './accounts.ts';
+import { accountOrder } from './sidebar-foot.ts';
 
 export { ink };
 const left = <svg width="5" height="8" viewBox="0 0 5 8" aria-hidden="true"><path d="M4.25 .75 .75 4 4.25 7.25" /></svg>;
@@ -225,9 +227,14 @@ export function RunningPanel({ lanes, at, zone, compact = false }: { lanes: RunL
 
 // ——— Limits ———
 
-export function LimitsPanel({ limits, at, zone, running }: { limits: AgentLimits[]; at: number; zone: number; running: Set<string> }) {
-  const agents = limits.map((l) => ({ agent: l.agent, rows: limitRows(l) })).filter((a) => a.rows.length);
-  if (!agents.length) return null;
+export function LimitsPanel({ limits, at, zone, running }: { limits: Limits[]; at: number; zone: number; running: Set<string> }) {
+  // An agent's accounts, where the service told more than one apart (accounts.ts): each its own group of rows under a
+  // quiet line with its name, the account the foot's ring shows first. With one account nothing is grouped or named.
+  const agents = byAgent(limits).map(({ agent, accounts }) => {
+    const several = accounts.length > 1;
+    const groups = (several ? accountOrder(accounts) : accounts).map((a) => ({ account: several ? a.account : undefined, current: several && !!a.current, rows: limitRows(a) })).filter((g) => g.rows.length);
+    return { agent, groups, rows: groups.flatMap((g) => g.rows) };
+  }).filter((a) => a.rows.length);  if (!agents.length) return null;
   const split = agents.some((a) => a.rows.some((r) => r.elsewhere !== undefined));
   const read = Math.max(...agents.flatMap((a) => a.rows.map((r) => r.read)));
   return (
@@ -236,7 +243,7 @@ export function LimitsPanel({ limits, at, zone, running }: { limits: AgentLimits
       <span><em>Read</em>{clock(read, zone)}</span>
     </>}>
       <div class="st-l3s">
-        {agents.map(({ agent, rows }) => {
+        {agents.map(({ agent, groups, rows }) => {
           const both = rows.some((r) => r.elsewhere !== undefined);
           return (
             <div class={'st-l3' + (both ? ' split' : '')} key={agent} data-agent={agent} style={{ '--c': ink(agent) }}>
@@ -247,18 +254,26 @@ export function LimitsPanel({ limits, at, zone, running }: { limits: AgentLimits
                 {both && <><span class="r" role="img" aria-label="This device"><Swatch cls="st-mtsw this" /></span><span class="r" role="img" aria-label="Elsewhere"><Swatch cls="st-mtsw else" /></span></>}
                 <span class="r">Resets</span>
               </div>
-              {rows.map((r, i) => {
-                const here = r.here ?? r.used;
-                return (
-                  <div class="st-l3row st-rw" key={r.key} style={{ '--i': i }} data-window={r.key}>
-                    <span class="st-ell">{r.label}</span>
-                    <LimitMeter here={here} elsewhere={r.elsewhere} running={running.has(agent)} />
-                    <span class="st-num"><Count text={points(r.used)} /></span>
-                    {both && <span class="st-num">{r.here !== undefined && <Count text={points(r.here)} />}</span>}
-                    {both && <span class="st-num">{r.elsewhere !== undefined && <Count text={points(r.elsewhere)} />}</span>}
-                    <span class="st-num">{r.resets !== undefined && resetWords(r.resets, at, zone)}</span>
-                  </div>
-                );
+              {groups.map((g, gi) => {
+                const first = groups.slice(0, gi).reduce((n, x) => n + x.rows.length, 0);
+                const rowsOf = g.rows.map((r, j) => {
+                  const i = first + j;
+                  const here = r.here ?? r.used;
+                  return (
+                    <div class="st-l3row st-rw" key={r.key} style={{ '--i': i }} data-window={r.key}>
+                      <span class="st-ell">{r.label}</span>
+                      <LimitMeter here={here} elsewhere={r.elsewhere} running={running.has(agent)} />
+                      <span class="st-num"><Count text={points(r.used)} /></span>
+                      {both && <span class="st-num">{r.here !== undefined && <Count text={points(r.here)} />}</span>}
+                      {both && <span class="st-num">{r.elsewhere !== undefined && <Count text={points(r.elsewhere)} />}</span>}
+                      <span class="st-num">{r.resets !== undefined && resetWords(r.resets, at, zone)}</span>
+                    </div>
+                  );
+                });
+                return g.account ? <div class="st-l3g" key={g.account.key} data-account={g.account.key}>
+                  <div class="st-l3a"><span class="st-ell">{g.account.name}</span>{g.current && <em>signed in</em>}</div>
+                  {rowsOf}
+                </div> : rowsOf;
               })}
             </div>
           );
