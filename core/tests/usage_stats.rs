@@ -2954,3 +2954,99 @@ fn two_accounts_list_each_with_the_one_signed_in_now_marked_and_settings_shows_o
         .collect();
     assert_eq!(used, [21.]);
 }
+
+#[test]
+fn an_opencode_turn_on_a_key_never_explains_a_rise_of_codexs_limit() {
+    let mut s = Scene::new("tt-st-paid");
+    noon(&mut s);
+    let t0 = s.now;
+    let resets = Time::new(t0 + 600_000).unwrap();
+    let push_limit = |s: &mut Scene, read_ms: u64, percent: f64| {
+        s.w.ok::<call::FixtureUsage>(&FixtureUsage {
+            limits: vec![AgentLimits {
+                account: None,
+                current: false,
+                agent: "codex".into(),
+                plan: Some("pro".into()),
+                limited: Some(false),
+                windows: vec![UsageLimit {
+                    kind: LimitKind::Weekly,
+                    name: "codex".into(),
+                    state: LimitState::Used {
+                        percent,
+                        resets: Some(resets),
+                    },
+                    read: Time::new(read_ms).unwrap(),
+                    source: LimitSource::Rollout,
+                    elsewhere: None,
+                }],
+                reading: false,
+                provider: None,
+            }],
+            ..Default::default()
+        });
+    };
+    let elsewhere = |s: &mut Scene| {
+        let view = s.w.ok::<call::UsageRead>(&ReadUsage {
+            day: None,
+            zone: 0,
+            refresh: false,
+            project: None,
+            from: None,
+            to: None,
+        });
+        let codex = view
+            .limits
+            .into_iter()
+            .find(|l| l.agent == "codex")
+            .unwrap();
+        codex.windows[0].elsewhere
+    };
+    // A made-up OpenCode session on OpenAI's provider, which a key or a plan
+    // can pay for; nothing here says a plan did.
+    let tokens = Tokens {
+        input: Some(100),
+        output: Some(50),
+        total: 150,
+        ..Tokens::default()
+    };
+    let (start, end) = (t0 + 20_000, t0 + 30_000);
+    s.w.ok::<call::FixtureUsage>(&FixtureUsage {
+        sessions: vec![UsageSession {
+            agent: "opencode".into(),
+            session: "oc-key".into(),
+            terminal: None,
+            folder: None,
+            project: Some(s.project),
+            models: vec!["openai/gpt-made-up".into()],
+            first: Time::new(start).unwrap(),
+            last: Time::new(end).unwrap(),
+            tokens: tokens.clone(),
+            sub_agents: Tokens::default(),
+            agent_cost_usd: None,
+            value_usd: None,
+            known: Known::Measured,
+            note: None,
+            unread: 0,
+            read: Time::new(end).unwrap(),
+            turns: vec![UsageTurn {
+                time: Time::new(start).unwrap(),
+                end: Time::new(end).unwrap(),
+                model: Some("openai/gpt-made-up".into()),
+                sub_agent: false,
+                tokens,
+                writes: vec![],
+            }],
+            more_turns: 0,
+            waits: vec![],
+            worker: false,
+        }],
+        ..Default::default()
+    });
+    push_limit(&mut s, t0, 10.0);
+    s.tick(60_000);
+    push_limit(&mut s, t0 + 60_000, 16.0);
+    // The rise spans the OpenCode turn, yet counts as elsewhere: a key paid
+    // as far as the app can tell.
+    assert_eq!(elsewhere(&mut s), Some(6.0));
+}

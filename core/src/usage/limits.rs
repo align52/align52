@@ -100,6 +100,33 @@ pub fn claude_account(status: &str) -> Option<align52_proto::UsageAccount> {
     })
 }
 
+/// The plans a tool signs in to whose use counts toward an agent with a
+/// ring here: `(tool, provider, agent)`. OpenCode 2.5 signs in to a ChatGPT
+/// plan under the provider `openai`, which an API key uses too
+/// (`packages/core/src/plugin/provider/chatgpt.ts`), so its use counts only
+/// where OpenCode says that provider is signed in by plan alone. Its other
+/// plans have no ring (`github-copilot`, `google-ai-plan`), and its Claude
+/// (`claude-agent`) runs Claude Code, whose own transcript the Claude reader
+/// counts already. Pi's turns are not recorded.
+const PLANS: &[(&str, &str, &str)] = &[("opencode", "openai", "codex")];
+
+/// The agent whose limits a turn of `agent` on `model` counts toward in
+/// "This device": its own; for a tool that runs on other makers' plans
+/// (Pi, OpenCode), the agent of the plan that paid for it ([`PLANS`]), where
+/// the tool itself reports that provider as signed in by plan (`plans`, as
+/// `(tool, provider)`). Else none: a key paid, or it is not known. `model`
+/// is `provider/model`, as the tool records it.
+pub fn paid_by(agent: &str, model: Option<&str>, plans: &[(String, String)]) -> Option<String> {
+    if !matches!(agent, "opencode" | "pi") {
+        return Some(agent.to_owned());
+    }
+    let (provider, _) = model?.trim().split_once('/')?;
+    let by_plan = (plans.iter()).any(|(tool, p)| tool == agent && p == provider);
+    (PLANS.iter())
+        .find(|(tool, p, _)| by_plan && *tool == agent && *p == provider)
+        .map(|(_, _, to)| (*to).to_owned())
+}
+
 /// Slices `readings` (sorted by `read ASC`) to the contiguous suffix belonging
 /// to the current window up to `current_read`.
 pub fn current_window(readings: &[LimitReading], current_read: u64) -> &[LimitReading] {
@@ -591,6 +618,54 @@ pub fn agy_quota(p: &Value, read: Time) -> Vec<UsageLimit> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_turn_of_pi_or_opencode_counts_toward_a_plan_only_where_a_plan_is_known_to_have_paid() {
+        let none: &[(String, String)] = &[];
+        let plan = |tool: &str, provider: &str| (tool.to_owned(), provider.to_owned());
+        // On a key, as far as the app can tell: never, whatever the maker.
+        for model in [
+            "openai/gpt-made-up",
+            "anthropic/claude-made-up",
+            "openai-codex/gpt-made-up",
+        ] {
+            assert_eq!(paid_by("opencode", Some(model), none), None, "{model}");
+            assert_eq!(paid_by("pi", Some(model), none), None, "{model}");
+        }
+        // OpenCode signed in to ChatGPT by plan, by its own word: Codex's.
+        let chatgpt = [plan("opencode", "openai")];
+        assert_eq!(
+            paid_by("opencode", Some("openai/gpt-made-up"), &chatgpt),
+            Some("codex".into())
+        );
+        // OpenCode's word is not Pi's; Pi's turns are not recorded at all.
+        assert_eq!(paid_by("pi", Some("openai/gpt-made-up"), &chatgpt), None);
+        // A plan without a ring here (GitHub Copilot, Google AI Ultra), or
+        // no provider named: nothing.
+        let others = [
+            plan("opencode", "github-copilot"),
+            plan("opencode", "google-ai-plan"),
+        ];
+        for model in [
+            "github-copilot/gpt-made-up",
+            "google-ai-plan/gemini-made-up",
+            "gpt-made-up",
+        ] {
+            assert_eq!(paid_by("opencode", Some(model), &others), None, "{model}");
+        }
+        // Claude through OpenCode runs Claude Code, whose own transcript the
+        // Claude reader already counts: nothing more.
+        let agent = [plan("opencode", "claude-agent")];
+        let claude = Some("claude-agent/opus#high");
+        assert_eq!(paid_by("opencode", claude, &agent), None);
+        assert_eq!(paid_by("opencode", None, &chatgpt), None);
+        // An agent's own turns stay its own, with every account.
+        assert_eq!(
+            paid_by("codex", Some("gpt-made-up"), none),
+            Some("codex".into())
+        );
+        assert_eq!(paid_by("claude", None, none), Some("claude".into()));
+    }
 
     fn t(ms: u64) -> Time {
         Time::new(ms).unwrap()

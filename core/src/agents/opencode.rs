@@ -49,6 +49,41 @@ use super::{
 
 pub struct OpenCode;
 
+/// The providers OpenCode said at its last check it is signed in to by a
+/// plan: their ids, as its sign-in list names them, never a secret.
+static PLANS: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+/// [`PLANS`] as `(tool, provider)`, for counting a turn toward the plan's
+/// agent (`usage::limits::paid_by`).
+pub(crate) fn plans() -> Vec<(String, String)> {
+    let plans = PLANS.read().unwrap_or_else(|e| e.into_inner());
+    plans
+        .iter()
+        .map(|p| ("opencode".to_owned(), p.clone()))
+        .collect()
+}
+
+/// The providers in `auth list --format json` whose every connection is a
+/// stored sign-in whose method is a plan's ([`PLAN_METHODS`]). One with a
+/// key beside it, stored or in the environment, is not: which of the two a
+/// turn used cannot be read.
+pub(crate) fn plans_of(listed: &[Value]) -> Vec<String> {
+    let by_plan = |c: &Value| {
+        c.get("type").and_then(Value::as_str) == Some("credential")
+            && (c.get("method").and_then(Value::as_str)).is_some_and(|m| PLAN_METHODS.contains(&m))
+    };
+    (listed.iter())
+        .filter(|i| {
+            let connections = i.get("connections").and_then(Value::as_array);
+            connections.is_some_and(|c| !c.is_empty() && c.iter().all(by_plan))
+        })
+        .filter_map(|i| Some(i.get("id")?.as_str()?.to_owned()))
+        .collect()
+}
+
+/// The methods of a connection that is a plan's sign-in.
+const PLAN_METHODS: &[&str] = &["oauth"];
+
 impl OpenCode {
     fn resume_args(handle: &str) -> [String; 2] {
         ["--session".into(), handle.into()]
@@ -282,9 +317,15 @@ impl Agent for OpenCode {
             account: &["auth", "list", "--standalone", "--format", "json"],
             account_of: |code, out| {
                 let listed = serde_json::from_str::<Value>(out.trim()).ok();
+                // Which providers a plan pays for, as this check says; none
+                // known when it says nothing.
+                let mut plans = PLANS.write().unwrap_or_else(|e| e.into_inner());
                 let (Some(0), Some(Value::Array(listed))) = (code, listed) else {
+                    plans.clear();
                     return (None, None);
                 };
+                *plans = plans_of(&listed);
+                drop(plans);
                 let connected = |i: &&Value| {
                     let connections = i.get("connections").and_then(Value::as_array);
                     connections.is_some_and(|c| !c.is_empty())
@@ -415,5 +456,47 @@ impl Agent for OpenCode {
             _ => return None,
         };
         Some(reply.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_provider_signed_in_by_plan_is_one_a_plan_pays_for() {
+        // Made-up lists in the shape `auth list --format json` prints.
+        let listed: Vec<Value> = serde_json::from_str(
+            r#"[
+              {"id":"openai","name":"OpenAI","connections":[{"type":"credential","id":"crd_a","label":"made-up","method":"key"}]},
+              {"id":"anthropic","name":"Anthropic","connections":[]},
+              {"id":"github-copilot","name":"GitHub Copilot","connections":[{"type":"credential","id":"crd_b","label":"made-up","method":"oauth"}]}
+            ]"#,
+        )
+        .unwrap();
+        // A key is never a plan.
+        assert_eq!(plans_of(&listed), ["github-copilot"]);
+        let plan: Vec<Value> = serde_json::from_str(
+            r#"[{"id":"openai","name":"OpenAI","connections":[{"type":"credential","id":"crd_c","label":"made-up","method":"oauth"}]}]"#,
+        )
+        .unwrap();
+        assert_eq!(plans_of(&plan), ["openai"]);
+        // A connection that names no method says nothing.
+        let unnamed: Vec<Value> =
+            serde_json::from_str(r#"[{"id":"openai","connections":[{"type":"credential"}]}]"#)
+                .unwrap();
+        assert!(plans_of(&unnamed).is_empty());
+        // A key beside the plan, stored or in the environment: which one a
+        // turn used cannot be told, so neither counts.
+        let both: Vec<Value> = serde_json::from_str(
+            r#"[{"id":"openai","connections":[
+                 {"type":"credential","id":"crd_d","label":"made-up","method":"oauth"},
+                 {"type":"credential","id":"crd_e","label":"made-up","method":"key"}]},
+               {"id":"github-copilot","connections":[
+                 {"type":"credential","id":"crd_f","label":"made-up","method":"oauth"},
+                 {"type":"environment","name":"MADE_UP_TOKEN"}]}]"#,
+        )
+        .unwrap();
+        assert!(plans_of(&both).is_empty());
     }
 }

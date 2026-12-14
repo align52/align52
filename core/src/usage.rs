@@ -1823,15 +1823,18 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
         };
         Ok((map, extra, switches))
     })?;
+    // A turn of Pi or OpenCode counts toward the agent whose plan paid for
+    // it, where that is known ([`limits::paid_by`]).
     let mut agent_turns: HashMap<String, Vec<(u64, u64)>> = HashMap::new();
     if !limit_histories.is_empty() {
         let source = extra_limit_turns.as_deref().unwrap_or(&turns);
+        let plans = crate::agents::opencode::plans();
         for (agent, _, _, t) in source {
             if t.tokens.total > 0 && !models::excluded_turn(agent, t.model.as_deref()) {
-                agent_turns
-                    .entry(agent.clone())
-                    .or_default()
-                    .push((t.time.get(), t.end.get()));
+                let Some(paid) = limits::paid_by(agent, t.model.as_deref(), &plans) else {
+                    continue;
+                };
+                (agent_turns.entry(paid).or_default()).push((t.time.get(), t.end.get()));
             }
         }
     }
