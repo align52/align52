@@ -53,6 +53,13 @@ export const reopenPage = (target: string, terminal: string) => pageStrips.reope
 /** Whether a page question waits in the session: the quiet sign on its row. */
 export const pageWaits = (target: string, terminal: string) => pageStrips.waits(stripKey(target, terminal));
 
+/** The page strip due at the foot of `terminal`'s pane, as one of the pane's foot lines (strips.ts `footLine`). */
+export function pageFootLine(terminal: string): { key: string; waits: boolean } | undefined {
+  const key = stripKey(tabTargetOf(terminal), terminal);
+  const shown = pageStrips.shown(key);
+  return shown && { key: `page:${key}:${shown.value.ask ?? shown.value.title}`, waits: shown.asks };
+}
+
 /** The page strip at the foot of `terminal`'s pane, if one shows. */
 export function PageStripAt({ terminal }: { terminal: string }) {
   const key = stripKey(tabTargetOf(terminal), terminal);

@@ -9,7 +9,8 @@ import { MissingAgentPane, RolloutPane, SetupStrip, SignInPane } from './remote-
 import { isSandboxDiffTab, sandboxIdFromDiffTab } from './sandbox.ts';
 import { PendingSandboxStrip, SandboxBar, SandboxDiffPane } from './sandbox-pane.tsx';
 import { SandboxAskStrip } from './sandbox-ask-strip.tsx';
-import { PageStripAt } from './page-strips.tsx';
+import { PageStripAt, pageFootLine } from './page-strips.tsx';
+import { footLine } from './strips.ts';
 import { BringStrip } from './agent-bring-strip.tsx';
 // A workspace on screen: panes placed from the layout tree, each a tab bar over its terminal, with the question or
 // the result its session has in a strip under the terminal; dividers that resize and balance; tabs that drag onto a
@@ -252,6 +253,14 @@ function Pane({ project, pane, index, sizes, focused, boardPages }: { boardPages
   // environment's tabs.
   const bringHere = brings.get(pane.id);
   const bring = bringHere && !isSpecialTab && !hasRemotePane && activeTarget === bringHere.target ? bringHere : undefined;
+  // The foot shows one of these lines, never two stacked (strips.ts `footLine`): an ask or an offer that waits wins over
+  // a line that only tells, and of two that wait the one due first shows until it is answered or closed.
+  const pageLine = id ? pageFootLine(id) : undefined;
+  const foot = footLine<'sandbox' | 'bring' | 'page'>([
+    sandboxAsk && { key: `sandbox:${sandboxAsk.id}`, waits: true, value: 'sandbox' },
+    bring && { key: `bring:${pane.id}:${bring.target}`, waits: bring.step.phase !== 'done', value: 'bring' },
+    pageLine && { ...pageLine, value: 'page' },
+  ]);
   const activeSandbox = !isSpecialTab && !hasRemotePane && activeTarget !== LOCAL_TARGET && envStore.environmentById(activeTarget)?.sandbox
     ? activeTarget
     : null;
@@ -340,10 +349,10 @@ function Pane({ project, pane, index, sizes, focused, boardPages }: { boardPages
           <div class="qa"><ActionKey type="button" class="btn" onClick={() => void attach(id, true)}>Try again</ActionKey></div>
         </div>
       ) : q ? <QuestionStrip q={q} terminal={id} /> : hasResultChanges(th) && <ResultStrip t={th} />}
-      {sandboxAsk && <SandboxAskStrip agent={agentName(sandboxAsk.agent)} project={projectName(sandboxAsk.project)} network={sandboxAsk.network}
+      {foot === 'sandbox' && sandboxAsk && <SandboxAskStrip agent={agentName(sandboxAsk.agent)} project={projectName(sandboxAsk.project)} network={sandboxAsk.network}
         onOpen={() => openSandboxAsk(sandboxAsk)} onClose={() => closeSandboxAsk(sandboxAsk)} />}
-      {id && <PageStripAt terminal={id} />}
-      {bring && <BringStrip step={bring.step} env={envStore.environmentById(bring.target)?.name ?? 'the environment'}
+      {foot === 'page' && id && <PageStripAt terminal={id} />}
+      {foot === 'bring' && bring && <BringStrip step={bring.step} env={envStore.environmentById(bring.target)?.name ?? 'the environment'}
         onBring={() => void bringMySetup(pane.id)} onClose={() => closeBring(pane.id)} />}
     </section>
   );

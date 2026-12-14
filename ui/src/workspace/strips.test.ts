@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Strips, TELL_MS, pageStrip, stripKey, type PageSaid } from './strips.ts';
+import { Strips, TELL_MS, footLine, pageStrip, stripKey, type PageSaid } from './strips.ts';
 
 function clock() {
   let at = 1000;
@@ -105,4 +105,20 @@ test('an opened sign-in whose answer cannot come back says to paste the code, an
   strips.tell('b', 'Paste the code', true);
   strips.close('b');
   assert.equal(strips.shown('b'), undefined, 'and so does its close key');
+});
+
+test('a pane shows one line at its foot: what waits before what tells, and of two that wait the one due first', () => {
+  const seen = new Map<string, number>();
+  const tell = { key: 'page:t/x:Opened github.com in your browser', waits: false, value: 'page' };
+  assert.equal(footLine([tell], seen), 'page');
+  assert.equal(footLine([], seen), undefined);
+  const sandbox = { key: 'sandbox:a1', waits: true, value: 'sandbox' };
+  assert.equal(footLine([tell, sandbox], seen), 'sandbox', 'an ask that waits wins over a line that only tells');
+  const bring = { key: 'bring:p1:t', waits: true, value: 'bring' };
+  assert.equal(footLine([undefined, bring, sandbox, false], seen), 'sandbox', 'the sandbox ask was due first and stays');
+  assert.equal(footLine([bring, tell], seen), 'bring', 'once it is answered the offer shows');
+  const pageAsk = { key: 'page:t/x:q1', waits: true, value: 'page' };
+  assert.equal(footLine([pageAsk, bring], seen), 'bring');
+  const newer = { key: 'page:t/x:Not opened: http://192.168.1.20', waits: false, value: 'newer' };
+  assert.equal(footLine([tell, newer], seen), 'newer', 'of two that only tell, the newer');
 });

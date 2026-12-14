@@ -186,5 +186,26 @@ export const stopped = (environment: string): PageStrip => ({
   sub: 'They open only when you choose Open in my browser. Settings › Agents turns this back on.',
 });
 
+/** A line that may stand at the foot of a pane: the sandbox ask, the offer to bring a setup, a page's strip. `waits`
+ *  for an ask or an offer that waits for a key (or is doing what that key started); `key` names it while it is due. */
+export type FootLine<T> = { key: string; waits: boolean; value: T };
+
+/** When each foot line was first due on screen, in order: of two that wait, the one shown first stays. */
+const firstDue = new Map<string, number>();
+let dueCount = 0;
+
+/** The one line a pane's foot shows: never two stacked. What waits wins over what only tells; of two that wait, the
+ *  one that was due first shows until it is answered or closed, then the next; of two that only tell, the newer. */
+export function footLine<T>(lines: (FootLine<T> | undefined | null | false)[], seen: Map<string, number> = firstDue): T | undefined {
+  const due = lines.filter((line): line is FootLine<T> => !!line);
+  for (const line of due) if (!seen.has(line.key)) seen.set(line.key, dueCount++);
+  // Lines that were answered long ago are forgotten, oldest first.
+  for (const key of [...seen.keys()].slice(0, Math.max(0, seen.size - 256))) seen.delete(key);
+  const waiting = due.filter((line) => line.waits);
+  const order = (line: FootLine<T>) => seen.get(line.key) ?? dueCount;
+  if (waiting.length) return waiting.reduce((a, b) => (order(b) < order(a) ? b : a)).value;
+  return due.length ? due.reduce((a, b) => (order(b) > order(a) ? b : a)).value : undefined;
+}
+
 /** The key a session's strip is kept under. */
 export const stripKey = (target: string, terminal: string) => `${target}/${terminal}`;
