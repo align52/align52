@@ -3,10 +3,11 @@
 //!
 //! The core starts nothing. It decides whether the request may be passed
 //! on, and says it once on the session's row; the workspace window that
-//! shows the session starts the sandbox with the code path of its New
-//! session sheet. So the host's rule stands: only a workspace window
-//! manages sandboxes. A running sandbox is never changed, and neither is
-//! the project's stored network.
+//! shows the session asks the person, and only once they agree starts the
+//! sandbox with the code path of its New session sheet
+//! (ui/src/workspace/sandbox-ask.ts). So the host's rule stands: only a
+//! workspace window manages sandboxes. A running sandbox is never changed,
+//! and neither is the project's stored network.
 
 use align52_proto::call::{Code, Error};
 use align52_proto::{

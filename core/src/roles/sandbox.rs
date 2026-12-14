@@ -2,11 +2,12 @@
 //! outside a sandbox asks Align52 to open a sandbox session for its
 //! session's project, with its own agent (design/agent-setup/NOTES.md §7).
 //!
-//! The command only asks. The core of the session's token decides whether
-//! the request is passed on (`sandbox::ask`), and its refusal is printed:
-//! inside a sandbox that core is the sandbox's own, which was started with
-//! `ALIGN52_SANDBOX=1`, so nothing given to this command changes its answer.
-//! The window that shows the session then starts the sandbox.
+//! The command only asks, and starts nothing. The core of the session's
+//! token decides whether the request is passed on (`sandbox::ask`), and its
+//! refusal is printed: inside a sandbox that core is the sandbox's own, which
+//! was started with `ALIGN52_SANDBOX=1`, so nothing given to this command
+//! changes its answer. The window that shows the session then asks the
+//! person, and the sandbox opens only when they agree there.
 
 use super::{Bound, FAILED, Fail, Flags, UNREACHABLE, USAGE, ended, exit, session, usage};
 use align52_proto::{AskSandbox, SandboxAsked, SandboxNetwork, call};
@@ -15,6 +16,8 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 pub const SANDBOX: &str = "align52 sandbox [--network none|providers|full]";
+/// The command's one line in `align52 --help`: what it does, readable alone.
+pub const HELP: &str = "align52 sandbox [--network none|providers|full]: asks the person to open a sandbox for this project with this agent in it; nothing opens until they agree in Align52.";
 
 /// The request the arguments describe. Without `--network` the project's
 /// own setting is used; with it, that network is for this one sandbox.
@@ -42,7 +45,8 @@ fn network(word: &str) -> Result<SandboxNetwork, Fail> {
         })
 }
 
-/// What the command says once the request was passed on.
+/// What the command says once the request was passed on: nothing is open
+/// yet, and it waits for the person, who answers in Align52.
 fn said(asked: &SandboxAsked) -> String {
     let reach = match asked.network {
         SandboxNetwork::None => "no network",
@@ -50,14 +54,14 @@ fn said(asked: &SandboxAsked) -> String {
         SandboxNetwork::Full => "full network",
     };
     format!(
-        "Align52 is opening a sandbox for {} with {reach}.",
+        "Asked Align52 for a sandbox for {} with {reach}. It opens when the person agrees in Align52.",
         asked.project
     )
 }
 
 pub fn run(args: Vec<OsString>) -> ExitCode {
     if args.len() == 1 && args[0] == "--help" {
-        println!("{SANDBOX}");
+        println!("{HELP}");
         return ExitCode::SUCCESS;
     }
     exit((|| {
@@ -146,17 +150,18 @@ mod tests {
             project: "web-shop".into(),
             network,
         };
+        // It says that nothing opened yet, and who it waits for.
         assert_eq!(
             said(&passed(SandboxNetwork::None)),
-            "Align52 is opening a sandbox for web-shop with no network."
+            "Asked Align52 for a sandbox for web-shop with no network. It opens when the person agrees in Align52."
         );
         assert_eq!(
             said(&passed(SandboxNetwork::Providers)),
-            "Align52 is opening a sandbox for web-shop with model providers only."
+            "Asked Align52 for a sandbox for web-shop with model providers only. It opens when the person agrees in Align52."
         );
         assert_eq!(
             said(&passed(SandboxNetwork::Full)),
-            "Align52 is opening a sandbox for web-shop with full network."
+            "Asked Align52 for a sandbox for web-shop with full network. It opens when the person agrees in Align52."
         );
     }
 }

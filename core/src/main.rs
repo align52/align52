@@ -41,6 +41,8 @@ fn main() -> ExitCode {
             println!("{help}");
         }
         println!("{}", roles::pages::HELP_NOTE);
+        // After the page commands' note, which is theirs alone.
+        println!("{}", roles::sandbox::HELP);
         return ExitCode::SUCCESS;
     }
     if args.len() == 1

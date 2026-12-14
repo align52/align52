@@ -8,7 +8,7 @@ import { isRemoteTab, tabTargetOf } from './environments-live.ts';
 import { MissingAgentPane, RolloutPane, SetupStrip, SignInPane } from './remote-pane.tsx';
 import { isSandboxDiffTab, sandboxIdFromDiffTab } from './sandbox.ts';
 import { PendingSandboxStrip, SandboxBar, SandboxDiffPane } from './sandbox-pane.tsx';
-import { SandboxTold } from './sandbox-told.tsx';
+import { SandboxAskStrip } from './sandbox-ask-strip.tsx';
 // A workspace on screen: panes placed from the layout tree, each a tab bar over its terminal, with the question or
 // the result its session has in a strip under the terminal; dividers that resize and balance; tabs that drag onto a
 // terminal to share its space, or onto tabs to join them. Nothing else: no per-pane toolbar, no status strip, no
@@ -27,6 +27,7 @@ import {
   LOOSE, projectWindowLabel, agentName, attach, call, closeTerminal, closeTab, projectName, copy, cue, details, fail, focusBoardArea, focusTerminal, keepInBackground, knownPageMeta, label, layout, newTerminal, offersResume, openPageTab, open, openRemoteShell, openSandboxDiff, paste, questionOf,
   endedSays, readSoon, records, redraw, rememberProjectPages, resultOf, resumeSession, retryRemoteTab, runs, sessionOf, setLayout, show, store, startAgent, textSize, textSizeBy, thoughtOf, ui, unheard,
   homeLabel, moveToOpenWindow, moveToWindow, putBack, tabWindow, setUpAgent, setUpAgain, stopSetup,
+  sandboxAsks, openSandboxAsk, closeSandboxAsk,
 } from './model.ts';
 import { COMMANDS } from '../keys.ts';
 import { EndingRows } from './countdown.tsx';
@@ -186,6 +187,8 @@ function Pane({ project, pane, index, sizes, focused, boardPages }: { boardPages
   // A tab is a terminal or a preview (preview.tsx): a preview is drawn in the terminals' place while it is in front.
   const shows = id ? records.previews.get(id) : undefined;
   const s = id ? sessionOf(id) : undefined;
+  // An agent's request for a sandbox waits at the foot of its terminal's pane while that terminal is in front.
+  const sandboxAsk = id ? sandboxAsks.at(id) : undefined;
   // The tabs' terminals live in this surface: moved here, never rebuilt; only the active one shows.
   useLayoutEffect(() => {
     // A terminal that left this pane (to the background, or closed) leaves its surface too.
@@ -331,7 +334,8 @@ function Pane({ project, pane, index, sizes, focused, boardPages }: { boardPages
           <div class="qa"><ActionKey type="button" class="btn" onClick={() => void attach(id, true)}>Try again</ActionKey></div>
         </div>
       ) : q ? <QuestionStrip q={q} terminal={id} /> : hasResultChanges(th) && <ResultStrip t={th} />}
-      <SandboxTold tabs={pane.tabs} />
+      {sandboxAsk && <SandboxAskStrip agent={agentName(sandboxAsk.agent)} project={projectName(sandboxAsk.project)} network={sandboxAsk.network}
+        onOpen={() => openSandboxAsk(sandboxAsk)} onClose={() => closeSandboxAsk(sandboxAsk)} />}
     </section>
   );
 }

@@ -37,16 +37,19 @@ fn version_flag_prints_the_app_version_without_a_project_or_session() {
     assert_eq!(std::fs::read_dir(&folder.0).unwrap().count(), 0);
 }
 #[test]
-fn discovery_names_the_seven_page_commands() {
+fn discovery_names_the_seven_page_commands_and_sandbox() {
     use align52_core::roles::pages::{BIN, BUILT, CHOSEN, HELP_NOTE, NOTE, READ, SHOW, STILL};
-    let all = format!("{SHOW}\n{CHOSEN}\n{BUILT}\n{READ}\n{STILL}\n{BIN}\n{NOTE}\n{HELP_NOTE}\n");
+    use align52_core::roles::sandbox::HELP as SANDBOX;
+    let all = format!(
+        "{SHOW}\n{CHOSEN}\n{BUILT}\n{READ}\n{STILL}\n{BIN}\n{NOTE}\n{HELP_NOTE}\n{SANDBOX}\n"
+    );
     for args in [vec![], vec!["--help"], vec!["help"]] {
         let out = Command::new(EXE).args(args).output().unwrap();
         assert!(out.status.success());
         assert_eq!(out.stdout, all.as_bytes());
         assert!(out.stderr.is_empty());
     }
-    for usage in [SHOW, CHOSEN, BUILT, READ, STILL, BIN, NOTE] {
+    for usage in [SHOW, CHOSEN, BUILT, READ, STILL, BIN, NOTE, SANDBOX] {
         let verb = usage.split_whitespace().nth(1).unwrap();
         let out = Command::new(EXE).args([verb, "--help"]).output().unwrap();
         assert_eq!(out.stdout, format!("{usage}\n").as_bytes());

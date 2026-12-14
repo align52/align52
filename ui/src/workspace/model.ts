@@ -12,9 +12,8 @@ import { envStore, type MissingAgentView } from './environments.ts';
 import { offersSetup, setupReason, setupStopped, setupWords, type SetupView } from './agent-setup.ts';
 import { cancelEnvironment, connectEnvironment, isRemoteTab, tabTargetOf } from './environments-live.ts';
 import { isSandboxDiffTab, sandboxIdFromDiffTab, sandboxStore } from './sandbox.ts';
-import { enterSandbox, openSandbox, startSandboxRequest } from './sandbox-live.ts';
-import { asksToAnswer, reachWords, withNetwork } from './sandbox-ask.ts';
-import { tell } from './sandbox-told.tsx';
+import { startSandboxRequest } from './sandbox-live.ts';
+import { type Ask, SandboxAsks, withNetwork } from './sandbox-ask.ts';
 import { agentName, call, endedSays, fail, focus, openQuestions, page, pref, records, redraw, runs, sentence, serves, unheard, why } from '../page.ts';
 import type { State } from '../ui.tsx';
 import { snap } from './appearance.ts';
@@ -1141,31 +1140,36 @@ export async function startSandboxSession(project: Project, agent: string, pick?
   if (!shown) reveal(tabId);
 }
 
-/** The sandbox requests (`align52 sandbox`) seen by this page, each answered once. */
-const sandboxAsks = new Set<string>();
-/** Answers the sandbox requests on this computer's sessions that this window is the one to answer (sandbox-ask.ts):
- *  starts each sandbox the way the New session sheet does, with the network asked for this one sandbox, and says so
- *  at the foot of the asking session's pane. Show it takes the window there, where the agent starts. */
+/** The sandbox requests (`align52 sandbox`) this window asks the person about, each at the foot of its session's pane
+ *  until it is answered, closed or the session ends (sandbox-ask.ts). */
+export const sandboxAsks = new SandboxAsks();
+/** Takes up the sandbox requests on this computer's sessions that this window is the one to ask about, and lets go of
+ *  those whose session ended. Starts nothing: only the person's Open the sandbox does. */
 export function answerSandboxAsks() {
   if (!ui.ready) return;
-  const asks = asksToAnswer(records.forTarget(LOCAL_TARGET).sessions.values(), sandboxAsks, {
+  sandboxAsks.hear(records.forTarget(LOCAL_TARGET).sessions.values(), {
     local: records.activeTarget === LOCAL_TARGET,
     project: (id) => records.forTarget(LOCAL_TARGET).projects.get(id),
     placeOf,
     keeps: (project) => !WINDOW && (ui.only ? ui.only === project : !ui.out.has(project)),
   });
-  for (const { session, terminal, project, network } of asks) {
-    const sandboxed = withNetwork(project, network);
-    void openSandbox(sandboxed, session.agent).then((opened) => tell({
-      terminal,
-      title: `${agentName(session.agent)} opened a sandbox for ${project.name}`,
-      words: reachWords(network),
-      show: () => void enterSandbox(sandboxed, session.agent, opened).then(({ tabId }) => {
-        show(project.id);
-        showPendingTab(project.id, tabId);
-      }).catch(fail),
-    })).catch(fail);
-  }
+}
+/** The person agreed: starts the sandbox the way the New session sheet does, with the network asked for this one
+ *  sandbox, and takes the window there, where the asking agent starts. */
+export function openSandboxAsk(ask: Ask) {
+  sandboxAsks.open(ask, ({ project: id, agent, network }) => {
+    const project = records.forTarget(LOCAL_TARGET).projects.get(id);
+    if (!project) {
+      fail(new Error('This project is no longer in Align52, so no sandbox was opened.'));
+      return;
+    }
+    void startSandboxSession(withNetwork(project, network), agent).catch(fail);
+  });
+  redraw();
+}
+/** The person closed the request: nothing was started, and nothing is. */
+export function closeSandboxAsk(ask: Ask) {
+  if (sandboxAsks.close(ask)) redraw();
 }
 
 export function openSandboxDiff(project: string, tabId: string) {
