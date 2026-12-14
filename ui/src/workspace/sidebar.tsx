@@ -25,7 +25,8 @@ import { mac } from '../system.ts';
 import { MenuButton } from './chrome.tsx';
 import { serves } from '../page.ts';
 import type { AgentLimits } from '../../../core/proto/protocol.ts';
-import { type FootFit, type FootRing, foldLines, footFit, footRings, ringWords } from './sidebar-foot.ts';
+import { type FootFit, type FootLimit, type FootRing, foldLines, footFit, footRings, ringWords } from './sidebar-foot.ts';
+import { ink, LimitMeter } from './meter.tsx';
 import { StatisticsIcon, useUsageView } from './statistics.tsx';
 import { makerName } from './statistics-usage.ts';
 import { notice, UpdateNotice } from './update.tsx';
@@ -285,16 +286,23 @@ function measureFoot(foot: HTMLElement, rings: number): FootFit {
   return footFit(rings, foot.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - (keys ? keys.offsetWidth + gap : 0));
 }
 
-/** A ring's card, above its key while the pointer or the keyboard is on it: the maker's mark and the agent's name; the
- *  week, its share in figures and along a bar, and when it resets; one quiet line for each other limit the service
- *  knows a figure for, under its own name; and where the key leads. */
+/** A limit's meter in a card: the one Statistics' Limits panel draws (meter.tsx), in the agent's colour. */
+const CardMeter = ({ l, cls }: { l: FootLimit; cls: string }) => <LimitMeter here={l.here ?? l.used} elsewhere={l.elsewhere} class={cls}/>;
+
+/** A ring's card, above its key while the pointer or the keyboard is on it, a small piece of Statistics' Limits panel:
+ *  the maker's mark and the agent's name; the week, its share in figures and along its meter, and when it resets; each
+ *  other limit the service knows a figure for, under its own name with a smaller meter; and where the key leads. The
+ *  meters stand still: the card starts no motion. */
 function RingCard({ r }: { r: FootRing }) {
-  return <span class="foot-card" aria-hidden="true">
+  return <span class="foot-card" aria-hidden="true" style={{ '--c': ink(r.agent) }}>
     <span class="fc-who"><Glyph agent={r.agent} size={16}/><b>{r.name}</b></span>
     <span class="fc-week"><span>{r.week.label}</span><span class="fc-pc">{r.week.percent}</span></span>
-    <span class="fc-bar"><i style={{ width: `${r.used}%` }}/></span>
+    <CardMeter l={r.week} cls="fc-mt"/>
     {r.week.resets && <span class="fc-q">Resets {r.week.resets}</span>}
-    {r.others.map(o => <span class="fc-q fc-other" key={o.label}><span>{o.label}</span><span class="fc-n">{o.percent}{o.resets ? ' · resets ' + o.resets : ''}</span></span>)}
+    {r.others.map(o => <span class="fc-other" key={o.label}>
+      <span class="fc-q"><span>{o.label}</span><span class="fc-n">{o.percent}{o.resets ? ' · resets ' + o.resets : ''}</span></span>
+      <CardMeter l={o} cls="fc-mt small"/>
+    </span>)}
     <span class="fc-go">Opens Statistics</span>
   </span>;
 }
@@ -347,8 +355,9 @@ export function SidebarFoot() {
             </span>)}
             {folded.length > 0 && <span class="foot-key foot-more">
               <ActionKey rank="quiet" aria-label={foldLines(folded).join('; ') + '. Opens Statistics.'} aria-current={shown} onClick={() => show('statistics')}>{'+' + folded.length}</ActionKey>
-              <span class="foot-card" aria-hidden="true">{folded.map(r => <span class="fc-agent" key={r.agent}>
-                <span class="fc-who"><Glyph agent={r.agent} size={14}/><span>{r.name}</span></span><span class="fc-pc">{r.week.percent}</span>
+              <span class="foot-card" aria-hidden="true">{folded.map(r => <span class="fc-agent" key={r.agent} style={{ '--c': ink(r.agent) }}>
+                <span class="fc-row"><span class="fc-who"><Glyph agent={r.agent} size={14}/><span>{r.name}</span></span><span class="fc-pc">{r.week.percent}</span></span>
+                <CardMeter l={r.week} cls="fc-mt small"/>
               </span>)}<span class="fc-go">Opens Statistics</span></span>
             </span>}
           </div>}

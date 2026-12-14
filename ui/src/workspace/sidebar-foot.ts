@@ -4,15 +4,18 @@
 import type { AgentLimits } from '../../../core/proto/protocol.ts';
 import { limitRows, makerName, points, resetWords, type LimitRow } from './statistics-usage.ts';
 
-/** One limit in a ring's card: its name as the service gives it, the share used ("59 %"), and when it resets. */
-export type FootLimit = { label: string; percent: string; resets: string | null };
+/** One limit in a ring's card: its name as the service gives it, the share used ("59 %"), when it resets, and the
+ *  figures its meter draws (meter.tsx, as Statistics' Limits panel): the share used, 0 to 100, and where the service
+ *  tells them apart, the share used here and elsewhere. */
+export type FootLimit = { label: string; percent: string; resets: string | null; used: number; here?: number; elsewhere?: number };
 /** An agent's ring in the foot: its name, the share of its week used (0 to 100), the week as its card shows it first,
  *  every other limit the service knows a figure for, and all of them in one line each (weekly first) for the words a
  *  key and the "+N" key say. */
 export type FootRing = { agent: string; name: string; used: number; week: FootLimit; others: FootLimit[]; lines: string[] };
 
 const limit = (label: string, row: LimitRow, at: number, zone: number): FootLimit =>
-  ({ label, percent: points(row.used), resets: row.resets === undefined ? null : resetWords(row.resets, at, zone) });
+  ({ label, percent: points(row.used), resets: row.resets === undefined ? null : resetWords(row.resets, at, zone), used: row.used,
+    ...(row.here !== undefined ? { here: row.here } : {}), ...(row.elsewhere !== undefined ? { elsewhere: row.elsewhere } : {}) });
 /** "Weekly 59 % · resets 21 Dec 00:40"; without the reset where the agent named none. */
 export const limitLine = (l: FootLimit) => `${l.label} ${l.percent}${l.resets === null ? '' : ' · resets ' + l.resets}`;
 

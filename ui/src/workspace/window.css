@@ -47,7 +47,8 @@ button.row:active{background:var(--sel)}
    gives way first, then the Notes key (data-give): a part given way stands out of the row, unseen and measured. */
 .side-update{position:relative;flex:none;margin-top:auto;display:flex;align-items:center;gap:var(--compact-gap);height:36px;padding:0 var(--compact-gap) 0 var(--sp3);
   border-top:var(--hairline) solid var(--line);font:var(--f-small);color:var(--fg2);white-space:nowrap}
-.un-bar{position:absolute;left:0;top:calc(-1 * var(--hairline));height:var(--hairline);background:var(--fg2)}
+/* A download's measured share: Statistics' meter (meter.css), one row of its dot grid along the row's top edge. */
+.side-update>.un-mt{position:absolute;left:0;right:0;top:0;height:4px;--c:var(--fg2)}
 /* The mark centred where the foot's first ring stands (a 28 px key, sidebar-foot.ts RING_KEY). */
 .un-m{flex:none;display:inline-grid;place-items:center;width:var(--action-h);margin-right:calc(var(--optical-inset) - var(--compact-gap));color:var(--fg)}
 .un-t{flex:0 1 auto;min-width:0;display:flex;align-items:baseline;overflow:hidden}
@@ -389,12 +390,16 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 .fc-who b{font:var(--f-label)}
 .fc-week{display:flex;justify-content:space-between;gap:var(--sp4);font:var(--f-label)}
 .fc-pc{font-variant-numeric:tabular-nums}
-.fc-bar{display:block;height:var(--sp1);border-radius:var(--sp1);background:var(--line);overflow:hidden}
-.fc-bar>i{display:block;height:100%;background:var(--fg)}
+/* The meters are Statistics' own (meter.css), in the agent's colour (--c on the card or the folded agent's row): the
+   week at Statistics' height, three rows of the dot grid; each other limit and each folded agent one row, so the card
+   reads as a small Limits panel. They stand still. */
+.foot-card .fc-mt.small{height:4px}
 .fc-q{display:flex;justify-content:space-between;gap:var(--sp4);color:var(--fg2)}
 .fc-n{font-variant-numeric:tabular-nums}
+.fc-other{display:flex;flex-direction:column;gap:var(--optical-inset);margin-top:var(--sp1)}
 .fc-go{margin-top:var(--sp1);padding-top:var(--sp2);border-top:var(--hairline) solid var(--line);color:var(--fg3)}
-.fc-agent{display:flex;align-items:center;justify-content:space-between;gap:var(--sp4)}
+.fc-agent{display:flex;flex-direction:column;gap:var(--optical-inset)}
+.fc-row{display:flex;align-items:center;justify-content:space-between;gap:var(--sp4)}
 .fc-agent .fc-who{margin:0}
 .fc-agent .fc-pc{color:var(--fg2)}
 .foot-error{min-width:0;overflow:hidden;text-overflow:ellipsis}

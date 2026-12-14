@@ -332,7 +332,7 @@ async function updateNotice(browser, url) {
     await page.evaluate(()=>__fake.emit({do:'update',state:'downloading',version:'4.0.2',percent:62}));
     await notice.getByText('62%',{exact:true}).waitFor();
     assert.equal((await notice.locator('.un-say').innerText()).replace(/\s+/g,' '),'Downloading 62%');
-    assert.equal(await notice.locator('.un-bar').evaluate(el=>Math.round(el.offsetWidth/el.parentElement.offsetWidth*100)),62);
+    assert.equal(await notice.locator('.un-mt>.this').evaluate(el=>Math.round(el.offsetWidth/el.parentElement.offsetWidth*100)),62);
     assert.equal(await notice.locator('button').count(),0);
     await foot('installing');
     await page.evaluate(()=>__fake.emit({do:'update',state:'installing',version:'4.0.2'}));

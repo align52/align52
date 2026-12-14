@@ -13,6 +13,7 @@ import { getVersion } from '@tauri-apps/api/app';
 import type { HostUpdate } from '../client.ts';
 import { Key as Press } from '../kit/key.tsx';
 import { BrandMark, I } from '../ui.tsx';
+import { LimitMeter } from './meter.tsx';
 import { mac } from '../system.ts';
 import { Row, Switch, setPref } from './form.tsx';
 import { call, open, pref, records, redraw } from './model.ts';
@@ -160,10 +161,12 @@ export function UpdateNotice() {
         </span>
       </>);
     case 'installing':
-      // How far it is, as the host measures it: the share downloaded in figures and along the hairline. The host has no
-      // way to stop a download or an install once begun, so the row offers none.
+      // How far it is, as the host measures it: the share downloaded in figures and along a meter at the row's top, the
+      // one Statistics draws for a limit (meter.tsx), standing still between readings. Without a measured share there
+      // is no meter: nothing stands for a figure the host did not give. The host has no way to stop a download or an
+      // install once begun, so the row offers none.
       return section(<>
-        {n.percent != null && <i class="un-bar" style={{ width: `${n.percent}%` }} />}
+        {n.percent != null && <LimitMeter here={n.percent} class="un-mt" />}
         {version}
         <span class="un-end" role="status">
           {n.percent != null ? <span class="un-say">Downloading <span class="un-pc">{n.percent}%</span></span> : <span class="un-say">{n.label}…</span>}

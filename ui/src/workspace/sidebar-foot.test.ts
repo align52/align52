@@ -35,6 +35,14 @@ test('one ring per agent with a known weekly figure, filled to the share of the 
   assert.deepEqual([claude!.week.label, plain(claude!.week.percent), claude!.week.resets], ['Weekly', '59 %', '21 Dec 00:40']);
   assert.deepEqual(claude!.others.map((o) => [o.label, plain(o.percent), o.resets]), [['Five hours', '67 %', '18:40'], ['Fable', '22 %', null]]);
   assert.equal(plain(ringWords(claude!)), 'Claude Code: Weekly 59 % · resets 21 Dec 00:40; Five hours 67 % · resets 18:40; Fable 22 %. Opens Statistics.');
+  // Each limit carries what its meter draws, as Statistics' Limits panel draws it: the share used, and no split the
+  // service did not give.
+  assert.deepEqual([claude!.week, ...claude!.others].map((l) => [l.used, l.here, l.elsewhere]), [[59, undefined, undefined], [67, undefined, undefined], [22, undefined, undefined]]);
+});
+
+test('a card\'s meter splits this device from elsewhere where the service tells them apart, as the Limits panel does', () => {
+  const [ring] = footRings([agent('claude', [{ ...used('weekly', 'seven_day', 59, null), elsewhere: 20 }])], AT, 0);
+  assert.deepEqual([ring!.week.used, ring!.week.here, ring!.week.elsewhere], [59, 39, 20]);
 });
 
 test('an agent without a weekly reading has no ring: an API key, a window the provider does not have, a figure nobody knows', () => {

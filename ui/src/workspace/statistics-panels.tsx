@@ -11,7 +11,9 @@ import {
   type Column, type Group, type LaneBlock, type Parts, type ProjectRow, type Total, type UsageRow,
 } from './statistics-usage.ts';
 
-export const ink = (agent: string) => `var(--data-${agent}, var(--fg))`;
+import { ink, LimitMeter } from './meter.tsx';
+
+export { ink };
 const left = <svg width="5" height="8" viewBox="0 0 5 8" aria-hidden="true"><path d="M4.25 .75 .75 4 4.25 7.25" /></svg>;
 const right = <svg width="5" height="8" viewBox="0 0 5 8" aria-hidden="true"><path d="M.75 .75 4.25 4 .75 7.25" /></svg>;
 export const Chevron = ({ back = false }: { back?: boolean }) => (back ? left : right);
@@ -250,11 +252,7 @@ export function LimitsPanel({ limits, at, zone, running }: { limits: AgentLimits
                 return (
                   <div class="st-l3row st-rw" key={r.key} style={{ '--i': i }} data-window={r.key}>
                     <span class="st-ell">{r.label}</span>
-                    <span class="st-mt">
-                      <i class="this" key={'t' + here} style={{ width: Math.min(100, here) + '%' }} />
-                      {r.elsewhere !== undefined && r.elsewhere > 0 && <i class="else" key={'e' + here + ':' + r.elsewhere} style={{ left: Math.min(100, here) + '%', width: Math.min(100 - here, r.elsewhere) + '%' }} />}
-                      {running.has(agent) && <i class="edge" style={{ left: Math.min(99, here) + '%' }} />}
-                    </span>
+                    <LimitMeter here={here} elsewhere={r.elsewhere} running={running.has(agent)} />
                     <span class="st-num"><Count text={points(r.used)} /></span>
                     {both && <span class="st-num">{r.here !== undefined && <Count text={points(r.here)} />}</span>}
                     {both && <span class="st-num">{r.elsewhere !== undefined && <Count text={points(r.elsewhere)} />}</span>}
