@@ -23,13 +23,47 @@ export interface SandboxPreparing {
   refresh: boolean;
 }
 
+/** How far a fill is, from what it can know (core/src/sandbox/agents.rs `Progress`): the step its script is at,
+ *  and the bytes in the install so far. The makers give no size before they download, so there is no share. */
+export interface SandboxFillProgress {
+  step: string;
+  bytes: number | null;
+}
+
+/** The step in words, with the bytes so far while it downloads; nothing for a step it does not know. */
+export function fillProgressWords(name: string, p: SandboxFillProgress): string {
+  if (p.step === 'download') return p.bytes ? `Downloading: ${Math.round(p.bytes / 1_000_000)} MB so far` : 'Downloading';
+  if (p.step === 'check') return `Checking ${name}`;
+  if (p.step === 'finish') return 'Finishing';
+  return '';
+}
+
+/** The stop key at that stage, and what pressing it means, beside it. A first fill's half install is thrown away
+ *  (core: `discard`); a refresh keeps the copy it had. */
+export function fillStopWords(name: string, refresh: boolean) {
+  return {
+    key: 'Stop and end sandbox',
+    means: refresh
+      ? `${name} keeps its last copy; the next sandbox refreshes it.`
+      : `What was downloaded is thrown away; the next sandbox with ${name} starts over.`,
+  };
+}
+
 /** The start stage for it, in the words of the other stages. `said` is the sentence of a fill that failed: it
  *  stands under the stages, and the row gets no check. */
-export function preparingStage(p: { name: string; refresh: boolean; done: boolean; said?: string | null }) {
+export function preparingStage(p: {
+  name: string;
+  refresh: boolean;
+  done: boolean;
+  said?: string | null;
+  progress?: SandboxFillProgress | null;
+}) {
+  // A fill took 22 s (Codex) to 122 s (Claude Code) on a home line: until it tells its step, the row says what it
+  // waits for and how long.
+  const told = !p.done && p.progress ? fillProgressWords(p.name, p.progress) : '';
   return {
     name: `Getting ${p.name} ready for sandboxes`,
-    // A fill took 22 s (Codex) to 122 s (Claude Code) on a home line: the row says what it waits for and how long.
-    detail: p.refresh ? 'Its weekly refresh: up to a few minutes' : 'Once, for every sandbox: up to a few minutes',
+    detail: told || (p.refresh ? 'Its weekly refresh: up to a few minutes' : 'Once, for every sandbox: up to a few minutes'),
     said: p.said || '',
     done: p.done && !p.said,
     active: !p.done,

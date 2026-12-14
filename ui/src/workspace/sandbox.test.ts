@@ -5,6 +5,8 @@ import {
   SANDBOX_TARGET,
   SandboxStore,
   hasSandboxImage,
+  fillProgressWords,
+  fillStopWords,
   isSandboxDiffTab,
   preparingStage,
   sandboxChoiceForProject,
@@ -31,6 +33,24 @@ test('a sandbox that makes its agent ready shows one stage for it, and a failed 
   const said = 'Claude Code could not be made ready for sandboxes, so this sandbox starts without it.';
   const failed = preparingStage({ name: 'Claude Code', refresh: false, done: true, said });
   assert.deepEqual(failed, { name: 'Getting Claude Code ready for sandboxes', detail: 'Once, for every sandbox: up to a few minutes', said, done: false, active: false });
+});
+
+test('a fill tells its step and the bytes so far, never a share, and its stop says what it throws away', () => {
+  const row = (progress: { step: string; bytes: number | null } | null, done = false) =>
+    preparingStage({ name: 'Claude Code', refresh: false, done, progress }).detail;
+  assert.equal(row({ step: 'download', bytes: 86_016 * 1024 }), 'Downloading: 88 MB so far');
+  assert.equal(row({ step: 'download', bytes: null }), 'Downloading');
+  assert.equal(row({ step: 'check', bytes: 292_000_000 }), 'Checking Claude Code');
+  assert.equal(row({ step: 'finish', bytes: null }), 'Finishing');
+  // Before its first step, a step it does not know, and once done: what it waits for and how long.
+  for (const p of [null, { step: 'unpack', bytes: 5 }]) assert.equal(row(p), 'Once, for every sandbox: up to a few minutes');
+  assert.equal(row({ step: 'download', bytes: 1 }, true), 'Once, for every sandbox: up to a few minutes');
+  assert.ok(!/%/.test(fillProgressWords('Codex', { step: 'download', bytes: 475_000_000 })));
+  assert.deepEqual(fillStopWords('Claude Code', false), {
+    key: 'Stop and end sandbox',
+    means: 'What was downloaded is thrown away; the next sandbox with Claude Code starts over.',
+  });
+  assert.equal(fillStopWords('Codex', true).means, 'Codex keeps its last copy; the next sandbox refreshes it.');
 });
 
 test('the preparing row leaves with the environment and once the sandbox is connected', () => {

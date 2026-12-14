@@ -321,7 +321,16 @@ export class EnvironmentStore {
   /** Active or recently finished rollout state per target. */
   readonly rollouts = new Map<TargetId, RolloutView>();
   /** A new sandbox whose agent is made ready before it connects: one more row among its start stages. */
-  readonly preparing = new Map<TargetId, { name: string; refresh: boolean; done: boolean; said?: string | null }>();
+  readonly preparing = new Map<TargetId, {
+    name: string;
+    refresh: boolean;
+    done: boolean;
+    said?: string | null;
+    /** How far its fill is, read every second while it runs. */
+    progress?: import('./sandbox.ts').SandboxFillProgress | null;
+    /** The person pressed Stop: the key keeps its words and waits. */
+    stopping?: boolean;
+  }>();
   /** Active sign-in prompt per target (metadata only — never holds typed secrets). */
   readonly prompts = new Map<TargetId, EnvironmentPrompt>();
   /** Prompt IDs already answered or cancelled so each prompt is consumed at most once. */

@@ -291,6 +291,27 @@ impl Manager {
             .prepare(record.runtime, &self.data, &self.app_tag, id)
     }
 
+    /// How far the fill a sandbox waits for is (`agents::Progress`); none before it runs.
+    pub fn agent_progress(&self, id: Uuid) -> Option<agents::Progress> {
+        let record = self.get(id)?;
+        self.agents.progress(record.runtime, id)
+    }
+
+    /// The person stopped the fill their new sandbox waits for. When this returns no helper of
+    /// this sandbox runs. The caller ends the sandbox, then hands what it waited for to
+    /// `discard_agent_fill`.
+    pub fn stop_agent_fill(&self, id: Uuid) -> Option<(Runtime, agents::Waiting)> {
+        let record = self.get(id)?;
+        let waited = self.agents.stop(record.runtime, id)?;
+        Some((record.runtime, waited))
+    }
+
+    /// After a stopped first fill and the end of its sandbox: its half install is thrown away
+    /// unless another sandbox mounts it. Whether it went.
+    pub fn discard_agent_fill(&self, runtime: Runtime, waited: agents::Waiting) -> bool {
+        self.agents.discard(runtime, &self.data, waited)
+    }
+
     pub fn new(data: PathBuf, watcher: PathBuf) -> Result<Self, String> {
         fs::create_dir_all(&data)
             .map_err(|e| format!("Could not prepare Align52 data folder: {e}"))?;

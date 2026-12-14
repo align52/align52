@@ -6,7 +6,7 @@ import type {
   Look, Pref, Preview,
   Project, Question, SandboxNetwork, Session, SessionId, Set as RowSet, Shortcut, Terminal, Thought, TurnResult, Welcome,
 } from '../../core/proto/protocol.ts';
-import type { SandboxDiffResponse, SandboxPreparing, SandboxSettleResponse, SandboxSummary } from './workspace/sandbox.ts';
+import type { SandboxDiffResponse, SandboxFillProgress, SandboxPreparing, SandboxSettleResponse, SandboxSummary } from './workspace/sandbox.ts';
 import { MAX_DATA, MAX_FRAME, VERSION } from '../../core/proto/protocol.ts';
 
 /** What the host gives each page (design §12). */
@@ -279,7 +279,12 @@ export type HostCalls = HostUpdateCalls & {
     result: { environment: Environment; sandbox: SandboxSummary; preparing?: SandboxPreparing | null };
   };
   /** Fills or refreshes that install; `said` is the one sentence when it failed, and the start goes on. */
-  'host.sandbox_prepare': { args: { sandbox: TargetId }; result: { said: string | null } };
+  /** `stopped`: the person stopped the fill (`host.sandbox_prepare_stop`), and the sandbox ended. */
+  'host.sandbox_prepare': { args: { sandbox: TargetId }; result: { said: string | null; stopped?: boolean } };
+  /** How far that fill is: its step and the bytes in the install so far; null before it runs. */
+  'host.sandbox_prepare_progress': { args: { sandbox: TargetId }; result: { progress: SandboxFillProgress | null } };
+  /** Stops that fill and ends the sandbox; `discarded` when the half install was thrown away. */
+  'host.sandbox_prepare_stop': { args: { sandbox: TargetId }; result: { sandbox: SandboxSummary | null; discarded: boolean } };
   'host.sandbox_end': { args: { sandbox: TargetId }; result: { sandbox: SandboxSummary | null } };
   'host.sandbox_diff': { args: { sandbox: TargetId; path?: string }; result: SandboxDiffResponse };
   'host.sandbox_settle': { args: { sandbox: TargetId; keep: boolean }; result: SandboxSettleResponse };

@@ -1139,8 +1139,10 @@ export async function startSandboxSession(project: Project, agent: string, pick?
     show(project.id);
     showPendingTab(project.id, tabId);
   };
-  const { tabId } = await startSandboxRequest(project, agent, pick, prompt, reveal);
-  if (!shown) reveal(tabId);
+  const { tabId, stopped } = await startSandboxRequest(project, agent, pick, prompt, reveal);
+  // The person stopped its agent's fill, which ended the sandbox: its tab goes with it.
+  if (stopped) closeTab(project.id, tabId);
+  else if (!shown) reveal(tabId);
 }
 
 /** The sandbox requests (`align52 sandbox`) this window asks the person about, each at the foot of its session's pane

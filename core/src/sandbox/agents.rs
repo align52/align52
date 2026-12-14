@@ -8,7 +8,7 @@
 //! decided on this computer, from a record kept in the data folder; the stamp file in the
 //! volume says the same to whoever looks inside.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -291,11 +291,61 @@ impl Waiting {
 }
 
 /// A fill that failed: the sentence for the person, and what the runtime said for the log.
+/// A fill the person stopped says nothing: their sandbox ends.
 #[derive(Clone, Debug)]
 pub struct FillError {
     pub said: String,
     pub detail: String,
+    pub stopped: bool,
 }
+
+impl FillError {
+    fn stopped() -> Self {
+        Self {
+            said: String::new(),
+            detail: "The person stopped the fill.".into(),
+            stopped: true,
+        }
+    }
+}
+
+/// How far a fill is, from what it can know: the step its script is at (`download`, `check`,
+/// `finish`) and the bytes in the volume so far. The makers' installers give no size before they
+/// download, so there is no share of a whole.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Progress {
+    pub step: String,
+    pub bytes: Option<u64>,
+}
+
+impl Progress {
+    /// What `progress` asks the helper prints: its step, then `du -sk` of the volume.
+    fn parse(out: &str) -> Option<Self> {
+        let mut lines = out.lines().map(str::trim);
+        let step = lines.next()?;
+        if !matches!(step, "download" | "check" | "finish") {
+            return None;
+        }
+        let bytes = lines
+            .next()
+            .and_then(|l| l.split_whitespace().next()?.parse::<u64>().ok())
+            .map(|kb| kb * 1024);
+        Some(Self {
+            step: step.into(),
+            bytes,
+        })
+    }
+}
+
+/// The fill under way: whose sandbox started it, and its helper container.
+#[derive(Clone, Debug)]
+struct Current {
+    family: Family,
+    helper: String,
+    id: Uuid,
+}
+
+const STEP_FILE: &str = "/tmp/align52-step";
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Plan {
@@ -313,9 +363,110 @@ pub(super) struct Shared {
     /// Held by a sandbox's start from its plan until its container runs with the volumes
     /// mounted; the sweep of unused volumes waits for no start and skips while one is under way.
     starting: RwLock<()>,
+    /// The sandboxes inside `prepare`, filling or waiting their turn, with what they wait for.
+    preparing: Mutex<HashMap<Uuid, Waiting>>,
+    current: Mutex<Option<Current>>,
+    /// Sandboxes whose person stopped the fill they waited for.
+    stopped: Mutex<HashSet<Uuid>>,
 }
 
 impl Shared {
+    /// How far the fill a sandbox waits for is: the fill of its agent under way, whoever started
+    /// it. None before it runs, or when the helper cannot be asked.
+    pub fn progress(&self, runtime: Runtime, id: Uuid) -> Option<Progress> {
+        let family = self.preparing.lock().unwrap().get(&id)?.family;
+        let helper = self
+            .current
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|c| c.family == family)?
+            .helper
+            .clone();
+        let ask = format!(
+            "cat {STEP_FILE} 2>/dev/null || echo; du -sk {} 2>/dev/null",
+            family.mount()
+        );
+        let out = container::run_cmd(
+            container::runtime_program(runtime),
+            &["exec", "--", &helper, "sh", "-c", &ask],
+            CMD_TIMEOUT,
+        )
+        .ok()?;
+        Progress::parse(&String::from_utf8_lossy(&out))
+    }
+
+    /// Stops the fill a sandbox waits for: its helper is removed when this sandbox started it, and
+    /// a sandbox still waiting its turn goes without filling. Returns what it waited for. Another
+    /// sandbox waiting for the same agent is not stopped: it fills the install itself, from the
+    /// start. When this returns, no helper of this sandbox runs.
+    pub fn stop(&self, runtime: Runtime, id: Uuid) -> Option<Waiting> {
+        self.stopped.lock().unwrap().insert(id);
+        let waited = self
+            .waiting
+            .lock()
+            .unwrap()
+            .remove(&id)
+            .or_else(|| self.preparing.lock().unwrap().get(&id).copied());
+        // Until the fill lets go: a helper named but not yet created is removed once it is.
+        for _ in 0..50 {
+            let helper = self
+                .current
+                .lock()
+                .unwrap()
+                .as_ref()
+                .filter(|c| c.id == id)
+                .map(|c| c.helper.clone());
+            let Some(helper) = helper else {
+                break;
+            };
+            let _ = container::remove_container(runtime, &helper);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        waited
+    }
+
+    /// After a stopped first fill and the end of its sandbox: the half install is thrown away
+    /// when nothing mounts it and no other fill is under way (otherwise the record's missing
+    /// stamp keeps it out of every other sandbox, and the start's sweep removes it). A refresh
+    /// keeps the copy it had.
+    pub fn discard(&self, runtime: Runtime, data: &Path, waited: Waiting) -> bool {
+        if waited.refresh {
+            return false;
+        }
+        // The stopped fill lets go of its turn as soon as its helper is gone.
+        let mut turn = None;
+        for _ in 0..100 {
+            if let Ok(guard) = self.filling.try_lock() {
+                turn = Some(guard);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let Some(_turn) = turn else {
+            return false;
+        };
+        let volume = waited.family.volume(&container::name_prefix());
+        let mut stamps = Stamps::load(data);
+        if stamps.get(&volume).is_some() || volume_state(runtime, &volume) != Volume::Ours {
+            return false;
+        }
+        let removed = container::run_cmd(
+            container::runtime_program(runtime),
+            &["volume", "rm", "--", &volume],
+            CMD_TIMEOUT,
+        )
+        .is_ok();
+        if removed && stamps.1.remove(&volume).is_some() {
+            let _ = stamps.save(data);
+        }
+        removed
+    }
+
+    fn take_stopped(&self, id: Uuid) -> bool {
+        self.stopped.lock().unwrap().remove(&id)
+    }
+
     /// Held while a sandbox starts: the volumes its plan chose are not swept before they are
     /// mounted (a runtime makes an unlabelled volume of a missing name at `run`).
     pub fn starting(&self) -> RwLockReadGuard<'_, ()> {
@@ -432,7 +583,8 @@ impl Shared {
         plan
     }
 
-    /// Fills or refreshes the shared install a sandbox waits for. Nothing to do is no error.
+    /// Fills or refreshes the shared install a sandbox waits for. Nothing to do is no error; a
+    /// fill its person stopped is `FillError::stopped`, whatever the fill came to.
     pub fn prepare(
         &self,
         runtime: Runtime,
@@ -440,10 +592,61 @@ impl Shared {
         app_tag: &str,
         id: Uuid,
     ) -> Result<(), FillError> {
-        let Some(waiting) = self.waiting.lock().unwrap().remove(&id) else {
+        let waiting = self.waiting.lock().unwrap().remove(&id);
+        if self.take_stopped(id) {
+            return Err(FillError::stopped());
+        }
+        let Some(waiting) = waiting else {
             return Ok(());
         };
+        self.preparing.lock().unwrap().insert(id, waiting);
+        let result = self.fill_for(runtime, data, app_tag, id, waiting);
+        self.preparing.lock().unwrap().remove(&id);
+        if self.take_stopped(id) {
+            return Err(FillError::stopped());
+        }
+        result
+    }
+
+    fn fill_for(
+        &self,
+        runtime: Runtime,
+        data: &Path,
+        app_tag: &str,
+        id: Uuid,
+        waiting: Waiting,
+    ) -> Result<(), FillError> {
         let _one = self.filling.lock().unwrap_or_else(PoisonError::into_inner);
+        let helper = format!(
+            "{}agent-fill-{}-{}",
+            container::name_prefix(),
+            waiting.family.id(),
+            &Uuid::new_v4().simple().to_string()[..8]
+        );
+        // Named before it runs, and the stop asked after: a stop either finds the helper to
+        // remove or is seen here.
+        *self.current.lock().unwrap() = Some(Current {
+            family: waiting.family,
+            helper: helper.clone(),
+            id,
+        });
+        let result = self.fill_turn(runtime, data, app_tag, id, waiting, &helper);
+        *self.current.lock().unwrap() = None;
+        result
+    }
+
+    fn fill_turn(
+        &self,
+        runtime: Runtime,
+        data: &Path,
+        app_tag: &str,
+        id: Uuid,
+        waiting: Waiting,
+        helper: &str,
+    ) -> Result<(), FillError> {
+        if self.stopped.lock().unwrap().contains(&id) {
+            return Err(FillError::stopped());
+        }
         let volume = waiting.family.volume(&container::name_prefix());
         let mut stamps = Stamps::load(data);
         let now = now();
@@ -454,6 +657,7 @@ impl Shared {
         let failed = |detail: String| FillError {
             said: waiting.failed(),
             detail,
+            stopped: false,
         };
         // The record loses the stamp while the helper writes: a fill cut off by a quit or a
         // crash leaves a volume that is mounted nowhere but in the next sandbox of its own
@@ -462,7 +666,7 @@ impl Shared {
         if before.is_some() {
             stamps.save(data).map_err(failed)?;
         }
-        match fill(runtime, waiting.family, &volume, app_tag, now) {
+        match fill(runtime, waiting.family, &volume, app_tag, now, helper) {
             Ok(stamp) => {
                 // Read again: other sandboxes started during the fill and noted their use.
                 let mut stamps = Stamps::load(data);
@@ -473,7 +677,9 @@ impl Shared {
                 // An installer that stops with an error leaves the copy it found (the makers'
                 // installers download first, then switch), so a refresh keeps its old stamp
                 // and is tried again by the next start.
+                // A stopped one alike.
                 if let Some(before) = before {
+                    let mut stamps = Stamps::load(data);
                     stamps.0.insert(volume, before);
                     let _ = stamps.save(data);
                 }
@@ -556,24 +762,42 @@ fn create_volume(runtime: Runtime, family: Family, volume: &str) -> Result<(), S
 /// capabilities, and a sandbox may run as any user), then the stamp. What the installer prints
 /// stays in the helper but its last lines when it fails: the core reads only so much of it.
 /// The helper's root has no capabilities, so `tar` must not give files the owner the archive
-/// names (Codex's does, and failed with "Cannot change ownership").
+/// names (Codex's does, and failed with "Cannot change ownership"). Each step is written to
+/// `STEP_FILE` before it runs, for `Shared::progress`.
 fn fill_script(family: Family) -> String {
+    let installer = stand_in().unwrap_or_else(|| family.installer().to_owned());
     format!(
         r#"set -euo pipefail
 export HOME="$1" TAR_OPTIONS=--no-same-owner
 cd "$HOME"
+echo download > {STEP_FILE}
 if ! ( {installer} ) >/tmp/align52-install.log 2>&1; then tail -n 5 /tmp/align52-install.log >&2; exit 1; fi
+echo check > {STEP_FILE}
 version=$("$HOME/{program}" --version 2>/dev/null | head -n 1 | tr -cd '[:alnum:] ._()+-' | cut -c1-64)
 [ -n "$version" ]
+echo finish > {STEP_FILE}
 chmod -R a+rX "$HOME"
 printf 'agent=%s\nversion=%s\nfilled=%s\n' "$2" "$version" "$3" > "$HOME/{STAMP_FILE}"
 chmod a+r "$HOME/{STAMP_FILE}"
 printf '{STAMP_MARK}\n'
 cat "$HOME/{STAMP_FILE}"
 "#,
-        installer = family.installer(),
         program = family.program(),
     )
+}
+
+/// A test's stand-in for the makers' installers, so a fill can be stopped with no download.
+#[cfg(test)]
+static STAND_IN: Mutex<Option<String>> = Mutex::new(None);
+
+#[cfg(test)]
+fn stand_in() -> Option<String> {
+    STAND_IN.lock().unwrap().clone()
+}
+
+#[cfg(not(test))]
+fn stand_in() -> Option<String> {
+    None
 }
 
 /// Pure argv builder for the helper container that fills a volume. It is the only container
@@ -627,13 +851,8 @@ fn fill(
     volume: &str,
     app_tag: &str,
     now: u64,
+    helper: &str,
 ) -> Result<Stamp, String> {
-    let helper = format!(
-        "{}agent-fill-{}-{}",
-        container::name_prefix(),
-        family.id(),
-        &Uuid::new_v4().simple().to_string()[..8]
-    );
     // A helper of an app that quit mid-fill still runs in the runtime: two installers must not
     // write the same volume.
     let leftover = format!(
@@ -651,11 +870,11 @@ fn fill(
             let _ = container::remove_container(runtime, old);
         }
     }
-    let args = build_fill_args(runtime, family, volume, app_tag, &helper, now);
+    let args = build_fill_args(runtime, family, volume, app_tag, helper, now);
     let rest: Vec<&str> = args[1..].iter().map(String::as_str).collect();
     let out = container::run_cmd(&args[0], &rest, FILL_TIMEOUT).inspect_err(|_| {
         // A helper stopped at its time limit is still running in the runtime.
-        let _ = container::remove_container(runtime, &helper);
+        let _ = container::remove_container(runtime, helper);
     })?;
     Stamp::read(&String::from_utf8_lossy(&out), family, now)
         .ok_or_else(|| "The helper did not report what it installed.".to_owned())
@@ -977,6 +1196,154 @@ mod tests {
         assert!(left.get(&claude).is_none() && left.get(&codex).is_some());
         assert!(shared.sweep(rt, data.path()).is_empty());
         container::run_cmd(docker, &["volume", "rm", "--", &codex], CMD_TIMEOUT).unwrap();
+    }
+
+    #[test]
+    fn a_fill_tells_its_step_and_the_bytes_so_far_and_nothing_else() {
+        assert_eq!(
+            Progress::parse("download\n86016\t/opt/align52/agents/claude\n"),
+            Some(Progress {
+                step: "download".into(),
+                bytes: Some(86016 * 1024),
+            })
+        );
+        assert_eq!(
+            Progress::parse("check\n"),
+            Some(Progress {
+                step: "check".into(),
+                bytes: None,
+            })
+        );
+        // Before the script's first step, or anything else: nothing.
+        assert_eq!(Progress::parse("\n4\t/opt\n"), None);
+        assert_eq!(Progress::parse("50 %\n"), None);
+        let script = fill_script(Family::Codex);
+        let steps: Vec<_> = ["download", "check", "finish"]
+            .map(|s| script.find(&format!("echo {s} > {STEP_FILE}")).unwrap())
+            .into();
+        assert!(steps.is_sorted());
+    }
+
+    /// A stopped fill against a real Docker, with a stand-in installer that writes 40 MB and then
+    /// waits: `A52RT_SANDBOX_PREFIX=a52dev-sbx2-` and `cargo test --lib against_docker -- --ignored`.
+    #[test]
+    #[ignore = "needs Docker and a throwaway prefix"]
+    fn a_stopped_fill_against_docker() {
+        let prefix = container::name_prefix();
+        assert!(prefix.starts_with("a52dev-"), "set a throwaway prefix");
+        let (rt, docker) = (Runtime::Docker, "docker");
+        *STAND_IN.lock().unwrap() =
+            Some("head -c 41943040 /dev/zero > \"$HOME/part\"; sleep 600".into());
+        let data = tempfile::tempdir().unwrap();
+        let volume = Family::Claude.volume(&prefix);
+        create_volume(rt, Family::Claude, &volume).unwrap();
+        let shared = std::sync::Arc::new(Shared::default());
+        shared.set(true);
+        let first = Waiting {
+            family: Family::Claude,
+            refresh: false,
+        };
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        // Two sandboxes mount the half install while it is filled, as their plans have them.
+        let mount = format!("{volume}:/opt/align52/agents/claude:ro,nocopy");
+        let sandboxes = [format!("{prefix}sb-a"), format!("{prefix}sb-b")];
+        for name in &sandboxes {
+            container::run_cmd(
+                docker,
+                &[
+                    "run",
+                    "-d",
+                    "--rm",
+                    "--name",
+                    name,
+                    "-v",
+                    &mount,
+                    "--entrypoint",
+                    "sleep",
+                    HELPER_IMAGE,
+                    "600",
+                ],
+                CMD_TIMEOUT,
+            )
+            .unwrap();
+        }
+        let helpers = || {
+            let filter = format!("name=^{prefix}agent-fill-claude-");
+            container::run_cmd(docker, &["ps", "-aq", "--filter", &filter], CMD_TIMEOUT)
+                .map(|out| String::from_utf8_lossy(&out).split_whitespace().count())
+                .unwrap()
+        };
+        let prepare = |id: Uuid| {
+            let (shared, data) = (shared.clone(), data.path().to_owned());
+            shared.wait(id, first);
+            std::thread::spawn(move || shared.prepare(rt, &data, "a52dev", id))
+        };
+        let first_fill = prepare(a);
+        // The progress says the step and grows to the stand-in's 40 MB.
+        let mut seen = None;
+        for _ in 0..120 {
+            seen = shared.progress(rt, a).filter(|p| p.bytes >= Some(40 << 20));
+            if seen.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        assert_eq!(seen.unwrap().step, "download");
+        let second_fill = prepare(b);
+        std::thread::sleep(Duration::from_millis(500));
+        // B waits its turn and is told the same fill's progress.
+        assert_eq!(
+            shared.progress(rt, b).map(|p| p.step),
+            Some("download".into())
+        );
+
+        assert_eq!(shared.stop(rt, a), Some(first));
+        assert!(first_fill.join().unwrap().unwrap_err().stopped);
+        // B is not stopped with it: it takes its turn and fills from the start itself.
+        let mut b_fills = false;
+        for _ in 0..60 {
+            b_fills = shared
+                .current
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|c| c.id == b);
+            if b_fills && helpers() == 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        assert!(b_fills);
+        // A's end: its container goes, and B still mounts the half install, so it stays.
+        container::remove_container(rt, &sandboxes[0]).unwrap();
+        assert!(!shared.discard(rt, data.path(), first));
+
+        assert_eq!(shared.stop(rt, b), Some(first));
+        assert!(second_fill.join().unwrap().unwrap_err().stopped);
+        assert_eq!(helpers(), 0);
+        container::remove_container(rt, &sandboxes[1]).unwrap();
+        // Nothing half counts as filled, the half install is thrown away, and nothing is held.
+        assert!(Stamps::load(data.path()).get(&volume).is_none());
+        assert!(shared.discard(rt, data.path(), first));
+        assert_eq!(volume_state(rt, &volume), Volume::Missing);
+        assert!(shared.starting.try_write().is_ok() && shared.filling.try_lock().is_ok());
+        assert!(
+            shared.preparing.lock().unwrap().is_empty() && shared.current.lock().unwrap().is_none()
+        );
+        // The next start fills again: its plan makes the volume and waits for a first fill.
+        let plan = shared.plan(
+            rt,
+            data.path(),
+            &ImageAgents {
+                glibc: true,
+                has: Vec::new(),
+            },
+            Some("claude"),
+        );
+        assert_eq!(plan.wait, Some(first));
+        assert_eq!(volume_state(rt, &volume), Volume::Ours);
+        *STAND_IN.lock().unwrap() = None;
+        container::run_cmd(docker, &["volume", "rm", "--", &volume], CMD_TIMEOUT).unwrap();
     }
 
     #[test]

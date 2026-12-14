@@ -47,7 +47,7 @@ export async function startSandboxRequest(
   pick?: SessionPick,
   prompt?: string,
   shown?: (tabId: string) => void,
-): Promise<{ target: string; tabId: string; attempt: string; sandbox: SandboxSummary }> {
+): Promise<{ target: string; tabId: string; attempt: string; sandbox: SandboxSummary; stopped?: boolean }> {
   return enterSandbox(project, agent, await openSandbox(project, agent), pick, prompt, shown);
 }
 
@@ -90,7 +90,7 @@ export async function enterSandbox(
   pick?: SessionPick,
   prompt?: string,
   shown?: (tabId: string) => void,
-): Promise<{ target: string; tabId: string; attempt: string; sandbox: SandboxSummary }> {
+): Promise<{ target: string; tabId: string; attempt: string; sandbox: SandboxSummary; stopped?: boolean }> {
   const tabId = uuid7();
   const launch = {
     target: env.id,
@@ -116,11 +116,35 @@ export async function enterSandbox(
     envStore.beginConnect(env.id, `prepare-${sandbox.id}`);
     shown?.(tabId);
     let said: string | null = null;
+    let stopped = false;
+    // How far the fill is, every second while it runs: its step, and the bytes so far.
+    const ask = setInterval(() => {
+      void call('host.sandbox_prepare_progress', { sandbox: sandbox.id })
+        .then((res) => {
+          const now = envStore.preparing.get(env.id);
+          if (!now || now.done || !res?.progress) return;
+          envStore.preparing.set(env.id, { ...now, progress: res.progress });
+          redraw();
+        })
+        .catch(() => {});
+    }, 1000);
     try {
-      said = (await call('host.sandbox_prepare', { sandbox: sandbox.id }))?.said ?? null;
+      const res = await call('host.sandbox_prepare', { sandbox: sandbox.id });
+      said = res?.said ?? null;
+      stopped = !!res?.stopped || !!envStore.preparing.get(env.id)?.stopping;
     } catch (e) {
       // An app without the call has nothing to fill; the start goes on either way.
       if (!(e instanceof CallError && e.code === 'unknown')) said = e instanceof Error ? e.message : String(e);
+    } finally {
+      clearInterval(ask);
+    }
+    if (stopped) {
+      // The person stopped it, and the stop ended the sandbox: nothing connects, nothing is said.
+      sessionStorage.removeItem('align52.environment.launch');
+      envStore.preparing.delete(env.id);
+      envStore.clearRemoteTab(env.id, tabId);
+      redraw();
+      return { target: env.id, tabId, attempt: '', sandbox, stopped: true };
     }
     envStore.preparing.set(env.id, { ...row, done: true, said });
     redraw();
@@ -134,6 +158,23 @@ export async function enterSandbox(
     throw error;
   }
   return { target: env.id, tabId, attempt, sandbox };
+}
+
+/** The person pressed Stop at "Getting {agent} ready for sandboxes": the fill stops and the sandbox ends. The waiting
+ *  `host.sandbox_prepare` then answers `stopped`, and `enterSandbox` closes the session's tab. */
+export async function stopPreparing(target: string) {
+  const row = envStore.preparing.get(target);
+  if (!row || row.done || row.stopping) return;
+  envStore.preparing.set(target, { ...row, stopping: true });
+  redraw();
+  try {
+    await call('host.sandbox_prepare_stop', { sandbox: target });
+  } catch (e) {
+    const now = envStore.preparing.get(target);
+    if (now) envStore.preparing.set(target, { ...now, stopping: false });
+    redraw();
+    throw e;
+  }
 }
 
 const OPEN_DIFF_KEY = 'align52.sandbox.openDiff';

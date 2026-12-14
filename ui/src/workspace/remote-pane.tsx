@@ -20,7 +20,9 @@ import {
   rolloutErrorMessage,
 } from './environments.ts';
 import { answerEnvironmentPrompt, cancelEnvironment } from './environments-live.ts';
-import { preparingStage, sandboxNetworkLabel } from './sandbox.ts';
+import { fillStopWords, preparingStage, sandboxNetworkLabel } from './sandbox.ts';
+import { stopPreparing } from './sandbox-live.ts';
+import { fail } from '../page.ts';
 import { Mark } from '../kit/index.ts';
 import { type SetupView, setupStrip, setupWords } from './agent-setup.ts';
 
@@ -78,8 +80,9 @@ export function RolloutPane({
     { name: 'Connected', detail: env.name, done: rollout.done.ready, active: activeStep === 4 },
   ].map((s, i) => ({ ...s, num: String(i + 1).padStart(2, '0') }));
 
-  // A fill has no attempt to cancel; the connection after it has.
+  // A fill has no attempt to cancel; the connection after it has. The fill has its own stop, with what it means.
   const connecting = rollout.phase !== 'ready' && rollout.phase !== 'failed' && !prep?.active;
+  const stop = preparing && prep?.active ? fillStopWords(preparing.name, preparing.refresh) : null;
 
   return (
     <section class="rt-pane" data-rollout={rollout.target} data-phase={rollout.phase} aria-label={`Connecting to ${env.name}`}>
@@ -100,6 +103,15 @@ export function RolloutPane({
               {s.said && <div class="rt-fail-body" role="listitem"><Failed>{s.said}</Failed></div>}
             </Fragment>
           ))}
+        </div>
+      )}
+      {stop && (
+        <div class="rt-pane-foot rt-fill-stop">
+          <ActionKey rank="quiet" tone="gone" type="button" class="rt-quiet" disabled={!!preparing?.stopping}
+            onClick={() => void stopPreparing(rollout.target).catch(fail)}>
+            {stop.key}
+          </ActionKey>
+          <span class="rt-fill-means" title={stop.means}>{stop.means}</span>
         </div>
       )}
       {connecting && (

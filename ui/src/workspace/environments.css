@@ -117,6 +117,9 @@
 .rt-stage-mark{display:inline-grid;place-items:center;width:16px;height:16px;color:var(--fg2)}
 .rt-stage-mark .i{width:14px;height:14px}
 .rt-pane-foot{display:flex;align-items:center;gap:var(--sp2);padding:var(--sp3) var(--sp4)}
+/* A fill's stop: the key and what it means, in one row; the sentence gives way to an ellipsis, in full on hover. */
+.rt-fill-stop .key{flex:none}
+.rt-fill-means{min-width:0;font:var(--f-small);color:var(--fg2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .rt-fail-body{display:flex;flex-direction:column;gap:var(--sp2);padding:var(--sp4)}
 
 .rt-prompt-body{display:flex;flex-direction:column;align-items:flex-start;padding:var(--sp4);max-width:520px;width:100%}

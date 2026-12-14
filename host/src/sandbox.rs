@@ -118,11 +118,36 @@ impl HostSandboxes {
             // page connects. A fill that fails is one sentence; the start goes on either way.
             "host.sandbox_prepare" => {
                 let id = parse_uuid(args, "sandbox")?;
-                let said = manager.prepare_agent(id).err().map(|failed| {
+                let failed = manager.prepare_agent(id).err();
+                if failed.as_ref().is_some_and(|f| f.stopped) {
+                    return Ok(json!({ "said": null, "stopped": true }));
+                }
+                let said = failed.map(|failed| {
                     eprintln!("align52-app: sandbox agent fill: {}", failed.detail);
                     failed.said
                 });
                 Ok(json!({ "said": said }))
+            }
+            // How far that fill is: its step and the bytes in the install so far, or null.
+            "host.sandbox_prepare_progress" => {
+                let id = parse_uuid(args, "sandbox")?;
+                Ok(json!({ "progress": manager.agent_progress(id) }))
+            }
+            // The person stopped that fill: its helper goes, the sandbox ends, and a first fill's
+            // half install is thrown away unless another sandbox mounts it. A sandbox waiting for
+            // the same agent goes on and fills it itself.
+            "host.sandbox_prepare_stop" => {
+                let id = parse_uuid(args, "sandbox")?;
+                let waited = manager.stop_agent_fill(id);
+                let host = app.state::<Host>();
+                let (existed, labels) = host.targets.detach_sandbox(id);
+                let outcome = manager.end(id).map_err(|why| Error::new(Code::Failed, why));
+                host.targets.finish_sandbox_detach(app, existed, labels);
+                let _ = host.targets.emit_environments(app);
+                emit_sandboxes(app, manager);
+                let discarded = waited.is_some_and(|(runtime, waited)| manager.discard_agent_fill(runtime, waited));
+                let sandbox = outcome?;
+                Ok(json!({ "sandbox": sandbox, "discarded": discarded }))
             }
             "host.sandbox_end" => {
                 let id = parse_uuid(args, "sandbox")?;
