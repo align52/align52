@@ -231,8 +231,9 @@ export function LimitsPanel({ limits, at, zone, running }: { limits: Placed[]; a
   // An agent's accounts, where the service told more than one apart (accounts.ts): each its own group of rows under a
   // quiet line with its name, the account the foot's ring shows first. With one account nothing is grouped or named.
   const agents = byAgent(limits).map(({ agent, accounts }) => {
-    const several = accounts.length > 1;
-    const groups = (several ? accountOrder(accounts) : accounts).map((a) => ({ account: several ? a.account : undefined, current: several && !!a.current, on: several ? a.on ?? [] : [], rows: limitRows(a) })).filter((g) => g.rows.length);
+    // An account with nothing known makes no group; with one account known nothing is grouped or named.
+    const known = accounts.filter((a) => limitRows(a).length), several = known.length > 1;
+    const groups = (several ? accountOrder(known) : known).map((a) => ({ account: several ? a.account : undefined, current: several && !!a.current, on: several ? a.on ?? [] : [], rows: limitRows(a) })).filter((g) => g.rows.length);
     return { agent, groups, rows: groups.flatMap((g) => g.rows) };
   }).filter((a) => a.rows.length);  if (!agents.length) return null;
   const split = agents.some((a) => a.rows.some((r) => r.elsewhere !== undefined));

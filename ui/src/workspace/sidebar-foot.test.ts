@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { AgentLimits, UsageLimit } from '../../../core/proto/protocol.ts';
 import { CLOSE_KEY, MORE_KEY, RING_KEY, accountOrder, foldLines, footFit, footRings, ringAccount, ringWords, signedIn } from './sidebar-foot.ts';
-import { byAgent, type Limits, type Placed } from './accounts.ts';
+import { byAgent, type Placed } from './accounts.ts';
 import { DAY, HOUR, MINUTE } from './statistics-usage.ts';
 
 const plain = (s: string) => s.replace(/ /g, ' ');
@@ -120,7 +120,7 @@ test('the "+N" key names each folded agent with its weekly reading', () => {
 
 // ——— Two accounts for one agent ———
 
-const account = (id: string, key: string, weekly: number | null, extra: Partial<Limits> = {}, resets: number | null = null, read = AT): Limits =>
+const account = (id: string, key: string, weekly: number | null, extra: Partial<AgentLimits> = {}, resets: number | null = null, read = AT): AgentLimits =>
   ({ ...agent(id, weekly === null ? [used('five_hour', 'five_hour', 40, null)] : [{ ...used('weekly', 'seven_day', weekly, resets), read }]), account: { key, name: key + '@example.com' }, ...extra });
 
 test('the ring shows the account used most below 100 %, the next one once it is full, and the one that resets first when all are', () => {
@@ -175,7 +175,7 @@ test('entries from more than one machine group by agent, then by account; one ac
 
 // ——— Accounts on more than one machine ———
 
-const far = (l: Limits, from = 'WSL Ubuntu'): Placed => ({ ...l, from });
+const far = (l: AgentLimits, from = 'WSL Ubuntu'): Placed => ({ ...l, from });
 
 test('another machine joins only with a named account; this machine\'s entries stay as they are', () => {
   // A nameless figure from another machine belongs to nobody anyone can say: left out, never a second account.
@@ -210,4 +210,35 @@ test('one account read on two machines is one: the newer reading wins, and a mac
   const studio = far(account('claude', 'studio', 70));
   assert.equal(footRings([older, studio], AT, 0)[0]!.accounts!.length, 2);
   assert.equal(footRings([older], AT, 0)[0]!.accounts, undefined);
+});
+
+test('one account on two machines joins window by window: the newer reading of each wins, a window one machine knows stays', () => {
+  const here = { ...agent('claude', [{ ...used('weekly', 'seven_day', 40, null), read: AT - HOUR }, used('model', 'Fable', 31, null)]), account: { key: 'ada', name: 'ada@example.com' }, current: true };
+  const there = far({ ...agent('claude', [{ ...used('weekly', 'seven_day', 55, null), read: AT }, used('five_hour', 'five_hour', 20, null)]), account: { key: 'ada', name: 'ada@example.com' } });
+  const [one] = byAgent([here, there]);
+  assert.deepEqual(one!.accounts[0]!.windows.map((w) => [w.name, (w.state as { percent: number }).percent]), [['seven_day', 55], ['Fable', 31], ['five_hour', 20]]);
+  const [ring] = footRings([here, there], AT, 0);
+  assert.equal(ring!.accounts, undefined, 'one account: not grouped');
+  assert.deepEqual([ring!.week.used, ...ring!.others.map((o) => o.label)], [55, 'Five hours', 'Fable']);
+});
+
+test('the split into this device and elsewhere stays only where this machine\'s own reading won', () => {
+  const key = { key: 'ada', name: 'ada@example.com' };
+  const here = { ...agent('claude', [{ ...used('weekly', 'seven_day', 40, null), read: AT - HOUR, elsewhere: 10 }, { ...used('five_hour', 'five_hour', 30, null), read: AT, elsewhere: 12 }]), account: key, current: true };
+  const there = far({ ...agent('claude', [{ ...used('weekly', 'seven_day', 55, null), read: AT, elsewhere: 5 }, { ...used('five_hour', 'five_hour', 25, null), read: AT - HOUR, elsewhere: 3 }]), account: key });
+  const [ring] = footRings([here, there], AT, 0);
+  // The week came from the other machine: its share, no split. The five hours are this machine's: split as read here.
+  assert.deepEqual([ring!.week.used, ring!.week.here, ring!.week.elsewhere], [55, undefined, undefined]);
+  assert.deepEqual([ring!.others[0]!.used, ring!.others[0]!.here, ring!.others[0]!.elsewhere], [30, 18, 12]);
+});
+
+test('an account with no known figure holds no ring and makes no group', () => {
+  const empty = { ...agent('claude', []), account: { key: 'new', name: 'new@example.com' }, current: true };
+  // The account signed in now, before its first reading, beside one with figures: one account known, so no grouping.
+  const [ring] = footRings([empty, account('claude', 'ada', 40)], AT, 0);
+  assert.equal(ring!.used, 40);
+  assert.equal(ring!.accounts, undefined);
+  // Its agent's only entry, with nothing known: no ring.
+  assert.deepEqual(footRings([empty], AT, 0), []);
+  assert.deepEqual(footRings([agent('codex', [])], AT, 0), []);
 });

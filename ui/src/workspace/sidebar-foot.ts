@@ -60,7 +60,9 @@ export function footRings(limits: readonly Placed[] | undefined, at: number, zon
     if (shown < 0) return [];
     const figures = (r: Read) => ({ week: r.week ? limit('Weekly', r.week, at, zone) : null, others: r.rows.filter((x) => x !== r.week).map((x) => limit(x.label, x, at, zone)) });
     const it = reads[shown]!, { week, others } = figures(it), first = week!;
-    const several = reads.length > 1 ? [it, ...reads.filter((r) => r !== it && r.rows.length)].map((r): FootAccount =>
+    // An account with nothing known (the one signed in now, before its first reading) holds no ring and makes no group.
+    const known = reads.filter((r) => r.rows.length);
+    const several = known.length > 1 ? [it, ...known.filter((r) => r !== it)].map((r): FootAccount =>
       ({ key: r.entry.account?.key ?? '', name: r.entry.account?.name ?? '', current: !!r.entry.current, on: r.entry.on ?? [], ...figures(r) })) : undefined;
     return [{ agent, name: name(agent), used: Math.min(100, it.week!.used), week: first, others, lines: [first, ...others].map(limitLine),
       ...(several ? { accounts: several } : {}) }];

@@ -69,7 +69,8 @@ export function useLimits() {
 }
 
 export function WeeklyLimit({agent, limits}: {agent: string; limits?: AgentLimits[]}) {
-  const reading = limits?.find(l => l.agent === agent)?.windows.find(w => w.kind === 'weekly' && w.state.state === 'used')?.state;
+  // With more than one account, the one this machine's agent is signed in to now: the one a session started here uses.
+  const reading = (limits?.find(l => l.agent === agent && l.current) ?? limits?.find(l => l.agent === agent))?.windows.find(w => w.kind === 'weekly' && w.state.state === 'used')?.state;
   if (reading?.state !== 'used') return null;
   return <small class="session-weekly">Weekly <i aria-hidden="true" style={{'--used': reading.percent+'%'}}/>{percent(reading.percent)}</small>;
 }
