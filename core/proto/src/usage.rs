@@ -300,6 +300,26 @@ pub struct AgentLimits {
     /// words; absent where the provider gave none.
     #[serde(default)]
     pub provider: Option<ProviderReading>,
+    /// Whose limits these are, where the agent says who is signed in; absent while not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub account: Option<UsageAccount>,
+    /// The account this machine's agent is signed in to now. Only meaningful with `account`.
+    #[serde(default)]
+    pub current: bool,
+}
+
+/// An account of an agent's, as the agent names who is signed in. The
+/// limits list holds one entry per account of an agent; an entry without
+/// one is the only one of its agent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct UsageAccount {
+    /// Opaque and stable: the same on every machine for the same account;
+    /// never a secret and never made from one.
+    pub key: String,
+    /// What a person knows the account by: for Claude Code its email.
+    pub name: String,
 }
 
 /// What `get_usage` says of the week beyond its windows, read by field name;

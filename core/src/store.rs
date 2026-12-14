@@ -114,6 +114,7 @@ pub const MIGRATIONS: &[&str] = &[
          AND term.data->>'$.argv[#-1]' IN (t.data->>'text',' '||(t.data->>'text'),'--prompt='||(t.data->>'text'))
      );
      UPDATE meta SET rev=rev+1 WHERE changes()>0;",
+    SCHEMA_USAGE_ACCOUNTS,
 ];
 
 /// A SHA-256 digest: of a device key, a session token or a call's arguments.
@@ -2369,6 +2370,32 @@ CREATE TABLE IF NOT EXISTS usage_limit_history (
 ) STRICT;
 ";
 
+/// “Usage” (`usage.rs`): limits and their readings by agent and account,
+/// `''` where the agent named no account; and whom each agent's folder was
+/// last signed in as, its key and name only.
+const SCHEMA_USAGE_ACCOUNTS: &str = "
+CREATE TABLE usage_limits_new (agent TEXT NOT NULL, account TEXT NOT NULL, data TEXT NOT NULL,
+  PRIMARY KEY(agent, account)) STRICT;
+INSERT INTO usage_limits_new SELECT agent, '', data FROM usage_limits;
+DROP TABLE usage_limits;
+ALTER TABLE usage_limits_new RENAME TO usage_limits;
+CREATE TABLE usage_limit_history_new (
+  agent TEXT NOT NULL,
+  account TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  read INTEGER NOT NULL,
+  percent REAL NOT NULL,
+  resets INTEGER,
+  PRIMARY KEY(agent, account, kind, name, read)
+) STRICT;
+INSERT INTO usage_limit_history_new SELECT agent, '', kind, name, read, percent, resets FROM usage_limit_history;
+DROP TABLE usage_limit_history;
+ALTER TABLE usage_limit_history_new RENAME TO usage_limit_history;
+CREATE TABLE usage_accounts (agent TEXT NOT NULL, folder TEXT NOT NULL, key TEXT NOT NULL, name TEXT NOT NULL,
+  PRIMARY KEY(agent, folder)) STRICT;
+";
+
 type Follows = std::collections::HashMap<String, crate::usage::read::Follow>;
 type MessagesSeen = std::collections::HashMap<String, crate::usage::read::Count>;
 /// A turn's part: its agent, session, key and figures.
@@ -2562,28 +2589,84 @@ impl Tx<'_> {
         .collect()
     }
 
+    /// Every agent's limits, one row per account; an agent that named no
+    /// account has one row.
     pub(crate) fn usage_limits(&self) -> Result<Vec<align52_proto::AgentLimits>> {
         let mut q = self
             .db
-            .prepare_cached("SELECT data FROM usage_limits ORDER BY agent")?;
+            .prepare_cached("SELECT data FROM usage_limits ORDER BY agent, account")?;
         let rows = q.query_map([], |r| r.get::<_, String>(0))?;
         rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
     }
 
     pub(crate) fn usage_put_limits(&self, l: &align52_proto::AgentLimits) -> Result<()> {
+        let account = l.account.as_ref().map_or("", |a| a.key.as_str());
         self.db.execute(
-            "INSERT INTO usage_limits(agent, data) VALUES (?1, ?2)
-             ON CONFLICT(agent) DO UPDATE SET data=excluded.data",
-            params![l.agent, serde_json::to_string(l)?],
+            "INSERT INTO usage_limits(agent, account, data) VALUES (?1, ?2, ?3)
+             ON CONFLICT(agent, account) DO UPDATE SET data=excluded.data",
+            params![l.agent, account, serde_json::to_string(l)?],
         )?;
         Ok(())
     }
 
-    /// Persists one limit reading for `(agent, kind, name)` and keeps at most
-    /// [`crate::usage::limits::HISTORY_CAP`] newest readings for that window.
+    /// The account `key` takes the agent's limits that named no account,
+    /// with their readings: they were its own, read before it was named.
+    pub(crate) fn usage_adopt_limits(&self, agent: &str, key: &str) -> Result<()> {
+        self.db.execute(
+            "DELETE FROM usage_limits WHERE agent=?1 AND account=''",
+            [agent],
+        )?;
+        self.db.execute(
+            "UPDATE OR IGNORE usage_limit_history SET account=?2 WHERE agent=?1 AND account=''",
+            [agent, key],
+        )?;
+        self.db.execute(
+            "DELETE FROM usage_limit_history WHERE agent=?1 AND account=''",
+            [agent],
+        )?;
+        Ok(())
+    }
+
+    /// Whom `agent` was last signed in as in `folder`.
+    pub(crate) fn usage_account(
+        &self,
+        agent: &str,
+        folder: &str,
+    ) -> Result<Option<align52_proto::UsageAccount>> {
+        let mut q = self
+            .db
+            .prepare_cached("SELECT key, name FROM usage_accounts WHERE agent=?1 AND folder=?2")?;
+        let mut rows = q.query_map([agent, folder], |r| {
+            Ok(align52_proto::UsageAccount {
+                key: r.get(0)?,
+                name: r.get(1)?,
+            })
+        })?;
+        Ok(rows.next().transpose()?)
+    }
+
+    pub(crate) fn usage_put_account(
+        &self,
+        agent: &str,
+        folder: &str,
+        a: &align52_proto::UsageAccount,
+    ) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO usage_accounts(agent, folder, key, name) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(agent, folder) DO UPDATE SET key=excluded.key, name=excluded.name",
+            params![agent, folder, a.key, a.name],
+        )?;
+        Ok(())
+    }
+
+    /// Persists one limit reading for `(agent, account, kind, name)` and
+    /// keeps at most [`crate::usage::limits::HISTORY_CAP`] newest readings
+    /// for that window.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn usage_record_limit_reading(
         &self,
         agent: &str,
+        account: &str,
         kind: align52_proto::LimitKind,
         name: &str,
         read: u64,
@@ -2592,12 +2675,13 @@ impl Tx<'_> {
     ) -> Result<()> {
         let kind = crate::usage::limits::kind_key(kind);
         self.db.execute(
-            "INSERT INTO usage_limit_history(agent, kind, name, read, percent, resets)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(agent, kind, name, read)
+            "INSERT INTO usage_limit_history(agent, account, kind, name, read, percent, resets)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(agent, account, kind, name, read)
              DO UPDATE SET percent=excluded.percent, resets=excluded.resets",
             params![
                 agent,
+                account,
                 kind,
                 name,
                 read as i64,
@@ -2607,23 +2691,31 @@ impl Tx<'_> {
         )?;
         self.db.execute(
             "DELETE FROM usage_limit_history
-             WHERE agent=?1 AND kind=?2 AND name=?3
+             WHERE agent=?1 AND account=?2 AND kind=?3 AND name=?4
                AND read NOT IN (
                  SELECT read FROM usage_limit_history
-                 WHERE agent=?1 AND kind=?2 AND name=?3
+                 WHERE agent=?1 AND account=?2 AND kind=?3 AND name=?4
                  ORDER BY read DESC
-                 LIMIT ?4
+                 LIMIT ?5
                )",
-            params![agent, kind, name, crate::usage::limits::HISTORY_CAP as i64],
+            params![
+                agent,
+                account,
+                kind,
+                name,
+                crate::usage::limits::HISTORY_CAP as i64
+            ],
         )?;
         Ok(())
     }
 
     /// Seeds a pre-existing limit reading into history if that timestamp is
     /// not yet present.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn usage_seed_limit_reading(
         &self,
         agent: &str,
+        account: &str,
         kind: align52_proto::LimitKind,
         name: &str,
         read: u64,
@@ -2632,10 +2724,11 @@ impl Tx<'_> {
     ) -> Result<()> {
         let kind = crate::usage::limits::kind_key(kind);
         self.db.execute(
-            "INSERT OR IGNORE INTO usage_limit_history(agent, kind, name, read, percent, resets)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT OR IGNORE INTO usage_limit_history(agent, account, kind, name, read, percent, resets)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 agent,
+                account,
                 kind,
                 name,
                 read as i64,
@@ -2646,20 +2739,33 @@ impl Tx<'_> {
         Ok(())
     }
 
+    /// When the agent's other accounts than `account` were read, oldest
+    /// first: a reading of one between two of `account`'s means the person
+    /// switched accounts in between.
+    pub(crate) fn usage_other_accounts_read(&self, agent: &str, account: &str) -> Result<Vec<u64>> {
+        let mut q = self.db.prepare_cached(
+            "SELECT DISTINCT read FROM usage_limit_history
+             WHERE agent=?1 AND account<>?2 ORDER BY read ASC",
+        )?;
+        let rows = q.query_map([agent, account], |r| r.get::<_, i64>(0))?;
+        rows.map(|r| Ok(r?.max(0) as u64)).collect()
+    }
+
     /// Persisted readings of one limit window, oldest first.
     pub(crate) fn usage_limit_history(
         &self,
         agent: &str,
+        account: &str,
         kind: align52_proto::LimitKind,
         name: &str,
     ) -> Result<Vec<crate::usage::limits::LimitReading>> {
         let kind = crate::usage::limits::kind_key(kind);
         let mut q = self.db.prepare_cached(
             "SELECT read, percent, resets FROM usage_limit_history
-             WHERE agent=?1 AND kind=?2 AND name=?3
+             WHERE agent=?1 AND account=?2 AND kind=?3 AND name=?4
              ORDER BY read ASC",
         )?;
-        let rows = q.query_map([agent, kind, name], |r| {
+        let rows = q.query_map([agent, account, kind, name], |r| {
             let read: i64 = r.get(0)?;
             let percent: f64 = r.get(1)?;
             let resets: Option<i64> = r.get(2)?;

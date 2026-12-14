@@ -1056,6 +1056,8 @@ fn limit_elsewhere_accumulates_without_local_turns_skips_local_turns_persists_an
     let push_limit = |s: &mut Scene, read_ms: u64, percent: f64, resets: Time| {
         s.w.ok::<call::FixtureUsage>(&FixtureUsage {
             limits: vec![AgentLimits {
+                account: None,
+                current: false,
                 agent: "claude".into(),
                 plan: Some("max".into()),
                 limited: Some(true),
@@ -2077,6 +2079,8 @@ fn excludes_codex_auto_review_from_all_statistics_while_keeping_limits_and_store
     s.w.ok::<call::FixtureUsage>(&FixtureUsage {
         sessions: vec![mixed_session, review_only_today, review_only_yesterday],
         limits: vec![AgentLimits {
+            account: None,
+            current: false,
             agent: "codex".into(),
             plan: Some("pro".into()),
             limited: Some(false),

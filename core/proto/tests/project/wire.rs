@@ -262,6 +262,11 @@ pub fn calls(seen: &mut Vec<Name>) {
                 short: false,
             }],
             limits: vec![AgentLimits {
+                account: Some(UsageAccount {
+                    key: "5e1b0c8a2f7d4936".into(),
+                    name: "someone@example.com".into(),
+                }),
+                current: true,
                 agent: "claude".into(),
                 plan: Some("max".into()),
                 limited: Some(true),

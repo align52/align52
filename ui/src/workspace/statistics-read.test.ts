@@ -20,7 +20,7 @@ test('a count reads short in a row and whole where it stands alone; a share neve
 
 test('a limit is a meter with its reset and the time gone; an absent window is absent and an unknown one says why', () => {
   const at = Date.parse('2026-12-02T14:40:00Z');
-  const l: AgentLimits = { agent: 'claude', plan: 'max', limited: true, reading: false, provider: null, windows: [
+  const l: AgentLimits = { agent: 'claude', plan: 'max', limited: true, reading: false, provider: null, current: false, windows: [
     { kind: 'five_hour', name: 'five_hour', state: { state: 'absent' }, read: at, source: 'get_usage' },
     { kind: 'weekly', name: 'seven_day', state: { state: 'used', percent: 24.9, resets: at + 5 * DAY }, read: at, source: 'get_usage' },
     { kind: 'model', name: 'Fable', state: { state: 'used', percent: 17, resets: null }, read: at, source: 'get_usage' },

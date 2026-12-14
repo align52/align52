@@ -235,7 +235,15 @@ reading: boolean,
  * Claude Code's own reading of the week, as the provider's figures and
  * words; absent where the provider gave none.
  */
-provider: ProviderReading | null, };
+provider: ProviderReading | null,
+/**
+ * Whose limits these are, where the agent says who is signed in; absent while not known.
+ */
+account?: UsageAccount,
+/**
+ * The account this machine's agent is signed in to now. Only meaningful with `account`.
+ */
+current: boolean, };
 
 /**
  * Something an agent does only when the person lets it: a switch in its
@@ -2643,6 +2651,22 @@ part: string | null, joined: Joined, };
 export type UpdateFailureOperation = "check" | "download" | "install";
 
 export type UploadPage = { project_id?: ProjectId | null, name: string, offset: Offset, bytes: Array<number>, };
+
+/**
+ * An account of an agent's, as the agent names who is signed in. The
+ * limits list holds one entry per account of an agent; an entry without
+ * one is the only one of its agent.
+ */
+export type UsageAccount = {
+/**
+ * Opaque and stable: the same on every machine for the same account;
+ * never a secret and never made from one.
+ */
+key: string,
+/**
+ * What a person knows the account by: for Claude Code its email.
+ */
+name: string, };
 
 export type UsageArea = { name: string | null, by_agent: Record<string, number>, added: number, removed: number, commits: number, };
 

@@ -12,7 +12,7 @@ const AT = Date.parse('2026-12-14T16:40Z');
 const used = (kind: UsageLimit['kind'], name: string, percent: number, resets: number | null): UsageLimit =>
   ({ kind, name, state: { state: 'used', percent, resets }, read: AT, source: 'get_usage' });
 const agent = (id: string, windows: UsageLimit[], extra: Partial<AgentLimits> = {}): AgentLimits =>
-  ({ agent: id, plan: null, limited: true, reading: false, provider: null, windows, ...extra });
+  ({ agent: id, plan: null, limited: true, reading: false, provider: null, current: false, windows, ...extra });
 const shown = (limits: AgentLimits[] | undefined, zone = 0) =>
   footRings(limits, AT, zone).map(({ agent, name, used, lines }) => ({ agent, name, used, lines: lines.map(plain) }));
 

@@ -1469,6 +1469,7 @@ pub(crate) fn fixture(cx: &mut Cx, args: align52_proto::FixtureUsage) -> Result<
                 if let LimitState::Used { percent, resets } = w.state {
                     tx.usage_record_limit_reading(
                         &l.agent,
+                        l.account.as_ref().map_or("", |a| a.key.as_str()),
                         w.kind,
                         &w.name,
                         w.read.get(),

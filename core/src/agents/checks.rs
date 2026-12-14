@@ -54,9 +54,11 @@ pub fn detect(agent: &dyn Agent) -> AgentHealth {
     };
     // A command it has not got is not run: the program alone would start it.
     let checks = agent.detect();
+    // In the configuration folder its sessions run with.
+    let folder: Vec<_> = super::folder_word(agent.id()).into_iter().collect();
     let asked = |args: &'static [&'static str]| match args.is_empty() {
         true => Err(String::new()),
-        false => output(&start, args),
+        false => output_in(&start, args, LIMIT, &folder),
     };
     // A version only where it looks like one, with a number in it; through
     // the person's command, only where that ended well.
@@ -210,7 +212,8 @@ pub fn found(agent: &dyn Agent) -> AgentHealth {
 /// What an agent's commands said when a core last ran them, kept in the
 /// data folder so that the next core knows it without running them: whether
 /// it is signed in, and when that was said, and until when its tool said
-/// the person's plan or key is out of quota. Whom it is signed in as is not kept.
+/// the person's plan or key is out of quota. Whom it is signed in as is not
+/// kept here; the usage store keeps whose limits it last read, per folder.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Said {
     pub id: String,
@@ -341,7 +344,18 @@ pub fn keep(home: &Path, files: &[(&'static str, String)]) -> Result<(), String>
 
 /// Runs a probe in `cwd` and returns the arguments it adds to the run;
 /// `theirs` as [`super::Start`] has it.
-pub fn probe(mut probe: Probe, cwd: &Path, theirs: bool) -> Result<Vec<String>, String> {
+pub fn probe(probe: Probe, cwd: &Path, theirs: bool) -> Result<Vec<String>, String> {
+    probe_in(probe, cwd, theirs, &[])
+}
+
+/// [`probe`] with `env` beside the checks' environment: the configuration
+/// folder the agent's sessions run with ([`super::folder_word`]).
+pub fn probe_in(
+    mut probe: Probe,
+    cwd: &Path,
+    theirs: bool,
+    env: &[(&str, PathBuf)],
+) -> Result<Vec<String>, String> {
     let Some((name, args)) = probe.argv.split_first() else {
         return Err("the check names no program".into());
     };
@@ -352,7 +366,7 @@ pub fn probe(mut probe: Probe, cwd: &Path, theirs: bool) -> Result<Vec<String>, 
     };
     let program = program.ok_or_else(|| format!("Align52 could not find {name} on PATH."))?;
     let spawned = crate::sys::Tree::spawn(
-        command(&program, args, theirs)
+        command(&program, args, theirs, env)
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -402,12 +416,18 @@ pub fn probe(mut probe: Probe, cwd: &Path, theirs: bool) -> Result<Vec<String>, 
 /// `program` with `args` in the checks' environment. One that is the
 /// person's command (`theirs`) leads a process group of its own on Mac and
 /// Linux, which [`end`] ends whole: the agent its program started with it.
-fn command(program: &Path, args: &[impl AsRef<std::ffi::OsStr>], theirs: bool) -> Command {
+fn command(
+    program: &Path,
+    args: &[impl AsRef<std::ffi::OsStr>],
+    theirs: bool,
+    env: &[(&str, PathBuf)],
+) -> Command {
     let mut command = Command::new(program);
     command
         .args(args)
         .env_clear()
-        .envs(crate::terminal::environment_of_checks());
+        .envs(crate::terminal::environment_of_checks())
+        .envs(env.iter().map(|(k, v)| (k, v)));
     #[cfg(unix)]
     if theirs || crate::secrets::remote() {
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
@@ -418,17 +438,22 @@ fn command(program: &Path, args: &[impl AsRef<std::ffi::OsStr>], theirs: bool) -
 }
 
 /// Runs what starts the agent with `args`, and returns its exit code and
-/// what it printed on either output, within [`LIMIT`].
-fn output(start: &super::Start, args: &[&str]) -> Result<(Option<i32>, [String; 2]), String> {
-    output_with_limit(start, args, LIMIT)
-}
-
-/// Runs what starts the agent with `args`, and returns its exit code and
 /// what it printed on either output, within `limit`.
 pub(crate) fn output_with_limit(
     start: &super::Start,
     args: &[&str],
     limit: Duration,
+) -> Result<(Option<i32>, [String; 2]), String> {
+    output_in(start, args, limit, &[])
+}
+
+/// [`output_with_limit`] with `env` beside the checks' environment, as
+/// [`probe_in`] has it.
+pub(crate) fn output_in(
+    start: &super::Start,
+    args: &[&str],
+    limit: Duration,
+    env: &[(&str, PathBuf)],
 ) -> Result<(Option<i32>, [String; 2]), String> {
     let args = start
         .head
@@ -436,7 +461,7 @@ pub(crate) fn output_with_limit(
         .map(String::as_str)
         .chain(args.iter().copied());
     let spawned = crate::sys::Tree::spawn(
-        command(&start.program, &args.collect::<Vec<_>>(), start.theirs)
+        command(&start.program, &args.collect::<Vec<_>>(), start.theirs, env)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped()),
@@ -541,9 +566,10 @@ mod tests {
             head: vec![],
             theirs: false,
         };
-        let (code, [status, warning]) = output(
+        let (code, [status, warning]) = output_with_limit(
             &start,
             &["-c", r#"printf warning >&2; printf '{"loggedIn":true}'"#],
+            LIMIT,
         )
         .unwrap();
         assert_eq!(warning, "warning");

@@ -51,6 +51,55 @@ fn window_reset(prev: LimitReading, window_resets: Option<u64>, next: LimitReadi
     window_resets.is_none() && next.resets.is_none() && next.percent < prev.percent
 }
 
+/// Whether `next`, a reading of the same window as `prev`, can be the same
+/// account's window going on: not when its reset time moved by more than a
+/// few minutes or its share fell. A reading that cannot is read with whom
+/// the agent is signed in as before it is kept.
+pub fn continues(prev: &UsageLimit, next: &UsageLimit) -> bool {
+    let (
+        LimitState::Used {
+            percent: p1,
+            resets: r1,
+        },
+        LimitState::Used {
+            percent: p2,
+            resets: r2,
+        },
+    ) = (&prev.state, &next.state)
+    else {
+        return true;
+    };
+    let reading = |percent: f64, resets: Option<Time>, read: Time| LimitReading {
+        read: read.get(),
+        percent,
+        resets: resets.map(Time::get),
+    };
+    let a = reading(*p1, *r1, prev.read);
+    let b = reading(*p2, *r2, next.read);
+    // A status line rounds the share `get_usage` gives to the whole point.
+    !window_reset(a, a.resets, b) && *p2 + 1. >= *p1
+}
+
+/// Whom Claude Code's `auth status --json` says it is signed in as: an
+/// account with an email. Signed in with a key or through another provider,
+/// or not at all, it names none. The key is made from the maker and the
+/// email, never from a secret.
+pub fn claude_account(status: &str) -> Option<align52_proto::UsageAccount> {
+    let v: Value = serde_json::from_str(status.trim()).ok()?;
+    if v.get("loggedIn").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let email = v.get("email")?.as_str()?.trim();
+    if email.is_empty() || !email.contains('@') || email.len() > 320 {
+        return None;
+    }
+    let lower = email.to_lowercase();
+    Some(align52_proto::UsageAccount {
+        key: crate::agents::digest(&[b"claude", lower.as_bytes()]),
+        name: email.to_owned(),
+    })
+}
+
 /// Slices `readings` (sorted by `read ASC`) to the contiguous suffix belonging
 /// to the current window up to `current_read`.
 pub fn current_window(readings: &[LimitReading], current_read: u64) -> &[LimitReading] {
@@ -77,11 +126,18 @@ pub fn current_window(readings: &[LimitReading], current_read: u64) -> &[LimitRe
 /// elsewhere only when this device recorded no turn of that agent overlapping
 /// `(prev.read, next.read]`, summed within the current window. `None` until at
 /// least two readings exist in the window.
+///
+/// A turn does not say which account it was made on. Where the agent has
+/// more than one, `others` holds when its other accounts were read: two
+/// readings with one of another account between them are not compared,
+/// since the turns between them may be the other account's, and the later
+/// one starts the comparison again.
 pub fn elsewhere(
     readings: &[LimitReading],
     current_read: u64,
     current_percent: f64,
     turns: &[(u64, u64)],
+    others: &[u64],
 ) -> Option<f64> {
     let window = current_window(readings, current_read);
     if window.len() < 2 {
@@ -92,6 +148,10 @@ pub fn elsewhere(
         let (a, b) = (pair[0], pair[1]);
         let delta = b.percent - a.percent;
         if delta <= 0.0 || b.read <= a.read {
+            continue;
+        }
+        let switched = others.iter().any(|&o| o > a.read && o < b.read);
+        if switched {
             continue;
         }
         let local_turn = turns
@@ -905,15 +965,15 @@ mod tests {
             resets,
         };
         // Fewer than two readings in the window gives None.
-        assert_eq!(elsewhere(&[], 1_000, 10.0, &[]), None);
+        assert_eq!(elsewhere(&[], 1_000, 10.0, &[], &[]), None);
         assert_eq!(
-            elsewhere(&[r(1_000, 10.0, Some(50_000))], 1_000, 10.0, &[]),
+            elsewhere(&[r(1_000, 10.0, Some(50_000))], 1_000, 10.0, &[], &[]),
             None
         );
 
         // Two readings with no increase gives Some(0.0).
         let flat = [r(1_000, 10.0, Some(50_000)), r(2_000, 10.0, Some(50_000))];
-        assert_eq!(elsewhere(&flat, 2_000, 10.0, &[]), Some(0.0));
+        assert_eq!(elsewhere(&flat, 2_000, 10.0, &[], &[]), Some(0.0));
 
         // Consecutive readings with and without overlapping local turns, plus minor reset jitter.
         let readings = [
@@ -924,7 +984,7 @@ mod tests {
             r(5_000, 39.0, Some(50_000)), // +6, no local turn (turn starting at 5_100 is after)
         ];
         let turns = [(500, 1_000), (2_200, 2_500), (2_900, 3_100), (5_100, 5_400)];
-        let got = elsewhere(&readings, 5_000, 39.0, &turns).unwrap();
+        let got = elsewhere(&readings, 5_000, 39.0, &turns, &[]).unwrap();
         assert!((got - 14.0).abs() < 1e-9, "got {got}");
 
         // After the window resets at 50_000, first reading yields None, second starts fresh.
@@ -933,7 +993,7 @@ mod tests {
             r(2_000, 25.0, Some(50_000)),
             r(55_000, 3.0, Some(105_000)),
         ];
-        assert_eq!(elsewhere(&after_reset, 55_000, 3.0, &[]), None);
+        assert_eq!(elsewhere(&after_reset, 55_000, 3.0, &[], &[]), None);
 
         let two_after_reset = [
             r(1_000, 10.0, Some(50_000)),
@@ -941,7 +1001,7 @@ mod tests {
             r(55_000, 3.0, Some(105_000)),
             r(60_000, 9.5, Some(105_000)),
         ];
-        let got = elsewhere(&two_after_reset, 60_000, 9.5, &[]).unwrap();
+        let got = elsewhere(&two_after_reset, 60_000, 9.5, &[], &[]).unwrap();
         assert!((got - 6.5).abs() < 1e-9, "got {got}");
     }
 
@@ -957,6 +1017,7 @@ mod tests {
             for i in 0..(HISTORY_CAP as u64 + 12) {
                 tx.usage_record_limit_reading(
                     "claude",
+                    "",
                     LimitKind::Weekly,
                     "seven_day",
                     10_000 + i * 1_000,
@@ -972,7 +1033,7 @@ mod tests {
         let hist = store
             .begin()
             .unwrap()
-            .usage_limit_history("claude", LimitKind::Weekly, "seven_day")
+            .usage_limit_history("claude", "", LimitKind::Weekly, "seven_day")
             .unwrap();
         assert_eq!(hist.len(), HISTORY_CAP);
         assert_eq!(hist.first().unwrap().read, 10_000 + 12 * 1_000);

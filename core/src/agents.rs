@@ -852,6 +852,36 @@ pub(crate) fn omits_environment() -> bool {
         && std::env::var("ALIGN52_SANDBOX").as_deref() != Ok("1")
 }
 
+/// The configuration folder the person's command for the agent `id` names
+/// with a word `NAME=value`, which its sessions get
+/// ([`session_environment`]): Claude Code's `CLAUDE_CONFIG_DIR`, Codex's
+/// `CODEX_HOME`. None where it names none or where sessions do not get its
+/// words; its usage, its sign-in check and its limits then follow the
+/// folder its sessions run with.
+pub(crate) fn folder_word(id: &str) -> Option<(&'static str, PathBuf)> {
+    if omits_environment() {
+        return None;
+    }
+    folder_named(id, &command(find(id)?))
+}
+
+/// [`folder_word`] in `words`, a command for the agent `id`: a whole path
+/// only.
+pub(crate) fn folder_named(id: &str, words: &[String]) -> Option<(&'static str, PathBuf)> {
+    let name = match id {
+        "claude" => "CLAUDE_CONFIG_DIR",
+        "codex" => "CODEX_HOME",
+        _ => return None,
+    };
+    let (env, _) = command_parts(words);
+    // The last word of a name is the one the session gets.
+    let value = (env.iter().rev().filter_map(|w| w.split_once('=')))
+        .find(|(key, _)| *key == name)?
+        .1;
+    let path = PathBuf::from(value);
+    path.is_absolute().then_some((name, path))
+}
+
 pub(crate) fn session_environment(words: &[String]) -> Result<Vec<(String, String)>, String> {
     if omits_environment() {
         return Ok(Vec::new());

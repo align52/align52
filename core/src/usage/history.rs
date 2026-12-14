@@ -113,8 +113,11 @@ fn agy_root(home: &Path) -> PathBuf {
     home.join(".gemini").join("antigravity-cli")
 }
 
+/// Codex's folder: the one its start command names, as `usage::folder` has it.
 fn codex_root(home: &Path) -> PathBuf {
-    env_dir("CODEX_HOME").unwrap_or_else(|| home.join(".codex"))
+    (crate::agents::folder_word("codex").map(|(_, path)| path))
+        .or_else(|| env_dir("CODEX_HOME"))
+        .unwrap_or_else(|| home.join(".codex"))
 }
 
 fn opencode_db_path(home: &Path) -> PathBuf {

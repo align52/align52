@@ -28,9 +28,9 @@ use crate::serve::Core;
 use crate::{effects, questions};
 use align52_proto::{
     AgentLimits, Code, Empty, Error, Known, LimitKind, LimitSource, LimitState, PlanUsage, Project,
-    ProjectId, ProviderReading, ReadUsage, TerminalId, Time, Tokens, TurnUsage, UsageDay,
-    UsageInstrument, UsageLimit, UsagePeriod, UsageSession, UsageSource, UsageTurn, UsageView,
-    UsageWait,
+    ProjectId, ProviderReading, ReadUsage, TerminalId, Time, Tokens, TurnUsage, UsageAccount,
+    UsageDay, UsageInstrument, UsageLimit, UsagePeriod, UsageSession, UsageSource, UsageTurn,
+    UsageView, UsageWait,
 };
 use read::{Count, FileRead, Follow, Kind};
 use serde_json::Value;
@@ -99,9 +99,23 @@ struct Job {
     seen: HashMap<String, Count>,
 }
 
-/// The folders each agent keeps its sessions in. In a build with the test
-/// fixtures only the home folder decides, never a variable of the person's.
+/// The folders each agent keeps its sessions in, in the configuration
+/// folder they run with ([`folder`]).
 fn roots(kind: Kind) -> Vec<PathBuf> {
+    let base = folder(kind);
+    match kind {
+        Kind::Claude => vec![base.join("projects")],
+        Kind::Codex => vec![base.join("sessions"), base.join("archived_sessions")],
+        Kind::Agy => vec![base.join("antigravity-cli/brain")],
+    }
+}
+
+/// The configuration folder an agent's sessions run with: the one the
+/// person's command for it names ([`crate::agents::folder_word`]), else the
+/// core's own variable, else the usual place. In a build with the test
+/// fixtures only the home folder and that command decide, never a variable
+/// of the person's.
+pub(crate) fn folder(kind: Kind) -> PathBuf {
     let home = crate::terminal::home();
     let var = |name: &str| {
         (!cfg!(feature = "fixtures"))
@@ -109,17 +123,22 @@ fn roots(kind: Kind) -> Vec<PathBuf> {
             .flatten()
             .map(PathBuf::from)
     };
+    let named = || crate::agents::folder_word(kind.id()).map(|(_, path)| path);
     match kind {
-        Kind::Claude => {
-            let base = var("CLAUDE_CONFIG_DIR").unwrap_or_else(|| home.join(".claude"));
-            vec![base.join("projects")]
-        }
-        Kind::Codex => {
-            let base = var("CODEX_HOME").unwrap_or_else(|| home.join(".codex"));
-            vec![base.join("sessions"), base.join("archived_sessions")]
-        }
-        Kind::Agy => vec![home.join(".gemini/antigravity-cli/brain")],
+        Kind::Claude => named()
+            .or_else(|| var("CLAUDE_CONFIG_DIR"))
+            .unwrap_or_else(|| home.join(".claude")),
+        Kind::Codex => named()
+            .or_else(|| var("CODEX_HOME"))
+            .unwrap_or_else(|| home.join(".codex")),
+        Kind::Agy => home.join(".gemini"),
     }
+}
+
+/// The text an agent's folder is kept under, beside whom it was last
+/// signed in as.
+fn folder_key(agent: &str) -> String {
+    Kind::of(agent).map_or_else(String::new, |k| folder(k).display().to_string())
 }
 
 /// The key a file is followed under. A Codex file keeps it when Codex
@@ -590,6 +609,7 @@ fn store(
         changed |= merge_limits(
             tx,
             agent,
+            None,
             found.plan.clone(),
             None,
             found.limits.clone(),
@@ -675,18 +695,63 @@ fn store(
     Ok(changed)
 }
 
+/// The account a reading of `agent`'s is kept under: `who`, whom the agent
+/// said it is signed in as when it was read, then kept as its folder's
+/// last; else the folder's last known; else, while the agent has limits
+/// of a named account, the one read last. None: the agent named nobody.
+fn whose(
+    tx: &crate::store::Tx,
+    agent: &str,
+    who: Option<UsageAccount>,
+) -> crate::store::Result<Option<UsageAccount>> {
+    let folder = folder_key(agent);
+    if let Some(who) = who {
+        if tx.usage_account(agent, &folder)?.as_ref() != Some(&who) {
+            tx.usage_put_account(agent, &folder, &who)?;
+        }
+        return Ok(Some(who));
+    }
+    if let Some(last) = tx.usage_account(agent, &folder)? {
+        return Ok(Some(last));
+    }
+    let newest = |l: &AgentLimits| l.windows.iter().map(|w| w.read).max();
+    let named = tx.usage_limits()?.into_iter();
+    let named = named.filter(|l| l.agent == agent && l.account.is_some());
+    Ok(named.max_by_key(newest).and_then(|l| l.account))
+}
+
 /// Adds windows to an agent's limits, each replacing an older reading of
 /// the same window. A whole reading from `source` replaces that source's.
+/// They are the limits of `who`, as [`whose`] says; the first reading of a
+/// named account takes the limits the agent had without a name.
+#[allow(clippy::too_many_arguments)]
 fn merge_limits(
     tx: &crate::store::Tx,
     agent: &str,
+    who: Option<UsageAccount>,
     plan: Option<String>,
     limited: Option<bool>,
     windows: Vec<UsageLimit>,
     source: Option<LimitSource>,
     provider: Option<ProviderReading>,
 ) -> crate::store::Result<bool> {
-    let old = tx.usage_limits()?.into_iter().find(|l| l.agent == agent);
+    let account = whose(tx, agent, who)?;
+    let key = account.as_ref().map(|a| a.key.clone());
+    let acct = key.as_deref().unwrap_or("");
+    let mine: Vec<AgentLimits> = (tx.usage_limits()?.into_iter())
+        .filter(|l| l.agent == agent)
+        .collect();
+    let keyed = |l: &&AgentLimits| l.account.as_ref().map(|a| a.key.as_str()) == key.as_deref();
+    let mut old = mine.iter().find(keyed).cloned();
+    let mut adopted = false;
+    if old.is_none()
+        && let Some(key) = &key
+        && let Some(nameless) = mine.iter().find(|l| l.account.is_none())
+    {
+        tx.usage_adopt_limits(agent, key)?;
+        old = Some(nameless.clone());
+        adopted = true;
+    }
     let mut l = old.clone().unwrap_or_else(|| AgentLimits {
         agent: agent.into(),
         plan: None,
@@ -694,7 +759,11 @@ fn merge_limits(
         windows: vec![],
         reading: false,
         provider: None,
+        account: None,
+        current: false,
     });
+    l.account = account;
+    l.current = false;
     l.provider = provider.or(l.provider);
     if let Some(source) = source {
         l.windows.retain(|w| w.source != source);
@@ -717,6 +786,7 @@ fn merge_limits(
             if let LimitState::Used { percent, resets } = w.state {
                 tx.usage_seed_limit_reading(
                     agent,
+                    acct,
                     w.kind,
                     &w.name,
                     w.read.get(),
@@ -731,6 +801,7 @@ fn merge_limits(
         if let LimitState::Used { percent, resets } = w.state {
             tx.usage_record_limit_reading(
                 agent,
+                acct,
                 w.kind,
                 &w.name,
                 w.read.get(),
@@ -742,7 +813,7 @@ fn merge_limits(
     read::merge(&mut l.windows, windows);
     l.plan = plan.or(l.plan);
     l.limited = limited.or(l.limited);
-    if old.as_ref() == Some(&l) {
+    if !adopted && old.as_ref() == Some(&l) {
         return Ok(false);
     }
     tx.usage_put_limits(&l)?;
@@ -794,14 +865,27 @@ pub(crate) fn turn(cx: &mut Cx, args: TurnUsage) -> Result<(), Error> {
         return Err(invalid());
     }
     if !args.limits.is_empty() {
-        let limits = (args.limits.into_iter())
+        let limits: Vec<UsageLimit> = (args.limits.into_iter())
             .map(|l| UsageLimit { read: now, ..l })
             .collect();
-        let changed = effects::write(cx.core, |tx| {
-            merge_limits(tx, kind.id(), None, None, limits, None, None).map_err(effects::stored)
-        })?;
-        if changed {
-            self::changed(cx.core);
+        // A session's reading cannot say whose it is: the folder's last
+        // account's, unless it cannot be that account's window going on;
+        // then whom Claude Code is signed in as is read first.
+        let again = kind == Kind::Claude
+            && !cfg!(feature = "fixtures")
+            && effects::read(cx.core, |tx| switched(tx, kind.id(), &limits))?;
+        if again {
+            aside(
+                cx.core,
+                || who_claude("claude"),
+                move |core, who| {
+                    // No session waits on it any more: one that cannot be
+                    // stored is left, as the next reading comes.
+                    let _ = keep_limits(core, kind, who.flatten(), limits);
+                },
+            );
+        } else {
+            keep_limits(cx.core, kind, None, limits)?;
         }
     }
     let path = args.transcript.and_then(|named| accepted(kind, &named));
@@ -823,6 +907,91 @@ pub(crate) fn turn(cx: &mut Cx, args: TurnUsage) -> Result<(), Error> {
         refresh_claude(cx.core, false);
     }
     Ok(())
+}
+
+/// Marks the account each agent is signed in to now (`current`, by agent)
+/// and leaves out an account with no share known any more, unless it is
+/// the one signed in now or its agent's only one: a window whose reset has
+/// passed is not known. Returns how many accounts each agent had.
+fn listed(
+    limits: &mut Vec<AgentLimits>,
+    current: &HashMap<String, Option<UsageAccount>>,
+) -> HashMap<String, usize> {
+    let mut count: HashMap<String, usize> = HashMap::new();
+    for l in limits.iter_mut() {
+        *count.entry(l.agent.clone()).or_default() += 1;
+        let now_key = current
+            .get(&l.agent)
+            .and_then(|a| a.as_ref())
+            .map(|a| &a.key);
+        l.current = l.account.as_ref().is_some_and(|a| Some(&a.key) == now_key);
+    }
+    limits.retain(|l| {
+        l.account.is_none()
+            || l.current
+            || count.get(&l.agent).is_some_and(|n| *n <= 1)
+            || (l.windows.iter()).any(|w| matches!(w.state, LimitState::Used { .. }))
+    });
+    count
+}
+
+/// Keeps a session's reading of its agent's limits as `who`'s, or the
+/// folder's last account's ([`whose`]).
+fn keep_limits(
+    core: &mut Core,
+    kind: Kind,
+    who: Option<UsageAccount>,
+    limits: Vec<UsageLimit>,
+) -> Result<(), Error> {
+    let changed = effects::write(core, |tx| {
+        merge_limits(tx, kind.id(), who, None, None, limits, None, None).map_err(effects::stored)
+    })?;
+    if changed {
+        self::changed(core);
+    }
+    Ok(())
+}
+
+/// Whether a session's reading `limits` of `agent`'s cannot be its last
+/// known account's windows going on ([`limits::continues`]).
+fn switched(
+    tx: &crate::store::Tx,
+    agent: &str,
+    limits: &[UsageLimit],
+) -> crate::store::Result<bool> {
+    let last = whose(tx, agent, None)?;
+    let key = last.as_ref().map(|a| &a.key);
+    let rows = tx.usage_limits()?;
+    let Some(row) =
+        (rows.iter()).find(|l| l.agent == agent && l.account.as_ref().map(|a| &a.key) == key)
+    else {
+        return Ok(false);
+    };
+    Ok(limits.iter().any(|next| {
+        (row.windows.iter())
+            .find(|w| w.kind == next.kind && w.name == next.name)
+            .is_some_and(|prev| !limits::continues(prev, next))
+    }))
+}
+
+/// Whom Claude Code is signed in as, asked as its limits are
+/// ([`ask_claude`]): `program` in the configuration folder its sessions run
+/// with. Its email only; never a token. A build with the test fixtures
+/// never runs it.
+fn who_claude(program: &str) -> Option<UsageAccount> {
+    if cfg!(feature = "fixtures") {
+        return None;
+    }
+    let start = crate::agents::Start {
+        program: crate::terminal::find(program)?,
+        head: vec![],
+        theirs: false,
+    };
+    let folder: Vec<_> = crate::agents::folder_word("claude").into_iter().collect();
+    let args = ["auth", "status", "--json"];
+    let limit = crate::agents::checks::LIMIT;
+    let (_, streams) = crate::agents::checks::output_in(&start, &args, limit, &folder).ok()?;
+    streams.iter().find_map(|s| limits::claude_account(s))
 }
 
 /// The file in Align52's folder for Claude Code that says its `get_usage`
@@ -853,12 +1022,21 @@ fn refresh_claude(core: &mut Core, asked: bool) {
     aside(
         core,
         move || {
-            let folder = folder.ok_or("Claude Code is not one of Align52's agents.")?;
-            ask_claude("claude", &folder)
+            let Some(folder) = folder else {
+                return (
+                    Err("Claude Code is not one of Align52's agents.".into()),
+                    None,
+                );
+            };
+            // Whose limits they are, asked as they are.
+            let got = ask_claude("claude", &folder);
+            let who = got.is_ok().then(|| who_claude("claude")).flatten();
+            (got, who)
         },
         |core, got| {
             core.usage.claude_reading = false;
             let now = core.seams.now();
+            let (got, who) = got.map_or((None, None), |(got, who)| (Some(got), who));
             let got = got.unwrap_or_else(|| Err("The reading ended without an answer.".into()));
             let reading = got.and_then(|v| limits::claude_reading(&v, now));
             let folder = crate::agents::find("claude")
@@ -901,6 +1079,7 @@ fn refresh_claude(core: &mut Core, asked: bool) {
                 merge_limits(
                     tx,
                     "claude",
+                    who,
                     reading.plan,
                     reading.limited,
                     reading.windows,
@@ -916,7 +1095,9 @@ fn refresh_claude(core: &mut Core, asked: bool) {
     );
 }
 
-/// Asks `program` for its usage in `folder`, Align52's own folder for it.
+/// Asks `program` for its usage in `folder`, Align52's own folder for it,
+/// with the configuration folder its sessions run with
+/// ([`crate::agents::folder_word`]).
 fn ask_claude(program: &str, folder: &Path) -> Result<Value, String> {
     std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
     let probe = crate::agents::Probe {
@@ -926,7 +1107,8 @@ fn ask_claude(program: &str, folder: &Path) -> Result<Value, String> {
         input: limits::claude_request(),
         read: Box::new(|line| limits::claude_answer(line).map(|r| r.map(|v| vec![v.to_string()]))),
     };
-    let got = crate::agents::checks::probe(probe, folder, false)?;
+    let config: Vec<_> = crate::agents::folder_word("claude").into_iter().collect();
+    let got = crate::agents::checks::probe_in(probe, folder, false, &config)?;
     serde_json::from_str(got.first().map_or("null", String::as_str)).map_err(|e| e.to_string())
 }
 
@@ -1412,21 +1594,41 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
             }
         }
     }
+    // The account each agent is signed in to now; an account with nothing
+    // known left is not listed, unless it is the agent's only one or the
+    // one signed in now.
+    let current: HashMap<String, Option<UsageAccount>> = effects::read(cx.core, |tx| {
+        let mut out = HashMap::new();
+        for l in &limits {
+            if l.account.is_some() && !out.contains_key(&l.agent) {
+                out.insert(l.agent.clone(), whose(tx, &l.agent, None)?);
+            }
+        }
+        Ok(out)
+    })?;
+    let count = listed(&mut limits, &current);
     // Populate `elsewhere` from each active window's persisted reading history
     // and this device's recorded turns of that agent in one consistent snapshot.
-    let (limit_histories, extra_limit_turns) = effects::read(cx.core, |tx| {
+    let (limit_histories, extra_limit_turns, switches) = effects::read(cx.core, |tx| {
         let mut map = HashMap::new();
+        let mut switches: HashMap<(String, String), Vec<u64>> = HashMap::new();
         let mut min_read: Option<u64> = None;
         let mut max_read: Option<u64> = None;
         for l in &limits {
+            let acct = l.account.as_ref().map_or("", |a| a.key.as_str());
+            if count.get(&l.agent).is_some_and(|n| *n > 1) || l.account.is_some() {
+                let others = tx.usage_other_accounts_read(&l.agent, acct)?;
+                switches.insert((l.agent.clone(), acct.to_owned()), others);
+            }
             for w in &l.windows {
                 if matches!(w.state, LimitState::Used { .. }) {
                     let key = (
                         l.agent.clone(),
+                        acct.to_owned(),
                         limits::kind_key(w.kind).to_owned(),
                         w.name.clone(),
                     );
-                    let hist = tx.usage_limit_history(&l.agent, w.kind, &w.name)?;
+                    let hist = tx.usage_limit_history(&l.agent, acct, w.kind, &w.name)?;
                     let cur = limits::current_window(&hist, w.read.get());
                     if cur.len() >= 2 {
                         let first = cur[0].read;
@@ -1449,7 +1651,7 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
         } else {
             None
         };
-        Ok((map, extra))
+        Ok((map, extra, switches))
     })?;
     let mut agent_turns: HashMap<String, Vec<(u64, u64)>> = HashMap::new();
     if !limit_histories.is_empty() {
@@ -1465,23 +1667,32 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
     }
     for l in &mut limits {
         let turns_of_agent = agent_turns.get(&l.agent).map_or(&[][..], Vec::as_slice);
+        let acct = l.account.as_ref().map_or("", |a| a.key.as_str()).to_owned();
+        let others = switches
+            .get(&(l.agent.clone(), acct.clone()))
+            .map_or(&[][..], Vec::as_slice);
         for w in &mut l.windows {
             if let LimitState::Used { percent, .. } = w.state {
                 let key = (
                     l.agent.clone(),
+                    acct.clone(),
                     limits::kind_key(w.kind).to_owned(),
                     w.name.clone(),
                 );
                 let computed = limit_histories.get(&key).and_then(|hist| {
-                    limits::elsewhere(hist, w.read.get(), percent, turns_of_agent)
+                    limits::elsewhere(hist, w.read.get(), percent, turns_of_agent, others)
                 });
                 w.elsewhere = computed.or(w.elsewhere);
             }
         }
     }
     if cx.core.usage.claude_reading {
-        match limits.iter_mut().find(|l| l.agent == "claude") {
-            Some(l) => l.reading = true,
+        // The account signed in now is the one being read.
+        let at = (limits.iter())
+            .position(|l| l.agent == "claude" && (l.current || l.account.is_none()))
+            .or_else(|| limits.iter().position(|l| l.agent == "claude"));
+        match at {
+            Some(i) => limits[i].reading = true,
             None => limits.push(AgentLimits {
                 agent: "claude".into(),
                 plan: None,
@@ -1489,6 +1700,8 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
                 windows: vec![],
                 reading: true,
                 provider: None,
+                account: None,
+                current: false,
             }),
         }
     }
@@ -1552,7 +1765,11 @@ pub(crate) fn usage(cx: &mut Cx, _: Empty) -> Result<Vec<PlanUsage>, Error> {
                 }
             }
         }
+        // The account signed in now, where an agent has accounts.
         for l in tx.usage_limits()? {
+            if l.account.is_some() && whose(tx, &l.agent, None)? != l.account {
+                continue;
+            }
             for w in &l.windows {
                 let LimitState::Used { percent, resets } = w.state else {
                     continue;
@@ -2116,5 +2333,349 @@ mod tests {
         assert_eq!(agy["last_limits_ms"], t2.get());
         assert_eq!(agy["last_unreadable_status_ms"], t1.get());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Two accounts for one agent, with made-up accounts and figures only.
+#[cfg(test)]
+mod accounts {
+    use super::*;
+
+    fn t(ms: u64) -> Time {
+        Time::new(ms).unwrap()
+    }
+
+    fn account(email: &str) -> UsageAccount {
+        let status = format!(r#"{{"loggedIn":true,"authMethod":"claude.ai","email":"{email}"}}"#);
+        limits::claude_account(&status).unwrap()
+    }
+
+    fn weekly(percent: f64, resets: u64, read: u64, source: LimitSource) -> UsageLimit {
+        UsageLimit {
+            kind: LimitKind::Weekly,
+            name: "seven_day".into(),
+            state: LimitState::Used {
+                percent,
+                resets: Some(t(resets)),
+            },
+            read: t(read),
+            source,
+            elsewhere: None,
+        }
+    }
+
+    fn store(name: &str) -> (std::path::PathBuf, crate::store::Store) {
+        let dir = std::env::temp_dir().join(format!("tt-acct-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (store, _) = crate::store::Store::open(&dir.join("core.db"), t(1)).unwrap();
+        (dir, store)
+    }
+
+    /// One reading kept as `who`'s, or the folder's last account's.
+    fn keep(store: &mut crate::store::Store, who: Option<&UsageAccount>, w: UsageLimit) {
+        let tx = store.begin().unwrap();
+        let source = Some(w.source).filter(|s| *s == LimitSource::GetUsage);
+        merge_limits(
+            &tx,
+            "claude",
+            who.cloned(),
+            None,
+            None,
+            vec![w],
+            source,
+            None,
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+
+    fn share(l: &AgentLimits) -> f64 {
+        match l.windows[0].state {
+            LimitState::Used { percent, .. } => percent,
+            _ => panic!("no share"),
+        }
+    }
+
+    #[test]
+    fn the_account_is_the_email_and_never_a_key_sign_in() {
+        let a = account("Someone@Example.com");
+        assert_eq!(a.name, "Someone@Example.com");
+        assert_eq!(a.key, account("someone@example.com").key);
+        assert_eq!(a.key.len(), 16);
+        assert!(!a.key.contains("example"));
+        for status in [
+            r#"{"loggedIn":true,"authMethod":"api_key","apiProvider":"firstParty"}"#,
+            r#"{"loggedIn":true,"apiProvider":"bedrock","email":""}"#,
+            r#"{"loggedIn":false,"email":"someone@example.com"}"#,
+            "not json",
+        ] {
+            assert_eq!(limits::claude_account(status), None, "{status}");
+        }
+    }
+
+    #[test]
+    fn two_accounts_alternating_in_one_folder_are_kept_apart_and_the_nameless_row_adopted() {
+        let (dir, mut store) = store("alternate");
+        let (a, b) = (account("first@example.com"), account("second@example.com"));
+        let line = LimitSource::StatusLine;
+        let asked = LimitSource::GetUsage;
+        // Before anyone was named: one nameless row, as today.
+        keep(&mut store, None, weekly(10., 900_000, 1_000, line));
+        let rows = store.begin().unwrap().usage_limits().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].account, None);
+        // The first named reading takes it, with its history: no second account.
+        keep(&mut store, Some(&a), weekly(12., 900_000, 2_000, asked));
+        let tx = store.begin().unwrap();
+        let rows = tx.usage_limits().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].account.as_ref(), Some(&a));
+        let hist = tx
+            .usage_limit_history("claude", &a.key, LimitKind::Weekly, "seven_day")
+            .unwrap();
+        assert_eq!(
+            hist.iter().map(|r| r.read).collect::<Vec<_>>(),
+            [1_000, 2_000]
+        );
+        drop(tx);
+        // Signed in to the other account: a row of its own.
+        keep(&mut store, Some(&b), weekly(50., 700_000, 3_000, asked));
+        // A session's reading goes to the account signed in last.
+        keep(&mut store, None, weekly(55., 700_000, 4_000, line));
+        // And back.
+        keep(&mut store, Some(&a), weekly(14., 900_000, 5_000, asked));
+        let tx = store.begin().unwrap();
+        let rows = tx.usage_limits().unwrap();
+        assert_eq!(rows.len(), 2);
+        let of = |x: &UsageAccount| rows.iter().find(|l| l.account.as_ref() == Some(x)).unwrap();
+        assert_eq!(share(of(&a)), 14.);
+        assert_eq!(share(of(&b)), 55.);
+        assert!(rows.iter().all(|l| !l.current));
+        assert_eq!(whose(&tx, "claude", None).unwrap(), Some(a.clone()));
+        // A reading whose account is not known never makes a nameless row
+        // beside the named ones.
+        drop(tx);
+        keep(&mut store, None, weekly(15., 900_000, 6_000, line));
+        let rows = store.begin().unwrap().usage_limits().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|l| l.account.is_some()));
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_session_reading_after_a_switch_is_read_with_its_account_first() {
+        let (dir, mut store) = store("switch");
+        let b = account("second@example.com");
+        let a = account("first@example.com");
+        let asked = LimitSource::GetUsage;
+        let line = LimitSource::StatusLine;
+        keep(&mut store, Some(&a), weekly(80., 900_000, 1_000, asked));
+        let tx = store.begin().unwrap();
+        // The same window going on is the last account's.
+        let going_on = [weekly(81., 900_000, 2_000, line)];
+        assert!(!switched(&tx, "claude", &going_on).unwrap());
+        // Another reset time, or a share that fell, cannot be.
+        let other = [weekly(5., 400_000, 2_000, line)];
+        assert!(switched(&tx, "claude", &other).unwrap());
+        let fell = [weekly(20., 900_000, 2_000, line)];
+        assert!(switched(&tx, "claude", &fell).unwrap());
+        drop(tx);
+        // Read again, the account is the other one, and the reading is its.
+        keep(&mut store, Some(&b), weekly(5., 400_000, 2_000, line));
+        let rows = store.begin().unwrap().usage_limits().unwrap();
+        let of = |x: &UsageAccount| rows.iter().find(|l| l.account.as_ref() == Some(x)).unwrap();
+        assert_eq!(share(of(&a)), 80.);
+        assert_eq!(share(of(&b)), 5.);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_estimate_never_spans_another_accounts_time() {
+        let (dir, mut store) = store("estimate");
+        let (a, b) = (account("first@example.com"), account("second@example.com"));
+        let asked = LimitSource::GetUsage;
+        keep(&mut store, Some(&a), weekly(10., 900_000, 1_000, asked));
+        keep(&mut store, Some(&b), weekly(40., 700_000, 2_000, asked));
+        keep(&mut store, Some(&a), weekly(30., 900_000, 3_000, asked));
+        keep(&mut store, Some(&a), weekly(35., 900_000, 4_000, asked));
+        let tx = store.begin().unwrap();
+        let hist = tx
+            .usage_limit_history("claude", &a.key, LimitKind::Weekly, "seven_day")
+            .unwrap();
+        let others = tx.usage_other_accounts_read("claude", &a.key).unwrap();
+        assert_eq!(others, [2_000]);
+        // No turn on this machine: the rise from 10 to 30 spans the other
+        // account's time and is not counted; 30 to 35 is.
+        assert_eq!(limits::elsewhere(&hist, 4_000, 35., &[], &others), Some(5.));
+        // Counted as one account's, both rises would be elsewhere.
+        assert_eq!(limits::elsewhere(&hist, 4_000, 35., &[], &[]), Some(25.));
+        drop(tx);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_agent_without_an_identity_keeps_one_row_as_before() {
+        let (dir, mut store) = store("codex");
+        for (read, percent) in [(1_000, 10.), (2_000, 20.)] {
+            let tx = store.begin().unwrap();
+            let w = UsageLimit {
+                kind: LimitKind::FiveHour,
+                name: "codex".into(),
+                ..weekly(percent, 900_000, read, LimitSource::Rollout)
+            };
+            merge_limits(&tx, "codex", None, None, None, vec![w], None, None).unwrap();
+            tx.commit().unwrap();
+        }
+        let tx = store.begin().unwrap();
+        let rows = tx.usage_limits().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].account.as_ref(), rows[0].current), (None, false));
+        let hist = tx
+            .usage_limit_history("codex", "", LimitKind::FiveHour, "codex")
+            .unwrap();
+        assert_eq!(hist.len(), 2);
+        drop(tx);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn limits_of_the_old_table_are_kept_as_the_agents_nameless_ones() {
+        let dir = std::env::temp_dir().join(format!("tt-acct-migrate-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("core.db");
+        let before = &crate::store::MIGRATIONS[..crate::store::MIGRATIONS.len() - 1];
+        drop(crate::store::Store::open_with(&db, before, t(1)).unwrap());
+        {
+            let old = AgentLimits {
+                agent: "claude".into(),
+                plan: Some("max".into()),
+                limited: Some(true),
+                windows: vec![weekly(21., 900_000, 1_000, LimitSource::GetUsage)],
+                reading: false,
+                provider: None,
+                account: None,
+                current: false,
+            };
+            let mut data = serde_json::to_value(&old).unwrap();
+            // As an older build wrote it.
+            data.as_object_mut().unwrap().remove("current");
+            let c = rusqlite::Connection::open(&db).unwrap();
+            c.execute(
+                "INSERT INTO usage_limits(agent, data) VALUES ('claude', ?1)",
+                [data.to_string()],
+            )
+            .unwrap();
+            c.execute(
+                "INSERT INTO usage_limit_history(agent, kind, name, read, percent, resets)
+                 VALUES ('claude', 'weekly', 'seven_day', 1000, 21.0, 900000)",
+                [],
+            )
+            .unwrap();
+        }
+        let (mut store, _) = crate::store::Store::open(&db, t(2)).unwrap();
+        let tx = store.begin().unwrap();
+        let rows = tx.usage_limits().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].account.as_ref(), share(&rows[0])), (None, 21.));
+        let hist = tx
+            .usage_limit_history("claude", "", LimitKind::Weekly, "seven_day")
+            .unwrap();
+        assert_eq!(hist.len(), 1);
+        drop(tx);
+        // The first named reading takes them.
+        let a = account("first@example.com");
+        keep(
+            &mut store,
+            Some(&a),
+            weekly(22., 900_000, 2_000, LimitSource::GetUsage),
+        );
+        let rows = store.begin().unwrap().usage_limits().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].account.as_ref(), Some(&a));
+        assert_eq!(rows[0].plan.as_deref(), Some("max"));
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_account_with_nothing_known_left_is_not_listed() {
+        let (a, b) = (account("first@example.com"), account("second@example.com"));
+        let row = |who: Option<&UsageAccount>, state: LimitState| AgentLimits {
+            agent: "claude".into(),
+            plan: None,
+            limited: None,
+            windows: vec![UsageLimit {
+                state,
+                ..weekly(1., 2, 1, LimitSource::GetUsage)
+            }],
+            reading: false,
+            provider: None,
+            account: who.cloned(),
+            current: false,
+        };
+        let gone = || LimitState::Unknown {
+            why: "The window started again after the last reading.".into(),
+        };
+        let used = || LimitState::Used {
+            percent: 3.,
+            resets: None,
+        };
+        let now = HashMap::from([("claude".to_owned(), Some(a.clone()))]);
+        // Used months ago: its windows have started again since, and it is
+        // not the one signed in now.
+        let mut limits = vec![row(Some(&a), used()), row(Some(&b), gone())];
+        listed(&mut limits, &now);
+        assert_eq!(limits.len(), 1);
+        assert_eq!(
+            (limits[0].account.as_ref(), limits[0].current),
+            (Some(&a), true)
+        );
+        // With a share still known it is listed beside the other.
+        let mut limits = vec![row(Some(&a), used()), row(Some(&b), used())];
+        listed(&mut limits, &now);
+        assert_eq!(limits.iter().filter(|l| l.current).count(), 1);
+        assert_eq!(limits.len(), 2);
+        // The one signed in now, and an agent's only one, stay as today.
+        let mut limits = vec![row(Some(&a), gone()), row(Some(&b), gone())];
+        listed(&mut limits, &now);
+        assert_eq!(limits.len(), 1);
+        let mut limits = vec![row(Some(&b), gone())];
+        listed(&mut limits, &now);
+        assert_eq!(limits.len(), 1);
+        let mut limits = vec![row(None, gone())];
+        listed(&mut limits, &HashMap::new());
+        assert_eq!((limits.len(), limits[0].current), (1, false));
+    }
+
+    #[test]
+    fn a_start_commands_folder_is_the_one_followed() {
+        let words = |w: &[&str]| w.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let abs = if cfg!(windows) {
+            r"C:\work\claude-b"
+        } else {
+            "/work/claude-b"
+        };
+        let named = format!("CLAUDE_CONFIG_DIR={abs}");
+        let got = crate::agents::folder_named("claude", &words(&[&named, "claude"]));
+        assert_eq!(got, Some(("CLAUDE_CONFIG_DIR", PathBuf::from(abs))));
+        let codex = format!("CODEX_HOME={abs}");
+        let got = crate::agents::folder_named("codex", &words(&["A=1", &codex, "codex"]));
+        assert_eq!(got, Some(("CODEX_HOME", PathBuf::from(abs))));
+        // A relative folder, another agent's variable or none: the usual place.
+        let none = [
+            ("claude", words(&["CLAUDE_CONFIG_DIR=rel", "claude"])),
+            ("claude", words(&[&codex, "claude"])),
+            ("claude", words(&["claude", &named])),
+            ("agy", words(&[&named, "agy"])),
+        ];
+        for (id, w) in none {
+            assert_eq!(crate::agents::folder_named(id, &w), None, "{w:?}");
+        }
     }
 }
