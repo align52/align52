@@ -48,12 +48,15 @@ test('the strip says what the key does, where the sign-in is kept and who can us
   assert.deepEqual(offer, {
     tone: 'asks',
     title: 'Claude Code is not signed in on build-box',
-    sub: 'Its own sign-in runs on build-box and opens its page in your browser here. The sign-in is then kept on build-box, where every program that runs as you can use it.',
+    sub: 'Then kept on build-box, for programs that run as you and its administrators.',
     keys: ['sign-in'],
     waits: true,
     closes: true,
   });
   assert.equal(signInWords.key('build-box'), 'Sign in on build-box');
+  // The whole sentence, with the machine's administrators, is the key's hint; the line under the title stays short.
+  assert.equal(signInWords.keyHint('Claude Code', 'build-box'), 'Runs Claude Code’s own sign-in command in a new tab on build-box, and opens its page in your browser here. The sign-in is then kept on build-box, where every program that runs as you, and that machine’s administrators, can use it.');
+  assert.ok(offer.sub.length <= 80, offer.sub);
   const signing = signInStrip({ phase: 'signing' }, 'Claude Code', 'build-box');
   assert.equal(signing.title, 'Signing in to Claude Code on build-box');
   assert.deepEqual(signing.keys, ['stop']);
@@ -67,7 +70,7 @@ test('the strip says what the key does, where the sign-in is kept and who can us
   const done = signInStrip({ phase: 'signed-in' }, 'Claude Code', 'build-box');
   assert.equal(done.title, 'Claude Code is signed in on build-box');
   assert.equal(done.waits, false, 'a line that only tells leaves by itself');
-  assert.ok(/kept on build-box, where every program that runs as you can use it/.test(done.sub), done.sub);
+  assert.equal(done.sub, 'Kept on build-box, for programs that run as you and its administrators.');
   const late = signInStrip({ phase: 'timed-out' }, 'Claude Code', 'build-box');
   assert.equal(late.title, 'Claude Code is not signed in on build-box');
   assert.ok(/did not answer in ten minutes/.test(late.sub), late.sub);

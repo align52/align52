@@ -77,20 +77,22 @@ export interface SignInRun {
 }
 
 /** The words of the offer and its states (design/agent-setup: `viewStep` "Not signed in", `viewSignIn`). Every line
- *  beside a key says where the sign-in will be kept and who can use it there. */
+ *  beside a key says where the sign-in will be kept and who can use it there: short enough not to wrap in a narrow
+ *  pane, with the whole sentence in the key's hint (decided 2026-12-14: the machine's administrators are named). */
 export const signInWords = {
   offer: (agent: string, env: string) => `${agent} is not signed in on ${env}`,
-  kept: (env: string) => `The sign-in is then kept on ${env}, where every program that runs as you can use it.`,
-  offerMeans: (env: string) => `Its own sign-in runs on ${env} and opens its page in your browser here. ${signInWords.kept(env)}`,
+  kept: (env: string) => `The sign-in is then kept on ${env}, where every program that runs as you, and that machine’s administrators, can use it.`,
+  offerMeans: (env: string) => `Then kept on ${env}, for programs that run as you and its administrators.`,
   key: (env: string) => `Sign in on ${env}`,
-  keyHint: (agent: string, env: string) => `Runs ${agent}’s own sign-in command in a new tab on ${env}.`,
+  keyHint: (agent: string, env: string) =>
+    `Runs ${agent}’s own sign-in command in a new tab on ${env}, and opens its page in your browser here. ${signInWords.kept(env)}`,
   tab: (agent: string) => `Sign in to ${agent}`,
   signing: (agent: string, env: string) => `Signing in to ${agent} on ${env}`,
   signingMeans: (env: string) => `Finish in your browser. Its last page answers the agent on ${env}, and this leaves by itself.`,
   stop: 'Stop',
   stopHint: (agent: string) => `Ends ${agent}’s sign-in command. Nothing is kept.`,
   signedIn: (agent: string, env: string) => `${agent} is signed in on ${env}`,
-  signedInMeans: (env: string) => `The sign-in is kept on ${env}, where every program that runs as you can use it.`,
+  signedInMeans: (env: string) => `Kept on ${env}, for programs that run as you and its administrators.`,
   timedOutMeans: (agent: string) => `The browser did not answer in ten minutes. ${agent} would have waited without end, so Align52 ended its sign-in command.`,
   endedMeans: (agent: string) => `Its sign-in command ended, and ${agent} still says it is not signed in. Its last lines are in its tab.`,
   again: (env: string) => `Sign in again on ${env}`,

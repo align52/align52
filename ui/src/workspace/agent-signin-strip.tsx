@@ -13,6 +13,7 @@ export function SignInStrip({ run, name, env, onSignIn, onStop, onClose }: {
   const keys = s.keys.map((k) => k === 'stop'
     ? <Key key={k} rank="quiet" title={signInWords.stopHint(name)} onClick={onStop}>{signInWords.stop}</Key>
     : <Key key={k} rank="primary" title={signInWords.keyHint(name, env)} onClick={onSignIn}>{k === 'again' ? signInWords.again(env) : signInWords.key(env)}</Key>);
-  return <FootStrip tone={s.tone} title={s.title} sub={s.sub} wrap keys={keys}
+  // One line each, never wrapped: the whole sentence of where the sign-in is kept is the key's hint.
+  return <FootStrip tone={s.tone} title={s.title} sub={s.sub} keys={keys}
     onClose={s.closes ? onClose : undefined} closeHint={signInWords.closeHint(name, env)} />;
 }
