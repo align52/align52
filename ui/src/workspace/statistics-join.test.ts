@@ -2,11 +2,13 @@
 // older core, and tokens a far core could not price.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { Tokens, UsageSession, UsageShare, UsageView } from '../../../core/proto/protocol.ts';
+import type { AgentLimits, Tokens, UsageSession, UsageShare, UsageView } from '../../../core/proto/protocol.ts';
 import {
-  asOne, countedIn, dayTotals, farProject, hasFigures, joinViews, leftOut, machineView, ownHours, projectOf, shownView, uncountedWords,
+  asOne, countedIn, dayTotals, farProject, hasFigures, joinViews, leftOut, machineView, projectOf, projectView, shownView, uncountedWords,
+  wholeAnswers,
 } from './statistics-join.ts';
 import { projectRows, totalOf, usageRows, type DayRow } from './statistics-usage.ts';
+import { sessionWeekly } from './accounts.ts';
 
 const T = (n: number): Tokens => ({ input: n, output: 0, cache_read: 0, cache_write: 0, reasoning: 0, total: n });
 const row = (day: string, agent: string, project: string | null, n: number, value?: number): DayRow =>
@@ -179,13 +181,74 @@ test('a project on a far machine is that machine\'s: its bars, its figures and w
   assert.equal(leftOut(u, [], [[]], ['p1']), undefined);
 });
 
-test('a project of this machine keeps its own hours: the other machines were asked for all of theirs', () => {
-  const mine = view({ ...here, instrument: { hours: { claude: [7, 0] }, previous: 0, earliest_month: '2026-11-01', areas: [], page_writes: 0, lines_incomplete: false } });
-  const dev = view({ ...devbox, instrument: { hours: { claude: [9, 9] }, previous: 0, earliest_month: '2026-10-01', areas: [], page_writes: 0, lines_incomplete: false } });
-  const j = joinViews(HERE(mine), [DEV(dev)]);
-  assert.deepEqual(j.view.instrument?.hours, { claude: [16, 9] });
-  assert.deepEqual(ownHours(j, mine).view.instrument?.hours, { claude: [7, 0] });
-  assert.equal(ownHours(j, mine).view.instrument?.earliest_month, '2026-10-01');
+const hours = (h: Record<string, number[]>, project: string | null = null) => ({
+  instrument: { hours: h, previous: 0, earliest_month: '2026-10-01', areas: [], page_writes: 0, lines_incomplete: false },
+  project: (project ? { project } : null) as UsageView['project'],
+});
+test('a project\'s hours and own view are those of the machines asked for it; the rest is the whole page\'s', () => {
+  // This core asked over all projects and for p1; devbox asked over all its projects.
+  const full = view({ ...here, ...hours({ claude: [9, 9] }) });
+  const mine = view({ ...here, ...hours({ claude: [7, 0] }, 'p1') });
+  const dev = view({ ...devbox, ...hours({ claude: [5, 5] }) });
+  const j = joinViews(HERE(full), [DEV(dev)]);
+  const v = projectView(j.view, [HERE(mine)], 'p1', j.left);
+  assert.deepEqual(v.instrument?.hours, { claude: [7, 0] });
+  assert.equal(v.project?.project, 'p1');
+  assert.equal(v.instrument?.earliest_month, '2026-10-01');
+  // Its share of all is of the whole page's total.
+  assert.equal(totalOf(v, DEC).total, 1840);
+  assert.equal(totalOf(v, DEC, 'p1').total, 1500);
+});
+test('a far project asked of its own machine has that machine\'s hours and view, under the id the page knows it by', () => {
+  const far = farProject('env-1', 'p1');
+  const devAll = view({ ...devbox, ...hours({ claude: [5, 5] }) });
+  const devP1 = view({ ...devbox, ...hours({ claude: [3, 0] }, 'p1') });
+  const j = joinViews(HERE(here), [DEV(devAll)]);
+  const v = projectView(j.view, [DEV(devP1)], far, j.left);
+  assert.deepEqual(v.instrument?.hours, { claude: [3, 0] });
+  assert.equal(v.project?.project, far);
+  // Nothing asked for it, nothing known: no hours and no project view, and the day shows whole.
+  assert.deepEqual(projectView(j.view, [], far).instrument?.hours, {});
+  assert.equal(projectView(j.view, [], far).project, null);
+});
+test('a machine counts in a view only when everything the view asked of it has come; else it is left out whole', () => {
+  // devbox answered the period and both months; lab answered the period but not the calendar's December; pending
+  // answered nothing yet.
+  const period = { asked: ['env-1', 'env-2', 'env-3'], answers: [{ target: 'env-1', name: 'devbox', view: devbox }, { target: 'env-2', name: 'lab', view: devbox }] };
+  const inNov = { asked: ['env-1', 'env-2', 'env-3'], answers: [{ target: 'env-1', name: 'devbox', view: devNov }, { target: 'env-2', name: 'lab', view: devNov }] };
+  const inDec = { asked: ['env-1', 'env-2', 'env-3'], answers: [{ target: 'env-1', name: 'devbox', view: devbox }, { target: 'env-2', name: 'lab', why: 'silent' as const }] };
+  assert.deepEqual([...wholeAnswers([period])].sort(), ['env-1', 'env-2']);
+  const ok = wholeAnswers([period, inNov, inDec]);
+  assert.deepEqual([...ok].sort(), ['env-1']);
+  // With the calendar shown, lab is out of the total and of the bars, and the words beside the total are true of both.
+  const counted = (l: { answers: { target: string; name: string; view?: UsageView }[] }) => l.answers.filter((a) => ok.has(a.target) && a.view).map((a) => ({ key: a.target, name: a.name, view: a.view! }));
+  const j = joinViews(HERE(here), counted(period));
+  const bars = dayTotals([{ here: HERE(nov), far: counted(inNov), ...NOV }, { here: HERE(here), far: counted(inDec), ...DEC }]);
+  assert.equal(totalOf(j.view, DEC).total, [...bars].filter(([d]) => d >= DEC.from).reduce((t, [, n]) => t + n, 0));
+  assert.equal(totalOf(j.view, DEC).total, 1840);
+  assert.equal(leftOut(j, [], [period.answers, inNov.answers, inDec.answers]), 'lab did not answer, not counted');
+  // A machine the view did not ask (the project question goes only to the project's machines) is not held back by it.
+  assert.deepEqual([...wholeAnswers([period, { asked: ['env-1'], answers: [{ target: 'env-1', name: 'devbox', view: devbox }] }])].sort(), ['env-1', 'env-2']);
+});
+test('two machines sharing a history folder count once in a project\'s share of all, also when the project has no session of that agent', () => {
+  // This computer: p1 used Claude Code only; Codex worked in p2. WSL reads the same Codex folder, so it lists x-1 again.
+  const full = view({
+    days: [row('2026-12-10', 'claude', 'p1', 1000, 1), row('2026-12-11', 'codex', 'p2', 500, 0.5)],
+    sessions: [session('claude', 'c-1', 'p1', 1000), session('codex', 'x-1', 'p2', 500)],
+    projects: [share('p1', 1000, 1), share('p2', 500, 1)],
+  });
+  // Asked for p1, this core lists p1's sessions only: no Codex session to see the shared folder by.
+  const p1 = view({ ...full, sessions: [session('claude', 'c-1', 'p1', 1000)], project: { project: 'p1' } as UsageView['project'] });
+  const wsl = view({ days: [row('2026-12-11', 'codex', 'w1', 500, 0.5)], sessions: [session('codex', 'x-1', 'w1', 500)], projects: [share('w1', 500, 1)] });
+  const wslP = { key: 'wsl', name: 'Ubuntu', view: wsl };
+  // Joined from the narrowed answer, Codex would count twice: 2000 of all.
+  assert.equal(totalOf(joinViews(HERE(p1), [wslP]).view, DEC).total, 2000);
+  // Joined from the whole answers, as the page does: once.
+  const j = joinViews(HERE(full), [wslP]);
+  const v = projectView(j.view, [HERE(p1)], 'p1', j.left);
+  assert.equal(totalOf(v, DEC).total, 1500);
+  assert.equal(totalOf(v, DEC, 'p1').total, 1000);
+  assert.deepEqual(j.left, { wsl: ['codex'] });
 });
 const sessionsOfProject = (v: UsageView, p: string) => v.sessions.filter((s) => s.project === p).length;
 test('a project linked to another machine\'s in Project environments is one project over both machines', () => {
@@ -206,10 +269,27 @@ test('a project linked to another machine\'s in Project environments is one proj
   assert.deepEqual(countedIn(j, ['p1']).map((m) => m.name), ['This computer']);
   assert.deepEqual([...dayTotals(months(true), 'p1', undefined, linked)].sort(), [['2026-11-20', 75], ['2026-12-10', 1300], ['2026-12-11', 500]]);
   assert.deepEqual([...dayTotals(months(true), 'p1', 'env-1', linked)].sort(), [['2026-11-20', 5], ['2026-12-10', 300]]);
-  // Its hours: devbox has figures in it, and devbox was asked for all its projects, so no hour is known.
-  assert.deepEqual(ownHours(j).view.instrument?.hours, {});
+  // Its hours: those of both machines, each asked for its own part of it.
+  const mine = { ...HERE(view({ ...here, ...hours({ claude: [7, 0] }, 'p1') })) }, theirs = DEV(view({ ...devbox, ...hours({ claude: [3, 1] }, 'p1') }));
+  assert.deepEqual(projectView(j.view, [mine, theirs], 'p1', j.left).instrument?.hours, { claude: [10, 1] });
   // Beside its total: devbox is one of its machines now.
   assert.equal(leftOut(j, [{ target: 'env-1', name: 'devbox' }], [[]], linked[0]), 'devbox is offline, not counted');
   // Not linked: nothing changes.
   assert.equal(asOne(j.view, []), j.view);
+});
+test('a session\'s weekly figure is the account signed in where it runs, named only where more than one is known', () => {
+  const week = (percent: number) => ({ kind: 'weekly' as const, name: 'seven_day', read: 1, source: 'get_usage' as const, state: { state: 'used' as const, percent, resets: null } });
+  const entry = (key: string, name: string, percent: number, current: boolean) =>
+    ({ agent: 'claude', plan: null, limited: true, reading: false, provider: null, windows: [week(percent)], account: { key, name }, current }) as AgentLimits;
+  // The session runs on devbox, signed in to B there; this computer is signed in to A.
+  const devbox = [entry('b', 'bo@example.com', 30, true)];
+  const thisComputer = [{ ...entry('a', 'ada@example.com', 80, true), from: 'this computer' }];
+  assert.deepEqual(sessionWeekly('claude', devbox, thisComputer), { percent: 30, account: 'bo@example.com' });
+  // One account known anywhere: the figure alone.
+  assert.deepEqual(sessionWeekly('claude', devbox, []), { percent: 30, account: undefined });
+  assert.deepEqual(sessionWeekly('claude', devbox, [{ ...entry('b', 'bo@example.com', 31, true), from: 'this computer' }]), { percent: 30, account: undefined });
+  // Two accounts on the session's machine: the one signed in now.
+  assert.deepEqual(sessionWeekly('claude', [entry('a', 'ada@example.com', 80, false), ...devbox]), { percent: 30, account: 'bo@example.com' });
+  // No weekly reading there: nothing, never another machine's.
+  assert.equal(sessionWeekly('claude', [], thisComputer), undefined);
 });

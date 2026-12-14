@@ -36,6 +36,8 @@ export type Joined = {
   counted: { key: string; name: string; total: number }[];
   /** Machines whose tokens carry no value at list prices while this machine's do: their core has no price list. */
   unpriced: { key: string; name: string; tokens: number }[];
+  /** The agents whose figures a machine (by key) had left out: its history is one counted before it. */
+  left: Record<string, string[]>;
 };
 
 const zero = (): Tokens => ({ input: null, output: null, cache_read: null, cache_write: null, reasoning: null, total: 0 });
@@ -56,12 +58,12 @@ export function joinViews(here: MachineView, far: MachineView[]): Joined {
   // This machine alone: its core's view as it came, so the page is what it was with one machine.
   if (!far.length && !here.key) {
     const total = here.view.days.reduce((t, d) => t + d.tokens.total, 0);
-    return { view: here.view, counted: total > 0 ? [{ key: '', name: here.name, total }] : [], unpriced: [] };
+    return { view: here.view, counted: total > 0 ? [{ key: '', name: here.name, total }] : [], unpriced: [], left: {} };
   }
   const seen = new Map<string, Set<string>>();
   const days: UsageDay[] = [], sessions: UsageSession[] = [], projects: UsageShare[] = [], now: UsageNow[] = [];
   const hours: Record<string, number[]> = {};
-  const counted: Joined['counted'] = [], unpriced: Joined['unpriced'] = [];
+  const counted: Joined['counted'] = [], unpriced: Joined['unpriced'] = [], left: Joined['left'] = {};
   const herePriced = here.view.days.some((d) => typeof d.value_usd === 'number');
   for (const m of [here, ...far]) {
     const { key, view } = m;
@@ -71,6 +73,7 @@ export function joinViews(here: MachineView, far: MachineView[]): Joined {
       if (!seen.has(s.agent)) seen.set(s.agent, new Set());
       seen.get(s.agent)!.add(s.session);
     }
+    if (twice.size) left[key] = [...twice];
     const own = <T extends { agent: string }>(rows: T[]) => rows.filter((r) => !twice.has(r.agent));
     const place = (id: ProjectId | null) => (id === null ? null : farProject(key, id));
     const mine = own(view.days).map((d) => ({ ...d, project: place(d.project) }));
@@ -105,19 +108,35 @@ export function joinViews(here: MachineView, far: MachineView[]): Joined {
   const instrument = here.view.instrument && { ...here.view.instrument, hours, ...(earliest ? { earliest_month: earliest } : {}) };
   return {
     view: { ...here.view, ...(instrument ? { instrument } : {}), days, sessions, projects, now, sources, reading: [here, ...far].some((m) => m.view.reading) },
-    counted, unpriced,
+    counted, unpriced, left,
   };
 }
 
 /** One machine's figures alone, as its core counts them. */
 export const machineView = (m: MachineView): UsageView => joinViews(m, []).view;
 
-/** A project's view, joined: its hours are this core's, which was asked for that project alone; the other machines
- *  were asked for all of theirs, and none of their hours is the project's. Without `here` (a project with figures on
- *  another machine) no hour is known for it, and its day shows whole. */
-export function ownHours(j: Joined, here?: UsageView): Joined {
-  if (!j.view.instrument) return j;
-  return { ...j, view: { ...j.view, instrument: { ...j.view.instrument, hours: here?.instrument?.hours ?? {} } } };
+/** A project's view of the figures. Every machine was asked over all its projects, so the share of all projects and
+ *  the rule that counts a shared history folder once are those of the page over all projects; the machines that hold
+ *  the project (`parts`) were asked for the project as well, and give its hours (less the agents a machine had left
+ *  out, `left`) and its own view, under the project's id `id`. */
+export function projectView(view: UsageView, parts: MachineView[], id: ProjectId, left: Joined['left'] = {}): UsageView {
+  const hours: Record<string, number[]> = {};
+  for (const p of parts)
+    for (const [agent, row] of Object.entries(p.view.instrument?.hours ?? {})) {
+      if (left[p.key]?.includes(agent)) continue;
+      const into = (hours[agent] ??= []);
+      row.forEach((v, i) => (into[i] = (into[i] ?? 0) + v));
+    }
+  const own = parts.find((p) => p.view.project)?.view.project;
+  return { ...view, ...(view.instrument ? { instrument: { ...view.instrument, hours } } : {}), project: own ? { ...own, project: id } : null };
+}
+
+/** The far machines a view counts: one counts only when every question the view put to it (`asked`) has its answer
+ *  with figures. One whose answer to any of them is still coming, came too late or came from an older core is left out
+ *  of the view whole, so the total, the bars and the words beside them speak of the same machines. */
+export function wholeAnswers(lists: { asked: string[]; answers: Answer[] }[]): Set<string> {
+  const targets = new Set(lists.flatMap((l) => l.asked));
+  return new Set([...targets].filter((t) => lists.every((l) => !l.asked.includes(t) || l.answers.some((a) => a.target === t && a.view))));
 }
 
 /** Projects the person linked in Project environments, each as the ids the joined figures hold (this machine's as

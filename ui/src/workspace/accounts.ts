@@ -69,3 +69,14 @@ export function byAgent(entries: readonly Placed[] | undefined): AgentAccounts[]
     }),
   }));
 }
+/** The weekly reading a session started on a machine runs on: the account that machine's agent is signed in to now
+ *  (`here`, that machine's own entries), named only where more than one account of the agent is known on any machine
+ *  (`elsewhere`, the other machines' entries), as everywhere a figure is per account. */
+export function sessionWeekly(agent: string, here: readonly AgentLimits[] | undefined, elsewhere: readonly Placed[] = []) {
+  const mine = here?.filter((l) => l.agent === agent) ?? [];
+  const entry = mine.find((l) => l.current) ?? mine[0];
+  const week = entry?.windows.find((w) => w.kind === 'weekly' && w.state.state === 'used')?.state;
+  if (!entry || week?.state !== 'used') return undefined;
+  const keys = new Set([...mine, ...elsewhere.filter((l) => l.agent === agent)].map((l) => l.account?.key).filter((k) => !!k));
+  return { percent: week.percent, account: keys.size > 1 ? entry.account?.name : undefined };
+}

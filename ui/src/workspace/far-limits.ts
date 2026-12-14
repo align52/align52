@@ -2,7 +2,7 @@
 // panel, so an account read on another machine (an environment, or this computer while the window is on one) can stand
 // beside this machine's (accounts.ts byAgent). Token figures stay the one core's: nothing else is asked here.
 import { useEffect, useMemo, useState } from 'preact/hooks';
-import type { UsageView } from '../../../core/proto/protocol.ts';
+import type { ProjectId, UsageView } from '../../../core/proto/protocol.ts';
 import { LOCAL_TARGET } from '../client.ts';
 import { records } from '../page.ts';
 import type { Placed } from './accounts.ts';
@@ -79,9 +79,11 @@ export type FarAnswer = { target: string; name: string; view?: UsageView; why?: 
  *  the window shows again. Each machine has two seconds; its answer joins the page when it comes, so this machine's
  *  figures are drawn at once and a slow machine never holds them up. A machine that did not answer, or answers without
  *  the dashboard's figures (an older core), is named as not counted. */
-export function useFarViews(enabled: boolean, notice: number, ask: { from: string; to: string; day: string | null }) {
+export function useFarViews(enabled: boolean, notice: number, ask: { from: string; to: string; day: string | null; projects?: Record<string, ProjectId> }) {
   const shown = useShown();
-  const machines = enabled ? farMachines() : [];
+  // With `projects`, only the machines that hold the project are asked, each for its own project: the question that
+  // machine's own window asks for its project page.
+  const machines = enabled ? farMachines().filter((m) => !ask.projects || Object.hasOwn(ask.projects, m.target)) : [];
   const key = machines.map((m) => m.target + '=' + m.name).join('\n');
   const question = JSON.stringify(ask);
   const [got, set] = useState<ReadonlyMap<string, FarAnswer>>(new Map());
@@ -95,7 +97,7 @@ export function useFarViews(enabled: boolean, notice: number, ask: { from: strin
       if (!c.offers('usage.read')) { set((m) => new Map(m).set(target, { target, name, why: 'older', question })); continue; }
       let late: ReturnType<typeof setTimeout> | undefined;
       const slow = new Promise<never>((_, no) => { late = setTimeout(() => no(new Error('slow')), PATIENCE); });
-      Promise.race([c.call('usage.read', { day: ask.day, zone, refresh: false, project: null, from: ask.from, to: ask.to }), slow]).then(
+      Promise.race([c.call('usage.read', { day: ask.day, zone, refresh: false, project: ask.projects?.[target] ?? null, from: ask.from, to: ask.to }), slow]).then(
         (view) => { if (here) set((m) => new Map(m).set(target, view.read != null && !view.instrument ? { target, name, why: 'older', question } : { target, name, view, question })); },
         () => { if (here) set((m) => new Map(m).set(target, { target, name, why: 'silent', question })); },
       ).finally(() => clearTimeout(late));
@@ -105,5 +107,6 @@ export function useFarViews(enabled: boolean, notice: number, ask: { from: strin
   // Only answers to this question: another period's figures never stand beside this one's.
   const answers = useMemo(() => machines.map((m) => got.get(m.target)).filter((a): a is FarAnswer => !!a && a.question === question),
     [got, key, question]);
-  return { answers, offline: enabled ? offlineMachines() : [] };
+  // `asked`: the machines this question is put to, so a view can tell an answer still coming from a machine not asked.
+  return { answers, asked: machines.map((m) => m.target), offline: enabled ? offlineMachines() : [] };
 }

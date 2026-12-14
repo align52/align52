@@ -1,6 +1,8 @@
 import { useRef, useState } from 'preact/hooks';
 import type { AgentLimits } from '../../../core/proto/protocol.ts';
-import { pref, records } from '../page.ts';
+import { pref, records, serves } from '../page.ts';
+import { sessionWeekly, type Placed } from './accounts.ts';
+import { useFarLimits } from './far-limits.ts';
 import { I } from '../ui.tsx';
 import { MenuChip, pendingPref } from './form.tsx';
 import { sessionChoice, modelList, nearestPoint, sliderPlace, switchModel, type AgentChoices, type ModelOption, type SessionPick } from './session-choice.ts';
@@ -58,21 +60,28 @@ export function ModelChip({selection: s, settings = false}: {selection: Selectio
     value={settings && !s.saved?.model ? '' : s.model ?? ''} options={options} choose={id => id === MORE ? reveal(!list.open) : s.chooseModel(id)}/>;
 }
 
-// The last readings, so a control opened again shows its limit at once while the next read is under way.
-let lastLimits: AgentLimits[] | undefined;
-/** The limit readings the statistics view reads, once per open control rather than once per highlighted agent. */
-export function useLimits() {
+// The last readings of each machine, so a control opened again shows its limit at once while the next read is under
+// way, and never another machine's.
+const lastLimits = new Map<string, AgentLimits[]>();
+/** The limit readings the statistics view reads, once per open control rather than once per highlighted agent: those
+ *  of the machine the window is on, where a session started from the control runs, and the other machines' (only to
+ *  know whether more than one account of an agent is known). */
+export function useLimits(): Limits {
   const enabled = [...records.agents.values()].some(a => !!a.choices?.models.length);
-  const limits = useUsageView(undefined, undefined, undefined, enabled).view?.limits;
-  if (limits) lastLimits = limits;
-  return limits ?? lastLimits;
+  const reading = useUsageView(undefined, undefined, undefined, enabled);
+  const target = records.activeTarget, limits = reading.fresh ? reading.view?.limits : undefined;
+  if (limits) lastLimits.set(target, limits);
+  const far = useFarLimits(enabled && serves('usage.read'), records.glance?.usage ?? 0);
+  return { here: limits ?? lastLimits.get(target), far };
 }
+export type Limits = { here?: AgentLimits[]; far: Placed[] };
 
-export function WeeklyLimit({agent, limits}: {agent: string; limits?: AgentLimits[]}) {
-  // With more than one account, the one this machine's agent is signed in to now: the one a session started here uses.
-  const reading = (limits?.find(l => l.agent === agent && l.current) ?? limits?.find(l => l.agent === agent))?.windows.find(w => w.kind === 'weekly' && w.state.state === 'used')?.state;
-  if (reading?.state !== 'used') return null;
-  return <small class="session-weekly">Weekly <i aria-hidden="true" style={{'--used': reading.percent+'%'}}/>{percent(reading.percent)}</small>;
+export function WeeklyLimit({agent, limits}: {agent: string; limits?: Limits}) {
+  // The account the agent is signed in to now where the session runs, named where more than one account is known.
+  const week = sessionWeekly(agent, limits?.here, limits?.far);
+  if (!week) return null;
+  return <small class="session-weekly">Weekly <i aria-hidden="true" style={{'--used': week.percent+'%'}}/>{percent(week.percent)}
+    {week.account && <span class="session-account" title={week.account}>{week.account}</span>}</small>;
 }
 
 function stepEffort(s: Selection, key: string) {

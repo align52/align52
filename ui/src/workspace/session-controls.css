@@ -9,6 +9,7 @@
 .session-more > .i { flex:none; width:12px; height:12px; color:var(--fg3); }
 [aria-expanded=true] > .session-more > .i { transform:rotate(90deg); }
 .session-weekly { flex:none; margin-left:auto; padding-left:var(--sp3); font:var(--f-cap); color:var(--fg2); }
+.session-account { min-width:0; max-width:18ch; overflow:hidden; text-overflow:ellipsis; }
 .session-weekly i { width:34px; height:5px; background:linear-gradient(to right,var(--fg2) var(--used),color-mix(in srgb,var(--fg3) 45%,transparent) 0); mask:repeating-linear-gradient(to right,#000 0 2px,transparent 2px 3px); }
 
 /* The effort slider. Points sit 5 px in from each end, one step (--S) apart; each point's column takes the pointer,
