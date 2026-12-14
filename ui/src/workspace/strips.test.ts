@@ -124,16 +124,17 @@ test('every line that says an answer does not come back by itself is of one fami
 });
 
 test('a page whose answer would land on a port another sign-in waits on asks first, and its key says what it ends', () => {
-  const asks: PageSaid = { ...base, kind: 'asks', why: 'port', ask: 'q7', port: 1455, holder: 'gpu-box' };
+  const asks: PageSaid = { ...base, kind: 'asks', why: 'port', ask: 'q7', port: 1455, holder: 'gpu-box', own: false };
   const other = pageStrip(asks);
   assert.equal(other?.title, 'gh on build-box wants to open github.com');
   assert.equal(other?.sub, 'Its answer comes back on port 1455 here, which now waits for a sign-in on gpu-box.');
   assert.equal(other?.key, 'End that wait and open');
-  assert.equal(other?.keyHint, 'Ends the wait of a sign-in on gpu-box on port 1455: that sign-in gets no answer and has to start again. Then opens github.com in the browser on this computer, and its answer comes back to build-box.');
-  // Another terminal of the same environment holds it.
-  assert.equal(pageStrip({ ...asks, holder: 'build-box' })?.sub, 'Its answer comes back on port 1455 here, which now waits for another sign-in on build-box.');
+  assert.equal(other?.keyHint, 'Ends the wait of a sign-in on gpu-box on port 1455: that sign-in gets no answer and has to start again. Then opens github.com in the browser on this computer, and its answer comes back to build-box. If that sign-in’s page is still open in your browser, finishing it would send its answer to build-box too.');
+  // Another terminal of the same environment holds it, as the host says by id; a namesake environment is another.
+  assert.equal(pageStrip({ ...asks, holder: 'build-box', own: true })?.sub, 'Its answer comes back on port 1455 here, which now waits for another sign-in on build-box.');
+  assert.equal(pageStrip({ ...asks, holder: 'build-box', own: false })?.sub, 'Its answer comes back on port 1455 here, which now waits for a sign-in on build-box.');
   // A sandbox's page: the key still ends the other wait, and says that its answer does not reach the sandbox.
-  assert.ok(pageStrip({ ...asks, environment: 'Sandbox 1', sandbox: true })?.keyHint?.endsWith('; its answer does not reach the sandbox.'));
+  assert.ok(pageStrip({ ...asks, environment: 'Sandbox 1', sandbox: true })?.keyHint?.endsWith('; its answer does not reach the sandbox. If that sign-in’s page is still open in your browser, finishing it would reach nothing.'));
   // Any other question keeps the ordinary key.
   assert.equal(pageStrip({ ...base, kind: 'asks', why: 'behind', ask: 'q1' })?.key, undefined);
 });

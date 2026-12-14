@@ -114,6 +114,8 @@ export type PageSaid = {
   /** Only for `why: 'port'`: the page's return port, carried now for a sign-in on `holder` (host answer.rs). */
   port?: number;
   holder?: string;
+  /** The sign-in that waits is on the asker's own environment, as the host knows by id. */
+  own?: boolean;
   not_https?: boolean;
   local?: boolean;
   failed?: boolean;
@@ -168,10 +170,8 @@ const pasteWords = (paste: PastePort, where: string) => `${paste.sandbox
   : `Its answer does not reach ${where}: the Align52 there cannot take it on port ${paste.port}.`} ${PASTE}`;
 
 /** Whose sign-in waits on the port a page's answer comes back on: another environment's, or another of its own. */
-const waitsFor = (said: PageSaid, where: string) => {
-  const holder = said.holder || 'another environment';
-  return holder === where ? `another sign-in on ${where}` : `a sign-in on ${holder}`;
-};
+const waitsFor = (said: PageSaid, where: string) =>
+  said.own ? `another sign-in on ${where}` : `a sign-in on ${said.holder || 'another environment'}`;
 
 const why = (said: PageSaid, where: string) => {
   switch (said.why) {
@@ -202,7 +202,9 @@ export function pageStrip(said: PageSaid): PageStrip | undefined {
     // Its key ends the other wait as well, and says so; what that does to the other sign-in is said beside it.
     if (said.why === 'port') {
       strip.key = 'End that wait and open';
-      strip.keyHint = `Ends the wait of ${waitsFor(said, where)} on port ${said.port}: that sign-in gets no answer and has to start again. Then opens ${host} in the browser on this computer${said.sandbox ? '; its answer does not reach the sandbox.' : `, and its answer comes back to ${where}.`}`;
+      strip.keyHint = `Ends the wait of ${waitsFor(said, where)} on port ${said.port}: that sign-in gets no answer and has to start again. Then opens ${host} in the browser on this computer${said.sandbox
+        ? '; its answer does not reach the sandbox. If that sign-in’s page is still open in your browser, finishing it would reach nothing.'
+        : `, and its answer comes back to ${where}. If that sign-in’s page is still open in your browser, finishing it would send its answer to ${where} too.`}`;
     }
     return strip;
   }

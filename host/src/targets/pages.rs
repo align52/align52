@@ -293,8 +293,9 @@ struct Waiting {
     target: Uuid,
     terminal: Uuid,
     address: String,
-    /// Its key says it ends the sign-in that waits on the page's return port ([`Why::Port`]).
-    ends: bool,
+    /// The sign-in that waited on the page's return port when it asked, which its key says it ends ([`Why::Port`]):
+    /// that one and no other.
+    ends: Option<super::answer::Holding>,
 }
 
 /// What this computer keeps for pages from environments.
@@ -314,7 +315,7 @@ impl Opener {
 
     /// Keeps a page for its key. A session has one question: a newer one takes its place, and the oldest of too
     /// many is forgotten.
-    fn wait(&mut self, target: Uuid, terminal: Uuid, address: String, ends: bool) -> Uuid {
+    fn wait(&mut self, target: Uuid, terminal: Uuid, address: String, ends: Option<super::answer::Holding>) -> Uuid {
         self.waiting.retain(|w| !(w.target == target && w.terminal == terminal));
         if self.waiting.len() >= WAITING {
             self.waiting.remove(0);
@@ -395,10 +396,9 @@ impl Manager {
             return mux.error(request, ErrorCode::Denied);
         };
         mux.page_taken(request)?;
-        // Whose sign-in waits on the page's return port now, if another terminal's: a look-up, before any lock here.
-        let held = super::answer::return_port(&address)
-            .and_then(|port| super::answer::waits_elsewhere(port, id, terminal).map(|(other, _)| (port, other)));
-        let holder = held.and_then(|(_, other)| self.named(other)).map(|(name, _)| name);
+        let port = super::answer::return_port(&address);
+        let mut reservation = None;
+        let mut asked_holding = None;
         let now = Instant::now();
         let label = crate::presence::last();
         let in_front = crate::presence::front();
@@ -415,6 +415,11 @@ impl Manager {
             if o.recent.repeats(id, &address, now) {
                 return Ok(());
             }
+            // Whose sign-in waits on the page's return port, if another terminal's, and otherwise the port reserved for
+            // this page in the same step: no other page takes it between this look-up and its carry. Let go unused
+            // whenever the page does not open now.
+            let reserved = port.map(|port| super::answer::reserve(port, id, terminal));
+            let held = reserved.as_ref().and_then(|r| r.as_ref().err().copied());
             let situation = Situation {
                 front: in_front && o.shows(&label, id, terminal),
                 on: o.switch.on(),
@@ -427,6 +432,7 @@ impl Manager {
                 Verdict::Open if browse(&address) => {
                     o.recent.opened(id, now);
                     opened = true;
+                    reservation = reserved.and_then(Result::ok);
                     said["kind"] = json!("opened");
                 }
                 // This computer could not open it: the address is given to the person instead.
@@ -442,12 +448,14 @@ impl Manager {
                     if sandbox && super::answer::return_port(&address).is_some() {
                         said["withheld"] = json!(true);
                     }
-                    // The port, and the environment whose sign-in waits on it: the line and the key name both.
-                    if let (Why::Port, Some((port, _))) = (why, held) {
+                    // The port, and whose sign-in waits on it: the line and the key name both, and the key ends only it.
+                    let ends = held.filter(|_| why == Why::Port);
+                    if let (Some(port), Some(holding)) = (port, ends) {
                         said["port"] = json!(port);
-                        said["holder"] = json!(holder.as_deref().unwrap_or("another environment"));
+                        said["own"] = json!(holding.environment == id);
+                        asked_holding = Some(holding);
                     }
-                    said["ask"] = json!(o.wait(id, terminal, address.clone(), why == Why::Port));
+                    said["ask"] = json!(o.wait(id, terminal, address.clone(), ends));
                 }
                 Verdict::Hold { not_https, local } => {
                     said["kind"] = json!("held");
@@ -457,8 +465,12 @@ impl Manager {
                 }
             }
         }
+        if let Some(holding) = asked_holding {
+            said["holder"] =
+                json!(self.named(holding.environment).map_or("another environment".to_owned(), |(name, _)| name));
+        }
         if opened {
-            said["paste"] = paste(self.page_opened(id, terminal, &address));
+            said["paste"] = paste(self.page_opened(id, terminal, &address, reservation));
         }
         Self::emit(app, "environment_page", said, id, attempt, generation);
         Ok(())
@@ -474,7 +486,13 @@ impl Manager {
     ///
     /// Only the route and what the carry needs are taken under the Manager's lock: letting go of an older carry and
     /// binding the port wait, and happen after it is let go. The `ended` callback takes no lock.
-    fn page_opened(&self, target: Uuid, terminal: Uuid, address: &str) -> Answer {
+    fn page_opened(
+        &self,
+        target: Uuid,
+        terminal: Uuid,
+        address: &str,
+        reservation: Option<super::answer::Reservation>,
+    ) -> Answer {
         let (hops, sandbox, opener) = {
             let s = self.inner.lock().unwrap();
             // A sandbox gets no sign-in from Align52: nothing is carried into it (`answer::needs_carry`).
@@ -490,7 +508,7 @@ impl Manager {
             };
             (hops, sandbox, s.active.get(&target).and_then(|a| a.page_opener(target, terminal)))
         };
-        opener.map_or(Answer::NotCarried, |opener| opener.opened(&hops, sandbox, address, |_| {}))
+        opener.map_or(Answer::NotCarried, |opener| opener.reserved(reservation).opened(&hops, sandbox, address, |_| {}))
     }
 
     /// The page's calls: the switch as it stands or changed, the session in front, and the key of a page that waits.
@@ -531,31 +549,53 @@ impl Manager {
                 let waiting = o.take(ask).ok_or("This page no longer waits. Ask for it again in the session.")?;
                 drop(o);
                 let shown = host(&waiting.address);
-                // Another terminal's sign-in waits on the page's return port. Only a key that said so ends that wait;
-                // one that did not leaves it, and this page is not opened. Once that wait is over, it opens as any.
-                let port = super::answer::return_port(&waiting.address);
-                let held = port.and_then(|port| super::answer::waits_elsewhere(port, waiting.target, waiting.terminal));
+                // The page's return port, reserved for it in the same step as the look-up. A key that named a wait ends
+                // that one and no other; a key that named none ends none. Either way, a wait other than the one the
+                // question showed leaves this page unopened, and that wait alone.
                 let mut ended = None;
-                if let (Some(port), Some((other, _))) = (port, held) {
-                    if !waiting.ends {
-                        let name = self.named(other).map_or("another environment".to_owned(), |(name, _)| name);
-                        return Err(format!(
-                            "Port {port} now waits for a sign-in on {name}, and this page’s answer would go there. Ask for it again in its session."
-                        ));
+                let reservation = match (super::answer::return_port(&waiting.address), waiting.ends) {
+                    (None, _) => None,
+                    (Some(port), Some(named)) => {
+                        match super::answer::take_over(port, named, waiting.target, waiting.terminal) {
+                            Ok(reservation) => {
+                                ended = Some(named);
+                                Some(reservation)
+                            }
+                            Err(super::answer::Changed::Gone) => {
+                                return Err(format!(
+                                    "The sign-in that waited on port {port} has ended. Ask for the page again."
+                                ));
+                            }
+                            Err(super::answer::Changed::Other(_)) => {
+                                return Err(format!(
+                                    "The sign-in that waited on port {port} has changed. Ask for the page again."
+                                ));
+                            }
+                        }
                     }
-                    ended = super::answer::end_wait(port);
-                }
+                    (Some(port), None) => match super::answer::reserve(port, waiting.target, waiting.terminal) {
+                        Ok(reservation) => Some(reservation),
+                        Err(holding) => {
+                            let name = self
+                                .named(holding.environment)
+                                .map_or("another environment".to_owned(), |(name, _)| name);
+                            return Err(format!(
+                                "Port {port} now waits for a sign-in on {name}, and this page’s answer would go there. Ask for the page again."
+                            ));
+                        }
+                    },
+                };
                 if !browse(&waiting.address) {
                     return Err("This computer could not open the page.".into());
                 }
-                let paste = paste(self.page_opened(waiting.target, waiting.terminal, &waiting.address));
+                let paste = paste(self.page_opened(waiting.target, waiting.terminal, &waiting.address, reservation));
                 let said =
                     json!({"kind": "settled", "ask": ask, "target": waiting.target, "terminal": waiting.terminal});
                 for label in tauri::Manager::webview_windows(app).keys().filter(|l| crate::workspace::is_window(l)) {
                     let _ = tauri::Emitter::emit_to(app, label.as_str(), "environment_page", &said);
                 }
                 // Whose wait the key ended: that sign-in's line no longer says its page answers it.
-                let ended = ended.map(|(target, terminal)| json!({ "target": target, "terminal": terminal }));
+                let ended = ended.map(|h| json!({ "target": h.environment, "terminal": h.terminal }));
                 Ok(json!({ "host": shown, "paste": paste, "ended": ended }))
             }
             _ => Err("The environment command is unavailable.".into()),
@@ -768,13 +808,13 @@ mod tests {
         let data = align52_test_folder::root().join(format!("align52-pages-wait-{}", std::process::id()));
         let mut opener = Opener::load(&data);
         let (target, terminal) = (Uuid::new_v4(), Uuid::new_v4());
-        let first = opener.wait(target, terminal, "https://example.com/one".into(), false);
-        let second = opener.wait(target, terminal, "https://example.com/two".into(), false);
+        let first = opener.wait(target, terminal, "https://example.com/one".into(), None);
+        let second = opener.wait(target, terminal, "https://example.com/two".into(), None);
         assert!(opener.take(first).is_none());
         assert_eq!(opener.take(second).map(|w| w.address).as_deref(), Some("https://example.com/two"));
         assert!(opener.take(second).is_none());
         for _ in 0..WAITING + 4 {
-            opener.wait(target, Uuid::new_v4(), "https://example.com/".into(), false);
+            opener.wait(target, Uuid::new_v4(), "https://example.com/".into(), None);
         }
         assert_eq!(opener.waiting.len(), WAITING);
         // The session in front is the one its window's page named last.
