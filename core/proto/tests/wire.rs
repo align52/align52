@@ -762,6 +762,21 @@ fn every_call_round_trips() {
     );
     round_trip::<call::RemoteKeyInput>(args.clone(), stream, seen);
     round_trip::<call::RemoteKeyOutput>(args, stream, seen);
+    round_trip::<call::RemoteRemove>(
+        remote::Remove {
+            apply: true,
+            expected_terminal_set: Some("set".into()),
+        },
+        remote::Removal {
+            applied: true,
+            terminals: 2,
+            terminal_set: Some("set".into()),
+            remove: vec!["/home/dev/.local/share/align52/bin".into()],
+            keep: vec!["/home/dev/.local/share/align52/worktrees/0123456789ab".into()],
+            left: vec![],
+        },
+        seen,
+    );
     round_trip::<call::RemoteOpen>(
         remote::OpenFolder {
             path: "/project".into(),
@@ -1045,7 +1060,7 @@ fn every_call_round_trips() {
 
     seen.dedup();
     assert_eq!(seen.as_slice(), Name::ALL, "every call in table order");
-    assert_eq!(Name::ALL.len(), 97);
+    assert_eq!(Name::ALL.len(), 98);
 }
 
 #[test]
@@ -1130,6 +1145,7 @@ fn access_follows_the_authorization_table() {
             "remote.key_grant",
             "remote.key_input",
             "remote.key_output",
+            "remote.remove",
             "file.read",
             "input",
             "dictation.start",

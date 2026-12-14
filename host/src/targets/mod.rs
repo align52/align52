@@ -766,6 +766,14 @@ impl Manager {
             "host.environment_project_boards" => self.project_boards(),
             "host.environment_sessions" => self.environment_sessions(args),
             "host.environment_session_stop" => self.environment_session_stop(args),
+            "host.environment_removal" => self.environment_removal(args),
+            // Align52 taken off an environment, then the environment forgotten here: kept in the list, the next
+            // connection would set it up again. What was removed is answered even if forgetting it failed.
+            "host.environment_remove_align52" => {
+                let removal = self.environment_remove_align52(args)?;
+                let forget = self.call(app, page, "host.environment_remove", &json!({"target": args["target"]}));
+                Ok(json!({"removal": removal, "forgotten": forget.is_ok(), "why": forget.err()}))
+            }
             "host.environment_commands" | "host.environment_command_set" => {
                 let id = arg(args, "target")?;
                 let mut s = self.inner.lock().unwrap();

@@ -2088,6 +2088,19 @@ export type RemoteCapture = { capture: Capture, commands: Array<LaunchCommand>, 
 
 export type RemoteTerminal = { terminal: OpenTerminal, commands: Array<LaunchCommand>, };
 
+/**
+ * What `remote.remove` found or did. `remove` lists what goes (or went, once applied); `keep` the worktrees with
+ * work not kept elsewhere, which stay; `left` what stays because Align52 did not make it, it is a link, or removing
+ * it failed. `terminals` counts the sessions that end (or ended).
+ */
+export type Removal = { applied: boolean, terminals: number, terminal_set?: string | null, remove: Array<string>, keep: Array<string>, left: Array<string>, };
+
+/**
+ * `remote.remove`: what removing Align52 from this environment takes away and what stays, and with `apply`, the
+ * removal itself. `apply` ends the sessions first, and only when they are still `expected_terminal_set`.
+ */
+export type Remove = { apply: boolean, expected_terminal_set?: string | null, };
+
 export type Reply = { id: CallId, } & ({ "ok": unknown } | { "err": Error });
 
 /**
@@ -3157,6 +3170,7 @@ export type Calls = {
   "remote.key_grant": { args: Grant; result: null; access: "device" };
   "remote.key_input": { args: KeyStream; result: Opened; access: "device" };
   "remote.key_output": { args: KeyStream; result: Opened; access: "device" };
+  "remote.remove": { args: Remove; result: Removal; access: "device" };
   "remote.open": { args: OpenFolder; result: null; access: "anyone" };
   "remote.page": { args: OpenPage; result: null; access: "session" };
   "file.read": { args: ReadFile; result: FileRead; access: "device" };

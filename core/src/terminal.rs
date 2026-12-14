@@ -1106,6 +1106,13 @@ pub fn stop(core: &mut Core, id: TerminalId) -> bool {
     }
 }
 
+/// Asks every live terminal to stop, as retiring does, without waiting for them to end (`remote.remove`).
+pub(crate) fn stop_all(core: &mut Core) {
+    for live in core.terminals.live.values_mut() {
+        live.stop();
+    }
+}
+
 /// `project.close`.
 pub fn close_project(cx: &mut Cx, args: CloseProject) -> Result<(), Error> {
     effects::write(cx.core, |tx| {

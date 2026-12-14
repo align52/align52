@@ -78,6 +78,17 @@ export interface Environment {
   core?: { build: string; retiring: boolean };
 }
 
+/** What removing Align52 from an environment takes away (`remove`), the worktrees with unfinished work that stay
+ *  (`keep`) and what else stays (`left`); `applied` once it was done (core `remote.remove`). */
+export interface EnvironmentRemoval {
+  applied: boolean;
+  terminals: number;
+  terminal_set: string | null;
+  remove: string[];
+  keep: string[];
+  left: string[];
+}
+
 /** A live session of an environment, as Settings › Environments lists it. */
 export interface EnvironmentSession {
   id: string;
@@ -256,6 +267,10 @@ export type HostCalls = HostUpdateCalls & {
   /** An environment's live sessions, and a stop for one of them by its terminal; refused while it is offline. */
   'host.environment_sessions': { args: { target: TargetId }; result: { sessions: EnvironmentSession[] } };
   'host.environment_session_stop': { args: { target: TargetId; terminal: string }; result: Record<string, never> };
+  /** What removing Align52 from an environment would take away and keep; then the removal, after which the
+   *  environment leaves this computer's list (`forgotten`, or `why` not). */
+  'host.environment_removal': { args: { target: TargetId }; result: EnvironmentRemoval };
+  'host.environment_remove_align52': { args: { target: TargetId; terminal_set: string }; result: { removal: EnvironmentRemoval; forgotten: boolean; why: string | null } };
   'host.environment_command_set': { args: { target: TargetId; agent: string; command: string }; result: { commands: Record<string, string> } };
   /** Whether this computer sets `agent` up on the environment, and with which command (its maker's installer). */
   'host.environment_agent_setup': { args: { target: TargetId; agent: string }; result: { setup: AgentSetupOffer | null } };
@@ -594,7 +609,7 @@ const UNWAITED: ReadonlySet<Name> = new Set<Name>([
   'host.environment_commands', 'host.environment_command_set', 'host.environment_connect', 'host.environment_cancel', 'host.environment_answer',
   'host.environment_folders', 'host.environment_containers', 'host.environment_project_link', 'host.environment_project_boards',
   'host.environment_board_transfer', 'host.environment_board_sessions',
-  'host.environment_sessions', 'host.environment_session_stop',
+  'host.environment_sessions', 'host.environment_session_stop', 'host.environment_removal', 'host.environment_remove_align52',
 ]);
 
 export class Client {

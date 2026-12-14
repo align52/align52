@@ -13,6 +13,9 @@ import {
   environmentSessionsLine,
   environmentStopLine,
   notInSidebar,
+  keptWorktreesLine,
+  removalQuestionLines,
+  removedLines,
   environmentStateLabel,
   formatBytes,
   formatMachine,
@@ -203,4 +206,29 @@ test('Settings lists with a stop only the sessions of an environment that the si
   assert.deepEqual(notInSidebar('env-a', sessions, listed), [{ terminal: 't2' }], 'the same terminal on another environment is another session');
   assert.deepEqual(notInSidebar('env-a', sessions, new Set([recordKey('env-a', 't1'), recordKey('env-a', 't2'), recordKey('env-a', 't3')])), [], 'all in the sidebar: none listed again');
   assert.deepEqual(notInSidebar('env-a', [], listed), []);
+});
+
+test('the question before removing Align52 names the environment, the sessions that end, the list it leaves and what stays', () => {
+  assert.deepEqual(removalQuestionLines('devbox', { terminals: 2, keep: [] }), [
+    'Remove Align52 from devbox? Its builds and data there go. Its 2 sessions end.',
+    'devbox leaves this computer’s list; adding it again sets it up afresh.',
+  ]);
+  assert.equal(removalQuestionLines('devbox', { terminals: 1, keep: [] })[0], 'Remove Align52 from devbox? Its builds and data there go. Its 1 session ends.');
+  assert.equal(removalQuestionLines('devbox', { terminals: 0, keep: [] })[0], 'Remove Align52 from devbox? Its builds and data there go. No session runs there.');
+  const keep = ['/home/ada/.local/share/align52/worktrees/0123456789ab', '/home/ada/.local/share/align52/worktrees/0123456789ac', '/home/ada/.local/share/align52/worktrees/0123456789ad'];
+  assert.equal(removalQuestionLines('devbox', { terminals: 0, keep }).at(-1), '3 worktrees with unfinished work stay in /home/ada/.local/share/align52/worktrees.');
+  assert.equal(keptWorktreesLine(keep.slice(0, 1)), '1 worktree with unfinished work stays in /home/ada/.local/share/align52/worktrees.');
+  assert.equal(keptWorktreesLine([]), '');
+});
+
+test('after the removal Settings says what went and what stays, and when the environment could not leave the list', () => {
+  const removal = { remove: ['/h/a', '/h/b'], keep: [], left: ['/h/.local/share/align52/notes.txt', '/h/.local/share/align52'] };
+  assert.deepEqual(removedLines('devbox', removal), [
+    'Removed Align52 from devbox: 2 items.',
+    '1 item Align52 did not make or could not remove stays there: notes.txt.',
+  ]);
+  assert.deepEqual(removedLines('devbox', { remove: ['/h/a'], keep: [], left: [] }, 'It is a member of a linked project.'), [
+    'Removed Align52 from devbox: 1 item.',
+    'devbox stays in this computer’s list. It is a member of a linked project.',
+  ]);
 });

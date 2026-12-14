@@ -207,6 +207,14 @@
 .env-session-name{display:flex;align-items:center;gap:var(--sp2);min-width:0;overflow:hidden}
 .env-session-name b{min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:inherit}
 .env-session-state{color:var(--fg3)}
+.env-life-acts{display:flex;justify-content:flex-end;padding:var(--sp1) var(--sp4)}
+.env-life-ask{border-top:var(--hairline) solid var(--line);padding-block:var(--sp1)}
+.env-life-ask>p,.env-removed>p,.env-removed-list>p{margin:0;padding:var(--sp1) var(--sp4);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.env-life-ask>p:first-child{color:var(--fg)}
+.env-life-ask>.env-removal-acts,.env-removed>.env-removal-acts{display:flex;justify-content:flex-end;gap:var(--sp2);padding:var(--sp1) var(--sp4)}
+.env-removed{margin-top:var(--sp2);border:var(--hairline) solid var(--line);border-radius:var(--r2,6px)}
+.env-removed-list>summary{padding:var(--sp1) var(--sp4);color:var(--fg2);cursor:default}
+.env-removed-list>p{color:var(--fg3)}
 
 .env-row button[aria-expanded="true"] svg{transform:rotate(90deg)}
 

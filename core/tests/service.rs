@@ -121,6 +121,7 @@ fn the_handshake_picks_the_highest_shared_version() {
                     | "remote.key_grant"
                     | "remote.key_input"
                     | "remote.key_output"
+                    | "remote.remove"
                     | "remote.open"
                     | "remote.page"
             ) && n.as_str() != "fs.list"

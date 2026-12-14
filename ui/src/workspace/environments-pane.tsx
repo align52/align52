@@ -10,6 +10,7 @@ import {
   LOCAL_TARGET,
   type DiscoveredEnvironment,
   type Environment,
+  type EnvironmentRemoval,
   type EnvironmentSession,
   type TargetId,
 } from '../client.ts';
@@ -32,6 +33,8 @@ import {
   notInSidebar,
   sidebarListed,
   hopsSignature,
+  removalQuestionLines,
+  removedLines,
   nameFromSshDestination,
   validateSshDestination,
 } from './environments.ts';
@@ -47,10 +50,40 @@ import { CONTAINER_KEEPS, keepsInside } from './container-note.ts';
 /** What runs on an environment: the build of its core, its live sessions and a stop for one that hangs. Asked of
  *  this computer's host every few seconds while the row is open; an environment that is not connected says so
  *  instead of offering a stop that cannot reach it. */
-function EnvironmentLife({env}: {env: Environment}) {
+function EnvironmentLife({env, onRemoved}: {env: Environment; onRemoved: (done: Removed) => void}) {
   const [sessions, setSessions] = useState<EnvironmentSession[]>();
   const [stopping, setStopping] = useState('');
   const [error, setError] = useState('');
+  const [asking, setAsking] = useState<EnvironmentRemoval>();
+  const [removing, setRemoving] = useState(false);
+  const words = (e: unknown) => e instanceof Error ? e.message : String(e);
+  // The question is read from the environment first; nothing is removed while it is open.
+  const ask = async () => {
+    if (removing) return;
+    setRemoving(true);
+    setError('');
+    try {
+      setAsking(await call('host.environment_removal', {target:env.id}));
+    } catch (e) {
+      setError(`Align52 could not read what it has on ${env.name}. ${words(e)}`);
+    } finally {
+      setRemoving(false);
+    }
+  };
+  const remove = async () => {
+    if (removing || !asking?.terminal_set) return;
+    setRemoving(true);
+    setError('');
+    try {
+      const done = await call('host.environment_remove_align52', {target:env.id, terminal_set:asking.terminal_set});
+      onRemoved({name:env.name, removal:done.removal, why:done.forgotten ? null : done.why});
+    } catch (e) {
+      setAsking(undefined);
+      setError(`Align52 could not remove itself from ${env.name}. ${words(e)}`);
+    } finally {
+      setRemoving(false);
+    }
+  };
   const online = env.state === 'online';
   useEffect(() => {
     setSessions(undefined);
@@ -92,7 +125,30 @@ function EnvironmentLife({env}: {env: Environment}) {
         <ActionKey type="button" class="btn" disabled={!!stopping} onClick={() => void stop(s)}>Stop session</ActionKey>
       </div>)}
     </div>}
+    {online && !asking && <div class="env-life-acts">
+      <ActionKey type="button" class="btn" disabled={removing} onClick={() => void ask()}>{`Remove Align52 from ${env.name}…`}</ActionKey>
+    </div>}
+    {asking && <div class="env-life-ask" role="region" aria-label={`Removing Align52 from ${env.name}`}>
+      {removalQuestionLines(env.name, asking).map(line => <p key={line} title={line}>{line}</p>)}
+      <span class="env-removal-acts">
+        <ActionKey type="button" class="btn" disabled={removing} onClick={() => setAsking(undefined)}>{`Keep Align52 on ${env.name}`}</ActionKey>
+        <ActionKey rank="primary" type="button" class="key" disabled={removing} onClick={() => void remove()}>{`Remove Align52 from ${env.name}`}</ActionKey>
+      </span>
+    </div>}
     {error && <Failed>{error}</Failed>}
+  </div>;
+}
+
+/** Align52 removed from an environment that has left the list: what went, and what stays there. */
+type Removed = { name: string; removal: EnvironmentRemoval; why: string | null };
+function RemovedFrom({done, close}: {done: Removed; close: () => void}) {
+  return <div class="env-life env-removed" role="status" data-env-removed>
+    {removedLines(done.name, done.removal, done.why).map(line => <p key={line} title={line}>{line}</p>)}
+    {done.removal.remove.length > 0 && <details class="env-removed-list">
+      <summary>What was removed</summary>
+      {done.removal.remove.map(path => <p class="mono" key={path} title={path}>{path}</p>)}
+    </details>}
+    <span class="env-removal-acts"><ActionKey type="button" class="btn" onClick={close}>Close</ActionKey></span>
   </div>;
 }
 
@@ -145,6 +201,7 @@ export function EnvironmentsPane() {
   const [removeBusy, setRemoveBusy] = useState(false);
   const [removeError, setRemoveError] = useState('');
   const [loadFailed, setLoadFailed] = useState(false);
+  const [removed, setRemoved] = useState<Removed>();
   const sshInput = useRef<HTMLInputElement>(null);
 
   const reloadList = () => {
@@ -316,12 +373,13 @@ export function EnvironmentsPane() {
                   {removeError && <Failed class="env-removal-err">{removeError}</Failed>}
                 </div>
               )}
-              {opened === env.id && !isRemoving && <EnvironmentLife env={env}/>}
+              {opened === env.id && !isRemoving && <EnvironmentLife env={env} onRemoved={done => { setOpened(undefined); setRemoved(done); }}/>}
               {opened === env.id && !isRemoving && <EnvironmentAgents key={hopsSignature(env.hops)} env={env} close={() => setOpened(undefined)}/>}
             </div>
           );
         })}
       </div>
+      {removed && <RemovedFrom done={removed} close={() => setRemoved(undefined)}/>}
 
       <div class="env-add-group">
         <Key icon={<I n="plus" />} aria-expanded={!!adding} onClick={toggleAdd}>Add environment</Key>

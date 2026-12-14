@@ -33,6 +33,7 @@ pub mod relocate;
 #[cfg(unix)]
 pub mod remote;
 pub mod remote_provider;
+mod remove;
 pub mod roles;
 pub mod route;
 pub mod sandbox;

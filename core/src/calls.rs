@@ -100,6 +100,7 @@ fn handler(name: Name) -> Option<Handler> {
         Name::RemoteKeyOutput => {
             |cx, args| now::<call::RemoteKeyOutput>(cx, args, crate::remote::output)
         }
+        Name::RemoteRemove => |cx, args| later::<call::RemoteRemove>(cx, args, crate::remove::call),
         #[cfg(unix)]
         Name::RemoteOpen => |cx, args| later::<call::RemoteOpen>(cx, args, crate::remote::open),
         #[cfg(unix)]

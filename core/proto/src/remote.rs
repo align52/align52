@@ -26,6 +26,31 @@ pub struct FolderPage {
     pub next: Option<String>,
 }
 
+/// `remote.remove`: what removing Align52 from this environment takes away and what stays, and with `apply`, the
+/// removal itself. `apply` ends the sessions first, and only when they are still `expected_terminal_set`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable))]
+pub struct Remove {
+    #[serde(default)]
+    pub apply: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_terminal_set: Option<String>,
+}
+
+/// What `remote.remove` found or did. `remove` lists what goes (or went, once applied); `keep` the worktrees with
+/// work not kept elsewhere, which stay; `left` what stays because Align52 did not make it, it is a link, or removing
+/// it failed. `terminals` counts the sessions that end (or ended).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable))]
+pub struct Removal {
+    pub applied: bool,
+    pub terminals: u32,
+    pub terminal_set: Option<String>,
+    pub remove: Vec<String>,
+    pub keep: Vec<String>,
+    pub left: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Bind {

@@ -153,6 +153,7 @@ table! {
     RemoteKeyGrant "remote.key_grant" Device (crate::remote::Grant) -> ();
     RemoteKeyInput "remote.key_input" Device (crate::remote::KeyStream) -> crate::frame::Opened;
     RemoteKeyOutput "remote.key_output" Device (crate::remote::KeyStream) -> crate::frame::Opened;
+    RemoteRemove "remote.remove" Device (crate::remote::Remove) -> crate::remote::Removal;
     RemoteOpen "remote.open" Anyone (crate::remote::OpenFolder) -> ();
     // A stand-in opener's request, with its terminal's session token: the
     // laptop is asked to open a page, and decides alone. (A doc comment here

@@ -6,6 +6,7 @@ import {
   type AgentSetupOffer,
   type DiscoveredEnvironment,
   type Environment,
+  type EnvironmentRemoval,
   type EnvironmentBack,
   type EnvironmentLost,
   type EnvironmentProgress,
@@ -204,6 +205,40 @@ export const sidebarListed = new Set<string>();
  *  sidebar is where a session is stopped; Settings lists only what it cannot show, so no state has two places. */
 export function notInSidebar<S extends { terminal: string }>(target: string, sessions: readonly S[], listed: ReadonlySet<string>): S[] {
   return sessions.filter((s) => !listed.has(recordKey(target, s.terminal)));
+}
+
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+const folderOf = (path: string) => path.slice(0, path.lastIndexOf('/')) || path;
+
+/** The worktrees with unfinished work that stay when Align52 is removed from an environment, with their folder. */
+export function keptWorktreesLine(keep: readonly string[]): string {
+  const first = keep[0];
+  if (first === undefined) return '';
+  return `${plural(keep.length, 'worktree', 'worktrees')} with unfinished work ${keep.length === 1 ? 'stays' : 'stay'} in ${folderOf(first)}.`;
+}
+
+/** The question before Align52 is removed from an environment, one line each: what goes and ends, that the
+ *  environment leaves this computer's list, and what stays. Nothing is removed while it is open. */
+export function removalQuestionLines(name: string, r: Pick<EnvironmentRemoval, 'terminals' | 'keep'>): string[] {
+  const ends = r.terminals === 0 ? 'No session runs there.' : `${r.terminals === 1 ? 'Its 1 session ends' : `Its ${r.terminals} sessions end`}.`;
+  return [
+    `Remove Align52 from ${name}? Its builds and data there go. ${ends}`,
+    `${name} leaves this computer’s list; adding it again sets it up afresh.`,
+    keptWorktreesLine(r.keep),
+  ].filter(Boolean);
+}
+
+/** What Settings says once Align52 was removed from an environment: what went, and what stays there. */
+export function removedLines(name: string, r: Pick<EnvironmentRemoval, 'remove' | 'keep' | 'left'>, why?: string | null): string[] {
+  // A folder that stays only because something named here stays inside it is not named again.
+  const inside = [...r.left, ...r.keep];
+  const left = r.left.filter((p) => !inside.some((o) => o.startsWith(p + '/'))).map((p) => p.slice(p.lastIndexOf('/') + 1));
+  return [
+    `Removed Align52 from ${name}: ${plural(r.remove.length, 'item', 'items')}.`,
+    keptWorktreesLine(r.keep),
+    left.length ? `${plural(left.length, 'item', 'items')} Align52 did not make or could not remove ${left.length === 1 ? 'stays' : 'stay'} there: ${left.join(', ')}.` : '',
+    why ? `${name} stays in this computer’s list. ${why}` : '',
+  ].filter(Boolean);
 }
 
 export function discoveredSourceLabel(item: DiscoveredEnvironment): string {
