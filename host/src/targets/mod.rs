@@ -938,9 +938,9 @@ impl Manager {
                 let wsl = s.saved.as_ref().is_ok_and(|s| {
                     s.environments.iter().any(|t| t.id == id && matches!(t.hops.first(), Some(Hop::Wsl { .. })))
                 });
-                if wsl && result["path"].as_str().is_some_and(|p| discovery::warn_windows_drive(&self.data, p)) {
-                    result["warning"] =
-                        json!("Files under /mnt/c use the Windows drive. A folder in the WSL filesystem is faster.");
+                // Said beside the Open key each time the picker shows a folder on a Windows drive, of every letter.
+                if let Some(words) = result["path"].as_str().filter(|_| wsl).and_then(discovery::windows_drive_words) {
+                    result["warning"] = json!(words);
                 }
                 Ok(result)
             }

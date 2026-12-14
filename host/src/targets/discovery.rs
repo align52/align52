@@ -85,9 +85,42 @@ pub fn wsl_listing(bytes: &[u8]) -> Result<Vec<Distro>, String> {
 pub fn distros() -> Result<Vec<Distro>, String> {
     wsl_listing(&output("wsl.exe", &["-l", "-v"], "WSL could not list distributions. Check that WSL is installed.")?)
 }
-pub fn warn_windows_drive(data: &Path, path: &str) -> bool {
-    (path == "/mnt/c" || path.starts_with("/mnt/c/"))
-        && fs::File::create_new(data.join("wsl-drive-warning-shown")).is_ok()
+/// The Windows drive a folder of a WSL distribution is on (`/mnt/<letter>` and below, after `.` and `..` are taken
+/// out), as the capital letter; none for any other folder. Only an absolute path counts.
+#[cfg(test)]
+pub fn windows_drive(path: &str) -> Option<char> {
+    drive_parts(path).map(|(drive, _)| drive)
+}
+/// The drive and the folder's own name below the drive's top, if it has one.
+fn drive_parts(path: &str) -> Option<(char, Option<&str>)> {
+    let rest = path.strip_prefix('/')?;
+    let mut parts = Vec::new();
+    for part in rest.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    let ["mnt", drive, below @ ..] = parts.as_slice() else { return None };
+    let mut letter = drive.chars();
+    match (letter.next(), letter.next()) {
+        // WSL mounts each drive under its small letter; `/mnt/C` is a folder of the distribution's own.
+        (Some(c), None) if c.is_ascii_lowercase() => Some((c.to_ascii_uppercase(), below.last().copied())),
+        _ => None,
+    }
+}
+/// What the folder picker says beside its Open key while it shows a folder on a Windows drive: what opening it costs
+/// an agent, and the Linux folder that is faster.
+pub fn windows_drive_words(path: &str) -> Option<String> {
+    let (drive, leaf) = drive_parts(path)?;
+    let lower = drive.to_ascii_lowercase();
+    let such = leaf.map(|leaf| format!(" such as ~/{leaf}")).unwrap_or_default();
+    Some(format!(
+        "/mnt/{lower} is the Windows drive {drive}:, where an agent works slowly. A WSL folder{such} is faster."
+    ))
 }
 pub fn check_distro(rows: &[Distro], name: &str) -> Result<(), String> {
     match rows.iter().find(|r| r.name.eq_ignore_ascii_case(name)).map(|r| r.version) {

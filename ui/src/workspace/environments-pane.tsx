@@ -34,6 +34,7 @@ import {
   removeEnvironment,
 } from './environments-live.ts';
 import { FailedRow, taking } from './form.tsx';
+import { CONTAINER_KEEPS, keepsInside } from './container-note.ts';
 
 function EnvironmentAgents({env, close}: {env: Environment; close: () => void}) {
   const inventory = useEnvironmentAgents(env.id);
@@ -288,6 +289,7 @@ export function EnvironmentsPane() {
                     class="env-found"
                     disabled={addingSig === sig}
                     aria-label={`Add ${item.name}, ${source}, ${addr}`}
+                    title={keepsInside(item) ? `Add ${item.name}. ${CONTAINER_KEEPS}` : undefined}
                     onClick={() => void pickDiscovered(item)}
                   >
                     <EnvironmentMark env={item} />
@@ -300,6 +302,7 @@ export function EnvironmentsPane() {
               })}
             </div>
           )}
+          {visibleFound.some(keepsInside) && <p class="env-found-note" data-container-keeps>{CONTAINER_KEEPS}</p>}
 
           <div class="env-manual" data-env-manual>
             <button

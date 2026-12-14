@@ -214,7 +214,7 @@ export function RemoteFolderSheet({
         </div>
 
         <div class="rf-body">
-          {warning && <p role="status">{warning}</p>}
+          {warning && <p role="status" class="rf-note" title={warning}>{warning}</p>}
           {loading && <div class="rf-loading"><Loading local label="Reading folders" /></div>}
           {!loading && error && (
             <div class="rf-error">

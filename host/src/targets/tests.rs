@@ -75,10 +75,45 @@ fn wsl_verbose_utf16_preserves_names_and_explains_version_one() {
     assert!(discovery::check_distro(&rows, "Ubuntu").unwrap_err().contains("Convert it to WSL 2"));
     assert!(discovery::check_distro(&rows, "missing").is_err());
     assert!(discovery::wsl_listing(&data[1..]).is_err());
-    let dir = tempfile::tempdir().unwrap();
-    assert!(!discovery::warn_windows_drive(dir.path(), "/mnt/cache"));
-    assert!(discovery::warn_windows_drive(dir.path(), "/mnt/c/work"));
-    assert!(!discovery::warn_windows_drive(dir.path(), "/mnt/c"));
+}
+#[test]
+fn every_windows_drive_letter_is_named_and_nothing_else() {
+    for (path, drive) in [
+        ("/mnt/c", Some('C')),
+        ("/mnt/c/", Some('C')),
+        ("/mnt/d/work/app", Some('D')),
+        ("/mnt/z/x", Some('Z')),
+        ("//mnt//e/./src", Some('E')),
+        ("/home/ada/../../mnt/f/app", Some('F')),
+        ("/mnt/c/..", None),
+        ("/mnt/cache", None),
+        ("/mnt/C/app", None),
+        ("/mnt/1/app", None),
+        ("/mnt/wsl/docker", None),
+        ("/mnt", None),
+        ("/mnt/", None),
+        ("mnt/c/app", None),
+        ("/home/ada/mnt/c/app", None),
+        ("C:\\Users\\ada\\app", None),
+        ("\\\\wsl$\\Ubuntu\\mnt\\c\\app", None),
+        ("\\\\wsl.localhost\\Ubuntu\\home\\ada", None),
+        ("", None),
+    ] {
+        assert_eq!(discovery::windows_drive(path), drive, "{path}");
+    }
+    assert_eq!(
+        discovery::windows_drive_words("/mnt/d/work/app/").unwrap(),
+        "/mnt/d is the Windows drive D:, where an agent works slowly. A WSL folder such as ~/app is faster."
+    );
+    assert_eq!(
+        discovery::windows_drive_words("/mnt/c").unwrap(),
+        "/mnt/c is the Windows drive C:, where an agent works slowly. A WSL folder is faster."
+    );
+    // Said every time, not once ever.
+    assert!(
+        discovery::windows_drive_words("/mnt/c/x").is_some() && discovery::windows_drive_words("/mnt/c/x").is_some()
+    );
+    assert!(discovery::windows_drive_words("/home/ada/app").is_none());
 }
 #[cfg(windows)]
 #[test]

@@ -337,12 +337,12 @@ Five points where a core that copies itself onto other machines usually fails, e
 **3. A project on a Windows drive under WSL is slow.**
 
 - Handled: the home folder on a Windows drive is refused with its reason.
-- Partly: the folder picker says "Files under /mnt/c use the Windows drive. A folder in the WSL filesystem is faster." (`host/src/targets/mod.rs:909`). It knows only `/mnt/c`, and shows it once ever (`host/src/targets/discovery.rs:89-90`).
-- Not handled: other drive letters; a folder opened another way than through the picker (`project.add`, `align52 open`); a way to move the project from there.
+- Handled (package `notices`): the folder picker says "/mnt/d is the Windows drive D:, where an agent works slowly. A WSL folder such as ~/shop is faster." beside its Open key, for every drive letter, each time it shows such a folder (`discovery::windows_drive_words`). A new project on a Windows drive of a WSL environment, however it was made (the picker, a typed path, `align52 open`, a session started there), is told so once at the foot of its pane, with the Linux folder to use and a key, Copy command, that copies `cp -a -- '<folder>' ~/'<name>'` for the person to run; the line leaves by itself (`ui/src/workspace/drive-notice.ts`). New means a project id (UUID v7) less than ten minutes old; told projects are kept on this computer. Whether the environment is WSL comes from this computer's saved hops.
+- Not handled: moving the project for the person; a distribution whose drives are mounted elsewhere than `/mnt` (`automount.root` in `wsl.conf`). Not tried on a real WSL distribution.
 
 **4. Containers.**
 
-- Sign-ins lost when a container is built again. A sandbox throws everything away on purpose (home and data on a tmpfs, read-only container, `core/src/sandbox/container.rs`); the answer is the one sign-in for all sandboxes, not built. A person's own container added as an environment keeps the core's data and the agent's sign-in in the container's own filesystem (`$HOME/.local/share/align52`, no volume): building it again loses both, and nothing says so. Not handled.
+- Sign-ins lost when a container is built again. A sandbox throws everything away on purpose (home and data on a tmpfs, read-only container, `core/src/sandbox/container.rs`); the answer is the one sign-in for all sandboxes, not built. A person's own container added as an environment keeps the core's data and the agent's sign-in in the container's own filesystem (`$HOME/.local/share/align52`, no volume): building it again loses both. Handled (package `notices`): Settings › Environments › Add environment says under the containers it found "Align52's data and the agents' sign-ins are kept inside the container: building it again removes them." Not built: keeping them in a volume, since a volume can be given to a container only when it is created, so it would be the person's own `docker run`; an open question for the owner.
 - Files with the wrong owner. A sandbox runs as the image's own user, or a user of the image with an id of 1000 or more, or root (`container.rs:515-537`). The project is mounted at `/work` as it is; there is no mapping to the person's own user (`--userns`, `keep-id`, `chown`: none). On a Linux computer, files the agent makes belong to that id. Docker Desktop on Windows and macOS hides this. Not handled.
 - Dev servers. Handled: a preview reaches a port inside a container or a sandbox through the core's own channel, with no published port, also with no network (`host/src/targets/preview.rs`, `core/src/proxy/port.rs`). The proof covers a person's container and WSL; a preview in a sandbox has no proof case.
 
@@ -358,9 +358,9 @@ Five points where a core that copies itself onto other machines usually fails, e
 2. Remove builds no session uses from an environment, and repoint the `align52` link.
 3. "Remove Align52 from {environment}": end its sessions after a question, remove the core's builds, data, stand-ins and link, and show what was removed. For sandboxes: remove the shared agent volumes too.
 4. Settings › Environments: sessions per environment, the running core's build, "Stop" for a session that hangs.
-5. The Windows-drive notice for every drive letter and every way a folder is opened, each time for a new project, with the Linux folder it suggests.
+5. The Windows-drive notice for every drive letter and every way a folder is opened, each time for a new project, with the Linux folder it suggests. Built (package `notices`); not tried on a real WSL distribution.
 6. Sandboxes on a Linux computer: make files in `/work` belong to the person (run as their id, or Podman's `keep-id`), with a test on Linux.
-7. A person's own container as an environment: say at adding that the core's data and the agents' sign-ins are gone when the container is built again, or keep them in a volume the person agrees to.
+7. A person's own container as an environment: say at adding that the core's data and the agents' sign-ins are gone when the container is built again, or keep them in a volume the person agrees to. The telling is built (package `notices`); the volume is not.
 8. A proof case for a preview in a sandbox; sweep volumes after a crash.
 9. From sections 1 and 7: the sign-in offer on environments, one sign-in for all sandboxes, a key through Align52.
 10. Statistics across environments (below; the joining in the window is built, the sandbox's hand-over and the price list for environments are not).
