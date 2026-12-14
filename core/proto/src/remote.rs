@@ -49,6 +49,22 @@ pub struct Removal {
     pub remove: Vec<String>,
     pub keep: Vec<String>,
     pub left: Vec<String>,
+    /// What Align52 wrote into the person's projects here, which the removal leaves there, read before its records
+    /// of it go.
+    #[serde(default)]
+    pub projects: Vec<ProjectLeft>,
+    /// A record of what Align52 wrote into projects could not be read: what stays there is not all listed.
+    #[serde(default)]
+    pub projects_unlisted: bool,
+}
+
+/// Align52's entries in one project's folder: `guide` (the guide files in `.align52/`), `instructions` (its block in
+/// AGENTS.md or CLAUDE.md), `hooks` (page hooks) and `permissions` (board permissions).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ProjectLeft {
+    pub folder: String,
+    pub kinds: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -3,7 +3,7 @@ use align52_proto::{
     Uuid,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
@@ -14,6 +14,10 @@ pub struct Store {
     pub environments: Vec<Target>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     commands: BTreeMap<Uuid, BTreeMap<String, String>>,
+    /// Environments whose removal of Align52 has no known outcome: this computer connects to them only when the
+    /// person asks, since connecting sets Align52 up there again.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    unsure: BTreeSet<Uuid>,
 }
 pub fn validate(name: &str, hops: &[Hop]) -> Result<(), String> {
     if name.trim().is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
@@ -36,7 +40,12 @@ impl Store {
         let file = match fs::File::open(data.join("environments.json")) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return Ok(Self { v: 1, environments: vec![], commands: Default::default() });
+                return Ok(Self {
+                    v: 1,
+                    environments: vec![],
+                    commands: Default::default(),
+                    unsure: Default::default(),
+                });
             }
             Err(_) => return Err("The saved environments could not be opened.".into()),
         };
@@ -83,12 +92,34 @@ impl Store {
         let pos = self.environments.iter().position(|t| t.id == id).ok_or("Choose a saved environment.")?;
         let previous = self.environments.remove(pos);
         let commands = self.commands.remove(&id);
+        let unsure = self.unsure.remove(&id);
         if let Err(e) = self.save(data) {
             self.environments.insert(pos, previous);
             if let Some(commands) = commands {
                 self.commands.insert(id, commands);
             }
+            if unsure {
+                self.unsure.insert(id);
+            }
             return Err(e);
+        }
+        Ok(())
+    }
+    /// Whether the outcome of removing Align52 from `id` is not known.
+    pub fn unsure(&self, id: Uuid) -> bool {
+        self.unsure.contains(&id)
+    }
+    pub fn set_unsure(&mut self, data: &Path, id: Uuid, unsure: bool) -> Result<(), String> {
+        let changed = if unsure { self.unsure.insert(id) } else { self.unsure.remove(&id) };
+        if changed {
+            if let Err(e) = self.save(data) {
+                if unsure {
+                    self.unsure.remove(&id)
+                } else {
+                    self.unsure.insert(id)
+                };
+                return Err(e);
+            }
         }
         Ok(())
     }

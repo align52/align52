@@ -142,8 +142,8 @@ export async function removeEnvironment(target: TargetId): Promise<void> {
   envStore.setEnvironments(envStore.environments.filter((e) => e.id !== target));
 }
 
-export async function connectEnvironment(target: TargetId): Promise<string> {
-  const res = await call('host.environment_connect', { target });
+export async function connectEnvironment(target: TargetId, asked = false): Promise<string> {
+  const res = await call('host.environment_connect', asked ? { target, asked } : { target });
   const attempt = res.attempt;
   envStore.beginConnect(target, attempt);
   return attempt;

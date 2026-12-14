@@ -4,13 +4,81 @@
 //! entries the core made, each named there, no link followed, and no worktree with work kept nowhere else.
 use crate::calls::{Cx, off_thread};
 use align52_proto::{
-    Code, Control, Error, When,
+    Code, Control, Error, ProjectKind, When,
     call::{self, Call as _},
-    remote::{Removal, Remove},
+    remote::{ProjectLeft, Removal, Remove},
 };
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 
 const SCRIPT: &str = include_str!("remove.sh");
+
+/// What Align52 wrote into the projects' folders, which the removal leaves there, by project: the guide files in
+/// `.align52/` and its block in AGENTS.md or CLAUDE.md, found in the folders of `roots`, and the page hooks and board
+/// permissions its records in the data folder name. True besides when something could not be read, so that the list
+/// is not all there is.
+fn in_projects(data: &Path, roots: Option<&[PathBuf]>) -> (Vec<ProjectLeft>, bool) {
+    #[derive(serde::Deserialize)]
+    struct Record {
+        root: PathBuf,
+    }
+    let mut unlisted = roots.is_none();
+    let mut found = BTreeMap::<PathBuf, BTreeSet<&str>>::new();
+    for root in roots.into_iter().flatten() {
+        if root.join(".align52/guide.md").is_file() || root.join(".align52/kit.css").is_file() {
+            found.entry(root.clone()).or_default().insert("guide");
+        }
+        for file in crate::plan::Plan::INSTRUCTIONS {
+            match std::fs::read_to_string(root.join(file)) {
+                Ok(text) if text.contains("<!-- align52:project -->") => {
+                    found
+                        .entry(root.clone())
+                        .or_default()
+                        .insert("instructions");
+                }
+                Err(e) if e.kind() != ErrorKind::NotFound => unlisted = true,
+                _ => {}
+            }
+        }
+    }
+    for (folder, kind) in [
+        ("page-hook-owners", "hooks"),
+        ("board-permissions", "permissions"),
+    ] {
+        let entries = match std::fs::read_dir(data.join(folder)) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(_) => {
+                unlisted = true;
+                continue;
+            }
+        };
+        for entry in entries {
+            let Ok(path) = entry.map(|e| e.path()) else {
+                unlisted = true;
+                continue;
+            };
+            if path.extension().is_none_or(|e| e != "json") {
+                continue;
+            }
+            let record = std::fs::read(&path)
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Record>(&b).ok());
+            match record {
+                Some(r) => {
+                    found.entry(r.root).or_default().insert(kind);
+                }
+                None => unlisted = true,
+            }
+        }
+    }
+    let projects = found.into_iter().map(|(folder, kinds)| ProjectLeft {
+        folder: folder.to_string_lossy().into_owned(),
+        kinds: kinds.into_iter().map(String::from).collect(),
+    });
+    (projects.collect(), unlisted)
+}
 
 pub(crate) fn call(cx: &mut Cx, args: Remove) -> Option<Control> {
     let terminals = cx.core.terminals();
@@ -27,9 +95,26 @@ pub(crate) fn call(cx: &mut Cx, args: Remove) -> Option<Control> {
     }
     let data = cx.core.terminals.data().to_owned();
     let apply = args.apply;
+    // The projects' folders, for what Align52 wrote into them; none read means they cannot all be listed.
+    let roots = crate::effects::read(cx.core, |tx| tx.projects())
+        .ok()
+        .map(|projects| {
+            let folders = projects
+                .into_iter()
+                .filter(|p| p.kind == ProjectKind::Folder);
+            folders.map(|p| PathBuf::from(p.folder)).collect::<Vec<_>>()
+        });
     off_thread::<call::RemoteRemove, _>(
         cx,
-        move || run(&data, apply),
+        move || {
+            // Read before the script removes the records of what Align52 wrote into projects.
+            let (projects, projects_unlisted) = in_projects(&data, roots.as_deref());
+            run(&data, apply).map(|found| Removal {
+                projects,
+                projects_unlisted,
+                ..found
+            })
+        },
         move |core, found| {
             // Once applied the sessions were ended and nothing more is written to the data folder, so this core ends
             // whatever the removal managed; the next connection starts afresh.
@@ -93,6 +178,53 @@ fn parse(text: &str) -> Removal {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn what_stays_in_projects_is_listed_by_project_and_kind_and_an_unread_record_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let (data, project, other) = (
+            dir.path().join("data"),
+            dir.path().join("project"),
+            dir.path().join("other"),
+        );
+        std::fs::create_dir_all(project.join(".align52")).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(project.join(".align52/guide.md"), "guide").unwrap();
+        std::fs::write(
+            project.join("AGENTS.md"),
+            "mine\n<!-- align52:project -->\nx\n<!-- /align52:project -->\n",
+        )
+        .unwrap();
+        std::fs::write(other.join("CLAUDE.md"), "mine only\n").unwrap();
+        std::fs::create_dir_all(data.join("page-hook-owners")).unwrap();
+        std::fs::create_dir_all(data.join("board-permissions")).unwrap();
+        let record = |root: &std::path::Path| {
+            serde_json::json!({"root": root, "agent": "claude"}).to_string()
+        };
+        std::fs::write(
+            data.join("page-hook-owners/a-claude.json"),
+            record(&project),
+        )
+        .unwrap();
+        std::fs::write(data.join("board-permissions/b-claude.json"), record(&other)).unwrap();
+        let roots = [project.clone(), other.clone()];
+        let (found, unlisted) = super::in_projects(&data, Some(&roots));
+        let kinds = |p: &std::path::Path| {
+            found
+                .iter()
+                .find(|l| l.folder == p.to_string_lossy())
+                .map(|l| l.kinds.clone())
+        };
+        assert_eq!(kinds(&project).unwrap(), ["guide", "hooks", "instructions"]);
+        assert_eq!(kinds(&other).unwrap(), ["permissions"]);
+        assert!(!unlisted);
+        std::fs::write(data.join("board-permissions/c-codex.json"), "not a record").unwrap();
+        assert!(super::in_projects(&data, Some(&roots)).1);
+        assert!(
+            super::in_projects(&data, None).1,
+            "projects that could not be read are not all listed"
+        );
+    }
+
     /// A terminal that ends during or after the removal would write its history and make the data folder again.
     #[test]
     fn once_align52_is_being_removed_no_history_is_written_and_nothing_starts() {

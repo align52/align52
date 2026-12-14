@@ -219,13 +219,52 @@ export function keptWorktreesLine(keep: readonly string[]): string {
 
 /** The question before Align52 is removed from an environment, one line each: what goes and ends, that the
  *  environment leaves this computer's list, and what stays. Nothing is removed while it is open. */
-export function removalQuestionLines(name: string, r: Pick<EnvironmentRemoval, 'terminals' | 'keep'>): string[] {
+export function removalQuestionLines(name: string, r: Pick<EnvironmentRemoval, 'terminals' | 'keep' | 'projects' | 'projects_unlisted'>): string[] {
   const ends = r.terminals === 0 ? 'No session runs there.' : `${r.terminals === 1 ? 'Its 1 session ends' : `Its ${r.terminals} sessions end`}.`;
+  const projects = r.projects.length > 0
+    ? `Its entries in ${plural(r.projects.length, 'project', 'projects')} stay and do nothing without Align52.`
+    : r.projects_unlisted ? 'Its entries in projects stay and do nothing without Align52.' : '';
   return [
     `Remove Align52 from ${name}? Its builds and data there go. ${ends}`,
     `${name} leaves this computer’s list; adding it again sets it up afresh.`,
     keptWorktreesLine(r.keep),
+    projects,
   ].filter(Boolean);
+}
+
+const KINDS: Record<string, string> = {
+  guide: 'guide in .align52',
+  instructions: 'block in AGENTS.md or CLAUDE.md',
+  hooks: 'page hooks',
+  permissions: 'board permissions',
+};
+
+/** What Align52 wrote into the person's projects there and leaves: one plain line, then one per project with its
+ *  entries, in a fixed order; or, when a record of them could not be read, that they could not all be listed. */
+export function projectsLeft(r: Pick<EnvironmentRemoval, 'projects' | 'projects_unlisted'>): { line: string; rows: string[] } {
+  const rows = r.projects.map((p) => {
+    const kinds = Object.keys(KINDS).filter((k) => p.kinds.includes(k)).map((k) => KINDS[k]);
+    return `${p.folder}: ${kinds.join(', ')}`;
+  });
+  if (rows.length === 0) {
+    return { line: r.projects_unlisted ? 'Align52’s entries in projects stay and do nothing without it; they could not be listed.' : '', rows };
+  }
+  const more = r.projects_unlisted ? ' Others could not be listed.' : '';
+  return { line: `Align52’s entries in these projects stay and do nothing without it.${more}`, rows };
+}
+
+/** While the environment removes Align52: nothing else is offered meanwhile. */
+export function removingLine(name: string): string {
+  return `Removing Align52 from ${name}… This can take a few minutes.`;
+}
+
+/** When the environment did not answer: what was removed is not known, where to look, and that it stays listed. */
+export function removalUnknownLines(name: string): string[] {
+  return [
+    `${name} did not answer before the connection ended, so what was removed is not known.`,
+    `On ${name}, look at ~/.local/share/align52 and ~/.local/bin/align52.`,
+    `${name} stays in this computer’s list and connects only when you choose it here.`,
+  ];
 }
 
 /** What Settings says once Align52 was removed from an environment: what went, and what stays there. */

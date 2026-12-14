@@ -774,6 +774,11 @@ fn every_call_round_trips() {
             remove: vec!["/home/dev/.local/share/align52/bin".into()],
             keep: vec!["/home/dev/.local/share/align52/worktrees/0123456789ab".into()],
             left: vec![],
+            projects: vec![remote::ProjectLeft {
+                folder: "/home/dev/project".into(),
+                kinds: vec!["guide".into(), "hooks".into()],
+            }],
+            projects_unlisted: false,
         },
         seen,
     );

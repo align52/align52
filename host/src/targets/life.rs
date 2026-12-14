@@ -4,9 +4,25 @@
 //! sessions that run on it keep it until they end. Only a workspace window of this computer reaches these calls.
 use super::{arg, rpc, timed_call, Manager};
 use crate::core::Link;
-use align52_proto::{install::is_newer, Outcome, Uuid};
+use align52_proto::{install::is_newer, Code, Outcome, Uuid};
 use serde_json::{json, Value};
 use std::time::Duration;
+
+/// How long this computer waits for an environment to remove Align52 before it says the outcome is not known.
+const REMOVING: Duration = Duration::from_secs(30 * 60);
+
+/// Whether this computer may connect to an environment now. Never while Align52 is being removed from it, by itself
+/// or when asked: connecting sets Align52 up there again. When the outcome of a removal is not known, only when the
+/// person asks; every other connection (after a drop, at a start, for a page or a window) is refused.
+pub(super) fn may_connect(removing: bool, unsure: bool, asked: bool) -> Result<(), &'static str> {
+    if removing {
+        return Err("Align52 is being removed from this environment.");
+    }
+    if unsure && !asked {
+        return Err("It is not known whether Align52 was removed from this environment. Connect to it from Settings.");
+    }
+    Ok(())
+}
 
 /// Whether this app, of build `ours`, asks an environment's core of build `theirs` to end once idle.
 pub(super) fn retires(ours: &str, theirs: &str) -> bool {
@@ -50,17 +66,61 @@ impl Manager {
     }
 
     /// Removes Align52 from a saved environment once the person answered: its sessions end, but only when they are
-    /// still the ones the question counted. The caller then forgets the environment on this computer, or the next
-    /// connection would set it up again.
-    pub(super) fn environment_remove_align52(&self, args: &Value) -> Result<Value, String> {
+    /// still the ones the question counted. From now on this computer connects to it by itself no more
+    /// ([`may_connect`]); the caller forgets it once removed (`Some`), or the next connection would set it up again.
+    /// `None`: the connection ended, or the removal ran past [`REMOVING`], before the environment answered, so what it
+    /// did is not known; it stays in the list and connects only when the person asks. An error is the environment's
+    /// own answer: refused before anything was removed, or it could not finish (then it too connects only on asking).
+    pub(super) fn environment_remove_align52(&self, args: &Value) -> Result<Option<Value>, String> {
         let id = self.removable(args)?;
         let set = args["terminal_set"].as_str().ok_or("Look at what is removed first.")?;
         super::store::can_remove(&self.data, id)?;
         let link = self.link(id)?;
+        self.inner.lock().unwrap().removing.insert(id);
         let asked = json!({ "apply": true, "expected_terminal_set": set });
-        match timed_call(&link, "remote.remove", asked, Duration::from_secs(60)) {
-            Outcome::Ok(removal) => Ok(removal),
-            Outcome::Err(e) => Err(e.message),
+        let outcome = timed_call(&link, "remote.remove", asked, REMOVING);
+        let mut s = self.inner.lock().unwrap();
+        match outcome {
+            Outcome::Ok(removal) => Ok(Some(removal)),
+            Outcome::Err(e) => {
+                s.removing.remove(&id);
+                if e.code != Code::Conflict {
+                    s.saved.as_mut().map_err(|e| e.clone())?.set_unsure(&self.data, id, true)?;
+                }
+                match e.code {
+                    Code::Gone => Ok(None),
+                    _ => Err(e.message),
+                }
+            }
+        }
+    }
+
+    /// Ends the reconnecting of an environment whose connection dropped when it may not connect by itself
+    /// ([`may_connect`]): it stays offline until the person asks.
+    pub(super) fn stops_reconnecting(&self, app: &tauri::AppHandle, id: Uuid, attempt: Uuid) -> bool {
+        let mut s = self.inner.lock().unwrap();
+        let unsure = s.saved.as_ref().is_ok_and(|saved| saved.unsure(id));
+        if may_connect(s.removing.contains(&id), unsure, false).is_ok() {
+            return false;
+        }
+        if s.active.get(&id).is_some_and(|a| a.attempt == attempt) {
+            if let Some(mut a) = s.active.remove(&id) {
+                a.stop();
+            }
+        }
+        drop(s);
+        super::refresh(app);
+        true
+    }
+
+    /// Done once the environment was forgotten, or could not be: then it connects only when the person asks.
+    pub(super) fn removal_ended(&self, id: Uuid, forgotten: bool) {
+        let mut s = self.inner.lock().unwrap();
+        s.removing.remove(&id);
+        if !forgotten {
+            if let Ok(saved) = s.saved.as_mut() {
+                let _ = saved.set_unsure(&self.data, id, true);
+            }
         }
     }
 
@@ -75,7 +135,16 @@ impl Manager {
 
 #[cfg(test)]
 mod tests {
-    use super::retires;
+    use super::{may_connect, retires};
+
+    #[test]
+    fn nothing_connects_while_align52_is_removed_and_after_an_unknown_outcome_only_on_asking() {
+        assert!(may_connect(false, false, false).is_ok(), "an environment otherwise connects by itself");
+        assert!(may_connect(true, false, false).is_err(), "not by itself while it is being removed");
+        assert!(may_connect(true, false, true).is_err(), "nor when asked while it is being removed");
+        assert!(may_connect(false, true, false).is_err(), "an unknown outcome: not by itself");
+        assert!(may_connect(false, true, true).is_ok(), "an unknown outcome: when the person asks");
+    }
 
     #[test]
     fn only_a_strictly_newer_app_retires_an_environments_core() {

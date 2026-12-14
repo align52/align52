@@ -171,6 +171,9 @@ struct State {
     pages: HashMap<String, Uuid>,
     selected: HashMap<String, Uuid>,
     generation: u64,
+    /// Environments whose removal of Align52 the person confirmed and that are not forgotten yet: nothing connects
+    /// to them (`life::may_connect`).
+    removing: HashSet<Uuid>,
 }
 pub struct Manager {
     boards: Mutex<boards::Hub>,
@@ -230,6 +233,7 @@ impl Manager {
                 pages: Default::default(),
                 selected: Default::default(),
                 generation: 0,
+                removing: Default::default(),
             }),
             opener: Mutex::new(pages::Opener::load(&data)),
             data,
@@ -378,7 +382,16 @@ impl Manager {
         });
         answer
     }
-    fn connect(self: &Arc<Self>, app: &AppHandle, page: &str, id: Uuid, select: bool) -> Result<Value, String> {
+    /// `asked`: the person asked for this connection in Settings, which alone reaches an environment whose removal
+    /// has no known outcome.
+    fn connect(
+        self: &Arc<Self>,
+        app: &AppHandle,
+        page: &str,
+        id: Uuid,
+        select: bool,
+        asked: bool,
+    ) -> Result<Value, String> {
         if id.is_nil() {
             let mut s = self.inner.lock().unwrap();
             s.pages.remove(page);
@@ -388,6 +401,11 @@ impl Manager {
             return Ok(json!({"attempt":Uuid::new_v4()}));
         }
         let mut s = self.inner.lock().unwrap();
+        let unsure = s.saved.as_ref().is_ok_and(|saved| saved.unsure(id));
+        life::may_connect(s.removing.contains(&id), unsure, asked)?;
+        if unsure {
+            s.saved.as_mut().map_err(|e| e.clone())?.set_unsure(&self.data, id, false)?;
+        }
         let hops = if let Some(sb) = s.sandboxes.get(&id) {
             sb.target.hops.clone()
         } else {
@@ -500,6 +518,10 @@ impl Manager {
                 return;
             }
             delay = backoff(delay);
+            // Not again by itself while Align52 is being removed from it, or after a removal with no known outcome.
+            if self.stops_reconnecting(&app, id, attempt) {
+                return;
+            }
             if self.attempt(id, attempt, |a| a.sleeping = false).is_none() {
                 return;
             }
@@ -770,8 +792,12 @@ impl Manager {
             // Align52 taken off an environment, then the environment forgotten here: kept in the list, the next
             // connection would set it up again. What was removed is answered even if forgetting it failed.
             "host.environment_remove_align52" => {
-                let removal = self.environment_remove_align52(args)?;
+                let Some(removal) = self.environment_remove_align52(args)? else {
+                    self.emit_environments(app)?;
+                    return Ok(json!({"unknown": true}));
+                };
                 let forget = self.call(app, page, "host.environment_remove", &json!({"target": args["target"]}));
+                self.removal_ended(arg(args, "target")?, forget.is_ok());
                 Ok(json!({"removal": removal, "forgotten": forget.is_ok(), "why": forget.err()}))
             }
             "host.environment_commands" | "host.environment_command_set" => {
@@ -835,7 +861,7 @@ impl Manager {
                 };
                 drop(s);
                 for page in pages {
-                    self.connect(app, &page, id, false)?;
+                    self.connect(app, &page, id, false, false)?;
                 }
                 let list = self.list_for_window(app)?;
                 let environment = list["environments"]
@@ -870,7 +896,9 @@ impl Manager {
                 refresh(app);
                 Ok(json!({}))
             }
-            "host.environment_connect" => self.connect(app, page, arg(args, "target")?, args["background"] != true),
+            "host.environment_connect" => {
+                self.connect(app, page, arg(args, "target")?, args["background"] != true, args["asked"] == true)
+            }
             "host.environment_answer" | "host.environment_cancel" => {
                 let (id, attempt) = (arg(args, "target")?, arg(args, "attempt")?);
                 let mut s = self.inner.lock().unwrap();

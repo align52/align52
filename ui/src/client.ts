@@ -87,6 +87,10 @@ export interface EnvironmentRemoval {
   remove: string[];
   keep: string[];
   left: string[];
+  /** What Align52 wrote into the person's projects there, which stays: by folder, `guide`, `instructions`, `hooks`
+   *  or `permissions`; `projects_unlisted` when a record of it could not be read. */
+  projects: { folder: string; kinds: string[] }[];
+  projects_unlisted: boolean;
 }
 
 /** A live session of an environment, as Settings › Environments lists it. */
@@ -270,11 +274,14 @@ export type HostCalls = HostUpdateCalls & {
   /** What removing Align52 from an environment would take away and keep; then the removal, after which the
    *  environment leaves this computer's list (`forgotten`, or `why` not). */
   'host.environment_removal': { args: { target: TargetId }; result: EnvironmentRemoval };
-  'host.environment_remove_align52': { args: { target: TargetId; terminal_set: string }; result: { removal: EnvironmentRemoval; forgotten: boolean; why: string | null } };
+  /** `unknown`: the connection ended, or the removal ran past half an hour, before the environment answered; it
+   *  stays in the list and connects only when the person asks (`asked` below). */
+  'host.environment_remove_align52': { args: { target: TargetId; terminal_set: string }; result: { removal: EnvironmentRemoval; forgotten: boolean; why: string | null; unknown?: undefined } | { unknown: true } };
   'host.environment_command_set': { args: { target: TargetId; agent: string; command: string }; result: { commands: Record<string, string> } };
   /** Whether this computer sets `agent` up on the environment, and with which command (its maker's installer). */
   'host.environment_agent_setup': { args: { target: TargetId; agent: string }; result: { setup: AgentSetupOffer | null } };
-  'host.environment_connect': { args: { target: TargetId; background?: boolean }; result: { attempt: string } };
+  /** `asked`: the person asked in Settings; only that reaches an environment whose removal has no known outcome. */
+  'host.environment_connect': { args: { target: TargetId; background?: boolean; asked?: boolean }; result: { attempt: string } };
   'host.environment_cancel': { args: { target: TargetId; attempt: string }; result: Record<string, never> };
   'host.environment_key_use': { args: { target: TargetId; usage: 'speech_transcription' }; result: Record<string, never> };
   'host.environment_answer': { args: { target: TargetId; attempt: string; prompt: string; answer: string | null }; result: Record<string, never> };

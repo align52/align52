@@ -1199,7 +1199,8 @@ export async function startRemoteSession(project: Project | undefined, agent: st
   await connectEnvironment(target);
 }
 
-export async function selectEnvironment(target: TargetId) {
+/** `asked`: the person chose it in Settings, which alone reaches an environment whose removal has no known outcome. */
+export async function selectEnvironment(target: TargetId, asked = false) {
   if (target === records.activeTarget) return;
   sessionStorage.removeItem(launchKey);
   dismiss();
@@ -1211,7 +1212,7 @@ export async function selectEnvironment(target: TargetId) {
     envStore.registerRemoteTab({ target, id, project, connecting: true, title: 'Terminal' });
     showPendingTab(project, id);
   }
-  await connectEnvironment(target);
+  await connectEnvironment(target, asked);
 }
 // A primary selection reloads this webview. Carry just the offline sidebar through that
 // navigation, including its last status. Live connections always supply their own snapshot.

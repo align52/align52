@@ -14,7 +14,10 @@ import {
   environmentStopLine,
   notInSidebar,
   keptWorktreesLine,
+  projectsLeft,
   removalQuestionLines,
+  removalUnknownLines,
+  removingLine,
   removedLines,
   environmentStateLabel,
   formatBytes,
@@ -209,14 +212,14 @@ test('Settings lists with a stop only the sessions of an environment that the si
 });
 
 test('the question before removing Align52 names the environment, the sessions that end, the list it leaves and what stays', () => {
-  assert.deepEqual(removalQuestionLines('devbox', { terminals: 2, keep: [] }), [
+  assert.deepEqual(removalQuestionLines('devbox', { terminals: 2, keep: [], projects: [], projects_unlisted: false }), [
     'Remove Align52 from devbox? Its builds and data there go. Its 2 sessions end.',
     'devbox leaves this computer’s list; adding it again sets it up afresh.',
   ]);
-  assert.equal(removalQuestionLines('devbox', { terminals: 1, keep: [] })[0], 'Remove Align52 from devbox? Its builds and data there go. Its 1 session ends.');
-  assert.equal(removalQuestionLines('devbox', { terminals: 0, keep: [] })[0], 'Remove Align52 from devbox? Its builds and data there go. No session runs there.');
+  assert.equal(removalQuestionLines('devbox', { terminals: 1, keep: [], projects: [], projects_unlisted: false })[0], 'Remove Align52 from devbox? Its builds and data there go. Its 1 session ends.');
+  assert.equal(removalQuestionLines('devbox', { terminals: 0, keep: [], projects: [], projects_unlisted: false })[0], 'Remove Align52 from devbox? Its builds and data there go. No session runs there.');
   const keep = ['/home/ada/.local/share/align52/worktrees/0123456789ab', '/home/ada/.local/share/align52/worktrees/0123456789ac', '/home/ada/.local/share/align52/worktrees/0123456789ad'];
-  assert.equal(removalQuestionLines('devbox', { terminals: 0, keep }).at(-1), '3 worktrees with unfinished work stay in /home/ada/.local/share/align52/worktrees.');
+  assert.equal(removalQuestionLines('devbox', { terminals: 0, keep, projects: [], projects_unlisted: false }).at(-1), '3 worktrees with unfinished work stay in /home/ada/.local/share/align52/worktrees.');
   assert.equal(keptWorktreesLine(keep.slice(0, 1)), '1 worktree with unfinished work stays in /home/ada/.local/share/align52/worktrees.');
   assert.equal(keptWorktreesLine([]), '');
 });
@@ -241,4 +244,34 @@ test('after the removal Settings says that the branches of removed or kept workt
   ]);
   const kept = { remove: [], keep: ['/h/.local/share/align52/worktrees/0123456789ab'], left: [] };
   assert.ok(removedLines('devbox', kept).includes('The branches of Align52’s worktrees stay in the projects’ repositories, named align52/….'));
+});
+test('what Align52 wrote into projects is said in the question, and listed by project and kind after the removal', () => {
+  const projects = [
+    { folder: '/home/ada/shop', kinds: ['permissions', 'guide', 'hooks', 'instructions'] },
+    { folder: '/home/ada/notes', kinds: ['hooks'] },
+  ];
+  assert.equal(removalQuestionLines('devbox', { terminals: 0, keep: [], projects, projects_unlisted: false }).at(-1), 'Its entries in 2 projects stay and do nothing without Align52.');
+  assert.deepEqual(projectsLeft({ projects, projects_unlisted: false }), {
+    line: 'Align52’s entries in these projects stay and do nothing without it.',
+    rows: [
+      '/home/ada/shop: guide in .align52, block in AGENTS.md or CLAUDE.md, page hooks, board permissions',
+      '/home/ada/notes: page hooks',
+    ],
+  });
+  assert.equal(projectsLeft({ projects, projects_unlisted: true }).line, 'Align52’s entries in these projects stay and do nothing without it. Others could not be listed.');
+  assert.deepEqual(projectsLeft({ projects: [], projects_unlisted: true }), { line: 'Align52’s entries in projects stay and do nothing without it; they could not be listed.', rows: [] });
+  assert.equal(removalQuestionLines('devbox', { terminals: 0, keep: [], projects: [], projects_unlisted: true }).at(-1), 'Its entries in projects stay and do nothing without Align52.');
+  assert.deepEqual(projectsLeft({ projects: [], projects_unlisted: false }), { line: '', rows: [] });
+  assert.equal(removalQuestionLines('devbox', { terminals: 0, keep: [], projects: [], projects_unlisted: false }).length, 2);
+});
+
+test('while the removal runs that is said, and when no answer came the outcome is said to be unknown, never failed', () => {
+  assert.equal(removingLine('devbox'), 'Removing Align52 from devbox… This can take a few minutes.');
+  const lines = removalUnknownLines('devbox');
+  assert.deepEqual(lines, [
+    'devbox did not answer before the connection ended, so what was removed is not known.',
+    'On devbox, look at ~/.local/share/align52 and ~/.local/bin/align52.',
+    'devbox stays in this computer’s list and connects only when you choose it here.',
+  ]);
+  assert.ok(!lines.some((l) => /fail/i.test(l)));
 });

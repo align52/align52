@@ -33,8 +33,11 @@ import {
   notInSidebar,
   sidebarListed,
   hopsSignature,
+  projectsLeft,
   removalQuestionLines,
+  removalUnknownLines,
   removedLines,
+  removingLine,
   nameFromSshDestination,
   validateSshDestination,
 } from './environments.ts';
@@ -70,18 +73,23 @@ function EnvironmentLife({env, onRemoved}: {env: Environment; onRemoved: (done: 
       setRemoving(false);
     }
   };
+  // While the environment removes, that is said and nothing is offered: the answer, or that none came, follows.
+  const [applying, setApplying] = useState(false);
   const remove = async () => {
     if (removing || !asking?.terminal_set) return;
     setRemoving(true);
+    setApplying(true);
     setError('');
     try {
       const done = await call('host.environment_remove_align52', {target:env.id, terminal_set:asking.terminal_set});
-      onRemoved({name:env.name, removal:done.removal, why:done.forgotten ? null : done.why});
+      if (done.unknown) onRemoved({name:env.name, why:null, unknown:true});
+      else onRemoved({name:env.name, removal:done.removal, why:done.forgotten ? null : done.why});
     } catch (e) {
       setAsking(undefined);
       setError(`Align52 could not remove itself from ${env.name}. ${words(e)}`);
     } finally {
       setRemoving(false);
+      setApplying(false);
     }
   };
   const online = env.state === 'online';
@@ -122,7 +130,7 @@ function EnvironmentLife({env, onRemoved}: {env: Environment; onRemoved: (done: 
       {unlisted.map(s => <div class="env-session" role="listitem" key={s.terminal}>
         <span class="env-session-name" title={s.name || agentName(s.agent)}><Glyph agent={s.agent}/><b>{s.name || agentName(s.agent)}</b></span>
         <span class="env-session-state">{s.state === 'working' ? 'Working' : s.state === 'starting' ? 'Starting' : 'Idle'}</span>
-        <ActionKey type="button" class="btn" disabled={!!stopping} onClick={() => void stop(s)}>Stop session</ActionKey>
+        <ActionKey type="button" class="btn" disabled={!!stopping || applying} onClick={() => void stop(s)}>Stop session</ActionKey>
       </div>)}
     </div>}
     {online && !asking && <div class="env-life-acts">
@@ -130,23 +138,29 @@ function EnvironmentLife({env, onRemoved}: {env: Environment; onRemoved: (done: 
     </div>}
     {asking && <div class="env-life-ask" role="region" aria-label={`Removing Align52 from ${env.name}`}>
       {removalQuestionLines(env.name, asking).map(line => <p key={line} title={line}>{line}</p>)}
-      <span class="env-removal-acts">
+      {applying ? <p class="env-removing" role="status" title={removingLine(env.name)}>{removingLine(env.name)}</p> : <span class="env-removal-acts">
         <ActionKey type="button" class="btn" disabled={removing} onClick={() => setAsking(undefined)}>{`Keep Align52 on ${env.name}`}</ActionKey>
         <ActionKey rank="primary" type="button" class="key" disabled={removing} onClick={() => void remove()}>{`Remove Align52 from ${env.name}`}</ActionKey>
-      </span>
+      </span>}
     </div>}
     {error && <Failed>{error}</Failed>}
   </div>;
 }
 
-/** Align52 removed from an environment that has left the list: what went, and what stays there. */
-type Removed = { name: string; removal: EnvironmentRemoval; why: string | null };
+/** Align52 removed from an environment that has left the list: what went, and what stays there; or, when the
+ *  environment did not answer, that this is not known. */
+type Removed = { name: string; removal?: EnvironmentRemoval; why: string | null; unknown?: boolean };
 function RemovedFrom({done, close}: {done: Removed; close: () => void}) {
+  const removal = done.removal;
+  const projects = removal && projectsLeft(removal);
   return <div class="env-life env-removed" role="status" data-env-removed>
-    {removedLines(done.name, done.removal, done.why).map(line => <p key={line} title={line}>{line}</p>)}
-    {done.removal.remove.length > 0 && <details class="env-removed-list">
+    {!removal && removalUnknownLines(done.name).map(line => <p key={line} title={line}>{line}</p>)}
+    {removal && removedLines(done.name, removal, done.why).map(line => <p key={line} title={line}>{line}</p>)}
+    {projects?.line && <p title={projects.line}>{projects.line}</p>}
+    {projects?.rows.map(row => <p class="mono" key={row} title={row}>{row}</p>)}
+    {removal && removal.remove.length > 0 && <details class="env-removed-list">
       <summary>What was removed</summary>
-      {done.removal.remove.map(path => <p class="mono" key={path} title={path}>{path}</p>)}
+      {removal.remove.map(path => <p class="mono" key={path} title={path}>{path}</p>)}
     </details>}
     <span class="env-removal-acts"><ActionKey type="button" class="btn" onClick={close}>Close</ActionKey></span>
   </div>;
@@ -330,7 +344,7 @@ export function EnvironmentsPane() {
                   {!local && !env.sandbox ? <ActionKey type="button" rank="quiet" square class="ib" aria-label={`Agents on ${env.name}`} aria-expanded={opened === env.id}
                     onClick={() => setOpened(opened === env.id ? undefined : env.id)}><I n="chev"/></ActionKey> : <EnvironmentMark env={env} />}
                   {env.id === envStore.activeTarget ? <span class="env-name" title={env.name}>{env.name}</span> :
-                    <button class="env-name" title={`Connect this window to ${env.name}`} onClick={() => void selectEnvironment(env.id).catch(fail)}>{env.name}</button>}
+                    <button class="env-name" title={`Connect this window to ${env.name}`} onClick={() => void selectEnvironment(env.id, true).catch(fail)}>{env.name}</button>}
                   <span class="env-kind env-col-kind">{kind}</span>
                   <span class="env-addr env-col-addr mono" title={addr}>{addr}</span>
                   <span class="env-state env-col-state">{state}</span>

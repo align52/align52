@@ -1781,6 +1781,12 @@ export type ProjectId = string;
 export type ProjectKind = "folder" | "scratch";
 
 /**
+ * Align52's entries in one project's folder: `guide` (the guide files in `.align52/`), `instructions` (its block in
+ * AGENTS.md or CLAUDE.md), `hooks` (page hooks) and `permissions` (board permissions).
+ */
+export type ProjectLeft = { folder: string, kinds: Array<string>, };
+
+/**
  * No `set` reads the values. A write returns the values the core kept.
  */
 export type ProjectOptions = { project_id: ProjectId, set?: ProjectSettings | null, };
@@ -2093,7 +2099,16 @@ export type RemoteTerminal = { terminal: OpenTerminal, commands: Array<LaunchCom
  * work not kept elsewhere, which stay; `left` what stays because Align52 did not make it, it is a link, or removing
  * it failed. `terminals` counts the sessions that end (or ended).
  */
-export type Removal = { applied: boolean, terminals: number, terminal_set?: string | null, remove: Array<string>, keep: Array<string>, left: Array<string>, };
+export type Removal = { applied: boolean, terminals: number, terminal_set?: string | null, remove: Array<string>, keep: Array<string>, left: Array<string>,
+/**
+ * What Align52 wrote into the person's projects here, which the removal leaves there, read before its records
+ * of it go.
+ */
+projects: Array<ProjectLeft>,
+/**
+ * A record of what Align52 wrote into projects could not be read: what stays there is not all listed.
+ */
+projects_unlisted: boolean, };
 
 /**
  * `remote.remove`: what removing Align52 from this environment takes away and what stays, and with `apply`, the
