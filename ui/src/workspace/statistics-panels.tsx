@@ -120,8 +120,10 @@ function AgentStrip({ items }: { items: { agent: string; value: number; words: s
 }
 /** Up to six projects by their value, the rest summed in one row. */
 const SHOWN_PROJECTS = 6;
-export function TotalPanel({ total, words, share, stacked = false, projects, name }: {
+export function TotalPanel({ total, words, share, stacked = false, projects, name, note }: {
   total: Total; words: string; share?: string; stacked?: boolean; projects?: ProjectRow[]; name: (id: ProjectId) => string;
+  /** What the total leaves out, where something is left out: a machine offline, silent or too old, tokens without a price. */
+  note?: string;
 }) {
   const value = total.value;
   const priced = (projects ?? []).filter((r) => r.value !== undefined && r.value > 0).sort((a, b) => b.value! - a.value! || b.total - a.total);
@@ -133,6 +135,7 @@ export function TotalPanel({ total, words, share, stacked = false, projects, nam
       <span>{words}</span>
       {total.sessions > 0 && <span>{exact(total.sessions)} {total.sessions === 1 ? 'session' : 'sessions'}</span>}
       {share && <span>{share} of all projects</span>}
+      {note && <span class="st-left st-ell" title={note}>{note}</span>}
     </>}>
       {/* Tokens on the left, their value at list prices on the right; without a value the tokens take the card. Where
           the halves stand one above the other, the value's figure shrinks by as much as the tokens' does. */}

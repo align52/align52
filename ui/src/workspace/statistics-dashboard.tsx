@@ -25,9 +25,12 @@ const RANGES: Range[] = ['day', 'week', 'month', 'range'];
 const RANGE_WORDS: Record<Range, string> = { day: 'Day', week: 'Week', month: 'Month', range: 'Range' };
 const UNIT: Record<Range, string> = { day: 'day', week: 'week', month: 'month', range: 'range' };
 
-export function PeriodBar({ sel, picking, change, today, earliest, project, back }: {
+/** The machines with figures in the period, when more than one has: the figures are all of them together, or one alone. */
+export type MachinePick = { machines: { key: string; name: string }[]; machine?: string; pick: (key?: string) => void };
+
+export function PeriodBar({ sel, picking, change, today, earliest, project, back, machines }: {
   sel: Selection; picking: boolean; change: (s: Selection, picking?: boolean) => void; today: string; earliest?: string;
-  project?: { name: string; folder?: string }; back?: () => void;
+  project?: { name: string; folder?: string }; back?: () => void; machines?: MachinePick;
 }) {
   const p = periodOf(sel, today);
   const step = (by: -1 | 1) => change({ ...sel, offset: sel.offset + by }, picking);
@@ -50,6 +53,17 @@ export function PeriodBar({ sel, picking, change, today, earliest, project, back
         )}
       </span>
       <span class="st-sp" />
+      {machines && (
+        <span class="st-seg st-mach" role="group" aria-label="Machines">
+          {[{ key: undefined, name: 'All machines' }, ...machines.machines].map((m) => {
+            const on = machines.machine === m.key;
+            return (
+              <ActionKey rank={on ? 'ordinary' : 'quiet'} type="button" key={m.key ?? '*'} class={on ? 'on' : ''} aria-pressed={on}
+                onClick={() => machines.pick(m.key)}>{m.name}</ActionKey>
+            );
+          })}
+        </span>
+      )}
       <span class="st-seg" role="group" aria-label="Period">
         {RANGES.map((r) => {
           const on = r === 'range' ? ranged : !ranged && sel.range === r;
@@ -154,11 +168,15 @@ export function RangeCalendar({ end, chosen, totals, today, earliest, choose }: 
 /** Whether the Statistics were drawn in this window already: a closed window comes back as a new page. */
 let drawn = false;
 
-export function Dashboard({ view, sel, picking, change, today, zone, at, project, back, open, names, totals, far = [] }: {
+export function Dashboard({ view, sel, picking, change, today, zone, at, project, back, open, names, totals, far = [], note, machines, machine, pick }: {
   view: UsageView; sel: Selection; picking: boolean; change: (s: Selection, picking?: boolean) => void; today: string; zone: number; at: number;
   project?: ProjectId; back?: () => void; open?: (id: ProjectId) => void; names: Names; totals?: Map<string, number>;
-  /** Other machines' limits (far-limits.ts), for the Limits panel only: every other figure is this core's. */
+  /** Other machines' limits (far-limits.ts), for the Limits panel, joined there by account. */
   far?: Placed[];
+  /** What the total leaves out (statistics-join.ts uncountedWords), said beside it. */
+  note?: string;
+  /** The machines with figures, when more than one has, and the one looked at alone. */
+  machines?: { key: string; name: string }[]; machine?: string; pick?: (key?: string) => void;
 }) {
   const [group, setGroup] = useState<Group>('day');
   const earliest = view.instrument?.earliest_month;
@@ -182,14 +200,15 @@ export function Dashboard({ view, sel, picking, change, today, zone, at, project
   const words = spanWords({ from: asked.from, to: asked.to < today ? asked.to : today });
   const has = total.total > 0;
   const projects = useMemo(() => (project === undefined ? projectRows(view, asked) : undefined), [view, asked.from, asked.to, project]);
-  const totalPanel = has && <TotalPanel total={total} words={words} share={shareWords} stacked={ranged} projects={projects} name={names.project} />;
+  const totalPanel = has && <TotalPanel total={total} words={words} share={shareWords} stacked={ranged} projects={projects} name={names.project} note={note} />;
   const runningPanel = running.length > 0 && <RunningPanel lanes={running} at={at} zone={zone} compact={project !== undefined} />;
   const tokensPanel = has && <TokensPanel columns={columns} agents={total.agents} hours={sel.range === 'day' && columns.length === 24} live={running.length > 0} />;
   const usagePanel = rows.length > 0 && <UsagePanel rows={rows} group={by} groups={groups} choose={setGroup} live={running.length > 0} zone={zone} />;
   return (
     <div class={'st-tab' + (motion.current.quick ? ' quick' : '')}>
       <PeriodBar sel={sel} picking={picking} change={change} today={today} earliest={earliest}
-        project={project !== undefined ? { name: names.project(project), folder: names.folder(project) } : undefined} back={back} />
+        project={project !== undefined ? { name: names.project(project), folder: names.folder(project) } : undefined} back={back}
+        machines={machines && pick && project === undefined ? { machines, machine, pick } : undefined} />
       <div class="st-pg">
         {/* The Total keeps its place whether or not the days to choose from stand beside it. */}
         <div class={ranged ? 'st-rgrid' : 'st-rtop'}>

@@ -1,0 +1,127 @@
+// Statistics over every connected machine: this core's `usage.read` and the same question put to every other machine
+// that is online, joined into one view the dashboard reads as it reads one core's. Pure: no page state, so node's test
+// runner reads it as it is.
+//
+// What keeps a figure from being counted twice:
+// - A day is the same day on every machine: each core is asked with this window's zone, so `YYYY-MM-DD` names the same
+//   hours everywhere, and the rows of one day add up.
+// - A session is an agent and the agent's own id of it (a Claude Code or Codex session id is made once, on the machine
+//   that ran it). Two cores that list the same session read the same history files: a folder shared between Windows
+//   and WSL, or an agent's folder pointed at another machine's (`CLAUDE_CONFIG_DIR=/mnt/c/...`). A core reads one
+//   folder per agent, so one shared session means that agent's whole history there is the one already counted: that
+//   machine's figures for that agent are left out, and its other agents still count.
+// - The same account on two machines is not the same use twice: each machine's tokens are its own sessions', so they
+//   add up. Only an account's limits are shared, and they are joined by account elsewhere (accounts.ts), never added.
+// - Project ids are each core's own: a far machine's are kept apart by the machine's key, so two projects never merge
+//   by chance, and a far project is named by its own core.
+import type { ProjectId, Tokens, UsageDay, UsageNow, UsageSession, UsageShare, UsageView } from '../../../core/proto/protocol.ts';
+
+/** One machine's answer. `key` is empty for the machine the window is on; a far machine's is its target. */
+export type MachineView = { key: string; name: string; view: UsageView };
+/** A machine Statistics knows of and did not count: offline now, no answer in time, or a core too old to give figures. */
+export type Uncounted = { name: string; why: 'offline' | 'silent' | 'older' };
+
+const SEP = '\u0001';
+/** A far machine's project id, kept apart from this core's by the machine's key. */
+export const farProject = (key: string, id: ProjectId): ProjectId => (key ? key + SEP + id : id);
+/** The machine's key and the core's own id of a project id `farProject` made. */
+export function projectOf(id: ProjectId): { key: string; id: ProjectId } {
+  const at = id.indexOf(SEP);
+  return at < 0 ? { key: '', id } : { key: id.slice(0, at), id: id.slice(at + 1) };
+}
+
+export type Joined = {
+  view: UsageView;
+  /** The machines that have tokens in the period, this one first. */
+  counted: { key: string; name: string; total: number }[];
+  /** Machines whose tokens carry no value at list prices while this machine's do: their core has no price list. */
+  unpriced: { name: string; tokens: number }[];
+};
+
+const zero = (): Tokens => ({ input: null, output: null, cache_read: null, cache_write: null, reasoning: null, total: 0 });
+function less(a: Tokens, b: Tokens): Tokens {
+  const d = (x: number | null, y: number | null) => (x === null ? null : Math.max(0, x - (y ?? 0)));
+  return { input: d(a.input, b.input), output: d(a.output, b.output), cache_read: d(a.cache_read, b.cache_read),
+    cache_write: d(a.cache_write, b.cache_write), reasoning: d(a.reasoning, b.reasoning), total: Math.max(0, a.total - b.total) };
+}
+function plus(a: Tokens, b: Tokens): Tokens {
+  const s = (x: number | null, y: number | null) => (x === null && y === null ? null : (x ?? 0) + (y ?? 0));
+  return { input: s(a.input, b.input), output: s(a.output, b.output), cache_read: s(a.cache_read, b.cache_read),
+    cache_write: s(a.cache_write, b.cache_write), reasoning: s(a.reasoning, b.reasoning), total: a.total + b.total };
+}
+
+/** Joins this machine's view with the far machines' answers, in that order: this machine's figures always stand, and
+ *  a far machine adds only what no machine before it counted. */
+export function joinViews(here: MachineView, far: MachineView[]): Joined {
+  // This machine alone: its core's view as it came, so the page is what it was with one machine.
+  if (!far.length && !here.key) {
+    const total = here.view.days.reduce((t, d) => t + d.tokens.total, 0);
+    return { view: here.view, counted: total > 0 ? [{ key: '', name: here.name, total }] : [], unpriced: [] };
+  }
+  const seen = new Map<string, Set<string>>();
+  const days: UsageDay[] = [], sessions: UsageSession[] = [], projects: UsageShare[] = [], now: UsageNow[] = [];
+  const hours: Record<string, number[]> = {};
+  const counted: Joined['counted'] = [], unpriced: Joined['unpriced'] = [];
+  const herePriced = here.view.days.some((d) => typeof d.value_usd === 'number');
+  for (const m of [here, ...far]) {
+    const { key, view } = m;
+    // The agents whose history this machine shares with one counted before it.
+    const twice = new Set(view.sessions.filter((s) => seen.get(s.agent)?.has(s.session)).map((s) => s.agent));
+    for (const s of view.sessions) {
+      if (!seen.has(s.agent)) seen.set(s.agent, new Set());
+      seen.get(s.agent)!.add(s.session);
+    }
+    const own = <T extends { agent: string }>(rows: T[]) => rows.filter((r) => !twice.has(r.agent));
+    const place = (id: ProjectId | null) => (id === null ? null : farProject(key, id));
+    const mine = own(view.days).map((d) => ({ ...d, project: place(d.project) }));
+    days.push(...mine);
+    sessions.push(...own(view.sessions).map((s) => (key ? { ...s, project: place(s.project), terminal: null } : s)));
+    // A machine's own live sessions are its own even when its history is another's: they run there.
+    now.push(...view.now.map((n) => (key ? { ...n, session: key + SEP + n.session, project: farProject(key, n.project), terminal: null } : n)));
+    for (const [agent, row] of Object.entries(view.instrument?.hours ?? {})) {
+      if (twice.has(agent)) continue;
+      const into = (hours[agent] ??= []);
+      row.forEach((v, i) => (into[i] = (into[i] ?? 0) + v));
+    }
+    // A project's share, less what an agent left out put in it.
+    for (const s of view.projects) {
+      const out = view.days.filter((d) => twice.has(d.agent) && d.project === s.project).reduce((t, d) => plus(t, d.tokens), zero());
+      const gone = view.sessions.filter((x) => twice.has(x.agent) && x.project === s.project).length;
+      const tokens = twice.size ? less(s.tokens, out) : s.tokens;
+      if (tokens.total > 0) projects.push({ ...s, project: place(s.project), tokens, sessions: Math.max(0, s.sessions - gone) });
+    }
+    const total = mine.reduce((t, d) => t + d.tokens.total, 0);
+    if (total > 0) counted.push({ key, name: m.name, total });
+    if (key && herePriced) {
+      const bare = mine.filter((d) => d.tokens.total > 0 && typeof d.value_usd !== 'number').reduce((t, d) => t + d.tokens.total, 0);
+      if (bare > 0) unpriced.push({ name: m.name, tokens: bare });
+    }
+  }
+  projects.sort((a, b) => b.tokens.total - a.tokens.total);
+  days.sort((a, b) => a.day.localeCompare(b.day));
+  const sources = [...here.view.sources];
+  for (const m of far) for (const s of m.view.sources) if (!sources.some((x) => x.agent === s.agent)) sources.push(s);
+  const earliest = [here, ...far].map((m) => m.view.instrument?.earliest_month).filter((e): e is string => !!e).sort()[0];
+  const instrument = here.view.instrument && { ...here.view.instrument, hours, ...(earliest ? { earliest_month: earliest } : {}) };
+  return {
+    view: { ...here.view, ...(instrument ? { instrument } : {}), days, sessions, projects, now, sources, reading: [here, ...far].some((m) => m.view.reading) },
+    counted, unpriced,
+  };
+}
+
+/** One machine's figures alone, as its core counts them. */
+export const machineView = (m: MachineView): UsageView => joinViews(m, []).view;
+
+/** Whether a far core's answer holds the dashboard's figures: an older core answers without them. */
+export const hasFigures = (view: UsageView) => !(view.read != null && !view.instrument);
+
+const N = new Intl.NumberFormat('en-US');
+const WHY: Record<Uncounted['why'], string> = { offline: 'is offline', silent: 'did not answer', older: 'runs an older Align52' };
+/** The quiet line beside the total: what the figures leave out, only where it is so. */
+export function uncountedWords(missing: Uncounted[], unpriced: Joined['unpriced']): string | undefined {
+  const words = [
+    ...missing.map((m) => `${m.name} ${WHY[m.why]}, not counted`),
+    ...unpriced.map((u) => `${N.format(u.tokens)} tokens from ${u.name} have no price`),
+  ];
+  return words.length ? words.join(' · ') : undefined;
+}

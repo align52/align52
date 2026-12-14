@@ -61,6 +61,9 @@
 .st-caps { display:inline-flex; gap:var(--label-gap); font:400 11px/14px var(--mono); color:var(--fg2); min-width:0; overflow:hidden; }
 .st-caps > span { display:inline-flex; align-items:center; }
 .st-caps em { color:var(--st-hint); margin-right:var(--sp2); }
+/* What the total leaves out: quiet, on the caps' line, and the first to give way to the period's words. */
+.st-caps > span:not(.st-left) { flex-shrink:0; }
+.st-caps > .st-left { display:block; white-space:nowrap; color:var(--st-hint); }
 
 /* token types: a colour and a texture each */
 .t-in,.t-out,.t-re,.t-cw,.t-cr { background:var(--tc); -webkit-mask-image:var(--tm); mask-image:var(--tm); -webkit-mask-size:var(--ts,8px 8px); mask-size:var(--ts,8px 8px); }

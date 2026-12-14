@@ -363,7 +363,7 @@ Five points where a core that copies itself onto other machines usually fails, e
 7. A person's own container as an environment: say at adding that the core's data and the agents' sign-ins are gone when the container is built again, or keep them in a volume the person agrees to.
 8. A proof case for a preview in a sandbox; sweep volumes after a crash.
 9. From sections 1 and 7: the sign-in offer on environments, one sign-in for all sandboxes, a key through Align52.
-10. Statistics across environments (below).
+10. Statistics across environments (below; the joining in the window is built, the sandbox's hand-over and the price list for environments are not).
 11. Two accounts for one agent (below).
 12. Agents that run on another maker's subscription (below).
 
@@ -400,6 +400,8 @@ Built in the core (package `acct`): limits and their reading history are kept by
 - For the foot's rings this means: with the window on an environment they show that environment's reading, and none when the agent is not signed in there.
 
 To build: this computer asks every connected environment's core for its figures and adds them under the environment's name; a sandbox hands its figures to this computer's core before it ends; the price list is passed to an environment; the view names what it covers; the rings always show this computer's account reading.
+
+Built in the window (package `statsfar`, UI only, no protocol change): Statistics asks every other online machine the same `usage.read` (same period and zone, `refresh: false`, two seconds each, again only when this core's figures change, the period changes, a machine comes or goes, or a hidden window shows again) and joins the answers with this core's (`ui/src/workspace/statistics-join.ts`): total, value, days, hours, sessions, projects, models, running sessions; limits are joined by account as before. Not counted twice: a day is the same day because every core is asked in the window's zone; a session is the agent and its own session id, and a machine that lists a session another machine already counted reads the same history folder (Windows and WSL sharing one), so that machine's figures for that agent are left out; the same account on two machines is two machines' use, and only its limits are shared (never added). A far project is its own core's and is named "{project} on {machine}". With more than one machine with figures, the period bar shows "All machines · This computer · {machine}"; with one, the page is as before. Beside the total, only when it is so: "{machine} is offline, not counted", "{machine} did not answer, not counted", "{machine} runs an older Align52, not counted", "{n} tokens from {machine} have no price". Not built: pricing a far core's tokens with this core's list (the answer has the tokens by kind and model, but the window has no price list; it needs an additive call, for example `usage.prices` giving `{model, input, output, cache_read, cache_write}` per million, or the core joining the far answers itself); a project's own Statistics and the range calendar's day totals stay this machine's; the sandbox's figures (its home and the core's data are on a tmpfs and the container runs with `--rm`, `core/src/sandbox/container.rs`: counting them needs the sandbox's core asked for its figures before the container is removed and this core keeping them, or the agents' history on a kept volume, both in `core/src/sandbox` and the core's store); joining the same folder opened as two projects on two machines into one row.
 
 ## Not tried
 

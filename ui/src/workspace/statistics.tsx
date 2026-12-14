@@ -4,7 +4,11 @@ import { call, records, serves } from '../page.ts';
 import { Failed, Loading } from '../signs/index.tsx';
 import { Key } from '../kit/index.ts';
 import { Dashboard, type Names } from './statistics-dashboard.tsx';
-import { useFarLimits } from './far-limits.ts';
+import { LOCAL_TARGET } from '../client.ts';
+import type { Placed } from './accounts.ts';
+import { envStore } from './environments.ts';
+import { useFarViews, type FarAnswer } from './far-limits.ts';
+import { joinViews, machineView, projectOf, uncountedWords } from './statistics-join.ts';
 import { sessionOf, thoughtOf } from './model.ts';
 import {
   MINUTE, askedOf, dayOf, homePath, makerName, monthOf, periodOf, rowsIn, type NowRow, type Selection,
@@ -70,12 +74,20 @@ function ReadFailure({ error, retry }: { error: string; retry: () => void }) {
 }
 
 const firstLine = (text?: string) => text?.trim().split('\n', 1)[0] || undefined;
-function names(view: UsageView | undefined): Names {
+function names(view: UsageView | undefined, far: FarAnswer[] = []): Names {
   const sessions = [...records.sessions.values()];
+  // A far machine's project is named by its own core's records, with the machine's name after it.
+  const farName = (key: string) => far.find((a) => a.target === key)?.name ?? key;
   return {
-    project: (id) => (id === null ? 'Other folders' : records.projects.get(id)?.name ?? 'Removed project'),
+    project: (id) => {
+      if (id === null) return 'Other folders';
+      const at = projectOf(id);
+      if (!at.key) return records.projects.get(id)?.name ?? 'Removed project';
+      return (records.forTarget(at.key).projects.get(at.id)?.name ?? 'Removed project') + ' on ' + farName(at.key);
+    },
     folder: (id) => {
-      const folder = records.projects.get(id)?.folder;
+      const at = projectOf(id);
+      const folder = (at.key ? records.forTarget(at.key) : records).projects.get(at.id)?.folder;
       return folder ? homePath(folder) : undefined;
     },
     session: (agent, session, terminal) => {
@@ -91,18 +103,42 @@ function names(view: UsageView | undefined): Names {
   };
 }
 
+/** What the window's own machine is called beside the others. */
+const hereName = () =>
+  records.activeTarget === LOCAL_TARGET ? 'This computer' : envStore.environments.find((e) => e.id === records.activeTarget)?.name ?? 'This machine';
+
 function StatisticsPage({ project: fixed }: { project?: string }) {
   const [{ sel, picking }, set] = useState<{ sel: Selection; picking: boolean }>({ sel: { range: 'month', offset: 0 }, picking: false });
   const [opened, open] = useState<string | undefined>();
+  const [machine, pick] = useState<string | undefined>();
   const project = fixed ?? opened;
+  // A far machine's project is read from the joined figures: this core is asked for all of its own.
+  const farOpened = opened !== undefined && projectOf(opened).key !== '';
   const [at, tick] = useState(() => Date.now());
   const zone = -new Date(at).getTimezoneOffset();
   const today = dayOf(at, zone);
   const period = periodOf(sel, today), asked = askedOf(period, today);
-  const reading = useUsageView(project, asked.from, asked.to, true, sel.range === 'day' ? asked.from : undefined);
-  const view = reading.view;
-  // Other machines' limits, for the Limits panel only; asked when this core's are.
-  const far = useFarLimits(project === undefined && serves('usage.read'), records.glance?.usage ?? 0);
+  const day = sel.range === 'day' ? asked.from : undefined;
+  const reading = useUsageView(farOpened ? undefined : project, asked.from, asked.to, true, day);
+  // Every other online machine's figures for the same period, joined with this core's as they arrive; their limits go
+  // to the Limits panel, joined there by account.
+  const farOn = fixed === undefined && (opened === undefined || farOpened) && serves('usage.read');
+  const farViews = useFarViews(farOn, records.glance?.usage ?? 0, { from: asked.from, to: asked.to, day: day ?? null });
+  const joined = useMemo(() => reading.view && joinViews({ key: '', name: hereName(), view: reading.view },
+    farViews.answers.flatMap((a) => (a.view ? [{ key: a.target, name: a.name, view: a.view }] : []))), [reading.view, farViews.answers]);
+  const machines = joined && joined.counted.length > 1 ? joined.counted : undefined;
+  const alone = machines?.find((m) => m.key === machine);
+  const view = useMemo(() => {
+    if (!joined || !alone) return joined?.view;
+    const v = alone.key ? farViews.answers.find((a) => a.target === alone.key)?.view : reading.view;
+    return v ? machineView({ key: alone.key, name: alone.name, view: v }) : joined.view;
+  }, [joined, alone?.key]);
+  const far = useMemo(() => farViews.answers.flatMap((a) => (a.view?.limits ?? []).map((l): Placed => ({ ...l, from: a.name }))), [farViews.answers]);
+  // What the total leaves out: only where it is so, and never while one machine is looked at alone.
+  const note = alone ? undefined : uncountedWords([
+    ...farViews.offline.map((name) => ({ name, why: 'offline' as const })),
+    ...farViews.answers.flatMap((a) => (a.why ? [{ name: a.name, why: a.why }] : [])),
+  ], joined?.unpriced ?? []);
   const earliest = view?.instrument?.earliest_month;
   const ranged = picking || sel.range === 'range';
   const end = sel.range === 'range' && sel.to ? (period.to < today ? period.to : today) : today;
@@ -132,7 +168,8 @@ function StatisticsPage({ project: fixed }: { project?: string }) {
       ) : view ? (
         <Dashboard view={view} sel={sel} picking={picking} change={change} today={today} zone={reading.zone} at={at}
           project={project} back={fixed === undefined && opened !== undefined ? () => open(undefined) : undefined}
-          open={fixed === undefined ? open : undefined} names={names(view)} totals={totals} far={far} />
+          open={fixed === undefined ? open : undefined} names={names(view, farViews.answers)} totals={totals} far={far}
+          note={note} machines={machines} machine={alone?.key} pick={pick} />
       ) : (
         !reading.error && <Loading label="Reading the figures" />
       )}
