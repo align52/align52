@@ -117,13 +117,15 @@ export async function enterSandbox(
     shown?.(tabId);
     let said: string | null = null;
     let stopped = false;
-    // How far the fill is, every second while it runs: its step, and the bytes so far.
+    // How far the fill is, every second while it runs: its step, and the bytes so far; and how many other
+    // sandboxes wait for it, which the stop's line names.
     const ask = setInterval(() => {
       void call('host.sandbox_prepare_progress', { sandbox: sandbox.id })
         .then((res) => {
           const now = envStore.preparing.get(env.id);
-          if (!now || now.done || !res?.progress) return;
-          envStore.preparing.set(env.id, { ...now, progress: res.progress });
+          const others = res?.others ?? 0;
+          if (!now || now.done || (!res?.progress && others === (now.others ?? 0))) return;
+          envStore.preparing.set(env.id, { ...now, progress: res?.progress ?? now.progress, others });
           redraw();
         })
         .catch(() => {});

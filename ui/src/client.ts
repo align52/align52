@@ -304,7 +304,7 @@ export type HostCalls = HostUpdateCalls & {
   /** `stopped`: the person stopped the fill (`host.sandbox_prepare_stop`), and the sandbox ended. */
   'host.sandbox_prepare': { args: { sandbox: TargetId }; result: { said: string | null; stopped?: boolean } };
   /** How far that fill is: its step and the bytes in the install so far; null before it runs. */
-  'host.sandbox_prepare_progress': { args: { sandbox: TargetId }; result: { progress: SandboxFillProgress | null } };
+  'host.sandbox_prepare_progress': { args: { sandbox: TargetId }; result: { progress: SandboxFillProgress | null; others?: number } };
   /** Stops that fill and ends the sandbox; `discarded` when the half install was thrown away. */
   'host.sandbox_prepare_stop': { args: { sandbox: TargetId }; result: { sandbox: SandboxSummary | null; discarded: boolean } };
   'host.sandbox_end': { args: { sandbox: TargetId }; result: { sandbox: SandboxSummary | null } };

@@ -396,6 +396,29 @@ impl Shared {
         Progress::parse(&String::from_utf8_lossy(&out))
     }
 
+    /// How many other sandboxes wait for the same agent while this sandbox's own fill is under
+    /// way: stopping it makes them fill from the start. None when this sandbox only waits for
+    /// another's fill, or has none under way.
+    pub fn others_waiting(&self, id: Uuid) -> usize {
+        let current = self.current.lock().unwrap().clone();
+        let Some(family) = current.filter(|c| c.id == id).map(|c| c.family) else {
+            return 0;
+        };
+        let stopped = self.stopped.lock().unwrap().clone();
+        let same = |(other, waiting): (&Uuid, &Waiting)| {
+            (waiting.family == family && *other != id && !stopped.contains(other)).then_some(*other)
+        };
+        let mut others: HashSet<Uuid> = self
+            .preparing
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(same)
+            .collect();
+        others.extend(self.waiting.lock().unwrap().iter().filter_map(same));
+        others.len()
+    }
+
     /// Stops the fill a sandbox waits for: its helper is removed when this sandbox started it, and
     /// a sandbox still waiting its turn goes without filling. Returns what it waited for. Another
     /// sandbox waiting for the same agent is not stopped: it fills the install itself, from the
@@ -1443,5 +1466,46 @@ mod tests {
             refresh.failed(),
             "OpenCode for sandboxes could not be refreshed, so this sandbox uses the copy it already had."
         );
+    }
+
+    #[test]
+    fn a_stop_names_the_other_sandboxes_that_would_fill_from_the_start() {
+        let shared = Shared::default();
+        let (a, b, c, d) = (
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        );
+        let claude = Waiting {
+            family: Family::Claude,
+            refresh: false,
+        };
+        let codex = Waiting {
+            family: Family::Codex,
+            refresh: false,
+        };
+        shared.preparing.lock().unwrap().insert(a, claude);
+        *shared.current.lock().unwrap() = Some(Current {
+            family: Family::Claude,
+            helper: "a52dev-test-fill".into(),
+            id: a,
+        });
+        assert_eq!(shared.others_waiting(a), 0, "nobody else waits");
+        // C waits for another agent: it is not held up by A's fill.
+        shared.waiting.lock().unwrap().insert(c, codex);
+        assert_eq!(shared.others_waiting(a), 0);
+        // B waits its turn for the same agent, and D's start planned the same fill.
+        shared.preparing.lock().unwrap().insert(b, claude);
+        shared.waiting.lock().unwrap().insert(d, claude);
+        assert_eq!(shared.others_waiting(a), 2);
+        assert_eq!(
+            shared.others_waiting(b),
+            0,
+            "B only waits for A's fill: its stop restarts nothing"
+        );
+        // D's person stopped it already: it fills nothing.
+        shared.stopped.lock().unwrap().insert(d);
+        assert_eq!(shared.others_waiting(a), 1);
     }
 }

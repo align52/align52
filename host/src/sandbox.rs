@@ -128,10 +128,11 @@ impl HostSandboxes {
                 });
                 Ok(json!({ "said": said }))
             }
-            // How far that fill is: its step and the bytes in the install so far, or null.
+            // How far that fill is: its step and the bytes in the install so far, or null; and how
+            // many other sandboxes wait for it, which fill from the start if it is stopped.
             "host.sandbox_prepare_progress" => {
                 let id = parse_uuid(args, "sandbox")?;
-                Ok(json!({ "progress": manager.agent_progress(id) }))
+                Ok(json!({ "progress": manager.agent_progress(id), "others": manager.agent_others_waiting(id) }))
             }
             // The person stopped that fill: its helper goes, the sandbox ends, and a first fill's
             // half install is thrown away unless another sandbox mounts it. A sandbox waiting for

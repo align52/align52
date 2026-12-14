@@ -39,13 +39,21 @@ export function fillProgressWords(name: string, p: SandboxFillProgress): string 
 }
 
 /** The stop key at that stage, and what pressing it means, beside it. A first fill's half install is thrown away
- *  (core: `discard`); a refresh keeps the copy it had. */
-export function fillStopWords(name: string, refresh: boolean) {
+ *  (core: `discard`); a refresh keeps the copy it had. `others`: the other sandboxes that wait for this fill
+ *  (host: `others` of the progress answer), which then fill from the start; the line says so only when there are. */
+export function fillStopWords(name: string, refresh: boolean, others = 0) {
+  const kept = refresh ? `${name} keeps its last copy` : 'What was downloaded is thrown away';
+  const whom = refresh ? 'it' : name;
+  const waiting = others === 1
+    ? `the other sandbox waiting for ${whom} starts`
+    : `the ${others} other sandboxes waiting for ${whom} start`;
   return {
     key: 'Stop and end sandbox',
-    means: refresh
-      ? `${name} keeps its last copy; the next sandbox refreshes it.`
-      : `What was downloaded is thrown away; the next sandbox with ${name} starts over.`,
+    means: others > 0
+      ? `${kept}; ${waiting} the download over.`
+      : refresh
+        ? `${kept}; the next sandbox refreshes it.`
+        : `${kept}; the next sandbox with ${name} starts over.`,
   };
 }
 

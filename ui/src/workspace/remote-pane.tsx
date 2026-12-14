@@ -82,7 +82,7 @@ export function RolloutPane({
 
   // A fill has no attempt to cancel; the connection after it has. The fill has its own stop, with what it means.
   const connecting = rollout.phase !== 'ready' && rollout.phase !== 'failed' && !prep?.active;
-  const stop = preparing && prep?.active ? fillStopWords(preparing.name, preparing.refresh) : null;
+  const stop = preparing && prep?.active ? fillStopWords(preparing.name, preparing.refresh, preparing.others ?? 0) : null;
 
   return (
     <section class="rt-pane" data-rollout={rollout.target} data-phase={rollout.phase} aria-label={`Connecting to ${env.name}`}>

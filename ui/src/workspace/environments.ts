@@ -406,6 +406,8 @@ export class EnvironmentStore {
     said?: string | null;
     /** How far its fill is, read every second while it runs. */
     progress?: import('./sandbox.ts').SandboxFillProgress | null;
+    /** The other sandboxes that wait for this fill, read with its progress: a stop makes them fill from the start. */
+    others?: number;
     /** The person pressed Stop: the key keeps its words and waits. */
     stopping?: boolean;
   }>();

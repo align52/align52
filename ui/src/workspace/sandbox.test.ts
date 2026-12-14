@@ -53,6 +53,26 @@ test('a fill tells its step and the bytes so far, never a share, and its stop sa
   assert.equal(fillStopWords('Codex', true).means, 'Codex keeps its last copy; the next sandbox refreshes it.');
 });
 
+test('the stop says so when another sandbox waits for the same fill, and only then', () => {
+  // Nobody else waits: the words as they were.
+  assert.deepEqual(fillStopWords('Claude Code', false, 0), fillStopWords('Claude Code', false));
+  assert.equal(fillStopWords('Codex', true, 0).means, 'Codex keeps its last copy; the next sandbox refreshes it.');
+  // Others wait: the key does what its words say, and the line says what it does to them.
+  assert.equal(fillStopWords('Claude Code', false, 1).key, 'Stop and end sandbox');
+  assert.equal(
+    fillStopWords('Claude Code', false, 1).means,
+    'What was downloaded is thrown away; the other sandbox waiting for Claude Code starts the download over.',
+  );
+  assert.equal(
+    fillStopWords('Claude Code', false, 2).means,
+    'What was downloaded is thrown away; the 2 other sandboxes waiting for Claude Code start the download over.',
+  );
+  assert.equal(
+    fillStopWords('Codex', true, 1).means,
+    'Codex keeps its last copy; the other sandbox waiting for it starts the download over.',
+  );
+});
+
 test('the preparing row leaves with the environment and once the sandbox is connected', () => {
   const store = new EnvironmentStore();
   const env = { id: '0190f5c8-0000-7000-8000-00000000abcd', name: 'Sandbox', hops: [], state: 'offline', offline: true, sandbox: true } as never;

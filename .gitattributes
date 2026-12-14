@@ -7,3 +7,6 @@ core/proto/src/** text eol=lf
 core/Cargo.toml text eol=lf
 core/proto/Cargo.toml text eol=lf
 core/Cargo.lock text eol=lf
+
+# Shell scripts run in containers and on Linux machines, wherever they were checked out: LF, or sh stops at the first line.
+*.sh text eol=lf

@@ -24,6 +24,13 @@ pub(super) fn may_connect(removing: bool, unsure: bool, asked: bool) -> Result<(
     Ok(())
 }
 
+/// Whether a request for an environment goes ahead: one the person `asked` for in Settings, or one that `joins` the
+/// connection the person asked for while it is still being made (it waits for that connection and uses it if it
+/// succeeds). Without either, [`may_connect`] decides alone.
+pub(super) fn may_join(removing: bool, unsure: bool, asked: bool, joins: bool) -> Result<(), &'static str> {
+    may_connect(removing, unsure, asked || joins)
+}
+
 /// Whether the mark that a removal's outcome is not known stays, for a connection the person asked for that has
 /// `connected` or not (yet): it goes only once that connection has succeeded. While it is being made, and when it
 /// fails, connections by themselves stay refused ([`may_connect`]).
@@ -107,7 +114,9 @@ impl Manager {
     pub(super) fn stops_reconnecting(&self, app: &tauri::AppHandle, id: Uuid, attempt: Uuid) -> bool {
         let mut s = self.inner.lock().unwrap();
         let unsure = s.saved.as_ref().is_ok_and(|saved| saved.unsure(id));
-        if may_connect(s.removing.contains(&id), unsure, false).is_ok() {
+        // The person asked for it again while it waited to reconnect (`Manager::connect`).
+        let asked = s.active.get(&id).is_some_and(|a| a.attempt == attempt && a.asked);
+        if may_connect(s.removing.contains(&id), unsure, asked).is_ok() {
             return false;
         }
         if s.active.get(&id).is_some_and(|a| a.attempt == attempt) {
@@ -142,7 +151,7 @@ impl Manager {
 
 #[cfg(test)]
 mod tests {
-    use super::{may_connect, retires, still_unsure};
+    use super::{may_connect, may_join, retires, still_unsure};
 
     #[test]
     fn nothing_connects_while_align52_is_removed_and_after_an_unknown_outcome_only_on_asking() {
@@ -165,6 +174,22 @@ mod tests {
         assert!(!unsure, "the mark goes once connected");
         assert!(may_connect(false, unsure, false).is_ok(), "then it reconnects by itself after a drop");
         assert!(!still_unsure(false, false), "no mark, none made");
+    }
+
+    #[test]
+    fn while_the_persons_connection_is_made_other_requests_join_it_and_after_it_failed_they_are_refused() {
+        let unsure = true;
+        // Nothing the person asked for is under way: a window, a row or a page is refused.
+        assert!(may_join(false, unsure, false, false).is_err());
+        // The person pressed the environment's name; while that connection is made, a window asks for it too.
+        assert!(may_join(false, unsure, true, false).is_ok());
+        assert!(may_join(false, unsure, false, true).is_ok(), "the window joins the connection being made");
+        // That connection failed: nothing is under way, the mark stays, and the next request by itself is refused.
+        let unsure = still_unsure(unsure, false);
+        assert!(may_join(false, unsure, false, false).is_err());
+        // Never while Align52 is being removed, joined or asked.
+        assert!(may_join(true, false, false, true).is_err());
+        assert!(may_join(true, false, true, false).is_err());
     }
 
     #[test]

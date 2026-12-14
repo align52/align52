@@ -75,6 +75,10 @@ struct Active {
     sleeping: bool,
     invalid_frame: bool,
     connected_once: bool,
+    /// The person asked for this connection in Settings and it has not succeeded or failed yet: a window, a row or a
+    /// page that asks for this environment meanwhile joins it, also after a removal with no known outcome
+    /// (`life::may_join`).
+    asked: bool,
     question: Option<QuestionId>,
     status: crate::tray::Status,
     previews: HashMap<PreviewId, String>,
@@ -106,6 +110,7 @@ impl Active {
             sleeping: false,
             invalid_frame: false,
             connected_once: false,
+            asked: false,
             status: Default::default(),
             question: None,
             previews: Default::default(),
@@ -402,8 +407,10 @@ impl Manager {
         }
         let mut s = self.inner.lock().unwrap();
         let unsure = s.saved.as_ref().is_ok_and(|saved| saved.unsure(id));
-        // The mark that a removal's outcome is not known stays until this connection has succeeded (`ready`).
-        life::may_connect(s.removing.contains(&id), unsure, asked)?;
+        // The mark that a removal's outcome is not known stays until this connection has succeeded (`ready`); a
+        // request while the person's own connection is being made joins it.
+        let joins = s.active.get(&id).is_some_and(|a| a.asked);
+        life::may_join(s.removing.contains(&id), unsure, asked, joins)?;
         let hops = if let Some(sb) = s.sandboxes.get(&id) {
             sb.target.hops.clone()
         } else {
@@ -436,6 +443,7 @@ impl Manager {
         });
         if let Some(a) = s.active.get_mut(&id) {
             a.requested.insert(page.into());
+            a.asked |= asked && !a.online;
             let attempt = a.attempt;
             if a.sleeping {
                 let _ = a.wake.try_send(());
@@ -450,7 +458,9 @@ impl Manager {
         let generation = s.generation;
         let attempt = Uuid::new_v4();
         let (wake, retry) = mpsc::sync_channel(1);
-        s.active.insert(id, Active::new(attempt, generation, page, wake));
+        let mut active = Active::new(attempt, generation, page, wake);
+        active.asked = asked;
+        s.active.insert(id, active);
         let (me, app) = (self.clone(), app.clone());
         std::thread::spawn(move || me.run(app, id, hops, attempt, retry));
         Ok(json!({"attempt":attempt}))
@@ -481,6 +491,8 @@ impl Manager {
             }
             let invalid = a.invalid_frame || result.as_ref().is_err_and(|e| e == "invalid_frame");
             a.stop();
+            // Whatever the person asked for has succeeded or failed: what comes next joins nothing.
+            a.asked = false;
             if connected {
                 a.sleeping = true;
                 Self::emit(
@@ -639,6 +651,7 @@ impl Manager {
                     }
                     a.online = true;
                     a.connected_once = true;
+                    a.asked = false;
                     // Connected, as the person asked: a removal's unknown outcome no longer stands in its way, and
                     // it connects by itself again (`life::still_unsure`).
                     let unsure = s.saved.as_ref().is_ok_and(|saved| saved.unsure(id));

@@ -297,6 +297,12 @@ impl Manager {
         self.agents.progress(record.runtime, id)
     }
 
+    /// How many other sandboxes wait for the same agent while this sandbox's fill is under way:
+    /// stopping it makes them fill from the start (`agents::Shared::others_waiting`).
+    pub fn agent_others_waiting(&self, id: Uuid) -> usize {
+        self.agents.others_waiting(id)
+    }
+
     /// The person stopped the fill their new sandbox waits for. When this returns no helper of
     /// this sandbox runs. The caller ends the sandbox, then hands what it waited for to
     /// `discard_agent_fill`.
