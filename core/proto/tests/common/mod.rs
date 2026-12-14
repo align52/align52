@@ -140,6 +140,7 @@ pub fn change() -> Change {
         lost: false,
 
         activity: vec!["Reading src/login.ts".into()],
+        sandbox_ask: None,
     };
     let terminal = Terminal {
         agent: None,

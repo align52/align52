@@ -1578,6 +1578,7 @@ fn session_in(
         lost: false,
 
         activity: Vec::new(),
+        sandbox_ask: None,
     };
     tx.insert_session(&s).unwrap();
     s

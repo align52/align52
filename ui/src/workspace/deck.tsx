@@ -8,6 +8,7 @@ import { isRemoteTab, tabTargetOf } from './environments-live.ts';
 import { MissingAgentPane, RolloutPane, SignInPane } from './remote-pane.tsx';
 import { isSandboxDiffTab, sandboxIdFromDiffTab } from './sandbox.ts';
 import { PendingSandboxStrip, SandboxBar, SandboxDiffPane } from './sandbox-pane.tsx';
+import { SandboxTold } from './sandbox-told.tsx';
 // A workspace on screen: panes placed from the layout tree, each a tab bar over its terminal, with the question or
 // the result its session has in a strip under the terminal; dividers that resize and balance; tabs that drag onto a
 // terminal to share its space, or onto tabs to join them. Nothing else: no per-pane toolbar, no status strip, no
@@ -323,6 +324,7 @@ function Pane({ project, pane, index, sizes, focused, boardPages }: { boardPages
           <div class="qa"><ActionKey type="button" class="btn" onClick={() => void attach(id, true)}>Try again</ActionKey></div>
         </div>
       ) : q ? <QuestionStrip q={q} terminal={id} /> : hasResultChanges(th) && <ResultStrip t={th} />}
+      <SandboxTold tabs={pane.tabs} />
     </section>
   );
 }

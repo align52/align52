@@ -11,7 +11,9 @@ import { pageLive, laptopSettingsReady } from './target-pages.ts';
 import { envStore } from './environments.ts';
 import { cancelEnvironment, connectEnvironment, isRemoteTab, tabTargetOf } from './environments-live.ts';
 import { isSandboxDiffTab, sandboxIdFromDiffTab, sandboxStore } from './sandbox.ts';
-import { startSandboxRequest } from './sandbox-live.ts';
+import { enterSandbox, openSandbox, startSandboxRequest } from './sandbox-live.ts';
+import { asksToAnswer, reachWords, withNetwork } from './sandbox-ask.ts';
+import { tell } from './sandbox-told.tsx';
 import { agentName, call, endedSays, fail, focus, openQuestions, page, pref, records, redraw, runs, sentence, serves, unheard, why } from '../page.ts';
 import type { State } from '../ui.tsx';
 import { snap } from './appearance.ts';
@@ -1112,6 +1114,33 @@ export async function startSandboxSession(project: Project, agent: string, pick?
   const { tabId } = await startSandboxRequest(project, agent, pick, prompt);
   show(project.id);
   showPendingTab(project.id, tabId);
+}
+
+/** The sandbox requests (`align52 sandbox`) seen by this page, each answered once. */
+const sandboxAsks = new Set<string>();
+/** Answers the sandbox requests on this computer's sessions that this window is the one to answer (sandbox-ask.ts):
+ *  starts each sandbox the way the New session sheet does, with the network asked for this one sandbox, and says so
+ *  at the foot of the asking session's pane. Show it takes the window there, where the agent starts. */
+export function answerSandboxAsks() {
+  if (!ui.ready) return;
+  const asks = asksToAnswer(records.forTarget(LOCAL_TARGET).sessions.values(), sandboxAsks, {
+    local: records.activeTarget === LOCAL_TARGET,
+    project: (id) => records.forTarget(LOCAL_TARGET).projects.get(id),
+    placeOf,
+    keeps: (project) => !WINDOW && (ui.only ? ui.only === project : !ui.out.has(project)),
+  });
+  for (const { session, terminal, project, network } of asks) {
+    const sandboxed = withNetwork(project, network);
+    void openSandbox(sandboxed, session.agent).then((opened) => tell({
+      terminal,
+      title: `${agentName(session.agent)} opened a sandbox for ${project.name}`,
+      words: reachWords(network),
+      show: () => void enterSandbox(sandboxed, session.agent, opened).then(({ tabId }) => {
+        show(project.id);
+        showPendingTab(project.id, tabId);
+      }).catch(fail),
+    })).catch(fail);
+  }
 }
 
 export function openSandboxDiff(project: string, tabId: string) {

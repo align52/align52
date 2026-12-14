@@ -2900,6 +2900,7 @@ fn session_resume_reopens_exited_terminal_and_mints_new_one_when_shell_is_runnin
             error: None,
             lost: false,
             activity: Vec::new(),
+            sandbox_ask: None,
         })
         .unwrap();
         tx.commit().unwrap();
@@ -2964,6 +2965,7 @@ fn session_resume_refuses_unresumable_sessions_clearly() {
         error: None,
         lost: false,
         activity: Vec::new(),
+        sandbox_ask: None,
     };
 
     let no_handle = make("fixture", None);
@@ -3081,6 +3083,7 @@ fn session_resume_refuses_unresumable_sessions_clearly() {
         error: None,
         lost: false,
         activity: Vec::new(),
+        sandbox_ask: None,
     };
     {
         let (mut store, _) = align52_core::store::Store::open(

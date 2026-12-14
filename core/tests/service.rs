@@ -302,6 +302,12 @@ fn each_caller_reaches_only_its_own_calls() {
     // An agent holds a token: it cannot end the core and every terminal in it.
     let now = || json!({ "when": "now" });
     assert_eq!(code(raw(&mut agent, "core.retire", now())), Code::Denied);
+    // It may ask for a sandbox (`align52 sandbox`): the core answers why not
+    // here, as no agent's session runs in its terminal.
+    assert_eq!(
+        code(raw(&mut agent, "session.sandbox", json!({}))),
+        Code::Invalid
+    );
     status(&mut agent);
 
     let wrong = Some(Auth::Session {
@@ -317,6 +323,7 @@ fn each_caller_reaches_only_its_own_calls() {
         "session.hook_prompt",
         "session.event",
         "session.hook_receipt",
+        "session.sandbox",
     ] {
         assert_eq!(code(raw(&mut host, token_call, json!({}))), Code::Denied);
     }

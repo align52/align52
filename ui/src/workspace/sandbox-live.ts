@@ -46,6 +46,15 @@ export async function startSandboxRequest(
   pick?: SessionPick,
   prompt?: string,
 ): Promise<{ target: string; tabId: string; attempt: string; sandbox: SandboxSummary }> {
+  return enterSandbox(project, agent, await openSandbox(project, agent), pick, prompt);
+}
+
+/** A sandbox started for a project, not entered yet: `enterSandbox` takes this window there. */
+export type OpenedSandbox = { env: { id: string }; sandbox: SandboxSummary };
+
+/** Starts a sandbox for a project with the project's image and network (a copy of the project may carry another
+ *  network for this one sandbox), and lists it; this window stays where it is. */
+export async function openSandbox(project: Project, agent: string): Promise<OpenedSandbox> {
   const image = project.sandbox_image?.trim();
   if (!image) throw new Error(`Set a sandbox image for ${project.name} in Settings first.`);
   const network = project.sandbox_network ?? 'providers';
@@ -63,6 +72,17 @@ export async function startSandboxRequest(
   if (env && !envStore.environments.some((e) => e.id === env.id)) {
     envStore.setEnvironments([...envStore.environments, env]);
   }
+  return { env, sandbox };
+}
+
+/** Takes this window to a started sandbox, where `agent` starts in the project. */
+export async function enterSandbox(
+  project: Project,
+  agent: string,
+  { env, sandbox }: OpenedSandbox,
+  pick?: SessionPick,
+  prompt?: string,
+): Promise<{ target: string; tabId: string; attempt: string; sandbox: SandboxSummary }> {
   const tabId = uuid7();
   const launch = {
     target: env.id,

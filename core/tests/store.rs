@@ -168,6 +168,7 @@ fn session(
         lost: false,
 
         activity: Vec::new(),
+        sandbox_ask: None,
     }
 }
 

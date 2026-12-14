@@ -479,6 +479,11 @@ pub struct Session {
     pub lost: bool,
     /// The last 40 activity lines, oldest first; kept in memory only.
     pub activity: Vec<String>,
+    /// Its agent asked for a sandbox (`session.sandbox`): on the row in the
+    /// one change that says so, never stored and not on the row again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub sandbox_ask: Option<crate::SandboxAsk>,
 }
 
 words! {

@@ -1134,6 +1134,7 @@ impl Machine<'_, '_> {
                 lost: false,
 
                 activity: Vec::new(),
+                sandbox_ask: None,
             };
             self.tx.insert_session(&session)?;
             t.session_id = Some(session.id);
@@ -1398,6 +1399,7 @@ impl Machine<'_, '_> {
             lost: false,
 
             activity: Vec::new(),
+            sandbox_ask: None,
         };
         Ok(self.tx.insert_session(&session)?)
     }

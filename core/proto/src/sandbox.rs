@@ -36,6 +36,41 @@ impl SandboxNetwork {
     }
 }
 
+/// `session.sandbox`: an agent a person runs outside a sandbox asks Align52
+/// to open one for its session's project, with its own agent
+/// (`align52 sandbox`). The core only passes the request on: the workspace
+/// window that shows the session starts the sandbox, as it does for the
+/// person. A running sandbox is never changed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct AskSandbox {
+    /// What this one sandbox may reach. Without it the project's setting
+    /// is used; the setting itself stays as it is either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub network: Option<SandboxNetwork>,
+}
+
+/// What `session.sandbox` passed on: the project by its name, and what the
+/// sandbox will reach.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct SandboxAsked {
+    pub project: String,
+    pub network: SandboxNetwork,
+}
+
+/// A session's request for a sandbox, on its row in the one change that
+/// says it (`Session::sandbox_ask`): in memory only, and gone from the row's
+/// next change. Each has its own `id`, so a window answers it once.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct SandboxAsk {
+    #[cfg_attr(test, ts(type = "string"))]
+    pub id: crate::Uuid,
+    pub network: SandboxNetwork,
+}
+
 /// Exact lowercase HTTPS hostnames (port 443 only) reachable from a sandbox
 /// configured with [`SandboxNetwork::Providers`].
 ///

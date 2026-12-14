@@ -41,7 +41,7 @@ import * as L from './layout.ts';
 import { burst, echo } from './measure.ts';
 import { choose, shown as menu } from './menu.ts';
 import {
-  LOOSE, cue, agentName, answerKey, applyOut, askGlobalKeys, call, canResumeSession, client, cancelEnding, closeTerminal, countdowns, finishEnding, closeTab, copy, current, details, dismiss, fail, focus, focusSession, heardWhere, layout, loadTerms, newTerminal, onRedraw,
+  LOOSE, cue, agentName, answerKey, answerSandboxAsks, applyOut, askGlobalKeys, call, canResumeSession, client, cancelEnding, closeTerminal, countdowns, finishEnding, closeTab, copy, current, details, dismiss, fail, focus, focusSession, heardWhere, layout, loadTerms, newTerminal, onRedraw,
   focusTerminal, besideOf, open, openBeside, openSandboxDiff, serves, page, paste, tabWindow, popOut, moveToWindow, arriveTab, windowSpent, switchProject, pref, windowLabel, records, recordsFailed, recordsIn, redraw, reconcile, resumeSession, sessionOf, setLayout, settleFocus, show, showTerminals, startAgent, startRemoteSession, startSandboxSession, resumeEnvironmentLaunch, selectEnvironment, restoreTargetKey, watchHeld, textSize, textSizeBy, ui, where,
 } from './model.ts';
 import { envStore } from './environments.ts';
@@ -522,6 +522,7 @@ records.onchange = target => {
     show(next.map(p => p.id).sort().at(-1) ?? 'empty');
   }
   reconcile();
+  answerSandboxAsks();
   redraw();
 };
 /** A tap opens the New session sheet. */

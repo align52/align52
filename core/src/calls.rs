@@ -209,6 +209,9 @@ fn handler(name: Name) -> Option<Handler> {
         },
         Name::SessionWriteHint => return None,
         Name::SessionAdopt => |cx, args| now::<call::SessionAdopt>(cx, args, crate::shim::adopt),
+        Name::SessionSandbox => {
+            |cx, args| now::<call::SessionSandbox>(cx, args, crate::sandbox::ask::ask)
+        }
         Name::SessionResume => {
             |cx, args| now::<call::SessionResume>(cx, args, terminal::resume_session)
         }

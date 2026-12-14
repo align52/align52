@@ -17,6 +17,7 @@
 //! None is 2, which Claude Code reads as a hook blocking its tool.
 
 pub mod pages;
+pub mod sandbox;
 
 mod folder;
 

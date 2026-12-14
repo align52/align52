@@ -85,6 +85,7 @@ fn main() -> ExitCode {
             return roles::pages::run(role, args.collect());
         }
         Some("preview") => return roles::preview(args.collect()),
+        Some("sandbox") => return roles::sandbox::run(args.collect()),
         Some("move-data") => return move_data(args),
         #[cfg(feature = "fixtures")]
         Some("fixture-agent") => return roles::fixture::run(args.collect()),

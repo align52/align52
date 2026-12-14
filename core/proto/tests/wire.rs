@@ -342,6 +342,27 @@ fn every_call_round_trips() {
     round_trip::<call::SessionFullPermissions>(Empty {}, false, seen);
     round_trip::<call::SessionWriteHint>(Empty {}, true, seen);
     round_trip::<call::SessionAdopt>(adopt, id(3), seen);
+    // An agent outside a sandbox asks for one; without a network the project's setting is used.
+    round_trip::<call::SessionSandbox>(
+        AskSandbox {
+            network: Some(SandboxNetwork::None),
+        },
+        SandboxAsked {
+            project: "web-shop".into(),
+            network: SandboxNetwork::None,
+        },
+        seen,
+    );
+    assert_eq!(
+        call::SessionSandbox::args(json!({})).unwrap(),
+        AskSandbox { network: None }
+    );
+    assert_eq!(
+        call::SessionSandbox::args(json!({"network": "everything"}))
+            .unwrap_err()
+            .code,
+        Code::Invalid
+    );
     round_trip::<call::SessionResume>(Ref { id: id(3) }, id(4), seen);
     let hint = Hint {
         text: "fix the header in folio".into(),
@@ -982,7 +1003,7 @@ fn every_call_round_trips() {
 
     seen.dedup();
     assert_eq!(seen.as_slice(), Name::ALL, "every call in table order");
-    assert_eq!(Name::ALL.len(), 93);
+    assert_eq!(Name::ALL.len(), 94);
 }
 
 #[test]
@@ -1093,6 +1114,7 @@ fn access_follows_the_authorization_table() {
             "session.full_permissions",
             "session.write_hint",
             "session.adopt",
+            "session.sandbox",
             "session.page_hook",
             "session.usage",
             "session.turn_usage",

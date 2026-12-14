@@ -233,6 +233,50 @@ impl Core {
         Ok(())
     }
 
+    /// Says once, on a session's row, that its agent asked for a sandbox
+    /// (`session.sandbox`): the row goes out at the next revision with the
+    /// request on it. Nothing is stored and nothing is kept here, so the
+    /// row's next change is without it and a page that subscribes later
+    /// never sees it. False, with nothing sent, when no page of a device is
+    /// there to hear it or the session has gone.
+    pub(crate) fn say_sandbox_ask(
+        &mut self,
+        session: SessionId,
+        ask: align52_proto::SandboxAsk,
+    ) -> store::Result<bool> {
+        let hears = |link: &Rc<Link>| {
+            link.subs.get().has(Collection::Sessions)
+                && link.peer().is_some_and(|peer| {
+                    peer.role == align52_proto::Role::Page
+                        && matches!(peer.who, crate::calls::Caller::Device(_))
+                })
+        };
+        if !self.links.iter().any(hears) {
+            return Ok(false);
+        }
+        let tx = self.store.begin()?;
+        let Some(row) = tx.session(session)? else {
+            return Ok(false);
+        };
+        drop(tx);
+        let rev = self.store.take_rev()?;
+        let put = vec![align52_proto::Session {
+            sandbox_ask: Some(ask),
+            ..row
+        }];
+        let sets = vec![Set::Sessions(Rows {
+            put,
+            del: Vec::new(),
+        })];
+        self.publish(Some(Change {
+            rev,
+            snap: false,
+            more: false,
+            sets,
+        }));
+        Ok(true)
+    }
+
     /// The agent as last detected: its row of the `agents` collection.
     pub fn detected(&self, agent: &str) -> Option<&AgentHealth> {
         self.memory.agents.iter().find(|a| a.id == agent)

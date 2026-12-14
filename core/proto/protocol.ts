@@ -310,6 +310,20 @@ export type AskKey = { request: string,
 undelivered?: boolean, };
 
 /**
+ * `session.sandbox`: an agent a person runs outside a sandbox asks Align52
+ * to open one for its session's project, with its own agent
+ * (`align52 sandbox`). The core only passes the request on: the workspace
+ * window that shows the session starts the sandbox, as it does for the
+ * person. A running sandbox is never changed.
+ */
+export type AskSandbox = {
+/**
+ * What this one sandbox may reach. Without it the project's setting
+ * is used; the setting itself stays as it is either way.
+ */
+network?: SandboxNetwork, };
+
+/**
  * A UUID v7 in text, minted by whoever creates the record.
  * Names one attempt to start a process, so a repeated call never starts it twice.
  */
@@ -2152,6 +2166,19 @@ what: Array<string>,
 session: SessionId | null, };
 
 /**
+ * A session's request for a sandbox, on its row in the one change that
+ * says it (`Session::sandbox_ask`): in memory only, and gone from the row's
+ * next change. Each has its own `id`, so a window answers it once.
+ */
+export type SandboxAsk = { id: string, network: SandboxNetwork, };
+
+/**
+ * What `session.sandbox` passed on: the project by its name, and what the
+ * sandbox will reach.
+ */
+export type SandboxAsked = { project: string, network: SandboxNetwork, };
+
+/**
  * Outbound network policy for a project's sandbox containers.
  */
 export type SandboxNetwork = "none" | "providers" | "full";
@@ -2187,7 +2214,12 @@ lost?: boolean,
 /**
  * The last 40 activity lines, oldest first; kept in memory only.
  */
-activity: Array<string>, };
+activity: Array<string>,
+/**
+ * Its agent asked for a sandbox (`session.sandbox`): on the row in the
+ * one change that says so, never stored and not on the row again.
+ */
+sandbox_ask?: SandboxAsk, };
 
 /**
  * Overrides for new sessions; omitted fields follow the installed agent.
@@ -2930,6 +2962,7 @@ export type Calls = {
   "session.full_permissions": { args: Empty; result: boolean; access: "session" };
   "session.write_hint": { args: Empty; result: boolean; access: "session" };
   "session.adopt": { args: Adopt; result: SessionId; access: "session" };
+  "session.sandbox": { args: AskSandbox; result: SandboxAsked; access: "session" };
   "session.resume": { args: Ref<SessionId>; result: TerminalId; access: "device" };
   "route.hint": { args: Hint; result: Route; access: "device" };
   "route.guess": { args: Hint; result: Guess; access: "device" };
