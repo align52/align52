@@ -405,6 +405,7 @@ impl Manager {
         let mut internal_network: Option<String> = None;
         let mut workspace_attempted = false;
 
+        let starting = self.agents.starting();
         let setup = (|| -> Result<SandboxRecord, String> {
             disk::check_start(Path::new(&workdir.path), &self.data)?;
             let limits = container::WorkspaceLimits::read(runtime)?;
@@ -451,7 +452,9 @@ impl Manager {
                 image: req.image.clone(),
                 worktree: PathBuf::from(&workdir.path),
                 git_mask,
-                user,
+                // On Linux what the sandbox writes into `/work` belongs to the project folder's
+                // owner; the companion proxy keeps the image's user.
+                user: container::owner(runtime, Path::new(&workdir.path)).apply(user),
                 network: req.network,
                 provider_proxy,
                 agents: shared.mounts,
@@ -512,6 +515,7 @@ impl Manager {
             }
             Ok(record)
         })();
+        drop(starting);
 
         if setup.is_err() {
             self.address_links.lock().unwrap().remove(&id);
@@ -789,6 +793,10 @@ impl Manager {
                     .extend(part.removed_containers);
                 report.docker.removed_networks.extend(part.removed_networks);
             }
+            report
+                .docker
+                .removed_volumes
+                .extend(self.agents.sweep(runtime, &self.data));
         }
 
         Ok(report)

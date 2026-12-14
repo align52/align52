@@ -88,6 +88,94 @@ pub struct ResolvedUser {
     /// True when the image's user has no usable home directory (`/` or
     /// `/nonexistent`), so we provide an ephemeral tmpfs at `/run/align52`.
     pub override_home: bool,
+    /// Rootless Podman on Linux: `--userns=keep-id`, so the person's own id is the same inside.
+    pub keep_id: bool,
+}
+
+/// Who owns what a sandbox writes into `/work` on this computer (design/agent-setup/NOTES.md,
+/// "Where a design like this breaks", 4). Docker Desktop on Windows and macOS gives every file in
+/// a shared folder to the person, whatever user wrote it, so nothing changes there. Docker Engine
+/// on Linux keeps the writer's id: the sandbox then runs as the owner of its project folder.
+/// Rootless Podman maps its own root to the person, and `keep-id` maps the person's id instead.
+/// Docker Desktop for Linux and rootless Docker map only the container's root to the person;
+/// they keep the image's user, as before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owner {
+    Image,
+    Person { uid: u32, gid: u32, keep_id: bool },
+}
+
+impl Owner {
+    /// The runtime's own words, as `owner` asks them: for Docker its system and security options,
+    /// for Podman whether it is rootless. What cannot be read keeps the image's user.
+    pub fn from_info(runtime: Runtime, info: &str, uid: u32, gid: u32) -> Self {
+        let info = info.trim();
+        if uid == 0 || info.is_empty() {
+            return Self::Image;
+        }
+        let person = |keep_id| Self::Person { uid, gid, keep_id };
+        match runtime {
+            Runtime::Docker if info.contains("Docker Desktop") || info.contains("rootless") => {
+                Self::Image
+            }
+            Runtime::Docker => person(false),
+            Runtime::Podman => match info {
+                "true" => person(true),
+                "false" => person(false),
+                _ => Self::Image,
+            },
+        }
+    }
+
+    /// The workspace's user. The image's home stays where its programs are linked from; the
+    /// core's data moves to its own folder unless that home is the person's id's already.
+    pub fn apply(self, user: ResolvedUser) -> ResolvedUser {
+        match self {
+            Self::Image => user,
+            Self::Person { uid, gid, keep_id } => ResolvedUser {
+                override_home: user.override_home || user.uid != uid,
+                explicit_user: Some(format!("{uid}:{gid}")),
+                uid,
+                gid,
+                keep_id,
+                home: user.home,
+            },
+        }
+    }
+}
+
+/// Asks the runtime how it maps ownership, for the project folder's owner. Only on Linux:
+/// elsewhere the runtime is Docker Desktop, which hands every file to the person.
+pub fn owner(runtime: Runtime, folder: &Path) -> Owner {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(meta) = fs::metadata(folder) else {
+            return Owner::Image;
+        };
+        let template = match runtime {
+            Runtime::Docker => "{{.OperatingSystem}} {{json .SecurityOptions}}",
+            Runtime::Podman => "{{.Host.Security.Rootless}}",
+        };
+        match run_cmd(
+            runtime_program(runtime),
+            &["info", "--format", template],
+            CMD_TIMEOUT,
+        ) {
+            Ok(out) => Owner::from_info(
+                runtime,
+                &String::from_utf8_lossy(&out),
+                meta.uid(),
+                meta.gid(),
+            ),
+            Err(_) => Owner::Image,
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (runtime, folder);
+        Owner::Image
+    }
 }
 
 impl ResolvedUser {
@@ -273,6 +361,9 @@ pub fn build_workspace_run_args(spec: &WorkspaceRunSpec) -> Result<Vec<String>, 
     if let Some(user) = &spec.user.explicit_user {
         args.push("--user".into());
         args.push(user.clone());
+    }
+    if spec.user.keep_id {
+        args.push("--userns=keep-id".into());
     }
     // The image root stays read-only. Tools get a private home on the existing
     // temp mount; rollout still writes the verified core on its own data mount.
@@ -653,6 +744,7 @@ fn parse_probe_user(
         home,
         explicit_user,
         override_home,
+        keep_id: false,
     })
 }
 
@@ -1067,9 +1159,13 @@ pub fn container_running(runtime: Runtime, name: &str) -> bool {
     .is_some_and(|out| String::from_utf8_lossy(&out).trim() == "true")
 }
 
+/// `rm` of a container with its anonymous volumes (`-v`): Podman's private proxy socket, or what
+/// a crash left. A named volume, such as an agent's shared install, stays.
+const REMOVE: [&str; 4] = ["rm", "-f", "-v", "--"];
+
 pub fn remove_container(runtime: Runtime, name: &str) -> Result<(), String> {
     let prog = runtime_program(runtime);
-    match run_cmd(prog, &["rm", "-f", "--", name], CMD_TIMEOUT) {
+    match run_cmd(prog, &[REMOVE.as_slice(), &[name]].concat(), CMD_TIMEOUT) {
         Ok(_) => Ok(()),
         Err(msg) if is_not_found(&msg) => Ok(()),
         Err(msg) => Err(msg),
@@ -1116,6 +1212,9 @@ pub fn remove_network(runtime: Runtime, name: &str) -> Result<(), String> {
 pub struct SweepReport {
     pub removed_containers: Vec<String>,
     pub removed_networks: Vec<String>,
+    /// Shared agent installs no sandbox used any more (`agents.rs`); a crashed sandbox's
+    /// anonymous volumes go with its container.
+    pub removed_volumes: Vec<String>,
 }
 
 /// Removes ONLY containers and networks carrying BOTH `com.align52.sandbox=1`
@@ -1298,6 +1397,218 @@ pub fn run_cmd(program: &str, args: &[&str], limit: Duration) -> Result<Vec<u8>,
 mod tests {
     use super::*;
 
+    fn image_user(uid: u32, home: &str) -> ResolvedUser {
+        ResolvedUser {
+            uid,
+            gid: uid,
+            home: home.into(),
+            explicit_user: None,
+            override_home: false,
+            keep_id: false,
+        }
+    }
+
+    /// On Linux the files a sandbox writes into `/work` belong to the project folder's owner:
+    /// Docker Engine runs it as that id, rootless Podman with `keep-id`. Docker Desktop, rootless
+    /// Docker and what cannot be read keep the image's user.
+    #[test]
+    fn a_sandbox_on_linux_writes_as_the_owner_of_its_project_folder() {
+        let engine = "Debian GNU/Linux 12 (bookworm) [\"name=apparmor\",\"name=seccomp,profile=builtin\",\"name=cgroupns\"]";
+        let desktop = "Docker Desktop [\"name=seccomp,profile=unconfined\",\"name=cgroupns\"]";
+        let rootless = "Ubuntu 24.04 LTS [\"name=seccomp,profile=builtin\",\"name=rootless\",\"name=cgroupns\"]";
+        let person = |keep_id| Owner::Person {
+            uid: 1001,
+            gid: 1002,
+            keep_id,
+        };
+        assert_eq!(
+            Owner::from_info(Runtime::Docker, engine, 1001, 1002),
+            person(false)
+        );
+        assert_eq!(
+            Owner::from_info(Runtime::Docker, desktop, 1001, 1002),
+            Owner::Image
+        );
+        assert_eq!(
+            Owner::from_info(Runtime::Docker, rootless, 1001, 1002),
+            Owner::Image
+        );
+        assert_eq!(
+            Owner::from_info(Runtime::Podman, "true\n", 1001, 1002),
+            person(true)
+        );
+        assert_eq!(
+            Owner::from_info(Runtime::Podman, "false", 1001, 1002),
+            person(false)
+        );
+        assert_eq!(
+            Owner::from_info(Runtime::Podman, "", 1001, 1002),
+            Owner::Image
+        );
+        // A person who is root already writes as root.
+        assert_eq!(
+            Owner::from_info(Runtime::Docker, engine, 0, 0),
+            Owner::Image
+        );
+
+        // The image's user of the same id keeps its home for the core's data.
+        let node = person(false).apply(image_user(1001, "/home/node"));
+        assert_eq!(node.explicit_user.as_deref(), Some("1001:1002"));
+        assert_eq!((node.uid, node.gid), (1001, 1002));
+        assert!(!node.override_home && !node.keep_id);
+        assert_eq!(node.data_tmpfs_target(), "/home/node/.local/share/align52");
+        // Root's home is closed to another id: the data goes to its own folder, which that id
+        // owns; the home stays where the image's programs are linked from.
+        let root = person(true).apply(image_user(0, "/root"));
+        assert!(root.override_home && root.keep_id);
+        assert_eq!(root.home, "/root");
+        assert_eq!(
+            root.data_tmpfs_spec(),
+            "/run/align52:rw,exec,nosuid,nodev,size=256m,mode=0700,uid=1001,gid=1002"
+        );
+        assert_eq!(
+            Owner::Image.apply(image_user(0, "/root")),
+            image_user(0, "/root")
+        );
+
+        let data = tempfile::tempdir().unwrap();
+        let spec = WorkspaceRunSpec {
+            limits: WorkspaceLimits::from_capacity(8 << 30, 8).unwrap(),
+            runtime: Runtime::Podman,
+            id: Uuid::nil(),
+            app_tag: "0123456789abcdef".into(),
+            container_name: "a52rt-sb-0123456789ab".into(),
+            image: "debian:bookworm".into(),
+            worktree: fs::canonicalize(data.path()).unwrap(),
+            git_mask: ensure_git_mask(data.path()).unwrap(),
+            user: root,
+            network: SandboxNetwork::None,
+            provider_proxy: None,
+            agents: Vec::new(),
+        };
+        let args = build_workspace_run_args(&spec).unwrap();
+        let user = args.iter().position(|a| a == "--user").unwrap();
+        assert_eq!(args[user + 1], "1001:1002");
+        assert!(args.contains(&"--userns=keep-id".to_owned()));
+        assert!(args.contains(
+            &"/run/align52:rw,exec,nosuid,nodev,size=256m,mode=0700,uid=1001,gid=1002".to_owned()
+        ));
+        assert_eq!(args.last().unwrap(), "/root");
+    }
+
+    /// On Linux the folder's own owner is what `owner` reads; this test's folder is the test's.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_owner_read_is_the_project_folders() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let meta = fs::metadata(dir.path()).unwrap();
+        // No runtime answers here (`docker` is missing or named otherwise): the image's user.
+        if crate::terminal::find("docker").is_none() {
+            assert_eq!(owner(Runtime::Docker, dir.path()), Owner::Image);
+        }
+        assert_eq!(
+            Owner::from_info(
+                Runtime::Docker,
+                "Debian GNU/Linux 12",
+                meta.uid(),
+                meta.gid()
+            ),
+            if meta.uid() == 0 {
+                Owner::Image
+            } else {
+                Owner::Person {
+                    uid: meta.uid(),
+                    gid: meta.gid(),
+                    keep_id: false,
+                }
+            }
+        );
+    }
+
+    /// The argv this module builds, run for real in a Linux kernel: a named volume owned by
+    /// 1234 stands for the person's project folder (a Windows folder through Docker Desktop
+    /// would hide every owner), and a stand-in Claude Code fills its shared install as root.
+    /// `A52RT_SANDBOX_PREFIX=a52dev-sbx2-` and `cargo test --lib against_docker -- --ignored`.
+    #[test]
+    #[ignore = "needs Docker, ubuntu:24.04 and a throwaway prefix"]
+    fn the_owner_writes_into_work_against_docker() {
+        use crate::sandbox::agents::{Family, Mount};
+        let prefix = name_prefix();
+        assert!(prefix.starts_with("a52dev-"), "set a throwaway prefix");
+        let docker = |args: &[&str]| run_cmd("docker", args, RUN_TIMEOUT);
+        let (work, agent) = (format!("{prefix}work"), Family::Claude.volume(&prefix));
+        docker(&["volume", "create", &work]).unwrap();
+        docker(&["volume", "create", &agent]).unwrap();
+        let (w, a) = (format!("{work}:/w"), format!("{agent}:/a"));
+        docker(&[
+            "run", "--rm", "-v", &w, "-v", &a, "ubuntu:24.04", "sh", "-c",
+            // A file in it, as a project has: a runtime gives an empty volume the owner of the
+            // folder it is first mounted on.
+            "echo hello > /w/README && chown -R 1234:1234 /w && chmod 755 /w && mkdir -p /a/.local/bin && printf '#!/bin/sh\\necho 9.9.9 stand-in\\n' > /a/.local/bin/claude && chmod -R a+rX /a && chmod 755 /a/.local/bin/claude",
+        ])
+        .unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let spec = |name: &str, owner: Owner| WorkspaceRunSpec {
+            limits: WorkspaceLimits::from_capacity(4 << 30, 4).unwrap(),
+            runtime: Runtime::Docker,
+            id: Uuid::nil(),
+            app_tag: "a52dev".into(),
+            container_name: format!("{prefix}{name}"),
+            image: "ubuntu:24.04".into(),
+            worktree: PathBuf::from(&work),
+            git_mask: ensure_git_mask(data.path()).unwrap(),
+            user: owner.apply(image_user(0, "/root")),
+            network: SandboxNetwork::None,
+            provider_proxy: None,
+            agents: vec![Mount {
+                family: Family::Claude,
+                volume: agent.clone(),
+            }],
+        };
+        let start = |spec: &WorkspaceRunSpec| {
+            let args = build_workspace_run_args(spec).unwrap();
+            docker(&as_strs(&args[1..])).unwrap();
+        };
+        let person = spec(
+            "person",
+            Owner::Person {
+                uid: 1234,
+                gid: 1234,
+                keep_id: false,
+            },
+        );
+        let image = spec("image", Owner::Image);
+        start(&person);
+        start(&image);
+        let check = "id -u; touch /work/made; stat -c %u:%g /work/made; \"$HOME/.local/bin/claude\" --version; stat -c %u \"$(readlink \"$HOME/.local/share/align52\")\"";
+        let said = docker(&["exec", &person.container_name, "sh", "-c", check]);
+        // As the image's root with no capabilities, the person's folder cannot even be written.
+        let root = docker(&[
+            "exec",
+            &image.container_name,
+            "sh",
+            "-c",
+            "touch /work/root",
+        ]);
+        for name in [&person.container_name, &image.container_name] {
+            remove_container(Runtime::Docker, name).unwrap();
+        }
+        docker(&["volume", "rm", "--", &work, &agent]).unwrap();
+        let said = String::from_utf8(said.unwrap()).unwrap();
+        assert_eq!(
+            said.lines().collect::<Vec<_>>(),
+            ["1234", "1234:1234", "9.9.9 stand-in", "1234"]
+        );
+        assert!(root.is_err());
+    }
+
+    /// A container goes with its anonymous volumes; a named one stays (the runtime's own rule).
+    #[test]
+    fn a_container_is_removed_with_its_anonymous_volumes() {
+        assert_eq!(REMOVE, ["rm", "-f", "-v", "--"]);
+    }
+
     /// A sandbox's folder and its mask are canonical paths, and a mount flag refuses the `\\?\`
     /// Windows gives one.
     #[test]
@@ -1321,6 +1632,7 @@ mod tests {
                 home: "/home/node".into(),
                 explicit_user: Some("1000:1000".into()),
                 override_home: false,
+                keep_id: false,
             },
             network: SandboxNetwork::None,
             provider_proxy: None,
@@ -1363,6 +1675,7 @@ mod tests {
                     home: "/home/node".into(),
                     explicit_user: Some("1000:1000".into()),
                     override_home: false,
+                    keep_id: false,
                 },
                 network: SandboxNetwork::None,
                 provider_proxy: None,
@@ -1432,6 +1745,7 @@ mod tests {
                 home: "/root".into(),
                 explicit_user: None,
                 override_home: false,
+                keep_id: false,
             },
             network: SandboxNetwork::Providers,
             provider_proxy: Some(ProxyRoute::Bridge {
@@ -1480,6 +1794,7 @@ mod tests {
                 home: "/home/node".into(),
                 explicit_user: Some("1000:1000".into()),
                 override_home: false,
+                keep_id: false,
             },
             network: SandboxNetwork::None,
             provider_proxy: None,

@@ -3,7 +3,7 @@ param([string]$Distribution, [string]$App, [switch]$Preflight, [switch]$SelfTest
 $ErrorActionPreference = 'Stop'
 $caseNames = @('Discovery','WSL 1 refusal','First and second rollout','Shell input, resize, colour and 1 MiB',
     'Agent login and start commands','Prompt waits for folder trust','Private session terminal','Dev server preview','File preview','Shared board offline replay',
-    'Distribution termination','WSL shutdown','Docker sandbox','Spaces and non-ASCII paths','Secondary drive home')
+    'Distribution termination','WSL shutdown','Docker sandbox','Sandbox preview','Spaces and non-ASCII paths','Secondary drive home')
 $results = [ordered]@{}
 $burstCount = '(window.proofBytes.match(/^x{127}\r?$/gm)||[]).length'
 function AnnouncedPort($text) { "Number(($text).match(/proof-port (\d+)/)?.[1] || 0)" }
@@ -432,6 +432,36 @@ try {
             } finally { if ($pulled) { & docker image rm $image[0] *> $null; Need ($LASTEXITCODE -eq 0) 'temporary image cleanup failed' } }
         }
         'disposable sandbox shell answered'
+    }
+    Case 'Sandbox preview' {
+        if (!(Get-Command docker -ErrorAction SilentlyContinue)) { Skip 'Docker is not installed' }
+        & docker info *> $null; if ($LASTEXITCODE) { Skip 'Docker daemon is unavailable' }
+        # Debian and Ubuntu carry Perl in their base, which serves the marker file; nothing is pulled.
+        $image=@(& docker image ls --format '{{.Repository}}:{{.Tag}}' | Where-Object {$_ -match '^(debian|ubuntu):'} | Select-Object -First 1)
+        if (!$image.Count) { Skip 'no cached Debian or Ubuntu image' }
+        $sb=$null
+        try {
+            Connect $localTarget
+            # No network: the preview reaches the sandbox's loopback through the core's own channel.
+            $sb=Rpc 'host.sandbox_start' @{project_id=$localProject;project_name='Proof';repo=$repo;image=$image[0];runtime='docker';network='none'}
+            $sid=$sb.environment.id; Connect $sid
+            $project=Rpc 'project.add' @{id=(ProjectId);folder='/work'}
+            $terminal=Value "(__ws.show($(Json $project)),__ws.newTerminal($(Json $project)))"
+            Wait-Page "__ws.engines.get($(Json $terminal))?.attached" 'sandbox terminal did not attach'
+            Type-Line 'perl -MIO::Socket::INET -e ''$s=IO::Socket::INET->new(LocalAddr=>"127.0.0.1",LocalPort=>0,Listen=>5,ReuseAddr=>1) or die; $|=1; print "proof-port ",$s->sockport,"\n"; while($c=$s->accept){$l=<$c>; print $l; while(<$c>){last if /^\r?\n$/} print $c "HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 6\r\n\r\nproof\n"; close $c}'''
+            $announced = AnnouncedPort "__ws.text($(Json $terminal))"
+            Wait-Page $announced 'sandbox server did not announce its port'
+            $port=Value $announced
+            $id=Rpc 'preview.open' @{terminal=$terminal;target="http://127.0.0.1:$port/proof.md"}
+            Wait-Page "document.querySelector('[data-preview='+CSS.escape($(Json $id))+']') && __ws.text($(Json $terminal))?.includes('GET /proof.md HTTP/1.1')" 'sandbox preview did not fetch its test URL' 30
+        } finally {
+            if ($sb) {
+                Connect $localTarget
+                $ended=Rpc 'host.sandbox_end' @{sandbox=$sb.environment.id}
+                if ($ended.sandbox) { $null=Rpc 'host.sandbox_settle' @{sandbox=$sb.environment.id;keep=$false} }
+            }
+        }
+        'window preview requested the marker file from a sandbox with no network'
     }
     Case 'Secondary drive home' {
         $drive=@(Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Root -match '^[A-Za-z]:\\$' -and $_.Root.Substring(0,2) -ne $env:SystemDrive -and ([IO.DriveInfo]$_.Root).DriveType -eq 'Fixed' } | Select-Object -First 1)

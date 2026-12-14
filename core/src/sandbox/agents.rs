@@ -13,7 +13,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError, RwLock, RwLockReadGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use align52_proto::Uuid;
@@ -29,6 +29,9 @@ pub const HELPER_IMAGE: &str = "docker.io/library/buildpack-deps:bookworm-curl";
 /// A shared install older than this is refreshed before the next sandbox that needs it: in a
 /// sandbox an agent cannot write next to itself, so its own update is off there.
 pub const REFRESH_AFTER: u64 = 7 * 24 * 60 * 60;
+/// A shared install no sandbox on this computer has mounted for this long is removed when the
+/// app starts; the next sandbox that needs it fills it again.
+pub const UNUSED_AFTER: u64 = 30 * 24 * 60 * 60;
 /// The installers download 260 to 480 MB.
 const FILL_TIMEOUT: Duration = Duration::from_secs(600);
 const CMD_TIMEOUT: Duration = Duration::from_secs(30);
@@ -307,9 +310,57 @@ pub(super) struct Shared {
     on: AtomicBool,
     waiting: Mutex<HashMap<Uuid, Waiting>>,
     filling: Mutex<()>,
+    /// Held by a sandbox's start from its plan until its container runs with the volumes
+    /// mounted; the sweep of unused volumes waits for no start and skips while one is under way.
+    starting: RwLock<()>,
 }
 
 impl Shared {
+    /// Held while a sandbox starts: the volumes its plan chose are not swept before they are
+    /// mounted (a runtime makes an unlabelled volume of a missing name at `run`).
+    pub fn starting(&self) -> RwLockReadGuard<'_, ()> {
+        self.starting.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Removes the shared installs no sandbox on this computer has used for `UNUSED_AFTER`, and
+    /// those whose fill this computer never saw finish (a quit or a crash cut it off). The runtime
+    /// is asked without force, so it refuses a volume that a container has mounted, running or
+    /// not: a sandbox's install is never taken from under it. Returns the volumes removed.
+    pub fn sweep(&self, runtime: Runtime, data: &Path) -> Vec<String> {
+        let mut removed = Vec::new();
+        if !self.on.load(Ordering::Relaxed) {
+            return removed;
+        }
+        let (Ok(_start), Ok(_fill)) = (self.starting.try_write(), self.filling.try_lock()) else {
+            return removed;
+        };
+        let mut stamps = Stamps::load(data);
+        let now = now();
+        for family in Family::ALL {
+            let volume = family.volume(&container::name_prefix());
+            if !unused(stamps.last_use(&volume), now)
+                || volume_state(runtime, &volume) != Volume::Ours
+            {
+                continue;
+            }
+            if container::run_cmd(
+                container::runtime_program(runtime),
+                &["volume", "rm", "--", &volume],
+                CMD_TIMEOUT,
+            )
+            .is_ok()
+            {
+                stamps.0.remove(&volume);
+                stamps.1.remove(&volume);
+                removed.push(volume);
+            }
+        }
+        if !removed.is_empty() {
+            let _ = stamps.save(data);
+        }
+        removed
+    }
+
     pub fn set(&self, on: bool) {
         self.on.store(on, Ordering::Relaxed);
     }
@@ -342,7 +393,7 @@ impl Shared {
         }
         let prefix = container::name_prefix();
         let wanted = agent.and_then(Family::of);
-        let stamps = Stamps::load(data);
+        let mut stamps = Stamps::load(data);
         for family in Family::ALL {
             if image.has.contains(&family) {
                 continue;
@@ -366,6 +417,17 @@ impl Shared {
                 }
             }
             plan.mounts.push(Mount { family, volume });
+        }
+        // What the sweep of unused installs reads, written into the record as it is now: a fill
+        // may have finished meanwhile. A record that cannot be saved only makes an install look
+        // older: it is filled again sooner.
+        if !plan.mounts.is_empty() {
+            let now = now();
+            stamps = Stamps::load(data);
+            for m in &plan.mounts {
+                stamps.1.insert(m.volume.clone(), now);
+            }
+            let _ = stamps.save(data);
         }
         plan
     }
@@ -402,6 +464,8 @@ impl Shared {
         }
         match fill(runtime, waiting.family, &volume, app_tag, now) {
             Ok(stamp) => {
+                // Read again: other sandboxes started during the fill and noted their use.
+                let mut stamps = Stamps::load(data);
                 stamps.0.insert(volume, stamp);
                 stamps.save(data).map_err(failed)
             }
@@ -428,6 +492,12 @@ fn mounts(wanted: bool, state: Volume, stamp: Option<&Stamp>) -> bool {
         Volume::Missing => wanted,
         Volume::Ours => wanted || stamp.is_some(),
     }
+}
+
+/// Whether a shared install goes at the app's start: no finished fill on this computer's record,
+/// or none of its sandboxes mounted it for `UNUSED_AFTER`.
+fn unused(last_use: Option<u64>, now: u64) -> bool {
+    last_use.is_none_or(|t| now.saturating_sub(t) > UNUSED_AFTER)
 }
 
 fn now() -> u64 {
@@ -591,14 +661,17 @@ fn fill(
         .ok_or_else(|| "The helper did not report what it installed.".to_owned())
 }
 
-/// This computer's record of the volumes it filled, by volume name.
+/// This computer's record of the volumes it filled, and when a sandbox last mounted each, by
+/// volume name.
 #[derive(Default)]
-struct Stamps(HashMap<String, Stamp>);
+struct Stamps(HashMap<String, Stamp>, HashMap<String, u64>);
 
 #[derive(Serialize, Deserialize)]
 struct StampsFile {
     v: u8,
     volumes: HashMap<String, Stamp>,
+    #[serde(default)]
+    used: HashMap<String, u64>,
 }
 
 impl Stamps {
@@ -611,16 +684,20 @@ impl Stamps {
         let read = || -> Option<StampsFile> {
             serde_json::from_reader(fs::File::open(Self::path(data)).ok()?).ok()
         };
-        Self(
-            read()
-                .filter(|file| file.v == 1)
-                .map(|file| file.volumes)
-                .unwrap_or_default(),
-        )
+        read()
+            .filter(|file| file.v == 1)
+            .map(|file| Self(file.volumes, file.used))
+            .unwrap_or_default()
     }
 
     fn get(&self, volume: &str) -> Option<&Stamp> {
         self.0.get(volume)
+    }
+
+    /// When a sandbox last mounted a finished install, or its fill finished; none without one.
+    fn last_use(&self, volume: &str) -> Option<u64> {
+        let filled = self.0.get(volume)?.filled;
+        Some(self.1.get(volume).map_or(filled, |&used| used.max(filled)))
     }
 
     fn save(&self, data: &Path) -> Result<(), String> {
@@ -632,6 +709,7 @@ impl Stamps {
             let file = StampsFile {
                 v: 1,
                 volumes: self.0.clone(),
+                used: self.1.clone(),
             };
             serde_json::to_writer(&mut next, &file)?;
             next.write_all(b"\n")?;
@@ -781,6 +859,139 @@ mod tests {
                 .get("align52-sb-agent-claude")
                 .is_none()
         );
+        // A record from before use times were kept still reads.
+        fs::write(
+            Stamps::path(data.path()),
+            br#"{"v":1,"volumes":{"align52-sb-agent-claude":{"agent":"claude","version":"2.1.346 (Claude Code)","filled":5}}}"#,
+        )
+        .unwrap();
+        let old = Stamps::load(data.path());
+        assert_eq!(old.last_use("align52-sb-agent-claude"), Some(5));
+    }
+
+    #[test]
+    fn an_install_goes_after_thirty_days_unused_or_when_its_fill_never_finished() {
+        let now = 100 * DAY;
+        let volume = "align52-sb-agent-claude";
+        let mut stamps = Stamps::default();
+        // A fill cut off by a crash leaves no stamp: nothing on record, so it goes.
+        stamps.1.insert(volume.into(), now);
+        assert_eq!(stamps.last_use(volume), None);
+        assert!(unused(stamps.last_use(volume), now));
+        // Filled long ago, mounted by a sandbox yesterday: it stays.
+        stamps.0.insert(volume.into(), stamp(now - 60 * DAY));
+        stamps.1.insert(volume.into(), now - DAY);
+        assert!(!unused(stamps.last_use(volume), now));
+        // Mounted last 31 days ago: it goes; 30 days: it stays.
+        stamps.1.insert(volume.into(), now - 31 * DAY);
+        assert!(unused(stamps.last_use(volume), now));
+        stamps.1.insert(volume.into(), now - 30 * DAY);
+        assert!(!unused(stamps.last_use(volume), now));
+        // A refresh counts as use.
+        stamps.0.insert(volume.into(), stamp(now - 2 * DAY));
+        assert_eq!(stamps.last_use(volume), Some(now - 2 * DAY));
+    }
+
+    /// Against a real Docker with a throwaway prefix:
+    /// `A52RT_SANDBOX_PREFIX=a52dev-sbx2-` and `cargo test --lib against_docker -- --ignored`.
+    #[test]
+    #[ignore = "needs Docker and a throwaway prefix"]
+    fn the_sweep_of_unused_installs_against_docker() {
+        let prefix = container::name_prefix();
+        assert!(prefix.starts_with("a52dev-"), "set a throwaway prefix");
+        let (rt, docker) = (Runtime::Docker, "docker");
+        let data = tempfile::tempdir().unwrap();
+        let [claude, codex, opencode] = Family::ALL.map(|f| f.volume(&prefix));
+        for family in Family::ALL {
+            create_volume(rt, family, &family.volume(&prefix)).unwrap();
+        }
+        let now = now();
+        let old = |agent: &str| Stamp {
+            agent: agent.into(),
+            version: "1.0.0".into(),
+            filled: now - 40 * DAY,
+        };
+        let mut stamps = Stamps::default();
+        stamps.0.insert(claude.clone(), old("claude"));
+        stamps.0.insert(codex.clone(), old("codex"));
+        stamps.1.insert(codex.clone(), now - DAY);
+        stamps.save(data.path()).unwrap();
+        // A running sandbox mounts Claude Code's install, and has an anonymous volume of its own.
+        let holder = format!("{prefix}holder");
+        let mount = format!("{claude}:/opt/align52/agents/claude:ro,nocopy");
+        container::run_cmd(
+            docker,
+            &[
+                "run",
+                "-d",
+                "--rm",
+                "--name",
+                &holder,
+                "-v",
+                &mount,
+                "-v",
+                "/scratch",
+                "--entrypoint",
+                "sleep",
+                HELPER_IMAGE,
+                "600",
+            ],
+            CMD_TIMEOUT,
+        )
+        .unwrap();
+        let anonymous = container::run_cmd(
+            docker,
+            &[
+                "inspect",
+                "--format",
+                "{{range .Mounts}}{{if eq .Destination \"/scratch\"}}{{.Name}}{{end}}{{end}}",
+                "--",
+                &holder,
+            ],
+            CMD_TIMEOUT,
+        )
+        .map(|out| String::from_utf8_lossy(&out).trim().to_owned())
+        .unwrap();
+        assert!(!anonymous.is_empty());
+
+        let shared = Shared::default();
+        shared.set(true);
+        // Never finished: gone. In use: refused. Used yesterday: kept.
+        assert_eq!(
+            shared.sweep(rt, data.path()),
+            std::slice::from_ref(&opencode)
+        );
+        assert_eq!(volume_state(rt, &claude), Volume::Ours);
+        assert_eq!(volume_state(rt, &codex), Volume::Ours);
+
+        container::remove_container(rt, &holder).unwrap();
+        let exists = |v: &str| {
+            container::run_cmd(docker, &["volume", "inspect", "--", v], CMD_TIMEOUT).is_ok()
+        };
+        // The container went with its anonymous volume; the named install stays.
+        assert!(!exists(&anonymous));
+        assert!(exists(&claude));
+        // Nothing mounts it now, and none of this computer's sandboxes did for 40 days.
+        assert_eq!(shared.sweep(rt, data.path()), std::slice::from_ref(&claude));
+        let left = Stamps::load(data.path());
+        assert!(left.get(&claude).is_none() && left.get(&codex).is_some());
+        assert!(shared.sweep(rt, data.path()).is_empty());
+        container::run_cmd(docker, &["volume", "rm", "--", &codex], CMD_TIMEOUT).unwrap();
+    }
+
+    #[test]
+    fn the_sweep_waits_for_no_start_and_touches_nothing_while_one_is_under_way() {
+        let data = tempfile::tempdir().unwrap();
+        let shared = Shared::default();
+        // Off: a manager made by a test asks the runtime nothing.
+        assert!(shared.sweep(Runtime::Docker, data.path()).is_empty());
+        shared.set(true);
+        let start = shared.starting();
+        assert!(shared.sweep(Runtime::Docker, data.path()).is_empty());
+        drop(start);
+        let fill = shared.filling.lock().unwrap();
+        assert!(shared.sweep(Runtime::Docker, data.path()).is_empty());
+        drop(fill);
     }
 
     #[test]
