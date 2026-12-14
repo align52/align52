@@ -402,10 +402,8 @@ impl Manager {
         }
         let mut s = self.inner.lock().unwrap();
         let unsure = s.saved.as_ref().is_ok_and(|saved| saved.unsure(id));
+        // The mark that a removal's outcome is not known stays until this connection has succeeded (`ready`).
         life::may_connect(s.removing.contains(&id), unsure, asked)?;
-        if unsure {
-            s.saved.as_mut().map_err(|e| e.clone())?.set_unsure(&self.data, id, false)?;
-        }
         let hops = if let Some(sb) = s.sandboxes.get(&id) {
             sb.target.hops.clone()
         } else {
@@ -641,6 +639,14 @@ impl Manager {
                     }
                     a.online = true;
                     a.connected_once = true;
+                    // Connected, as the person asked: a removal's unknown outcome no longer stands in its way, and
+                    // it connects by itself again (`life::still_unsure`).
+                    let unsure = s.saved.as_ref().is_ok_and(|saved| saved.unsure(id));
+                    if unsure && !life::still_unsure(unsure, true) {
+                        if let Ok(saved) = s.saved.as_mut() {
+                            let _ = saved.set_unsure(&me.data, id, false);
+                        }
+                    }
                     let labels = s
                         .selected
                         .iter()

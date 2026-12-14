@@ -24,6 +24,13 @@ pub(super) fn may_connect(removing: bool, unsure: bool, asked: bool) -> Result<(
     Ok(())
 }
 
+/// Whether the mark that a removal's outcome is not known stays, for a connection the person asked for that has
+/// `connected` or not (yet): it goes only once that connection has succeeded. While it is being made, and when it
+/// fails, connections by themselves stay refused ([`may_connect`]).
+pub(super) fn still_unsure(unsure: bool, connected: bool) -> bool {
+    unsure && !connected
+}
+
 /// Whether this app, of build `ours`, asks an environment's core of build `theirs` to end once idle.
 pub(super) fn retires(ours: &str, theirs: &str) -> bool {
     is_newer(ours, theirs)
@@ -135,7 +142,7 @@ impl Manager {
 
 #[cfg(test)]
 mod tests {
-    use super::{may_connect, retires};
+    use super::{may_connect, retires, still_unsure};
 
     #[test]
     fn nothing_connects_while_align52_is_removed_and_after_an_unknown_outcome_only_on_asking() {
@@ -144,6 +151,20 @@ mod tests {
         assert!(may_connect(true, false, true).is_err(), "nor when asked while it is being removed");
         assert!(may_connect(false, true, false).is_err(), "an unknown outcome: not by itself");
         assert!(may_connect(false, true, true).is_ok(), "an unknown outcome: when the person asks");
+    }
+
+    #[test]
+    fn an_unknown_outcome_is_cleared_only_once_the_connection_the_person_asked_for_has_succeeded() {
+        // The person pressed the environment's name: the connection is being made, and then it fails.
+        let unsure = still_unsure(true, false);
+        assert!(unsure, "asking alone keeps the mark");
+        assert!(may_connect(false, unsure, false).is_err(), "after a failed asked connection, none by itself");
+        assert!(may_connect(false, unsure, true).is_ok(), "the person may ask again");
+        // The person asked again, and it connected.
+        let unsure = still_unsure(unsure, true);
+        assert!(!unsure, "the mark goes once connected");
+        assert!(may_connect(false, unsure, false).is_ok(), "then it reconnects by itself after a drop");
+        assert!(!still_unsure(false, false), "no mark, none made");
     }
 
     #[test]
