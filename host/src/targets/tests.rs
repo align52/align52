@@ -494,7 +494,7 @@ fn real_transports() {
         }
         let id = if i < 4 { direct } else { Uuid::new_v4() };
         let laptop = if i == 1 { &second_laptop } else { &core };
-        let (mut host_channel, link, _) = host_channel(laptop, id, &mux).unwrap();
+        let (mut host_channel, link, _, _) = host_channel(laptop, id, &mux).unwrap();
         let subscribed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let snapshot = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let observed = subscribed.clone();

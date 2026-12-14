@@ -5,6 +5,7 @@ mod boards;
 mod discovery;
 mod keys;
 mod launch;
+mod life;
 pub mod mux;
 mod pages;
 mod preview;
@@ -80,6 +81,10 @@ struct Active {
     tunnels: HashMap<(String, PreviewId), preview::Tunnel>,
     /// The answer of a sign-in whose page opened from here, carried back while it is due (answer.rs).
     answers: answer::Answers,
+    /// The build of the core that serves this connection, as its welcome said, and whether this app asked that
+    /// older core to end once its sessions have ended (life.rs).
+    core_build: Option<String>,
+    retiring: bool,
 }
 impl Active {
     fn new(attempt: Uuid, generation: u64, page: &str, wake: mpsc::SyncSender<()>) -> Self {
@@ -106,6 +111,8 @@ impl Active {
             previews: Default::default(),
             tunnels: Default::default(),
             answers: Default::default(),
+            core_build: None,
+            retiring: false,
         }
     }
     /// A page a session here asked for opened in the browser on this computer: what carrying its sign-in's answer
@@ -147,6 +154,8 @@ impl Active {
         self.online = false;
         self.question = None;
         self.status = Default::default();
+        self.core_build = None;
+        self.retiring = false;
     }
 }
 struct SandboxTarget {
@@ -200,6 +209,10 @@ fn state(t: &Target, a: Option<&Active>) -> Value {
             machine[field] = mux.machine[field].clone();
         }
         v["machine"] = machine;
+    }
+    // The core that serves the environment, which may be older than the build just installed there.
+    if let Some(build) = a.filter(|a| a.online).and_then(|a| a.core_build.as_ref()) {
+        v["core"] = json!({"build": build, "retiring": a.is_some_and(|a| a.retiring)});
     }
     v
 }
@@ -561,9 +574,16 @@ impl Manager {
             reader.stop();
         });
         let result = (|| {
-            let (mut channel, link, offered) = host_channel(&core, id, &mux)?;
+            let (mut channel, link, offered, serving) = host_channel(&core, id, &mux)?;
             self.listen_board(id, &link);
+            // Design §3, as for this computer's core: only a strictly newer app asks an older core to end once idle.
+            let retiring = life::retires(&core.build, &serving);
+            if retiring {
+                life::retire_when_idle(&link);
+            }
             self.attempt(id, attempt, |a| {
+                a.core_build = Some(serving);
+                a.retiring = retiring;
                 a.link = Some(link.clone());
                 a.start_calls = offered
                     .iter()
@@ -744,6 +764,8 @@ impl Manager {
             "host.environment_board_transfer" => self.transfer_board(app, args),
             "host.environment_project_link" => self.attach_member(app, args),
             "host.environment_project_boards" => self.project_boards(),
+            "host.environment_sessions" => self.environment_sessions(args),
+            "host.environment_session_stop" => self.environment_session_stop(args),
             "host.environment_commands" | "host.environment_command_set" => {
                 let id = arg(args, "target")?;
                 let mut s = self.inner.lock().unwrap();
@@ -1192,10 +1214,21 @@ fn welcome(
     }
     Ok((channel, first, w))
 }
-fn host_channel(core: &Core, id: Uuid, mux: &Arc<mux::Mux>) -> Result<(mux::Channel, Arc<Link>, Vec<String>), String> {
-    let (channel, _, welcome) = authenticated(core, id, mux, Role::Host).map_err(|why| why.to_string())?;
+/// The host's channel to an environment's core, the calls it offers, and the build of the core that answered.
+type HostChannel = (mux::Channel, Arc<Link>, Vec<String>, String);
+fn host_channel(core: &Core, id: Uuid, mux: &Arc<mux::Mux>) -> Result<HostChannel, String> {
+    let opened = mux.open(None).map_err(|why| why.to_string())?;
+    let (channel, _, welcome) = device(core, id, opened, Role::Host).map_err(|why| why.to_string())?;
     let link = Link::remote(channel.clone());
-    Ok((channel, link, welcome.calls))
+    if welcome.v != VERSION {
+        // As for this computer's core (core.rs, `Link::open`): an older core that speaks another version still
+        // answers `core.retire`, and ends once its sessions have, so the next connection starts this app's build.
+        if life::retires(&core.build, &welcome.build) {
+            let _ = link.use_until_idle(&mut channel.clone(), &mut Decoder::new());
+        }
+        return Err("The environment core needs a compatible update.".into());
+    }
+    Ok((channel, link, welcome.calls, welcome.build))
 }
 fn device(
     core: &Core,

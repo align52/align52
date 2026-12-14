@@ -197,6 +197,14 @@
 .env-agent .ag-note [data-sign=failed]{color:inherit}
 .env-agent .agent-name{min-width:0;overflow:hidden;text-overflow:ellipsis}
 
+/* What runs on an environment (environments-pane.tsx, EnvironmentLife): one line each, nothing wraps. */
+.env-life>p{margin:0;padding:var(--sp1) var(--sp4);color:var(--fg2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.env-life>[data-sign=failed]{padding:var(--sp1) var(--sp4)}
+.env-session{display:grid;grid-template-columns:minmax(0,1fr) max-content max-content;align-items:center;gap:var(--sp2);padding:var(--sp1) var(--sp4);border-top:var(--hairline) solid var(--line);white-space:nowrap}
+.env-session-name{display:flex;align-items:center;gap:var(--sp2);min-width:0;overflow:hidden}
+.env-session-name b{min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:inherit}
+.env-session-state{color:var(--fg3)}
+
 .env-row button[aria-expanded="true"] svg{transform:rotate(90deg)}
 
 .session-sheet .rt-prompt-input{border-radius:0}

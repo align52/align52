@@ -73,6 +73,18 @@ export interface Environment {
   /** Outbound network policy enforced for this sandbox, when `sandbox` is true. */
   sandbox_network?: SandboxNetwork;
   machine?: EnvironmentMachine | null;
+  /** The core that serves the environment while it is online: its build, which may be older than the one just
+   *  installed there, and whether this app asked it to end once its sessions have ended (host/src/targets/life.rs). */
+  core?: { build: string; retiring: boolean };
+}
+
+/** A live session of an environment, as Settings › Environments lists it. */
+export interface EnvironmentSession {
+  id: string;
+  terminal: string;
+  agent: string;
+  name?: string | null;
+  state: string;
 }
 
 /** What this computer would run to set an agent up on an environment: the maker's installer from the table this
@@ -241,6 +253,9 @@ export type HostCalls = HostUpdateCalls & {
   'host.environment_add': { args: { name: string; hops: Hop[] }; result: { environment: Environment } };
   'host.environment_remove': { args: { target: TargetId }; result: Record<string, never> };
   'host.environment_commands': { args: { target: TargetId }; result: { commands: Record<string, string> } };
+  /** An environment's live sessions, and a stop for one of them by its terminal; refused while it is offline. */
+  'host.environment_sessions': { args: { target: TargetId }; result: { sessions: EnvironmentSession[] } };
+  'host.environment_session_stop': { args: { target: TargetId; terminal: string }; result: Record<string, never> };
   'host.environment_command_set': { args: { target: TargetId; agent: string; command: string }; result: { commands: Record<string, string> } };
   /** Whether this computer sets `agent` up on the environment, and with which command (its maker's installer). */
   'host.environment_agent_setup': { args: { target: TargetId; agent: string }; result: { setup: AgentSetupOffer | null } };
@@ -574,6 +589,7 @@ const UNWAITED: ReadonlySet<Name> = new Set<Name>([
   'host.environment_commands', 'host.environment_command_set', 'host.environment_connect', 'host.environment_cancel', 'host.environment_answer',
   'host.environment_folders', 'host.environment_containers', 'host.environment_project_link', 'host.environment_project_boards',
   'host.environment_board_transfer', 'host.environment_board_sessions',
+  'host.environment_sessions', 'host.environment_session_stop',
 ]);
 
 export class Client {

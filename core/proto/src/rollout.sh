@@ -60,10 +60,32 @@ if ! { [ -x "$image" ] && matches "$image" && [ "$(readlink "$binary")" = "$dige
 fi
 # Publish a shell entry point without replacing an existing user command.
 # On read-only sandboxes $HOME/.local/bin may not be writable; align52 stays reachable via PATH.
+bin=${dir%/*}
 if mkdir -p "$HOME/.local/bin" 2>/dev/null; then
     if [ ! -e "$HOME/.local/bin/align52" ] && [ ! -L "$HOME/.local/bin/align52" ]; then
         ln -s "$image" "$HOME/.local/bin/align52" 2>/dev/null || true
+    elif [ -L "$HOME/.local/bin/align52" ]; then
+        # Repoint only a link this script made: one to an executable of a build under bin.
+        case $(readlink "$HOME/.local/bin/align52") in
+            "$image") ;;
+            "$bin"/*/*/align52) ln -sfn "$image" "$HOME/.local/bin/align52" 2>/dev/null || true ;;
+        esac
     fi
+fi
+# Remove the builds no running program uses: each a folder bin/<build> that this script made, with
+# a build's name and its entry link, not a link itself, and still inside bin once links are followed.
+# A core that still serves sessions runs from its build, so that build stays until it has retired.
+if [ ! -L "$data" ] && [ ! -L "$data/bin" ] && [ -d /proc/self ]; then
+    used=$(for exe in /proc/[0-9]*/exe; do readlink "$exe" 2>/dev/null || :; done)
+    for old in "$bin"/*; do
+        name=${old##*/}
+        case $name in "$build"|''|.*|*[!a-zA-Z0-9._+-]*) continue;; esac
+        [ ! -L "$old" ] && [ -d "$old" ] && [ -L "$old/align52" ] || continue
+        case $(readlink "$old/align52") in *[!0-9a-f]*/align52|/*) continue;; [0-9a-f]*/align52) ;; *) continue;; esac
+        [ "$(CDPATH= cd -P "$old" 2>/dev/null && pwd -P)" = "$bin/$name" ] || continue
+        case $used in *"$bin/$name/"*) continue;; esac
+        rm -rf "$old" 2>/dev/null || :
+    done
 fi
 printf 'A52 READY\n'
 exec "$image" proxy --data "$data" --mux

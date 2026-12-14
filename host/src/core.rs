@@ -785,7 +785,7 @@ impl Link {
                                                 (
                                                     row.project_id,
                                                     row.terminal_id,
-                                                    json!({"id":row.id,"agent":line(row.agent.clone(),remote),"name":row.name.map(|name| line(name, remote)),"state":row.state}),
+                                                    json!({"id":row.id,"terminal":row.terminal_id,"agent":line(row.agent.clone(),remote),"name":row.name.map(|name| line(name, remote)),"state":row.state}),
                                                 ),
                                                 limit,
                                             )?;

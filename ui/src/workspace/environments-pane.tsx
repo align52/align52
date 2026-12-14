@@ -3,12 +3,14 @@ import { RolloutPane, SignInPane } from './remote-pane.tsx';
 import { CommandField } from './agents.tsx';
 import { useEnvironmentAgents } from './environment-agents.ts';
 import { call, fail, selectEnvironment } from './model.ts';
+import { agentName } from '../page.ts';
 // Settings › Environments: saved environments, discovery ahead of manual SSH entry, and removal confirmation.
 import { useEffect, useRef, useState } from 'preact/hooks';
 import {
   LOCAL_TARGET,
   type DiscoveredEnvironment,
   type Environment,
+  type EnvironmentSession,
   type TargetId,
 } from '../client.ts';
 import { Key } from '../kit/index.ts';
@@ -21,7 +23,9 @@ import {
   discoveredSourceLabel,
   envStore,
   environmentAddress,
+  environmentCoreLine,
   environmentKind,
+  environmentSessionsLine,
   environmentStateLabel,
   hopsSignature,
   nameFromSshDestination,
@@ -35,6 +39,54 @@ import {
 } from './environments-live.ts';
 import { FailedRow, taking } from './form.tsx';
 import { CONTAINER_KEEPS, keepsInside } from './container-note.ts';
+
+/** What runs on an environment: the build of its core, its live sessions and a stop for one that hangs. Asked of
+ *  this computer's host every few seconds while the row is open; an environment that is not connected says so
+ *  instead of offering a stop that cannot reach it. */
+function EnvironmentLife({env}: {env: Environment}) {
+  const [sessions, setSessions] = useState<EnvironmentSession[]>();
+  const [stopping, setStopping] = useState('');
+  const [error, setError] = useState('');
+  const online = env.state === 'online';
+  useEffect(() => {
+    setSessions(undefined);
+    if (!online) return;
+    let active = true;
+    const read = () => void call('host.environment_sessions', {target:env.id}).then(
+      result => { if (active) setSessions(result.sessions); },
+      () => { if (active) setSessions(undefined); });
+    read();
+    const timer = setInterval(read, 4000);
+    return () => { active = false; clearInterval(timer); };
+  }, [env.id, online]);
+  const stop = async (s: EnvironmentSession) => {
+    if (stopping) return;
+    setStopping(s.terminal);
+    setError('');
+    try {
+      await call('host.environment_session_stop', {target:env.id, terminal:s.terminal});
+      setSessions(list => list?.filter(x => x.terminal !== s.terminal));
+    } catch (e) {
+      setError(`Align52 could not stop the session on ${env.name}. ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setStopping('');
+    }
+  };
+  const core = environmentCoreLine(env);
+  const line = environmentSessionsLine(env, online ? sessions?.length : undefined);
+  return <div class="env-life" data-env-life={env.id}>
+    {core && <p class="env-life-core" title={core}>{core}</p>}
+    {line && <p class="env-life-line">{line}</p>}
+    {online && !!sessions?.length && <div class="env-sessions" role="list" aria-label={`Sessions on ${env.name}`}>
+      {sessions.map(s => <div class="env-session" role="listitem" key={s.terminal}>
+        <span class="env-session-name" title={s.name || agentName(s.agent)}><Glyph agent={s.agent}/><b>{s.name || agentName(s.agent)}</b></span>
+        <span class="env-session-state">{s.state === 'working' ? 'Working' : s.state === 'starting' ? 'Starting' : 'Idle'}</span>
+        <ActionKey type="button" class="btn" disabled={!!stopping} onClick={() => void stop(s)}>Stop session</ActionKey>
+      </div>)}
+    </div>}
+    {error && <Failed>{error}</Failed>}
+  </div>;
+}
 
 function EnvironmentAgents({env, close}: {env: Environment; close: () => void}) {
   const inventory = useEnvironmentAgents(env.id);
@@ -256,6 +308,7 @@ export function EnvironmentsPane() {
                   {removeError && <Failed class="env-removal-err">{removeError}</Failed>}
                 </div>
               )}
+              {opened === env.id && !isRemoving && <EnvironmentLife env={env}/>}
               {opened === env.id && !isRemoving && <EnvironmentAgents key={hopsSignature(env.hops)} env={env} close={() => setOpened(undefined)}/>}
             </div>
           );

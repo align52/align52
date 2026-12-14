@@ -167,6 +167,25 @@ export function environmentStateLabel(env: Pick<Environment, 'id' | 'state' | 'o
   return 'Offline';
 }
 
+/** Which build of the core serves an environment, said in Settings › Environments while it is online. An older core
+ *  this app asked to end once idle keeps the sessions that run on it; the new build starts once they have ended. */
+export function environmentCoreLine(env: Pick<Environment, 'state' | 'core'>): string {
+  if (env.state !== 'online' || !env.core?.build) return '';
+  if (env.core.retiring) {
+    return `Runs Align52 ${env.core.build}. Sessions started before the update keep it until they end.`;
+  }
+  return `Runs Align52 ${env.core.build}.`;
+}
+
+/** What Settings › Environments says about an environment's sessions instead of a stop that cannot work. */
+export function environmentSessionsLine(env: Pick<Environment, 'name' | 'state' | 'asleep'>, sessions: number | undefined): string {
+  if (env.state === 'connecting') return `Connecting to ${env.name}. Its sessions show once it is connected.`;
+  if (env.state !== 'online') return `${env.name} is ${env.asleep ? 'asleep' : 'offline'}. Its sessions can be stopped once it is connected again.`;
+  if (sessions === 0) return `No sessions run on ${env.name}.`;
+  if (sessions === undefined) return '';
+  return `Stop session ends that session’s program on ${env.name}. Its history stays.`;
+}
+
 export function discoveredSourceLabel(item: DiscoveredEnvironment): string {
   switch (item.source) {
     case 'ssh_config': return 'SSH config';

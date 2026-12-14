@@ -324,10 +324,10 @@ Five points where a core that copies itself onto other machines usually fails, e
 **1. The copy on the other machine falls behind.**
 
 - Handled: the core on an environment is pinned. Its build name is the version plus a hash of the core's sources (`host/scripts/core-build.cjs`), it is installed at `bin/<build>/<digest>` and checked by its SHA-256 (`core/proto/src/rollout.sh`). When it is missing or differs, the right build is sent at connect without a question (`host/src/targets/rollout.rs`). Sandboxes take the same path. The app refuses a proxy of another build (`rollout.rs:372`) and a core that speaks another protocol version (`host/src/targets/mod.rs:1156`).
-- Not handled: a core of an older build that is still running on the environment goes on serving. It ends by itself only 60 seconds after nothing uses it (`core/src/serve.rs:20`), so an environment with live sessions stays on the old core across any number of updates. The app compares that core's protocol version, never its build. Only this computer's own core is asked to retire (`host/src/core.rs:639`).
-- Not handled: Settings shows the proxy's build, not the running core's, so the old core cannot be seen.
-- Not handled: old builds stay on the environment's disk. `docs/core-design.md` says "Unreferenced builds are deleted at start"; no code that does this for an environment was found.
-- Not handled: the `~/.local/bin/align52` link is made once and keeps pointing at the first build (`rollout.sh:61-66`).
+- Not handled: a core of an older build that is still running on the environment goes on serving. It ends by itself only 60 seconds after nothing uses it (`core/src/serve.rs:20`), so an environment with live sessions stays on the old core across any number of updates. The app compares that core's protocol version, never its build. Only this computer's own core is asked to retire (`host/src/core.rs:639`). Since built: list item 1.
+- Not handled: Settings shows the proxy's build, not the running core's, so the old core cannot be seen. Since built: list item 1.
+- Not handled: old builds stay on the environment's disk. `docs/core-design.md` says "Unreferenced builds are deleted at start"; no code that does this for an environment was found. Since built: list item 2.
+- Not handled: the `~/.local/bin/align52` link is made once and keeps pointing at the first build (`rollout.sh:61-66`). Since built: list item 2.
 
 **2. Signing an agent in on a machine without a browser.**
 
@@ -355,14 +355,14 @@ Five points where a core that copies itself onto other machines usually fails, e
 
 - Not handled: there is no way to take Align52 off a machine. Removing an environment forgets it on this computer and says so: "Remote files and sessions stay on {environment}." (`ui/src/workspace/environments-pane.tsx:243`).
 - Handled: sandbox containers and networks left by a crash are removed when the app starts (`host/src/sandbox.rs:36`, by label). Not handled: volumes are not part of that sweep, and a container is removed without its anonymous volumes (`container.rs:1060`).
-- Partly: the sidebar lists sessions of every environment and "Stop session" works on a connected one. Settings › Environments shows no count of sessions, nothing about the core that runs there, and no way to stop it. Sessions of an environment that is offline cannot be stopped.
+- Partly: the sidebar lists sessions of every environment and "Stop session" works on a connected one. Settings › Environments shows no count of sessions, nothing about the core that runs there, and no way to stop it. Sessions of an environment that is offline cannot be stopped. Since built: list item 4.
 
-**The list** (not built; in the order I would build them):
+**The list** (in the order I would build them; 1, 2 and 4 built since, as marked):
 
-1. Retire an environment's older core the way this computer's is retired: ask it to end when idle, say in Settings which build runs and that sessions started before the update keep the old one until they end.
-2. Remove builds no session uses from an environment, and repoint the `align52` link.
-3. "Remove Align52 from {environment}": end its sessions after a question, remove the core's builds, data, stand-ins and link, and show what was removed. For sandboxes: remove the shared agent volumes too.
-4. Settings › Environments: sessions per environment, the running core's build, "Stop" for a session that hangs.
+1. Retire an environment's older core the way this computer's is retired: ask it to end when idle, say in Settings which build runs and that sessions started before the update keep the old one until they end. *Built (package `envlife`):* at connect the app keeps the build the environment's core names in its welcome, and a strictly newer app asks it `core.retire {when: idle}` (`host/src/targets/life.rs`, the same rule as `host/src/core.rs`), also a core of another protocol version before its connection is refused. Settings › Environments, in what opens from the row, says "Runs Align52 {build}." and, while it retires, "Sessions started before the update keep it until they end." Not proven against a real older core.
+2. Remove builds no session uses from an environment, and repoint the `align52` link. *Built:* the start script (`core/proto/src/rollout.sh`) repoints `~/.local/bin/align52` only when it is a link it made (into `bin/<build>/<digest>/align52`), and removes each `bin/<build>` folder that has the script's entry link, is no link itself, stays inside `bin`, and that no running program's executable lies in; nothing when the data folder or `bin` is a link. Proven in a throwaway Ubuntu container with planted links (`proofs/envlife/builds.sh`, 13 checks); not on Alpine/busybox, and not through the app's own connect.
+3. "Remove Align52 from {environment}": end its sessions after a question, remove the core's builds, data, stand-ins and link, and show what was removed. For sandboxes: remove the shared agent volumes too. *Not built.*
+4. Settings › Environments: sessions per environment, the running core's build, "Stop" for a session that hangs. *Built:* the row of a saved environment opens to its core's build, its live agent sessions with "Stop session" (host calls `host.environment_sessions` and `host.environment_session_stop`; only a terminal the environment's core listed as a live session is stopped), and, when it is not connected, "{environment} is offline. Its sessions can be stopped once it is connected again." instead of a key. Plain shells are not listed; sandboxes keep their "End" key.
 5. The Windows-drive notice for every drive letter and every way a folder is opened, each time for a new project, with the Linux folder it suggests. Built (package `notices`); not tried on a real WSL distribution.
 6. Sandboxes on a Linux computer: make files in `/work` belong to the person (run as their id, or Podman's `keep-id`), with a test on Linux.
 7. A person's own container as an environment: say at adding that the core's data and the agents' sign-ins are gone when the container is built again, or keep them in a volume the person agrees to. The telling is built (package `notices`); the volume is not.
