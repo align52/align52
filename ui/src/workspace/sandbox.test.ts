@@ -8,6 +8,7 @@ import {
   fetchBeforeStart,
   fetchStage,
   fetchStopWords,
+  laterProgress,
   fillProgressWords,
   fillStopWords,
   isSandboxDiffTab,
@@ -201,15 +202,15 @@ test('an image that is there shows no download stage', async () => {
 
 test('the stages show the download before it begins, and how far it is while it runs', async () => {
   let finish: (v: unknown) => void = () => {};
-  const host = standIn({ needed: true, progress: { done: 2, total: 6 }, fetch: () => new Promise((r) => { finish = r; }) });
+  const host = standIn({ needed: true, progress: { done: 2 }, fetch: () => new Promise((r) => { finish = r; }) });
   const seen: string[] = [];
   const running = fetchBeforeStart(host.ask, 'full', 't1', {
     shown: (image) => seen.push(`shown ${image}`),
-    progress: (p) => { if (p) seen.push(`progress ${p.done}/${p.total}`); },
+    progress: (p) => { if (p) seen.push(`progress ${p.done}`); },
   }, 5);
   await new Promise((r) => setTimeout(r, 40));
   assert.equal(seen[0], 'shown docker.io/library/buildpack-deps:bookworm-curl');
-  assert.ok(seen.includes('progress 2/6'), seen.join(', '));
+  assert.ok(seen.includes('progress 2'), seen.join(', '));
   assert.ok(host.calls.indexOf('host.sandbox_fetch_needed') < host.calls.indexOf('host.sandbox_fetch'));
   finish({ stopped: false });
   assert.equal(await running, 'fetched');
@@ -229,19 +230,47 @@ test('a stopped or failed download starts nothing', async () => {
   assert.equal(await fetchBeforeStart(old, 'providers', 't1', { shown: () => {}, progress: () => {} }), 'present');
 });
 
-test('the download stage says what, what for, once, and how far; its stop says what stopping does', () => {
+test('the download stage says what for, once, and how far, with no image name and no total; its stop says what stopping does', () => {
   const image = 'docker.io/library/buildpack-deps:bookworm-curl';
   assert.deepEqual(fetchStage({ image, done: false }), {
     name: 'Getting sandbox networks ready',
-    detail: 'Once, for every sandbox: buildpack-deps',
+    detail: 'Once, for every sandbox',
+    hint: image,
     done: false,
     active: true,
   });
-  assert.equal(fetchStage({ image, done: false, progress: { done: 2, total: 6 } }).detail, 'Downloading buildpack-deps: 2 of 6 parts');
-  assert.equal(fetchStage({ image, done: false, progress: { done: 6, total: 6 } }).detail, 'Unpacking buildpack-deps');
-  assert.equal(fetchStage({ image, done: true, progress: { done: 6, total: 6 } }).detail, 'Once, for every sandbox: buildpack-deps');
-  assert.equal(fetchStage({ image: 'ghcr.io/x/y@sha256:ab', done: true }).detail, 'Once, for every sandbox: ghcr.io/x/y');
-  assert.equal(fetchStage({ image: 'localhost:5000/proxy:1', done: true }).detail, 'Once, for every sandbox: localhost:5000/proxy');
-  assert.ok(!/%/.test(JSON.stringify(fetchStage({ image, done: false, progress: { done: 1, total: 3 } }))));
+  assert.equal(fetchStage({ image, done: false, progress: { done: 0 } }).detail, 'Once, for every sandbox');
+  assert.equal(fetchStage({ image, done: false, progress: { done: 1 } }).detail, 'Downloading: 1 part so far');
+  assert.equal(fetchStage({ image, done: false, progress: { done: 2 } }).detail, 'Downloading: 2 parts so far');
+  assert.equal(fetchStage({ image, done: true, progress: { done: 7 } }).detail, 'Once, for every sandbox');
+  for (const p of [0, 1, 5].map((done) => fetchStage({ image, done: false, progress: { done } }))) {
+    assert.ok(!/%|buildpack| of /.test(p.detail), p.detail);
+  }
   assert.deepEqual(fetchStopWords(), { key: 'Stop download', means: 'The sandbox does not start. The parts already downloaded stay for next time.' });
+});
+
+test('the count of parts never goes backwards', () => {
+  assert.deepEqual(laterProgress(null, { done: 2 }), { done: 2 });
+  assert.deepEqual(laterProgress({ done: 2 }, { done: 3 }), { done: 3 });
+  // A download begun again after another start's was stopped tells its lines anew: the parts already there stay.
+  assert.deepEqual(laterProgress({ done: 3 }, { done: 1 }), { done: 3 });
+  // A runtime that tells no parts leaves what was shown.
+  assert.deepEqual(laterProgress({ done: 3 }, null), { done: 3 });
+  assert.equal(laterProgress(undefined, null), null);
+});
+
+test('a stop pressed as the download ends still starts nothing', async () => {
+  // The runtime finished just before the stop reached it: the host answers that it downloaded, but the person pressed
+  // the key whose words said no sandbox starts.
+  let pressed = false;
+  let finish: (v: unknown) => void = () => {};
+  const host = standIn({ needed: true, fetch: () => new Promise((r) => { finish = r; }) });
+  const running = fetchBeforeStart(host.ask, 'providers', 't1', { shown: () => {}, progress: () => {}, stopped: () => pressed });
+  await new Promise((r) => setTimeout(r, 10));
+  pressed = true;
+  finish({ stopped: false });
+  assert.equal(await running, 'stopped');
+  assert.ok(!host.calls.includes('host.sandbox_start'));
+  const untouched = standIn({ needed: true });
+  assert.equal(await fetchBeforeStart(untouched.ask, 'providers', 't2', { shown: () => {}, progress: () => {}, stopped: () => false }), 'fetched');
 });

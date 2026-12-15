@@ -46,13 +46,14 @@ export function OpeningPane({ tab }: { tab: string }) {
   const opening = envStore.opening.get(tab);
   if (!opening) return null;
   const fetch = opening.fetch;
-  const stages = [
+  const rows: Array<{ name: string; detail: string; done: boolean; active: boolean; hint?: string }> = [
     ...(fetch ? [fetchStage(fetch)] : []),
     { name: 'Start sandbox', detail: opening.image, done: false, active: !fetch || fetch.done },
     { name: 'Probe sandbox', detail: '', done: false, active: false },
     { name: 'Push Align52', detail: '', done: false, active: false },
     { name: 'Connected', detail: '', done: false, active: false },
-  ].map((s, i) => ({ ...s, num: String(i + 1).padStart(2, '0') }));
+  ];
+  const stages = rows.map((s, i) => ({ ...s, num: String(i + 1).padStart(2, '0') }));
   const stop = fetch && !fetch.done ? fetchStopWords() : null;
   return (
     <section class="rt-pane" data-opening={tab} aria-label="Starting a sandbox">
@@ -64,7 +65,7 @@ export function OpeningPane({ tab }: { tab: string }) {
       </header>
       <div class="rt-stages" role="list" aria-label="Connection steps">
         {stages.map((s) => (
-          <div key={s.num} class="rt-stage" role="listitem" data-done={s.done || undefined} data-active={s.active || undefined}>
+          <div key={s.num} class="rt-stage" role="listitem" title={s.hint} data-done={s.done || undefined} data-active={s.active || undefined}>
             <span class="rt-num mono">{s.num}</span>
             <span class="rt-stage-name">{s.name}</span>
             <span class="rt-stage-detail mono" title={s.detail}>{s.detail}</span>
@@ -121,7 +122,7 @@ export function RolloutPane({
   const prep = preparing && preparingStage(preparing);
   // One that downloaded the image its way out runs in before it started keeps that row first, checked.
   const fetchedImage = env.sandbox ? envStore.fetched.get(rollout.target) : undefined;
-  const stages: Array<{ num: string; name: string; detail: string; done: boolean; active: boolean; said?: string }> = [
+  const stages: Array<{ num: string; name: string; detail: string; done: boolean; active: boolean; said?: string; hint?: string }> = [
     ...(fetchedImage ? [fetchStage({ image: fetchedImage, done: true })] : []),
     { name: env.sandbox ? 'Start sandbox' : 'Sign in', detail: firstDetail, done: rollout.done.auth || !!preparing, active: activeStep === 1 && !preparing },
     ...(prep ? [prep] : []),
@@ -141,7 +142,7 @@ export function RolloutPane({
         <div class="rt-stages" role="list" aria-label="Connection steps">
           {stages.map((s) => (
             <Fragment key={s.num}>
-              <div class="rt-stage" role="listitem" data-done={s.done || undefined} data-active={s.active || undefined}>
+              <div class="rt-stage" role="listitem" title={s.hint} data-done={s.done || undefined} data-active={s.active || undefined}>
                 <span class="rt-num mono">{s.num}</span>
                 <span class="rt-stage-name">{s.name}</span>
                 <span class="rt-stage-detail mono" title={s.detail}>{s.detail}</span>

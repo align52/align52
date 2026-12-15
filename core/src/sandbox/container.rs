@@ -554,8 +554,56 @@ fn download_failed(runtime: Runtime, image: &str, why: &str) -> String {
     format!(
         "The sandbox did not start: {} could not download {image}, the image that carries the sandbox's network ({}). Check that this computer is online and can reach Docker Hub, then start the sandbox again.",
         runtime_name(runtime),
-        why.trim().trim_end_matches('.')
+        plain_reason(why)
     )
+}
+
+/// The longest reason of a runtime that a failure's sentence carries, in characters.
+const REASON_CHARS: usize = 200;
+
+/// A runtime's reason as the sentence carries it: what a registry or a mirror sends can be long
+/// or carry control characters, and must not push the sentence's advice out of view.
+fn plain_reason(why: &str) -> String {
+    let clean: String = why
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ");
+    let clean = clean.trim_end_matches('.');
+    if clean.chars().count() <= REASON_CHARS {
+        return clean.to_owned();
+    }
+    let cut: String = clean.chars().take(REASON_CHARS - 1).collect();
+    format!("{}…", cut.trim_end())
+}
+
+/// The reason of a download that went quiet for all of `silence`.
+fn stalled(runtime: Runtime, silence: Duration) -> String {
+    let secs = silence.as_secs();
+    let span = match secs / 60 {
+        0 => format!("{secs} seconds"),
+        1 => "1 minute".to_owned(),
+        minutes => format!("{minutes} minutes"),
+    };
+    format!(
+        "the download stalled: {} said nothing new for {span}",
+        runtime_name(runtime)
+    )
+}
+
+/// The runtime's own reason in its error output: the line that names an error, else the first.
+/// Podman tells its progress there too ("Trying to pull …"), and that is no reason.
+fn reason(errors: &str) -> Option<String> {
+    let lines: Vec<&str> = errors
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    lines
+        .iter()
+        .find(|l| l.to_ascii_lowercase().contains("error"))
+        .or(lines.first())
+        .map(|l| (*l).to_owned())
 }
 
 fn image_present(prog: &str, image: &str) -> bool {
@@ -589,13 +637,14 @@ fn needs_fetch(network: SandboxNetwork, present: impl FnOnce() -> bool) -> bool 
     network != SandboxNetwork::None && !present()
 }
 
-/// How far a download is, as the runtime tells it: the parts (layers) it named and those it has
-/// downloaded. Docker names every part when it begins; Podman does not, and then there is no
-/// count, only that it downloads.
+/// How far a download is, as the runtime tells it: the parts (layers) it has downloaded so far.
+/// No total: Docker's lines without a terminal name a part only as it begins it (a download
+/// here first named 5 parts and had 7), and give no bytes, so a total would grow under the
+/// person's eyes. The count only grows: a part once downloaded stays downloaded. Podman names
+/// no parts: no count, only that it downloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct PullProgress {
     pub done: usize,
-    pub total: usize,
 }
 
 impl PullProgress {
@@ -620,7 +669,6 @@ impl PullProgress {
         }
         (!parts.is_empty()).then(|| Self {
             done: parts.iter().filter(|(_, done)| *done).count(),
-            total: parts.len(),
         })
     }
 }
@@ -639,8 +687,17 @@ pub enum Fetched {
 enum Watched {
     Done,
     Failed(String),
+    /// The runtime said nothing new for the whole of the silence allowed.
+    Stalled,
     Stopped,
 }
+
+/// How long the download a person watches may go without a new word from the runtime before it
+/// ends as stalled. There is no limit on the whole: with its progress and a stop on screen, the
+/// person on a slow line decides. Docker without a terminal says nothing while one part
+/// downloads: the largest part of the companion's image is about 50 MB, so a line below about
+/// 1.3 Mbit/s would reach this.
+const COMPANION_SILENCE: Duration = Duration::from_secs(300);
 
 struct Pulling {
     ticket: Uuid,
@@ -656,17 +713,33 @@ struct Pulling {
 pub struct ImageFetches {
     turn: Mutex<()>,
     current: Mutex<Option<Pulling>>,
+    /// The tickets of the fetches under way, downloading or waiting for their turn.
+    waiting: Mutex<HashSet<Uuid>>,
     stopped: Mutex<HashSet<Uuid>>,
 }
 
+/// A fetch under way; when it returns, its ticket and any stop of it are forgotten.
+struct Waits<'a> {
+    fetches: &'a ImageFetches,
+    ticket: Uuid,
+}
+
+impl Drop for Waits<'_> {
+    fn drop(&mut self) {
+        self.fetches.waiting.lock().unwrap().remove(&self.ticket);
+        self.fetches.stopped.lock().unwrap().remove(&self.ticket);
+    }
+}
+
 impl ImageFetches {
-    /// Downloads [`super::agents::HELPER_IMAGE`] unless it is there, with five minutes for it.
+    /// Downloads [`super::agents::HELPER_IMAGE`] unless it is there, for as long as it takes while
+    /// the runtime keeps telling something ([`COMPANION_SILENCE`]).
     pub fn fetch(&self, runtime: Runtime, ticket: Uuid) -> Result<Fetched, String> {
         self.fetch_image(
             runtime,
             super::agents::HELPER_IMAGE,
             ticket,
-            COMPANION_PULL_TIMEOUT,
+            COMPANION_SILENCE,
         )
     }
 
@@ -675,8 +748,14 @@ impl ImageFetches {
         runtime: Runtime,
         image: &str,
         ticket: Uuid,
-        limit: Duration,
+        silence: Duration,
     ) -> Result<Fetched, String> {
+        // Under way from here: a stop is remembered for it until it returns, and then forgotten.
+        self.waiting.lock().unwrap().insert(ticket);
+        let _waits = Waits {
+            fetches: self,
+            ticket,
+        };
         let _turn = loop {
             if self.take_stopped(ticket) {
                 return Ok(Fetched::Stopped);
@@ -693,16 +772,17 @@ impl ImageFetches {
         }
         let mut pull = Command::new(prog);
         pull.args(["pull", "--", image]);
-        match self.watch(ticket, pull, limit) {
+        match self.watch(ticket, pull, silence) {
             Watched::Done => Ok(Fetched::Downloaded),
             Watched::Stopped => Ok(Fetched::Stopped),
             Watched::Failed(why) => Err(download_failed(runtime, image, &why)),
+            Watched::Stalled => Err(download_failed(runtime, image, &stalled(runtime, silence))),
         }
     }
 
-    /// Runs `cmd` with its output kept for `progress`, until it ends, `limit` passes, or
-    /// `stop(ticket)` ends it.
-    fn watch(&self, ticket: Uuid, mut cmd: Command, limit: Duration) -> Watched {
+    /// Runs `cmd` with its output kept for `progress`, until it ends, `stop(ticket)` ends it, or
+    /// it says nothing new, on either of its outputs, for `silence`.
+    fn watch(&self, ticket: Uuid, mut cmd: Command, silence: Duration) -> Watched {
         let program = cmd.get_program().to_string_lossy().into_owned();
         crate::sys::no_window(&mut cmd);
         cmd.stdin(Stdio::null())
@@ -713,23 +793,26 @@ impl ImageFetches {
         };
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
-        let output = Arc::new(Mutex::new(String::new()));
-        let seen = Arc::clone(&output);
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                let mut seen = seen.lock().unwrap();
-                if seen.len() < 256 << 10 {
-                    seen.push_str(&line);
-                    seen.push('\n');
+        // Each line on either output is a word from the runtime (Podman tells its progress on
+        // its error output).
+        let heard = Arc::new(Mutex::new(Instant::now()));
+        let keep = |from: Box<dyn Read + Send>, into: Arc<Mutex<String>>| {
+            let heard = Arc::clone(&heard);
+            std::thread::spawn(move || {
+                for line in BufReader::new(from).lines().map_while(Result::ok) {
+                    *heard.lock().unwrap() = Instant::now();
+                    let mut into = into.lock().unwrap();
+                    if into.len() < 256 << 10 {
+                        into.push_str(&line);
+                        into.push('\n');
+                    }
                 }
-            }
-        });
-        let (tx_err, rx_err) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = stderr.take(64 << 10).read_to_end(&mut buf);
-            let _ = tx_err.send(buf);
-        });
+            });
+        };
+        let output = Arc::new(Mutex::new(String::new()));
+        let errors = Arc::new(Mutex::new(String::new()));
+        keep(Box::new(stdout), Arc::clone(&output));
+        keep(Box::new(stderr), Arc::clone(&errors));
         let child = Arc::new(Mutex::new(child));
         *self.current.lock().unwrap() = Some(Pulling {
             ticket,
@@ -740,12 +823,11 @@ impl ImageFetches {
         if self.stopped.lock().unwrap().contains(&ticket) {
             let _ = child.lock().unwrap().kill();
         }
-        let deadline = Instant::now() + limit;
         let status = loop {
             let mut running = child.lock().unwrap();
             match running.try_wait() {
                 Ok(Some(status)) => break Some(status),
-                Ok(None) if Instant::now() < deadline => {
+                Ok(None) if heard.lock().unwrap().elapsed() < silence => {
                     drop(running);
                     std::thread::sleep(Duration::from_millis(50));
                 }
@@ -760,25 +842,19 @@ impl ImageFetches {
         if self.take_stopped(ticket) {
             return Watched::Stopped;
         }
-        let err = rx_err
-            .recv_timeout(Duration::from_secs(2))
-            .unwrap_or_default();
         match status {
             Some(status) if status.success() => Watched::Done,
-            Some(_) => Watched::Failed(
-                String::from_utf8_lossy(&err)
-                    .lines()
-                    .map(str::trim)
-                    .find(|l| !l.is_empty())
-                    .map_or_else(|| format!("{program} returned an error"), str::to_owned),
-            ),
-            None => Watched::Failed(format!(
-                "{program} took longer than {} minutes",
-                limit.as_secs() / 60
-            )),
+            Some(_) => {
+                // The reader may still be taking the last line in.
+                std::thread::sleep(Duration::from_millis(100));
+                Watched::Failed(
+                    reason(&errors.lock().unwrap())
+                        .unwrap_or_else(|| format!("{program} returned an error")),
+                )
+            }
+            None => Watched::Stalled,
         }
     }
-
     /// How far the download under way is; `None` while there is none or it tells no parts.
     pub fn progress(&self) -> Option<PullProgress> {
         let output = Arc::clone(&self.current.lock().unwrap().as_ref()?.output);
@@ -788,15 +864,15 @@ impl ImageFetches {
 
     /// The person stopped the start that waits under `ticket`: its download ends, or, waiting
     /// for another start's download, it stops waiting. When `fetch` returns, nothing of it runs.
+    /// Only a ticket that is downloading or waiting is remembered, and it leaves with its fetch,
+    /// so the set never grows past the starts under way.
     pub fn stop(&self, ticket: Uuid) {
-        self.stopped.lock().unwrap().insert(ticket);
-        if let Some(pulling) = self
-            .current
-            .lock()
-            .unwrap()
-            .as_ref()
-            .filter(|p| p.ticket == ticket)
-        {
+        let current = self.current.lock().unwrap();
+        let pulling = current.as_ref().filter(|p| p.ticket == ticket);
+        if pulling.is_some() || self.waiting.lock().unwrap().contains(&ticket) {
+            self.stopped.lock().unwrap().insert(ticket);
+        }
+        if let Some(pulling) = pulling {
             let _ = pulling.child.lock().unwrap().kill();
         }
     }
@@ -1676,8 +1752,8 @@ mod tests {
         }
     }
 
-    /// Docker's own lines without a terminal, from a download on this laptop: the parts it named
-    /// and those downloaded. Podman names no parts: no count.
+    /// Docker's own lines without a terminal, from a download on this laptop: the parts it has
+    /// downloaded so far, a count that only grows. Podman names no parts: no count.
     #[test]
     fn a_download_tells_its_parts_as_the_runtime_names_them() {
         let begun = "bookworm-curl: Pulling from library/buildpack-deps\n\
@@ -1685,18 +1761,12 @@ mod tests {
                      40748add9f4f: Pulling fs layer\n\
                      e3e428093f5e: Already exists\n\
                      30cf67d7101c: Waiting\n";
-        assert_eq!(
-            PullProgress::read(begun),
-            Some(PullProgress { done: 1, total: 4 })
-        );
+        assert_eq!(PullProgress::read(begun), Some(PullProgress { done: 1 }));
         let later = format!(
             "{begun}286d8c291daa: Verifying Checksum\n286d8c291daa: Download complete\n\
              40748add9f4f: Download complete\n40748add9f4f: Pull complete\n"
         );
-        assert_eq!(
-            PullProgress::read(&later),
-            Some(PullProgress { done: 3, total: 4 })
-        );
+        assert_eq!(PullProgress::read(&later), Some(PullProgress { done: 3 }));
         let podman = "Trying to pull docker.io/library/buildpack-deps:bookworm-curl...\n\
                       Getting image source signatures\n\
                       Copying blob sha256:286d8c291daa\n";
@@ -1721,8 +1791,14 @@ mod tests {
 
     fn sleeper() -> Command {
         if cfg!(windows) {
-            let mut cmd = Command::new("ping");
-            cmd.args(["-n", "30", "127.0.0.1"]);
+            // Silent while it waits, as a download of one large part is.
+            let mut cmd = Command::new("powershell");
+            cmd.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Sleep -Seconds 30",
+            ]);
             cmd
         } else {
             let mut cmd = Command::new("sleep");
@@ -1758,7 +1834,7 @@ mod tests {
     }
 
     /// A start that waits for another start's download and is stopped stops waiting, without
-    /// asking the runtime anything; a download that runs out of time says so.
+    /// asking the runtime anything.
     #[test]
     fn a_stop_while_waiting_for_another_download_asks_the_runtime_nothing() {
         let fetches = Arc::new(ImageFetches::default());
@@ -1780,14 +1856,102 @@ mod tests {
         assert_eq!(waiting.join().unwrap(), Ok(Fetched::Stopped));
         drop(other);
         assert!(fetches.stopped.lock().unwrap().is_empty());
+    }
 
-        let limited = fetches.watch(Uuid::new_v4(), sleeper(), Duration::from_millis(300));
+    /// A download has no limit on the whole: one that keeps telling something goes on past the
+    /// silence allowed. One that says nothing for all of it ends as stalled, with a reason that
+    /// says so.
+    #[test]
+    fn a_download_ends_only_when_it_goes_quiet() {
+        let fetches = ImageFetches::default();
+        let talking = if cfg!(windows) {
+            let mut cmd = Command::new("powershell");
+            cmd.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "1..4 | % { 'part'; Start-Sleep -Milliseconds 700 }",
+            ]);
+            cmd
+        } else {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", "for i in 1 2 3 4; do echo part; sleep 0.7; done"]);
+            cmd
+        };
+        let began = Instant::now();
+        assert_eq!(
+            fetches.watch(Uuid::new_v4(), talking, Duration::from_millis(1500)),
+            Watched::Done
+        );
+        assert!(began.elapsed() > Duration::from_millis(1500));
+
+        let began = Instant::now();
+        assert_eq!(
+            fetches.watch(Uuid::new_v4(), sleeper(), Duration::from_millis(1500)),
+            Watched::Stalled
+        );
+        assert!(began.elapsed() < Duration::from_secs(10));
+        assert!(fetches.current.lock().unwrap().is_none());
+        assert_eq!(
+            stalled(Runtime::Docker, COMPANION_SILENCE),
+            "the download stalled: Docker said nothing new for 5 minutes"
+        );
+        let said = download_failed(
+            Runtime::Podman,
+            "x",
+            &stalled(Runtime::Podman, COMPANION_SILENCE),
+        );
         assert!(
-            matches!(&limited, Watched::Failed(why) if why.ends_with("took longer than 0 minutes")),
-            "{limited:?}"
+            said.contains("(the download stalled: Podman said nothing new for 5 minutes). Check"),
+            "{said}"
         );
     }
 
+    /// The reason is the runtime's line that names an error, not Podman's progress before it.
+    #[test]
+    fn a_failed_download_gives_the_runtimes_reason() {
+        assert_eq!(
+            reason("Trying to pull docker.io/library/x:1...\nError: initializing source docker://x:1: no such host\n").as_deref(),
+            Some("Error: initializing source docker://x:1: no such host")
+        );
+        assert_eq!(
+            reason("\nError response from daemon: pull access denied\n").as_deref(),
+            Some("Error response from daemon: pull access denied")
+        );
+        assert_eq!(reason("only this\n").as_deref(), Some("only this"));
+        assert_eq!(reason("\n \n"), None);
+    }
+
+    /// What a registry or a mirror sends is cut and cleaned: the sentence's advice stays in view.
+    #[test]
+    fn a_long_reason_does_not_push_the_advice_out_of_view() {
+        let long = format!(
+            "Error: \u{1b}[31mbad\u{7}\tgateway {}",
+            "x".repeat(64 << 10)
+        );
+        let said = download_failed(Runtime::Docker, "img", &long);
+        assert!(!said.chars().any(char::is_control), "{said:?}");
+        let reason = said
+            .split_once("network (")
+            .and_then(|(_, rest)| rest.split_once("). Check"))
+            .unwrap()
+            .0;
+        assert_eq!(reason.chars().count(), REASON_CHARS);
+        assert!(reason.starts_with("Error: [31mbad gateway x"), "{reason}");
+        assert!(reason.ends_with('…'));
+        assert!(said.ends_with("Check that this computer is online and can reach Docker Hub, then start the sandbox again."));
+        assert_eq!(plain_reason("short reason."), "short reason");
+    }
+
+    /// A stop is remembered only for a fetch under way, and forgotten when it returns: pressed
+    /// after the download ended, or for a ticket never seen, it leaves nothing behind.
+    #[test]
+    fn a_stop_for_no_fetch_under_way_is_not_kept() {
+        let fetches = ImageFetches::default();
+        fetches.stop(Uuid::new_v4());
+        assert!(fetches.stopped.lock().unwrap().is_empty());
+        assert!(fetches.waiting.lock().unwrap().is_empty());
+    }
     /// A download of a name the registry does not have fails before any sandbox container
     /// exists, with the runtime's reason in the sentence (Docker; it asks Docker Hub).
     #[test]
@@ -1859,7 +2023,7 @@ mod tests {
             assert!(Instant::now() < until, "no part was told");
             std::thread::sleep(Duration::from_millis(50));
         };
-        println!("told: {} of {} parts", seen.done, seen.total);
+        println!("told: {} parts so far", seen.done);
         let stopped_at = Instant::now();
         fetches.stop(ticket);
         assert_eq!(fetching.join().unwrap(), Ok(Fetched::Stopped));

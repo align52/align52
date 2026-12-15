@@ -78,33 +78,32 @@ export function preparingStage(p: {
 }
 
 /** How far the download of the image a sandbox's way out runs in is, as the runtime tells it (core:
- *  `container::PullProgress`): the parts it named and those downloaded. Podman names none: then no count, no share. */
+ *  `container::PullProgress`): the parts downloaded so far. No total: Docker names a part only as it begins it, so a
+ *  total would grow. Podman names none: then no count at all. Never a share. */
 export interface SandboxFetchProgress {
   done: number;
-  total: number;
 }
 
-/** An image by its name alone, as people know it: without Docker Hub's long prefix and without its tag, so that the
- *  count after it is never what a narrow pane cuts. */
-export const shortImage = (image: string): string =>
-  image.replace(/^docker\.io\/library\//, '').replace(/(@.*|:[^/]*)$/, '');
+/** The newer of two readings, so that the count never goes backwards: a download that starts again after another
+ *  start's was stopped begins its lines anew, while the parts already downloaded stay. */
+export function laterProgress(was: SandboxFetchProgress | null | undefined, now: SandboxFetchProgress | null) {
+  if (!now) return was ?? null;
+  return was && was.done > now.done ? was : now;
+}
 
-/** The stage of that download, in the form of the fill's: what is fetched, what for, that it happens once, and how far
- *  it is when the runtime says so. Done, it stays among the stages with a check. */
+/** The stage of that download, in the form of the fill's: what it is for, that it happens once, and how far it is when
+ *  the runtime says so. An image's name is no word for a person: it stands in the row's hint, for support. Done, the
+ *  row stays among the stages with a check. */
 export function fetchStage(p: { image: string; done: boolean; progress?: SandboxFetchProgress | null }) {
-  const image = shortImage(p.image);
-  const q = p.progress;
-  const told = !p.done && q && q.total > 0
-    ? (q.done < q.total ? `Downloading ${image}: ${q.done} of ${q.total} parts` : `Unpacking ${image}`)
-    : '';
+  const n = p.progress?.done ?? 0;
   return {
     name: 'Getting sandbox networks ready',
-    detail: told || `Once, for every sandbox: ${image}`,
+    detail: !p.done && n > 0 ? `Downloading: ${n} ${n === 1 ? 'part' : 'parts'} so far` : 'Once, for every sandbox',
+    hint: p.image,
     done: p.done,
     active: !p.done,
   };
 }
-
 /** The stop key at that stage, and what pressing it means, beside it: nothing of the sandbox exists yet, and the
  *  runtime keeps the parts it has (a stopped `docker pull` keeps its finished layers). */
 export function fetchStopWords() {
@@ -123,7 +122,12 @@ export async function fetchBeforeStart(
   ask: SandboxAsk,
   network: SandboxNetwork,
   ticket: string,
-  hooks: { shown: (image: string) => void; progress: (p: SandboxFetchProgress | null) => void },
+  hooks: {
+    shown: (image: string) => void;
+    progress: (p: SandboxFetchProgress | null) => void;
+    /** The person pressed the stop: in the last moment the download may have ended before the stop reached it. */
+    stopped?: () => boolean;
+  },
   every = 1000,
 ): Promise<'none' | 'present' | 'fetched' | 'stopped'> {
   if (network === 'none') return 'none';
@@ -141,7 +145,8 @@ export async function fetchBeforeStart(
   }, every);
   try {
     const res = await ask('host.sandbox_fetch', { ticket });
-    return res?.stopped ? 'stopped' : 'fetched';
+    // A stop the person pressed counts, also one that came after the runtime had finished: the key said no sandbox starts.
+    return res?.stopped || hooks.stopped?.() ? 'stopped' : 'fetched';
   } finally {
     clearInterval(poll);
   }

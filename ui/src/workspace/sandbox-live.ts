@@ -12,6 +12,7 @@ import {
   type SandboxSummary,
   type SandboxesChanged,
   fetchBeforeStart,
+  laterProgress,
   sandboxDiffTab,
   sandboxStore,
 } from './sandbox.ts';
@@ -81,9 +82,10 @@ export async function startSandboxRequest(
         // A tab closed while it downloads stops the download, as its key would.
         if (closed() && now?.fetch && !now.fetch.stopping) return void stopFetch(tabId);
         if (!now?.fetch || !progress) return;
-        envStore.opening.set(tabId, { ...now, fetch: { ...now.fetch, progress } });
+        envStore.opening.set(tabId, { ...now, fetch: { ...now.fetch, progress: laterProgress(now.fetch.progress, progress) } });
         redraw();
       },
+      stopped: () => !!envStore.opening.get(tabId)?.fetch?.stopping,
     });
     if (fetched === 'stopped' || closed()) {
       leave();
