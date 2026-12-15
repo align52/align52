@@ -731,8 +731,15 @@ impl Manager {
 
         if setup.is_err() {
             self.address_links.lock().unwrap().remove(&id);
+            // Tried a few times: a container left running is in no list, and one with a kept
+            // sign-in mounted keeps it from being removed in Settings.
             let stopped = !workspace_attempted
-                || container::remove_container(runtime, &container_name).is_ok();
+                || (0..3).any(|attempt| {
+                    if attempt > 0 {
+                        std::thread::sleep(std::time::Duration::from_secs(1));
+                    }
+                    container::remove_container(runtime, &container_name).is_ok()
+                });
             if let Some(px) = &proxy_container {
                 let _ = container::remove_container(runtime, px);
             }
@@ -742,6 +749,8 @@ impl Manager {
             if stopped {
                 let _ = git.discard_sandbox(&repo, &workdir);
                 remove_kept_receipt(&workdir);
+            } else {
+                return setup.map_err(|why| left_running(&why, &container_name));
             }
         }
 
@@ -1032,9 +1041,28 @@ fn remove_kept_receipt(workdir: &Workdir) {
     let _ = fs::remove_file(receipt);
 }
 
+/// A start that failed and whose container could not be removed: the container is in no list,
+/// and a kept sign-in mounted in it cannot be removed in Settings until it goes. Align52's sweep at
+/// its own start removes every container of its labels that is not a sandbox it keeps.
+fn left_running(why: &str, container: &str) -> String {
+    format!(
+        "{why} Its container {container} could not be removed: quit Align52 and start it again, which removes it."
+    )
+}
+
 #[cfg(test)]
 mod fetch_tests {
     use super::*;
+
+    /// A failed start whose container stays says which, and what removes it.
+    #[test]
+    fn a_failed_start_whose_container_stays_says_what_removes_it() {
+        let said = left_running("The sandbox did not start: …", "align52-sb-0123456789ab");
+        assert_eq!(
+            said,
+            "The sandbox did not start: … Its container align52-sb-0123456789ab could not be removed: quit Align52 and start it again, which removes it."
+        );
+    }
 
     /// A start without a network waits for no image and asks no runtime, even where none is.
     #[test]

@@ -313,8 +313,12 @@ pub(super) fn checked(said: &str) -> Result<(), String> {
 
 /// The check of one kept place, by names and what `ls` tells of them, opening nothing. The place
 /// is made the sandbox's user's own again first (a program of an earlier sandbox may have taken
-/// away its right to write there), and each thing it removes is made removable first, never
-/// through a link. The sign-in file stays only as a regular file of the sandbox's user with one
+/// away its right to write there). Where the sandbox has the place to itself, each thing it
+/// removes is made removable first, never through a link; where a sandbox of the same project has
+/// it open, nothing is walked: a program there could swap a thing for a link between the test
+/// and `chmod -R`, which follows a link named on its command line, and change modes in this
+/// sandbox's own files. What cannot be removed as it is then fails the check. The sign-in file
+/// stays only as a regular file of the sandbox's user with one
 /// name and at most [`MOST`] bytes; a place the sandbox has to itself keeps nothing else, one a
 /// sandbox of the same project has open also what that sandbox's agent puts beside the file
 /// ([`Agent::beside`]). Then what is there is checked once more: anything else, or a place it
@@ -327,6 +331,10 @@ fn check_lines(folder: &str, agent: Agent, uid: u32, alone: bool) -> String {
         true => String::new(),
         false => format!("{}) [ ! -L \"$1\" ] ;; ", agent.beside()),
     };
+    let loosen = match alone {
+        true => "\x20 [ -L \"$e\" ] || chmod -R u+rwx -- \"$e\" 2>/dev/null\n",
+        false => "",
+    };
     let mut lines = format!(
         "(\n\
          set +e\n\
@@ -338,7 +346,7 @@ fn check_lines(folder: &str, agent: Agent, uid: u32, alone: bool) -> String {
          for e in \"$k\"/* \"$k\"/.[!.]* \"$k\"/..?*; do\n\
          \x20 {{ [ -e \"$e\" ] || [ -L \"$e\" ]; }} || continue\n\
          \x20 fits \"$e\" && continue\n\
-         \x20 [ -L \"$e\" ] || chmod -R u+rwx -- \"$e\" 2>/dev/null\n\
+         {loosen}\
          \x20 rm -rf -- \"$e\" 2>/dev/null\n\
          done\n\
          for e in \"$k\"/* \"$k\"/.[!.]* \"$k\"/..?*; do\n\
@@ -759,6 +767,10 @@ mod tests {
         let alone = check_lines("/k", Agent::Codex, 1, true);
         let shared = check_lines("/k", Agent::Codex, 1, false);
         assert!(alone.contains("case \"${1##*/}\" in *) false ;; esac"));
+        // Only a place the sandbox has to itself is walked to make things removable: in a shared
+        // one a program of the other sandbox could swap a thing for a link before the walk.
+        assert!(alone.contains("[ -L \"$e\" ] || chmod -R u+rwx -- \"$e\""));
+        assert!(!shared.contains("chmod -R"));
         assert!(shared.contains(
             "case \"${1##*/}\" in auth.json.lock|.auth-*) [ ! -L \"$1\" ] ;; *) false ;; esac"
         ));
@@ -884,6 +896,17 @@ mod tests {
         fs::write(kept.join("auth.json.lock"), "").unwrap();
         assert!(check(false));
         assert_eq!(names(), ["auth.json.lock"]);
+        // Shared, nothing is walked: a folder that cannot be written stays, and the check fails,
+        // never in silence (as root it could be removed as it is).
+        if uid != 0 {
+            reset();
+            fs::write(&file, "{}").unwrap();
+            fs::create_dir_all(kept.join("d")).unwrap();
+            fs::write(kept.join("d/x"), "").unwrap();
+            mode(&kept.join("d"), 0o500);
+            assert!(!check(false));
+            assert!(names().contains(&"d".to_owned()));
+        }
 
         // A program of an earlier sandbox plants a link and a lock, then takes away the right to
         // write in the place: the link still goes, never followed.
