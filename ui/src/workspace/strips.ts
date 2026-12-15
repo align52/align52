@@ -136,6 +136,9 @@ export type PageSaid = {
    *  there (`offline`, withheld as well). */
   signin?: string;
   offline?: string;
+  /** With `signin`: where the person logs that sign-in out, as its maker's documentation names it ("in claude.ai Settings ›
+   *  Account"), or `at {maker}` (host answer.rs `SignIn::logout`). */
+  logout?: string;
   /** Only for such a page in a sandbox whose agent runs on the API key through Align52, which refuses a sign-in of the
    *  agent's own: withheld as well (host pages.rs `SandboxPage::Keyed`). */
   keyed?: string;
@@ -240,7 +243,7 @@ export function pageStrip(said: PageSaid): PageStrip | undefined {
       };
     }
     const strip: PageStrip = { tone: 'asks', title, sub: why(said, where), ask: said.ask, host, said };
-    if (said.signin) strip.keyHint = `Opens ${host} in the browser on this computer. When you finish there, its answer goes to the program in ${where} that asked.`;
+    if (said.signin) strip.keyHint = `Opens ${host} in the browser on this computer. When you finish there, its answer goes to the program in ${where} that asked, and any program there can use this sign-in until you log it out ${said.logout || 'at its maker’s'}.`;
     if (said.keyed) strip.keyHint = `Opens ${host} in the browser on this computer. Its answer does not reach ${where}, which uses the API key.`;
     if (said.offline) strip.keyHint = `Opens ${host} in the browser on this computer. Its answer does not reach ${where}, which has no network.`;
     // Its key ends the other wait as well, and says so; what that does to the other sign-in is said beside it.

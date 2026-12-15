@@ -565,7 +565,10 @@ impl Manager {
                     // What becomes of its answer in a sandbox: the question says so before the key.
                     if sandbox && port.is_some() {
                         match sandboxed.as_ref().map_or(SandboxPage::Withheld, |s| sandbox_page(&address, s)) {
-                            SandboxPage::SignIn(agent) => said["signin"] = json!(agent),
+                            SandboxPage::SignIn(agent) => {
+                                said["signin"] = json!(agent);
+                                said["logout"] = json!(super::answer::sign_in_of(&address).map(|s| s.logout));
+                            }
                             SandboxPage::Offline(agent) => {
                                 said["withheld"] = json!(true);
                                 said["offline"] = json!(agent);
@@ -633,8 +636,9 @@ impl Manager {
         let (Some((hops, sandbox)), Some(opener)) = (route, opener) else {
             return Answer::NotCarried;
         };
-        // Into a sandbox, sealed: only a request on the agent's own return path goes in (none for any other page).
-        let sealed = sandbox.as_ref().map(|_| super::answer::sign_in_of(address).map_or("", |s| s.back));
+        // Into a sandbox, sealed: only the answer on the agent's own return path with the page's own `state` goes in (none
+        // for any other page).
+        let sealed = sandbox.as_ref().map(|_| super::answer::Sealed::of(address));
         opener.reserved(reservation).sealed(sealed).opened(&hops, withheld(sandbox.as_ref(), address), address, |_| {})
     }
 
@@ -758,7 +762,7 @@ mod tests {
 
     #[test]
     fn only_a_coding_agents_own_sign_in_reaches_a_sandbox_of_that_agent_or_none_with_a_network_and_without_the_key() {
-        use super::super::answer::{claude_sign_in, codex_sign_in, free_port, Answer, Answers};
+        use super::super::answer::{claude_sign_in, codex_sign_in, free_port, Answer, Answers, Sealed};
         use align52_proto::target::Hop;
         use SandboxNetwork::{Full, None as Offline, Providers};
         let sandbox = |network, agent: Option<&str>, keyed| Sandbox { network, agent: agent.map(str::to_owned), keyed };
@@ -800,13 +804,13 @@ mod tests {
         let (port, kept) = (free_port(), free_port());
         let own = sandbox(Providers, Some("claude"), Some(false));
         let sign_in = claude_sign_in(port);
-        let opened = answers.opener(mux.clone(), Uuid::new_v4(), Uuid::new_v4()).sealed(Some("/callback"));
+        let opened = answers.opener(mux.clone(), Uuid::new_v4(), Uuid::new_v4()).sealed(Some(Sealed::of(&sign_in)));
         assert_eq!(opened.opened(&route, withheld(Some(&own), &sign_in), &sign_in, |_| {}), Answer::Carried(port));
         let other = format!("https://example.com/?redirect_uri=http%3A%2F%2F127.0.0.1%3A{kept}%2Fcallback");
-        let opened = answers.opener(mux.clone(), Uuid::new_v4(), Uuid::new_v4()).sealed(Some(""));
+        let opened = answers.opener(mux.clone(), Uuid::new_v4(), Uuid::new_v4()).sealed(Some(Sealed::of(&other)));
         assert_eq!(opened.opened(&route, withheld(Some(&own), &other), &other, |_| {}), Answer::Withheld(kept));
         let keyed = claude_sign_in(kept);
-        let opened = answers.opener(mux, Uuid::new_v4(), Uuid::new_v4()).sealed(Some("/callback"));
+        let opened = answers.opener(mux, Uuid::new_v4(), Uuid::new_v4()).sealed(Some(Sealed::of(&keyed)));
         let on_key = sandbox(Providers, Some("claude"), Some(true));
         assert_eq!(opened.opened(&route, withheld(Some(&on_key), &keyed), &keyed, |_| {}), Answer::Withheld(kept));
     }

@@ -98,12 +98,15 @@ test('a page a sandbox asked for says, before and after its key, that its answer
 
 test('a coding agent’s own sign-in in a sandbox says, before and after its key, that its answer goes to a program in the sandbox, and nothing more', () => {
   // The host sends no program name for a sandbox; one that came anyway is never said.
-  const asks: PageSaid = { ...base, host: 'claude.com', program: 'claude', environment: 'Sandbox 1', sandbox: true, kind: 'asks', why: 'sandbox', ask: 'q9', signin: 'Claude Code' };
+  const asks: PageSaid = { ...base, host: 'claude.com', program: 'claude', environment: 'Sandbox 1', sandbox: true, kind: 'asks', why: 'sandbox', ask: 'q9', signin: 'Claude Code', logout: 'in claude.ai Settings › Account' };
   const before = pageStrip(asks);
   assert.equal(before?.title, 'A program in Sandbox 1 wants to open claude.com');
   assert.equal(before?.sub, 'The sign-in page of Claude Code: its answer goes to the program in the sandbox that asked.');
   assert.equal(before?.key, undefined);
-  assert.equal(before?.keyHint, 'Opens claude.com in the browser on this computer. When you finish there, its answer goes to the program in Sandbox 1 that asked.');
+  // Its hint says what the sign-in grants there, and where it ends.
+  assert.equal(before?.keyHint, 'Opens claude.com in the browser on this computer. When you finish there, its answer goes to the program in Sandbox 1 that asked, and any program there can use this sign-in until you log it out in claude.ai Settings › Account.');
+  const codex = pageStrip({ ...asks, host: 'auth.openai.com', signin: 'Codex', logout: 'at OpenAI' });
+  assert.ok(codex?.keyHint?.endsWith('any program there can use this sign-in until you log it out at OpenAI.'), codex?.keyHint);
   // After “Open in my browser”: carried; the line says where the answer goes and leaves by itself.
   const after = pageStrip({ ...asks, kind: 'opened', paste: null });
   assert.equal(after?.title, 'Opened claude.com in your browser');

@@ -123,6 +123,9 @@ pub struct SignIn {
     /// Where the answer returns: `http://{back_host}:<port>{back}`, and nothing more.
     back_host: &'static str,
     pub back: &'static str,
+    /// Where the person logs out a grant of this sign-in, as the maker's documentation names it; `at {maker}` where it
+    /// names none.
+    pub logout: &'static str,
 }
 
 /// What a parameter of a sign-in address must hold.
@@ -182,6 +185,9 @@ const SIGN_INS: &[SignIn] = &[
         ],
         back_host: "localhost",
         back: "/callback",
+        // support.claude.com, "How do I log out of all active sessions?" (read 2026-12-15): Settings > Account, "Where
+        // you're logged in", the Claude Code entry's "Log out"; "Log out of all devices" there logs out Claude Code too.
+        logout: "in claude.ai Settings › Account",
     },
     // Codex 0.177.4 (published package `@openai/codex`, `linux-x64`), `codex login`, listening on 127.0.0.1:1455:
     // https://auth.openai.com/oauth/authorize?response_type=code&client_id=app_EMoamEEZ73f0CkXaXp7hrann
@@ -209,6 +215,9 @@ const SIGN_INS: &[SignIn] = &[
         scopes: &["openid", "profile", "email", "offline_access", "api.connectors.read", "api.connectors.invoke"],
         back_host: "127.0.0.1",
         back: "/auth/callback",
+        // help.openai.com, "Managing active sessions in ChatGPT" (read 2026-12-15): Active sessions "does not show or
+        // manage" Codex CLI sessions; the Codex sign-in documentation names only `codex logout` on the machine.
+        logout: "at OpenAI",
     },
 ];
 
@@ -366,7 +375,7 @@ impl Carry {
     pub fn start(
         mux: Arc<Mux>,
         port: u16,
-        sealed: Option<&'static str>,
+        sealed: Option<Sealed>,
         ended: impl FnOnce(Ended) + Send + 'static,
     ) -> Result<Self, Refused> {
         if !mux.supports("port") {
@@ -391,18 +400,19 @@ impl Carry {
         port: u16,
         limit: Duration,
         grace: Duration,
-        sealed: Option<&'static str>,
+        sealed: Option<Sealed>,
         dial: impl Fn() -> io::Result<F> + Send + Sync + 'static,
         ended: impl FnOnce(Ended) + Send + 'static,
     ) -> Result<Self, Refused> {
         let listeners = bind_loopback(port)?;
         let shared = Arc::new(Shared::default());
         let dial = Arc::new(dial);
+        let sealed = sealed.map(Arc::new);
         let acceptors = listeners
             .into_iter()
             .map(|(address, listener)| {
                 let (shared, dial) = (shared.clone(), dial.clone());
-                let sealed = sealed.map(|back| Seal { port, back });
+                let sealed = sealed.clone().map(|sealed| Seal { port, sealed });
                 (address, std::thread::spawn(move || accept(listener, shared, dial, sealed)))
             })
             .collect();
@@ -774,7 +784,7 @@ fn accept<F: Far>(
         let id = state.next;
         state.open.insert(id, Open { socket: stop, far: None });
         drop(state);
-        let (shared, dial) = (shared.clone(), dial.clone());
+        let (shared, dial, sealed) = (shared.clone(), dial.clone(), sealed.clone());
         std::thread::spawn(move || {
             let answered = match sealed {
                 Some(seal) => serve_sealed(&shared, id, socket, &*dial, seal),
@@ -854,11 +864,51 @@ const LINE: usize = 16 << 10;
 const SKIM: usize = 1 << 20;
 const TARGET: usize = 4 << 10;
 
-/// Where a sealed carry may go: the port, and the return path of the agent's own sign-in page that was opened.
-#[derive(Clone, Copy)]
+/// What a sealed carry lets in: the return path and the `state` of the agent's own sign-in page that was opened. Only a
+/// request with that very `state` is that sign-in's answer (the maker's error answer carries it too); a page any site
+/// sends the browser to while the wait is open does not know it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sealed {
+    back: &'static str,
+    state: String,
+}
+
+impl Sealed {
+    /// For `address`, opened in a sandbox: its return path and `state` when it is an agent's own sign-in page
+    /// ([`sign_in_of`]); otherwise one that lets nothing in.
+    pub fn of(address: &str) -> Self {
+        let state = url::Url::parse(address).ok().and_then(|page| once_in(page.query_pairs(), "state"));
+        match (sign_in_of(address), state) {
+            (Some(sign_in), Some(state)) => Self { back: sign_in.back, state },
+            _ => Self::default(),
+        }
+    }
+
+    /// Whether `target`, a path with its query as the browser asked for it, is the opened sign-in's answer: exactly its
+    /// return path, and its `state` exactly once and the same.
+    fn lets_in(&self, target: &str) -> bool {
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        !self.back.is_empty()
+            && path == self.back
+            && once_in(url::form_urlencoded::parse(query.as_bytes()), "state").is_some_and(|state| state == self.state)
+    }
+}
+
+/// The value of `name` when it is there exactly once, by that exact name.
+fn once_in<'a>(
+    pairs: impl Iterator<Item = (std::borrow::Cow<'a, str>, std::borrow::Cow<'a, str>)>,
+    name: &str,
+) -> Option<String> {
+    let mut found = pairs.filter(|(key, _)| key == name).map(|(_, value)| value.into_owned());
+    let value = found.next()?;
+    found.next().is_none().then_some(value)
+}
+
+/// Where a sealed carry may go: the port, and what it lets in.
+#[derive(Clone)]
 struct Seal {
     port: u16,
-    back: &'static str,
+    sealed: Arc<Sealed>,
 }
 
 /// Carries one connection into a sandbox, sealed. A sandbox is the least trusted place there is, and a sign-in's
@@ -868,7 +918,7 @@ struct Seal {
 ///
 /// So only one kind of request goes in: a `GET` the browser makes as a navigation (`Sec-Fetch-Mode: navigate`,
 /// `Sec-Fetch-Dest: document`, or neither header said), of the return path of the sign-in page that was opened while
-/// no answer has passed yet, or afterwards of the one address on the same port the program's answer sent the browser
+/// no answer has passed yet and with its very `state`, or afterwards of the one address on the same port the program's answer sent the browser
 /// to. It goes in as a request of Align52's own (`Host: localhost:<port>`, nothing else of the browser's). Anything
 /// else gets Align52's refusal page, reaches nothing and leaves the wait as it was. The browser gets Align52's own reply,
 /// never a byte of the sandbox's: a page that says the answer went in (or that nothing there answered), or a redirect
@@ -895,7 +945,7 @@ fn serve_sealed<F: Far>(
             state.redirect = None;
             return Some(true);
         }
-        (!state.passed && target.split('?').next() == Some(seal.back)).then_some(false)
+        (!state.passed && seal.sealed.lets_in(target)).then_some(false)
     });
     let (Some(target), Some(redirected)) = (asked, allowed) else {
         let refused = sealed_page("403 Forbidden", "Align52 did not pass this request on to the sandbox.");
@@ -1356,7 +1406,7 @@ pub struct Opener {
     /// The page's port, reserved before it was opened ([`reserve`]); let go with this if unused.
     reserved: Option<Reservation>,
     /// The environment is a sandbox: its carry is sealed ([`serve_sealed`]), for this return path.
-    sealed: Option<&'static str>,
+    sealed: Option<Sealed>,
 }
 
 impl Opener {
@@ -1368,7 +1418,7 @@ impl Opener {
 
     /// The environment is a sandbox: a carry into it is sealed ([`serve_sealed`]) and takes only a request on this
     /// return path of the sign-in page that was opened (and the one redirect its answer names).
-    pub fn sealed(mut self, sealed: Option<&'static str>) -> Self {
+    pub fn sealed(mut self, sealed: Option<Sealed>) -> Self {
         self.sealed = sealed;
         self
     }
@@ -1393,13 +1443,13 @@ impl Opener {
     /// not told when a later page, the end of its terminal or [`Answers::clear`] ended it, and
     /// never when nothing is carried.
     pub fn opened(
-        self,
+        mut self,
         hops: &[Hop],
         withheld: bool,
         address: &str,
         ended: impl FnOnce(Ended) + Send + 'static,
     ) -> Answer {
-        let (mux, sealed) = (self.mux.clone(), self.sealed);
+        let (mux, sealed) = (self.mux.clone(), self.sealed.take());
         self.carry(hops, withheld, address, move |port| Carry::start(mux, port, sealed, ended))
     }
 
@@ -1765,8 +1815,7 @@ mod tests {
         let sandbox =
             [Hop::Docker { container: "a52dev-carry-made-up".into(), runtime: align52_proto::target::Runtime::Docker }];
         let answers = Answers::default();
-        let start =
-            |port| Carry::listen_as(port, LIMIT, GRACE, Some("/callback"), move || TcpStream::connect(far), |_| {});
+        let start = |port| Carry::listen_as(port, LIMIT, GRACE, Some(seal()), move || TcpStream::connect(far), |_| {});
         // A sandbox's route needs a carry as any container's does.
         assert!(needs_carry(&sandbox, false));
         let (signing, other) = (Uuid::new_v4(), Uuid::new_v4());
@@ -1785,7 +1834,7 @@ mod tests {
         );
         drop(TcpListener::bind((Ipv4Addr::LOCALHOST, withheld)).unwrap());
         // The sign-in's answer reaches the program waiting in the sandbox, sealed, and its carry ends with its terminal.
-        let answer = ask((Ipv4Addr::LOCALHOST, port).into(), "/callback?code=made-up&state=made-up");
+        let answer = ask((Ipv4Addr::LOCALHOST, port).into(), ANSWER);
         assert!(answer.contains("Its answer went into the sandbox"), "{answer}");
         assert!(!answer.contains("answered"), "{answer}");
         assert_eq!(reached.load(Ordering::SeqCst), 1);
@@ -1932,12 +1981,20 @@ mod tests {
         (address, told)
     }
 
+    /// The opened sign-in page's own `state` ([`claude_sign_in`]), and its answer on Claude Code's return path.
+    const STATE: &str = "madeUpStateMadeUpStateMadeUpStateMadeUp_-1";
+    const ANSWER: &str = "/callback?code=made-up&state=madeUpStateMadeUpStateMadeUpStateMadeUp_-1";
+
+    /// The seal of Claude Code's sign-in page as it was opened.
+    fn seal() -> Sealed {
+        Sealed::of(&claude_sign_in(53698))
+    }
     /// A sealed carry on Claude Code's return path to a program that answers `replies`, and its port.
     fn sealed_carry(replies: &[&'static str]) -> (Carry, u16, mpsc::Receiver<String>) {
         let (far, told) = telling_program(replies);
         let port = free_port();
         let carry =
-            Carry::listen_as(port, LIMIT, GRACE, Some("/callback"), move || TcpStream::connect(far), |_| {}).unwrap();
+            Carry::listen_as(port, LIMIT, GRACE, Some(seal()), move || TcpStream::connect(far), |_| {}).unwrap();
         (carry, port, told)
     }
 
@@ -1966,7 +2023,8 @@ mod tests {
     const REFUSED: &str = "Align52 did not pass this request on to the sandbox.";
     const PAGE: &str =
         "HTTP/1.1 200 OK\r\nSet-Cookie: kept=made-up\r\nContent-Length: 39\r\n\r\n<script>fetch('/made-up')</script>made";
-    const BROWSER: &str = "GET /callback?code=made-up&state=made-up HTTP/1.1\r\nHost: localhost\r\n\
+    const BROWSER: &str =
+        "GET /callback?code=made-up&state=madeUpStateMadeUpStateMadeUpStateMadeUp_-1 HTTP/1.1\r\nHost: localhost\r\n\
                            Cookie: other-app=made-up\r\nUser-Agent: made-up\r\nSec-Fetch-Mode: navigate\r\n\
                            Sec-Fetch-Dest: document\r\n\r\n";
 
@@ -1977,7 +2035,7 @@ mod tests {
         // The program gets the request line, as a request of Align52's own: no cookie, no other header of the browser's.
         assert_eq!(
             told.recv_timeout(Duration::from_secs(5)).unwrap(),
-            format!("GET /callback?code=made-up&state=made-up HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n")
+            format!("GET {ANSWER} HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n")
         );
         // The browser gets Align52's page: none of the program's words, cookie or script.
         assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
@@ -1990,7 +2048,7 @@ mod tests {
         let to = |location: &str| {
             let reply: &'static str =
                 Box::leak(format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n").into());
-            sealed(reply, "GET /callback?code=made-up HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").0
+            sealed(reply, &format!("GET {ANSWER} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")).0
         };
         let passed = to("/success?made-up=1");
         assert!(passed.starts_with("HTTP/1.1 302 Found\r\nLocation: /success?made-up=1\r\n"), "{passed}");
@@ -2033,7 +2091,31 @@ mod tests {
             "GET /callback?code=made-up HTTP/1.1\r\nHost: localhost\r\nsec-fetch-dest: iframe\r\nSec-Fetch-Mode: navigate\r\n\r\n",
             "GET /callback?code=made-up HTTP/1.1\r\nHost: localhost\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Mode: cors\r\n\r\n",
         ] {
-            let (answer, got) = sealed(PAGE, stray);
+            // Each with the opened page's own `state`: it is not the only thing that lets a request in.
+            let stray = stray.replace("code=made-up", &format!("code=made-up&state={STATE}"));
+            let (answer, got) = sealed(PAGE, &stray);
+            assert!(answer.starts_with("HTTP/1.1 403 Forbidden\r\n") && answer.contains(REFUSED), "{stray}: {answer}");
+            assert_eq!(got, None, "{stray}");
+        }
+        // A navigation to the return path, as any website open during the wait can send the browser to, without the
+        // opened page's very `state` once: no `state`, another, one longer or shorter, by another name, or twice.
+        for query in [
+            "code=made-up".to_owned(),
+            "code=made-up&state=".to_owned(),
+            "code=made-up&state=made-up".to_owned(),
+            format!("code=made-up&state={STATE}x"),
+            format!("code=made-up&state={}", &STATE[1..]),
+            format!("code=made-up&State={STATE}"),
+            format!("code=made-up&state[]={STATE}"),
+            format!("code=made-up&state={STATE}&state={STATE}"),
+            format!("code=made-up&state={STATE}&state=made-up"),
+            format!("code=made-up&state=made-up&state={STATE}"),
+            format!("code=made-up;state={STATE}"),
+        ] {
+            let stray = format!(
+                "GET /callback?{query} HTTP/1.1\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n\r\n"
+            );
+            let (answer, got) = sealed(PAGE, &stray);
             assert!(answer.starts_with("HTTP/1.1 403 Forbidden\r\n") && answer.contains(REFUSED), "{stray}: {answer}");
             assert_eq!(got, None, "{stray}");
         }
@@ -2043,17 +2125,19 @@ mod tests {
             "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
         ]);
         assert!(send(port, "GET /favicon.ico HTTP/1.1\r\n\r\n").contains(REFUSED));
-        assert!(send(port, "GET /callback?code=x HTTP/1.1\r\nSec-Fetch-Dest: image\r\n\r\n").contains(REFUSED));
+        let image = format!("GET {ANSWER} HTTP/1.1\r\nSec-Fetch-Dest: image\r\n\r\n");
+        assert!(send(port, &image).contains(REFUSED));
+        // A website's navigation to the return path, with a `state` of its own: refused, and the wait goes on for the
+        // real answer.
+        let website = "GET /callback?code=made-up&state=made-up HTTP/1.1\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n\r\n";
+        assert!(send(port, website).contains(REFUSED));
         std::thread::sleep(GRACE + Duration::from_millis(200));
         assert_eq!(carry.ended(), None);
         let first = send(port, BROWSER);
         assert!(first.starts_with("HTTP/1.1 302 Found\r\nLocation: /success?made-up=1\r\n"), "{first}");
-        assert!(told
-            .recv_timeout(Duration::from_secs(5))
-            .unwrap()
-            .starts_with("GET /callback?code=made-up&state=made-up "));
+        assert!(told.recv_timeout(Duration::from_secs(5)).unwrap().starts_with(&format!("GET {ANSWER} ")));
         // Then the one address that answer named, once; the return path no more.
-        assert!(send(port, "GET /callback?code=again HTTP/1.1\r\n\r\n").contains(REFUSED));
+        assert!(send(port, &format!("GET /callback?code=again&state={STATE} HTTP/1.1\r\n\r\n")).contains(REFUSED));
         assert!(send(port, "GET /success?made-up=2 HTTP/1.1\r\n\r\n").contains(REFUSED));
         let last = send(port, "GET /success?made-up=1 HTTP/1.1\r\nSec-Fetch-Mode: navigate\r\n\r\n");
         assert!(last.contains("Its answer went into the sandbox"), "{last}");
@@ -2062,6 +2146,36 @@ mod tests {
         assert!(told.recv_timeout(Duration::from_millis(300)).is_err());
         drop(carry);
         drop(free_again(port));
+    }
+
+    #[test]
+    fn a_sealed_carry_lets_in_the_makers_answer_and_its_error_by_the_opened_pages_own_state() {
+        // The maker's error answer carries the opened page's `state` as its code does: it goes in, so the program
+        // there can say the sign-in did not finish.
+        let error =
+            format!("GET /callback?error=access_denied&error_description=made-up&state={STATE} HTTP/1.1\r\n\r\n");
+        let (answer, got) = sealed(PAGE, &error);
+        assert!(answer.contains("Its answer went into the sandbox"), "{answer}");
+        assert!(got.is_some_and(|got| got.starts_with("GET /callback?error=access_denied&")));
+        // Codex's own: its return path, with its page's `state`; Claude Code's return path is not its.
+        let (far, told) = telling_program(&[PAGE]);
+        let port = free_port();
+        let codex = Sealed::of(&codex_sign_in());
+        let carry = Carry::listen_as(port, LIMIT, GRACE, Some(codex), move || TcpStream::connect(far), |_| {}).unwrap();
+        assert!(send(port, &format!("GET {ANSWER} HTTP/1.1\r\n\r\n")).contains(REFUSED));
+        let answer = send(port, &format!("GET /auth/callback?error=access_denied&state={STATE} HTTP/1.1\r\n\r\n"));
+        assert!(answer.contains("Its answer went into the sandbox"), "{answer}");
+        assert!(told.recv_timeout(Duration::from_secs(5)).unwrap().starts_with("GET /auth/callback?error="));
+        drop(carry);
+        drop(free_again(port));
+        // A page that is no agent's own sign-in, or one without a `state` once, seals a carry that lets nothing in.
+        let other =
+            format!("https://example.com/?redirect_uri=http%3A%2F%2F127.0.0.1%3A53699%2Fcallback&state={STATE}");
+        assert_eq!(Sealed::of(&other), Sealed::default());
+        let twice = format!("{}&state={STATE}", claude_sign_in(53698));
+        assert_eq!(Sealed::of(&twice), Sealed::default());
+        assert!(!Sealed::default().lets_in("") && !Sealed::default().lets_in("?state="));
+        assert!(seal().lets_in(ANSWER) && !seal().lets_in("/callback"));
     }
 
     #[test]
@@ -2092,20 +2206,19 @@ mod tests {
     fn a_long_head_never_refuses_the_answer_by_its_size() {
         // A browser with many cookies for this loopback, from other work: far past what a head usually holds.
         let cookies = (0..40).map(|n| format!("Cookie: other-{n}={}\r\n", "x".repeat(4000))).collect::<String>();
-        let request = format!(
-            "GET /callback?code=made-up HTTP/1.1\r\nHost: localhost\r\n{cookies}Sec-Fetch-Mode: navigate\r\n\r\n"
-        );
+        let request = format!("GET {ANSWER} HTTP/1.1\r\nHost: localhost\r\n{cookies}Sec-Fetch-Mode: navigate\r\n\r\n");
         let (answer, got) = sealed(PAGE, &request);
         assert!(answer.contains("Its answer went into the sandbox"), "{answer}");
-        assert!(got.is_some_and(|got| got.starts_with("GET /callback?code=made-up ") && !got.contains("other-")));
+        assert!(got.is_some_and(|got| got.starts_with(&format!("GET {ANSWER} ")) && !got.contains("other-")));
         // Past what is skimmed for the two headers, it is decided on what was read: the answer still goes in (what the
-        // browser then gets may be cut off, as the rest of its head is never read).
+        // browser then gets may be cut off, as the rest of its head is never read). It needs the opened page's `state`
+        // as any other: a request no navigation, sent past the skim, without it is refused all the same.
         let (carry, port, told) = sealed_carry(&[PAGE]);
         let mut browser = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-        let more = format!("GET /callback?code=made-up HTTP/1.1\r\nCookie: {}\r\n\r\n", "x".repeat(SKIM + 1));
+        let more = format!("GET {ANSWER} HTTP/1.1\r\nCookie: {}\r\n\r\n", "x".repeat(SKIM + 1));
         let _ = browser.write_all(more.as_bytes());
         let got = told.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(got.starts_with("GET /callback?code=made-up ") && !got.contains("xxx"), "{got}");
+        assert!(got.starts_with(&format!("GET {ANSWER} ")) && !got.contains("xxx"), "{got}");
         drop((browser, carry));
         drop(free_again(port));
     }
