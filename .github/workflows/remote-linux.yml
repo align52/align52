@@ -31,6 +31,24 @@ jobs:
           node host/scripts/remote-linux.cjs --stage
           test "$(build/remote-linux/align52-x86_64-unknown-linux-musl --version)" = "$version"
           test "$(qemu-aarch64 build/remote-linux/align52-aarch64-unknown-linux-musl --version)" = "$version"
+          # A shipped core is a sandbox's companion: it must refuse the switches only a test build (feature
+          # `fixtures`) takes, which send the key route to a stand-in provider or open the way out to another host.
+          # Checked on the cores unpacked from the very .gz files uploaded below, so the check and the shipped
+          # bytes cannot differ.
+          shipped=$(mktemp -d)
+          for arch in x86_64 aarch64; do
+            gzip -dc "build/remote-linux/align52-$arch-unknown-linux-musl.gz" > "$shipped/align52-$arch"
+            chmod +x "$shipped/align52-$arch"
+          done
+          for flag in --key-stand --key-stand-ca --allow-host; do
+            for core in "$shipped/align52-x86_64" "qemu-aarch64 $shipped/align52-aarch64"; do
+              said=$($core sandbox-proxy "$flag" x 2>&1 || true)
+              case "$said" in
+                *"unknown sandbox-proxy argument: $flag"*) ;;
+                *) echo "A shipped Linux core takes sandbox-proxy $flag: $said"; exit 1 ;;
+              esac
+            done
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: remote-linux
