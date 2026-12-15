@@ -114,8 +114,8 @@ impl Vault for System {
         System::checked(name, Some(key))?;
         store::set(self.0, name, key)?;
         // Read back: the Mac's tool reports no failure of its own.
-        match store::get(self.0, name)? {
-            Some(kept) if kept == key => Ok(()),
+        match store::get(self.0, name)?.map(crate::wiped::Wiped::new) {
+            Some(kept) if kept.reveal() == key => Ok(()),
             _ => Err("the system's credential store did not keep the key".into()),
         }
     }
@@ -170,7 +170,22 @@ fn credential_reply(
     {
         return Err("The Secret Service refused the request. Unlock the credential store or reconnect it, then try again.".into());
     }
-    Ok((ran.code, String::from_utf8_lossy(&ran.out).into_owned()))
+    Ok((ran.code, text(ran.out)))
+}
+
+/// What a store answered, as text: in its own buffer when it is text, so
+/// that no copy of a key is left behind, and otherwise copied, the bytes it
+/// came from overwritten.
+fn text(bytes: Vec<u8>) -> String {
+    match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(not_text) => {
+            let bytes = not_text.into_bytes();
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            crate::wiped::wipe(bytes);
+            text
+        }
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -221,7 +236,11 @@ mod store {
     pub fn get(service: &str, name: &str) -> Result<Option<String>, String> {
         let args = ["find-generic-password", "-s", service, "-a", name, "-w"];
         match tool(SECURITY, &args, String::new())? {
-            (Some(0), key) => Ok(Some(key.trim_end_matches('\n').to_owned())),
+            // Cut in place, so that no copy is left behind.
+            (Some(0), mut key) => {
+                key.truncate(key.trim_end_matches('\n').len());
+                Ok(Some(key))
+            }
             (Some(NOT_FOUND), _) => Ok(None),
             (code, _) => Err(format!(
                 "the Keychain refused (security exited with {code:?})"
@@ -264,7 +283,11 @@ mod store {
     pub fn get(service: &str, name: &str) -> Result<Option<String>, String> {
         let args = ["lookup", "service", service, "account", name];
         match tool(TOOL, &args, String::new())? {
-            (Some(0), key) if !key.is_empty() => Ok(Some(key.trim_end_matches('\n').to_owned())),
+            // Cut in place, so that no copy is left behind.
+            (Some(0), mut key) if !key.is_empty() => {
+                key.truncate(key.trim_end_matches('\n').len());
+                Ok(Some(key))
+            }
             // It exits with 1 and prints nothing when there is no such entry.
             (Some(0 | 1), _) => Ok(None),
             (code, _) => Err(format!(
@@ -294,7 +317,7 @@ mod store {
 
     pub fn get(service: &str, name: &str) -> Result<Option<String>, String> {
         let found = credential::read(&target(service, name)).map_err(|e| e.to_string())?;
-        Ok(found.map(|key| String::from_utf8_lossy(&key).into_owned()))
+        Ok(found.map(super::text))
     }
 
     pub fn remove(service: &str, name: &str) -> Result<(), String> {

@@ -2224,10 +2224,13 @@ foreach ($candidate in Get-CimInstance Win32_Process -Filter "CommandLine LIKE '
             // SAFETY: every pointer in `credential` is to a buffer that
             // outlives the call, the texts ending in a zero, the secret of
             // the size given; the system copies what it keeps.
-            match unsafe { CredWriteW(&credential, 0) } {
+            let written = match unsafe { CredWriteW(&credential, 0) } {
                 0 => Err(io::Error::last_os_error()),
                 _ => Ok(()),
-            }
+            };
+            // The copy made here is overwritten once the system has its own.
+            crate::wiped::wipe(secret);
+            written
         }
 
         /// The secret under `target`, or none.
@@ -2240,13 +2243,20 @@ foreach ($candidate in Get-CimInstance Win32_Process -Filter "CommandLine LIKE '
                 return unless_absent().map(|()| None);
             }
             // SAFETY: on success `found` points to a credential the system
-            // keeps until CredFree, which is called once, after the copy;
-            // its blob is of the size it names, and is not read when empty.
+            // handed this process to keep until CredFree, which is called
+            // once, after the copy; its blob is of the size it names, is not
+            // touched when empty, and is overwritten before it is let go, so
+            // that the freed memory holds no copy of the secret.
             let secret = unsafe {
                 let credential = &*found;
                 let secret = match credential.CredentialBlobSize as usize {
                     0 => Vec::new(),
-                    size => std::slice::from_raw_parts(credential.CredentialBlob, size).to_vec(),
+                    size => {
+                        let copy =
+                            std::slice::from_raw_parts(credential.CredentialBlob, size).to_vec();
+                        std::ptr::write_bytes(credential.CredentialBlob, 0, size);
+                        copy
+                    }
                 };
                 CredFree(found.cast());
                 secret

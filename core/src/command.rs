@@ -72,15 +72,19 @@ pub fn run(
     })?;
     let (stdin, out, err) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     // Written beside the reading, so a program that prints before it has
-    // read everything never stops both.
+    // read everything never stops both. The input can hold a key (a
+    // credential tool's, curl's configuration): it is overwritten once sent.
     std::thread::spawn(move || {
         if let Some(mut stdin) = stdin {
             let _ = stdin.write_all(&input);
         }
+        crate::wiped::wipe(input);
     });
     let diagnostics = hear.clone();
     std::thread::spawn(move || {
-        let mut printed = Vec::new();
+        // Room for a short answer from the start, so that reading a key
+        // leaves no outgrown copy of it behind.
+        let mut printed = Vec::with_capacity(most.min(4096) + 1);
         if let Some(out) = out {
             let _ = out.take(most as u64 + 1).read_to_end(&mut printed);
         }

@@ -8,6 +8,7 @@ pub(crate) mod ask;
 pub(crate) mod disk;
 pub use disk::watch;
 pub mod container;
+pub mod key_keep;
 pub mod key_route;
 pub mod proxy;
 

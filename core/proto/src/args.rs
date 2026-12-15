@@ -1348,6 +1348,36 @@ pub struct Server {
     pub server: String,
 }
 
+/// `sandbox_key.keep`: a provider's API key that this computer keeps for its
+/// sandboxes, which reach the provider through Align52's proxy with it and
+/// never hold it. No call returns it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct SandboxKey {
+    #[serde(deserialize_with = "crate::within::<MAX_LINE, _, _>")]
+    pub provider: String,
+    #[serde(deserialize_with = "crate::within::<MAX_LINE, _, _>")]
+    pub key: String,
+}
+
+impl std::fmt::Debug for SandboxKey {
+    /// Without the key, so that printing the arguments never shows it.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SandboxKey")
+            .field("provider", &self.provider)
+            .finish_non_exhaustive()
+    }
+}
+
+/// `sandbox_key.remove`, `sandbox_key.stored`: the provider whose key for
+/// sandboxes is removed, or asked about (yes or no, never the key).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct SandboxKeyProvider {
+    #[serde(deserialize_with = "crate::within::<MAX_LINE, _, _>")]
+    pub provider: String,
+}
+
 /// `speech.terms`: what a speech service is sent (design §8), for the
 /// person to read before they consent with the `speech_by` preference.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -256,6 +256,15 @@ fn handler(name: Name) -> Option<Handler> {
         Name::SpeechTerms => |cx, args| now::<call::SpeechTerms>(cx, args, crate::speech::terms),
         Name::KeySet => |cx, args| later::<call::KeySet>(cx, args, crate::speech::set_key),
         Name::KeyRemove => |cx, args| later::<call::KeyRemove>(cx, args, crate::speech::remove_key),
+        Name::SandboxKeyKeep => {
+            |cx, args| later::<call::SandboxKeyKeep>(cx, args, crate::sandbox::key_keep::keep)
+        }
+        Name::SandboxKeyRemove => {
+            |cx, args| later::<call::SandboxKeyRemove>(cx, args, crate::sandbox::key_keep::remove)
+        }
+        Name::SandboxKeyStored => {
+            |cx, args| later::<call::SandboxKeyStored>(cx, args, crate::sandbox::key_keep::stored)
+        }
         Name::ProjectAdd => |cx, args| later::<call::ProjectAdd>(cx, args, add_project),
         Name::ProjectScan => return None,
         Name::ProjectClose => {

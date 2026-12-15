@@ -171,6 +171,11 @@ table! {
     SpeechTerms "speech.terms" Device (Empty) -> crate::args::SpeechTerms;
     KeySet "key.set" Device (crate::args::SetKey) -> ();
     KeyRemove "key.remove" Device (crate::args::Server) -> ();
+    // A provider's key for sandboxes, put on by their companion: kept, removed, and
+    // whether it is stored, never what it is. This computer's core only.
+    SandboxKeyKeep "sandbox_key.keep" Device (crate::args::SandboxKey) -> ();
+    SandboxKeyRemove "sandbox_key.remove" Device (crate::args::SandboxKeyProvider) -> ();
+    SandboxKeyStored "sandbox_key.stored" Device (crate::args::SandboxKeyProvider) -> bool;
     // Devices and service; the last two are the frozen bootstrap calls, which
     // with no shared version anyone the user check admits may make (bootstrap.rs).
     DeviceRevoke "device.revoke" Device (Ref<DeviceId>) -> ();
