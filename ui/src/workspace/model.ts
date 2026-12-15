@@ -1,7 +1,7 @@
 // The workspace page: what it holds while it runs, and what the person does in it. Every record
 // is the core's. Each workspace's arrangement is its project's `layouts` record: kept here as a
 // copy that changes at once and is written back a moment later, never as the page's own data.
-import { sessionChoice, type SessionPick } from './session-choice.ts';
+import { launchPick, sessionChoice, type SessionPick } from './session-choice.ts';
 import { discardChanges } from '../changes.tsx';
 import { past } from './past.ts';
 import type { AgentCommand, AgentHealth, Project, Runs, Session, StartTerminal, Thought } from '../../../core/proto/protocol.ts';
@@ -1064,23 +1064,24 @@ export function startAgent(project: string, agent: string, into?: string, pick?:
 // choice across that reload. The destination core supplies the project and
 // agent inventory. Nothing may launch on the departing page.
 const launchKey = 'align52.environment.launch';
-type Launch = { target: TargetId; id: string; agent: string; source: TargetId; project: string; prompt?: string; pick?: SessionPick };
+/** `keyed`: a sandbox whose agent uses the kept API key (host.sandbox_start `key_through`). */
+type Launch = { target: TargetId; id: string; agent: string; source: TargetId; project: string; prompt?: string; pick?: SessionPick; keyed?: boolean };
 /** Starts the agent of `launch` in `project` on the environment in front, with what the person picked where they
- *  asked for the session, as far as the agent offers it there. */
+ *  asked for the session, as far as the agent offers it there (session-choice.ts `launchPick`). */
 async function startLaunched(project: string, launch: Launch, agent: AgentHealth | undefined, into?: string, placed?: () => void) {
   envStore.clearRollout(launch.target);
   let pick = launch.pick;
   if (launch.source !== launch.target && pick) {
     const saved = pref('session_defaults').find(row => row.agent === launch.agent);
-    const choice = sessionChoice(agent?.choices, saved, pick);
+    const got = launchPick(agent?.choices, saved, pick, launch.keyed === true);
     const place = envStore.environmentById(launch.target)?.name ?? 'the selected environment';
-    if (pick.model && choice.model !== pick.model) {
+    if ('missing' in got && got.missing === 'model') {
       throw Error(`${agentName(launch.agent)} has not offered the selected model on ${place}. Choose a model in New session.`);
     }
-    if (pick.effort && choice.effort !== pick.effort) {
+    if ('missing' in got) {
       throw Error(`${agentName(launch.agent)} has not offered the selected effort on ${place}. Choose an effort in New session.`);
     }
-    pick = choice.args;
+    pick = got.pick;
   }
   await startAgent(project, launch.agent, into, pick, launch.prompt, placed);
 }

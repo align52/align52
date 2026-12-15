@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { modelEfforts, modelList, nearestEffort, nearestPoint, sessionChoice, sliderPlace, switchModel } from './session-choice.ts';
+import { launchPick, modelEfforts, modelList, nearestEffort, nearestPoint, sessionChoice, sliderPlace, switchModel } from './session-choice.ts';
 
 const choices = {models:[{id:'one', label:'One'}, {id:'two', label:'Two', efforts:['low','high']}],
   efforts:['low','medium','high','max'], default_model:'one', default_effort:'medium', read:1};
@@ -46,6 +46,28 @@ test('main models come first and More models opens when revealed or when one of 
   assert.equal(modelList(reading, true, 'one').open, true);
   assert.equal(modelList(reading, false, 'old').open, true);
   assert.equal(modelList(choices, true, 'one').open, false);
+});
+
+test('a session started elsewhere gets what the agent there offers, and on the kept key the person’s own pick as chosen', () => {
+  const remembered = {model:'two', effort:'high'};
+  // Where the agent lists its models (an environment, or a sandbox whose agent has run): checked against that list.
+  assert.deepEqual(launchPick(choices, remembered, {model:'one'}), {pick:{model:'one'}});
+  assert.deepEqual(launchPick(choices, remembered, {}), {pick:{model:'two', effort:'high'}});
+  assert.deepEqual(launchPick(choices, undefined, {model:'claude-made-up-9'}), {missing:'model'});
+  assert.deepEqual(launchPick(choices, undefined, {model:'two', effort:'max'}), {missing:'effort'});
+  // On the kept key as well, once the agent there lists models of its own.
+  assert.deepEqual(launchPick(choices, undefined, {model:'claude-made-up-9'}, true), {missing:'model'});
+  // A sandbox without the key whose agent lists none yet: as before, a picked model is not offered there.
+  assert.deepEqual(launchPick(undefined, remembered, {model:'claude-made-up-9'}), {missing:'model'});
+  assert.deepEqual(launchPick(undefined, remembered, {}), {pick:{}});
+  // A new sandbox on the kept key, whose Claude Code lists no models yet: the person's pick goes as chosen, a model the
+  // key may not have included (Claude Code refuses that one itself, at the first turn, and offers /model); nothing
+  // remembered is added, and without a pick the agent takes its own default.
+  for (const none of [undefined, {...choices, models:[]}]) {
+    assert.deepEqual(launchPick(none, remembered, {model:'claude-made-up-9'}, true), {pick:{model:'claude-made-up-9'}});
+    assert.deepEqual(launchPick(none, remembered, {model:'claude-made-up-9', effort:'high'}, true), {pick:{model:'claude-made-up-9', effort:'high'}});
+    assert.deepEqual(launchPick(none, remembered, {}, true), {pick:{}});
+  }
 });
 
 test('a place on the slider lands on the nearest point, the ends and beyond on the outer points', () => {

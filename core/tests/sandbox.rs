@@ -2370,6 +2370,9 @@ def serve(c):
         log.flush()
         if not keyed:
             c.sendall(b"HTTP/1.1 401 Unauthorized\r\ncontent-type: application/json\r\ncontent-length: 25\r\nconnection: close\r\n\r\n{\"error\":\"not this key\"}\n")
+        elif b"\"model\":\"claude-made-up-9\"" in body:
+            e = b"{\"type\":\"error\",\"error\":{\"type\":\"not_found_error\",\"message\":\"model: claude-made-up-9\"},\"request_id\":\"req_stand_in_404\"}"
+            c.sendall(b"HTTP/1.1 404 Not Found\r\ncontent-type: application/json\r\nrequest-id: req_stand_in_404\r\ncontent-length: %d\r\n\r\n%s" % (len(e), e))
         else:
             c.sendall(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nrequest-id: req_stand_in\r\nset-cookie: a=b\r\ntransfer-encoding: chunked\r\n\r\n")
             for i in range(1, 4):
@@ -2562,6 +2565,46 @@ fn a_key_through_align52_reaches_the_provider_and_never_the_sandbox() {
         !seen.contains(STAND_IN) && !seen.to_ascii_lowercase().contains("cookie"),
         "{seen}"
     );
+
+    // A model the key does not have: the model's name reaches the provider as the sandbox sent
+    // it, nothing about it looked at, limited or rewritten; the provider's refusal (404,
+    // `not_found_error`, the shape of platform.claude.com/docs/en/api/errors) comes back whole,
+    // for the agent to say in its own words (Claude Code: "There's an issue with the selected
+    // model (…). … Run /model to pick a different model.").
+    let asked = r#"{"model":"claude-made-up-9","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}"#;
+    let unknown = in_container(
+        &rec.container,
+        &format!(
+            r#"curl -sS -m 30 "$ANTHROPIC_BASE_URL/v1/messages" -H "Authorization: Bearer $ANTHROPIC_AUTH_TOKEN" -H 'anthropic-version: 2023-06-01' -H 'content-type: application/json' --data '{asked}' -D /tmp/unknown-head.txt -o /tmp/unknown-body.txt; cat /tmp/unknown-head.txt; echo; cat /tmp/unknown-body.txt"#
+        ),
+    );
+    println!(
+        "PROOF the answer to a model the key does not have, as the sandbox got it:\n{unknown}"
+    );
+    assert!(unknown.starts_with("HTTP/1.1 404 Not Found"), "{unknown}");
+    assert!(
+        unknown.contains("request-id: req_stand_in_404"),
+        "{unknown}"
+    );
+    assert!(
+        unknown.ends_with(r#"{"type":"error","error":{"type":"not_found_error","message":"model: claude-made-up-9"},"request_id":"req_stand_in_404"}"#),
+        "{unknown}"
+    );
+    let seen = docker_ok(&["exec", &provider_name(&guard), "cat", "/tmp/requests.log"]);
+    // Each request in the log ends with a line `----`; the last one is this.
+    let last = seen
+        .trim_end()
+        .trim_end_matches("----")
+        .trim_end_matches('\n')
+        .rsplit("\n----\n")
+        .next()
+        .unwrap_or_default();
+    println!(
+        "PROOF the provider got for it (key shown as its length): {}",
+        last.replace(&key, &format!("<made-up key, {} characters>", key.len()))
+    );
+    assert!(last.ends_with(&format!("\r\n\r\n{asked}")), "{last}");
+    assert!(last.contains(&format!("x-api-key: {key}")), "{last}");
 
     // Refused from inside: another key, another call, another host, and a request through the
     // tunnel with the stand-in alone, which the provider does not take.

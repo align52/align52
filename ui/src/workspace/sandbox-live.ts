@@ -135,6 +135,9 @@ export type OpenedSandbox = {
   sandbox: SandboxSummary;
   /** The agent whose shared install is filled before the page connects, when one is. */
   preparing?: { name: string; refresh: boolean } | null;
+  /** Its agent uses the kept API key (`key_through`): the session starts with the person's own pick as chosen
+   *  (session-choice.ts `launchPick`). */
+  keyed?: boolean;
 };
 
 /** Starts a sandbox for a project with the project's image and network (a copy of the project may carry another
@@ -161,14 +164,14 @@ export async function openSandbox(project: Project, agent: string, useKey = fals
   }
   // Its agent uses the key kept for sandboxes: its pane says so once it shows (sandbox-key.ts).
   if (env) noteKeyThrough(env.id, res.key_through);
-  return { env, sandbox, preparing: res.preparing ?? null };
+  return { env, sandbox, preparing: res.preparing ?? null, ...(res.key_through ? { keyed: true } : {}) };
 }
 
 /** Takes this window to a started sandbox, where `agent` starts in the project. */
 export async function enterSandbox(
   project: Project,
   agent: string,
-  { env, sandbox, preparing }: OpenedSandbox,
+  { env, sandbox, preparing, keyed }: OpenedSandbox,
   pick?: SessionPick,
   prompt?: string,
   shown?: (tabId: string) => void,
@@ -181,6 +184,7 @@ export async function enterSandbox(
     source: records.activeTarget,
     project: project.id,
     pick, prompt,
+    ...(keyed ? { keyed } : {}),
   };
   sessionStorage.setItem('align52.environment.launch', JSON.stringify(launch));
   envStore.registerRemoteTab({
