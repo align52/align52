@@ -8,7 +8,15 @@ pub(crate) mod ask;
 pub(crate) mod disk;
 pub use disk::watch;
 pub mod container;
+pub mod key_route;
 pub mod proxy;
+
+/// Whether this core runs in a sandbox: `ALIGN52_SANDBOX=1` from the
+/// container's own environment, where no program of the sandbox changes it
+/// for the core.
+pub(crate) fn in_sandbox() -> bool {
+    std::env::var("ALIGN52_SANDBOX").as_deref() == Ok("1")
+}
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -443,6 +451,20 @@ impl Manager {
     /// Creates an isolated Git worktree via `core/src/isolate.rs`, enforces the
     /// project's network choice, and starts the hardened throwaway container.
     pub fn create(&self, req: CreateRequest) -> Result<SandboxRecord, String> {
+        self.create_keyed(req, key_route::KeyStart::default())
+    }
+
+    /// [`Self::create`], with the keys this computer hands the sandbox's companion for a key
+    /// through Align52 (`key_route`). A sandbox with no network has no companion and gets none.
+    pub fn create_keyed(
+        &self,
+        req: CreateRequest,
+        keys: key_route::KeyStart,
+    ) -> Result<SandboxRecord, String> {
+        let keys = match req.network {
+            SandboxNetwork::None => key_route::KeyStart::default(),
+            _ => keys,
+        };
         validate_sandbox_image(&req.image).map_err(str::to_owned)?;
         let repo = fs::canonicalize(&req.repo)
             .map_err(|_| "The project folder is no longer available.".to_owned())?;
@@ -453,6 +475,10 @@ impl Manager {
             .runtime
             .or_else(container::detect_runtime)
             .ok_or("Docker or Podman is required to start a sandbox.")?;
+        let keys = match key_route::serves(runtime) {
+            true => keys,
+            false => key_route::KeyStart::default(),
+        };
 
         let id = Uuid::new_v4();
         let hex = id.simple().to_string();
@@ -499,6 +525,7 @@ impl Manager {
                     &req.expected_build,
                     &req.proxy_options,
                     req.network == SandboxNetwork::Full,
+                    &keys,
                 )?;
                 proxy_container = Some(started.proxy_container.clone());
                 if let container::ProxyRoute::Bridge { network, .. } = &started.route {
@@ -525,6 +552,7 @@ impl Manager {
                 user: container::owner(runtime, Path::new(&workdir.path)).apply(user),
                 network: req.network,
                 provider_proxy,
+                keyed: keys.keys.iter().map(key_route::Handed::provider).collect(),
                 agents: shared.mounts,
             };
             let run_args = container::build_workspace_run_args(&run_spec)?;
