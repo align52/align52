@@ -129,8 +129,13 @@ export type PageSaid = {
    *  program on this computer has that port (`taken`) or the environment cannot take it (host answer.rs). */
   paste?: PastePort | null;
   /** Only for a page a sandbox asked for that names a return address on its own machine: its answer would not reach
-   *  the sandbox, which gets no sign-in from Align52 (host answer.rs `Withheld`). */
+   *  the sandbox (host answer.rs `Withheld`). */
   withheld?: boolean;
+  /** Only for such a page that is the sign-in page of a coding agent Align52 knows, by that agent's name: its answer is
+   *  carried into the sandbox (host pages.rs `SandboxPage::SignIn`), or, in a sandbox with no network, it cannot finish
+   *  there (`offline`, withheld as well). */
+  signin?: string;
+  offline?: string;
 };
 
 /** `sandbox`: the page was asked for in a sandbox, and its answer is never carried there. `many`: four other terminals
@@ -182,7 +187,11 @@ const waitsFor = (said: PageSaid, where: string) =>
 const why = (said: PageSaid, where: string) => {
   switch (said.why) {
     case 'port': return `Its answer comes back on port ${said.port} here, which now waits for ${waitsFor(said, where)}.`;
-    case 'sandbox': return said.withheld
+    case 'sandbox': return said.signin
+      ? `It is the sign-in of ${said.signin}: its answer goes back into the sandbox.`
+      : said.offline
+      ? `It is the sign-in of ${said.offline}, which cannot finish in a sandbox with no network.`
+      : said.withheld
       ? `Asked in a sandbox: its answer will not reach it. ${PASTE}`
       : 'It asked in a sandbox, which never opens a page by itself. Nothing was opened.';
     case 'off': return `It asked while opening pages from ${where} is switched off. Nothing was opened.`;
@@ -200,8 +209,14 @@ export function pageStrip(said: PageSaid): PageStrip | undefined {
   if (said.kind === 'opened') {
     const who = said.program ? `${said.program} asked for it` : 'A program asked for it';
     const stop = { target: said.target, environment: where };
-    if (said.paste) return { tone: 'done', title: `Opened ${host} in your browser`, sub: pasteWords(said.paste, where), stop, keep: true };
-    return { tone: 'done', title: `Opened ${host} in your browser`, sub: `${who} in this session on ${where}.`, stop };
+    const title = `Opened ${host} in your browser`;
+    if (said.offline && said.paste?.sandbox) {
+      return { tone: 'done', title, sub: `Its answer does not reach ${where}, which has no network: the sign-in of ${said.offline} cannot finish there.` };
+    }
+    if (said.paste) return { tone: 'done', title, sub: pasteWords(said.paste, where), stop, keep: true };
+    // A coding agent's sign-in, whose answer is carried into the sandbox that asked.
+    if (said.signin) return { tone: 'done', title, sub: `When you finish there, its answer goes into ${where}, to ${said.program || 'the program that asked'}.` };
+    return { tone: 'done', title, sub: `${who} in this session on ${where}.`, stop };
   }
   if (said.kind === 'asks' && said.ask) {
     const title = `${program} on ${where} wants to open ${host}`;
@@ -216,10 +231,12 @@ export function pageStrip(said: PageSaid): PageStrip | undefined {
       };
     }
     const strip: PageStrip = { tone: 'asks', title, sub: why(said, where), ask: said.ask, host, said };
+    if (said.signin) strip.keyHint = `Opens ${host} in the browser on this computer. When you finish there, its answer goes into ${where}, to the program that asked.`;
+    if (said.offline) strip.keyHint = `Opens ${host} in the browser on this computer. Its answer does not reach ${where}, which has no network.`;
     // Its key ends the other wait as well, and says so; what that does to the other sign-in is said beside it.
     if (said.why === 'port') {
       strip.key = 'End that wait and open';
-      strip.keyHint = `Ends the wait of ${waitsFor(said, where)} on port ${said.port}: that sign-in gets no answer and has to start again. Then opens ${host} in the browser on this computer${said.sandbox
+      strip.keyHint = `Ends the wait of ${waitsFor(said, where)} on port ${said.port}: that sign-in gets no answer and has to start again. Then opens ${host} in the browser on this computer${said.sandbox && !said.signin
         ? '; its answer does not reach the sandbox. If that sign-in’s page is still open in your browser, finishing it would reach nothing.'
         : `, and its answer comes back to ${where}. If that sign-in’s page is still open in your browser, finishing it would send its answer to ${where} too.`}`;
     }

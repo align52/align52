@@ -13,7 +13,7 @@
 use super::answer::{Answer, Refused};
 use super::Manager;
 use align52_proto::mux::ErrorCode;
-use align52_proto::{Uuid, Web};
+use align52_proto::{SandboxNetwork, Uuid, Web};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::hash_map::DefaultHasher;
@@ -350,15 +350,41 @@ fn browse(address: &str) -> bool {
 /// What the opened strip must say when a sign-in's answer cannot come back by itself (`environment_page`'s `paste`):
 /// the port the page names, and whether another program on this computer has it, or four other terminals of the
 /// environment have their answers carried already (`many`). Nothing when nothing is left to do.
-/// The route of `target` and whether it is a sandbox; `None` for an environment that is gone.
-fn route(s: &super::State, target: Uuid) -> Option<(Vec<align52_proto::target::Hop>, bool)> {
+/// The route of `target` and, for a sandbox, its network; `None` for an environment that is gone.
+fn route(s: &super::State, target: Uuid) -> Option<(Vec<align52_proto::target::Hop>, Option<SandboxNetwork>)> {
     match s.sandboxes.get(&target) {
-        // A sandbox gets no sign-in from Align52: nothing is carried into it (`answer::needs_carry`).
-        Some(sandbox) => Some((sandbox.target.hops.clone(), true)),
+        Some(sandbox) => Some((sandbox.target.hops.clone(), Some(sandbox.network))),
         None => {
-            s.saved.as_ref().ok()?.environments.iter().find(|t| t.id == target).map(|saved| (saved.hops.clone(), false))
+            s.saved.as_ref().ok()?.environments.iter().find(|t| t.id == target).map(|saved| (saved.hops.clone(), None))
         }
     }
+}
+
+/// What becomes of the answer of a page a sandbox asked for that names a return port on the sandbox's own loopback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SandboxPage {
+    /// The sign-in page of this coding agent (`answer::sign_in_of`): its answer is carried into the sandbox, as for any
+    /// environment, with every rule of the carry. What it yields is that agent's sign-in for this person, which the
+    /// sandbox holds anyway once the agent is signed in there, and nothing else.
+    SignIn(&'static str),
+    /// The same, in a sandbox with no network: the agent cannot finish its sign-in there, so nothing is carried.
+    Offline(&'static str),
+    /// Any other page: no sandbox gets its answer (`answer::Answer::Withheld`).
+    Withheld,
+}
+
+pub fn sandbox_page(address: &str, network: SandboxNetwork) -> SandboxPage {
+    match super::answer::sign_in_of(address) {
+        Some(agent) if network == SandboxNetwork::None => SandboxPage::Offline(agent),
+        Some(agent) => SandboxPage::SignIn(agent),
+        None => SandboxPage::Withheld,
+    }
+}
+
+/// Whether a page's answer is kept from its environment: a sandbox's (`sandbox` is its network), unless it is a coding
+/// agent's own sign-in there.
+fn withheld(sandbox: Option<SandboxNetwork>, address: &str) -> bool {
+    sandbox.is_some_and(|network| !matches!(sandbox_page(address, network), SandboxPage::SignIn(_)))
 }
 
 /// What the key of a page that waits does once its question is taken. The page's return port is reserved for it in the
@@ -461,6 +487,7 @@ impl Manager {
             return mux.error(request, ErrorCode::Denied);
         };
         mux.page_taken(request)?;
+        let network = if sandbox { self.sandbox_network(id) } else { None };
         let port = super::answer::return_port(&address);
         let mut reservation = None;
         let mut asked_holding = None;
@@ -509,9 +536,16 @@ impl Manager {
                 Verdict::Ask(why) => {
                     said["kind"] = json!("asks");
                     said["why"] = json!(why);
-                    // Its answer would not reach the sandbox: the question says so before the key.
-                    if sandbox && super::answer::return_port(&address).is_some() {
-                        said["withheld"] = json!(true);
+                    // What becomes of its answer in a sandbox: the question says so before the key.
+                    if sandbox && port.is_some() {
+                        match network.map_or(SandboxPage::Withheld, |network| sandbox_page(&address, network)) {
+                            SandboxPage::SignIn(agent) => said["signin"] = json!(agent),
+                            SandboxPage::Offline(agent) => {
+                                said["withheld"] = json!(true);
+                                said["offline"] = json!(agent);
+                            }
+                            SandboxPage::Withheld => said["withheld"] = json!(true),
+                        }
                     }
                     // The port, and whose sign-in waits on it: the line and the key name both, and the key ends only it.
                     let ends = held.filter(|_| why == Why::Port);
@@ -536,7 +570,7 @@ impl Manager {
             // A wait through its route's own forwarding cannot be ended; the key can only take the port in front of it,
             // and only for a page whose answer is carried here.
             said["direct"] = json!(holding.direct);
-            said["takes"] = json!(!holding.direct || self.carried(id));
+            said["takes"] = json!(!holding.direct || self.carried(id, &address));
         }
         if opened {
             said["paste"] = paste(self.page_opened(id, terminal, &address, reservation));
@@ -569,13 +603,23 @@ impl Manager {
         let (Some((hops, sandbox)), Some(opener)) = (route, opener) else {
             return Answer::NotCarried;
         };
-        opener.reserved(reservation).opened(&hops, sandbox, address, |_| {})
+        opener.reserved(reservation).sealed(sandbox.is_some()).opened(
+            &hops,
+            withheld(sandbox, address),
+            address,
+            |_| {},
+        )
     }
 
-    /// Whether a page of `target` that opens now has its answer carried here (`answer::needs_carry`).
-    fn carried(&self, target: Uuid) -> bool {
+    /// Whether `address`, a page of `target` that opens now, has its answer carried here (`answer::needs_carry`).
+    fn carried(&self, target: Uuid, address: &str) -> bool {
         route(&self.inner.lock().unwrap(), target)
-            .is_some_and(|(hops, sandbox)| super::answer::needs_carry(&hops, sandbox))
+            .is_some_and(|(hops, sandbox)| super::answer::needs_carry(&hops, withheld(sandbox, address)))
+    }
+
+    /// The network of the sandbox `id`; `None` when it is no sandbox this computer made.
+    fn sandbox_network(&self, id: Uuid) -> Option<SandboxNetwork> {
+        self.inner.lock().unwrap().sandboxes.get(&id).map(|sandbox| sandbox.network)
     }
 
     /// Tells every workspace window that the person's key ended the wait of `holding`: that sign-in's line no longer
@@ -627,7 +671,7 @@ impl Manager {
                 let shown = host(&waiting.address);
                 let answer = press(
                     &waiting,
-                    self.carried(waiting.target),
+                    self.carried(waiting.target, &waiting.address),
                     |id| self.named(id).map_or("another environment".to_owned(), |(name, _)| name),
                     browse,
                     |reservation| self.page_opened(waiting.target, waiting.terminal, &waiting.address, reservation),
@@ -679,6 +723,48 @@ mod tests {
         for (situation, verdict) in table {
             assert_eq!(decide(page, situation), verdict, "{situation:?}");
         }
+    }
+
+    #[test]
+    fn only_a_coding_agents_own_sign_in_reaches_a_sandbox_and_only_one_with_a_network() {
+        use super::super::answer::{claude_sign_in, free_port, Answer, Answers};
+        use align52_proto::target::Hop;
+        use SandboxNetwork::{Full, None as Offline, Providers};
+        let sign_in = claude_sign_in(54545);
+        let other = "https://example.com/?redirect_uri=http%3A%2F%2F127.0.0.1%3A53699%2Fcallback";
+        assert_eq!(sandbox_page(&sign_in, Providers), SandboxPage::SignIn("Claude Code"));
+        assert_eq!(sandbox_page(&sign_in, Full), SandboxPage::SignIn("Claude Code"));
+        assert_eq!(sandbox_page(&sign_in, Offline), SandboxPage::Offline("Claude Code"));
+        assert_eq!(sandbox_page(other, Full), SandboxPage::Withheld);
+        assert!(!withheld(Some(Providers), &sign_in));
+        assert!(withheld(Some(Offline), &sign_in));
+        assert!(withheld(Some(Full), other));
+        // An environment that is no sandbox keeps every answer, as before.
+        assert!(!withheld(None, other));
+        // A sandbox's page still opens only after the person's key, the sign-in of an agent too.
+        let s = Situation { sandbox: true, ..FRONT };
+        assert_eq!(decide(&sign_in, s), Verdict::Ask(Why::Sandbox));
+        // Through the opener, on a sandbox's route: the agent's sign-in is carried, any other page withheld.
+        let sandbox =
+            [Hop::Docker { container: "a52dev-carry-made-up".into(), runtime: align52_proto::target::Runtime::Docker }];
+        let mux = super::super::mux::Mux::new(std::sync::mpsc::sync_channel(32).0, json!({ "capabilities": ["port"] }));
+        let answers = Answers::default();
+        let (port, kept) = (free_port(), free_port());
+        let sign_in = claude_sign_in(port);
+        let opened = answers.opener(mux.clone(), Uuid::new_v4(), Uuid::new_v4()).sealed(true);
+        assert_eq!(
+            opened.opened(&sandbox, withheld(Some(Providers), &sign_in), &sign_in, |_| {}),
+            Answer::Carried(port)
+        );
+        let other = format!("https://example.com/?redirect_uri=http%3A%2F%2F127.0.0.1%3A{kept}%2Fcallback");
+        let opened = answers.opener(mux.clone(), Uuid::new_v4(), Uuid::new_v4());
+        assert_eq!(opened.opened(&sandbox, withheld(Some(Providers), &other), &other, |_| {}), Answer::Withheld(kept));
+        let offline = claude_sign_in(kept);
+        let opened = answers.opener(mux, Uuid::new_v4(), Uuid::new_v4());
+        assert_eq!(
+            opened.opened(&sandbox, withheld(Some(Offline), &offline), &offline, |_| {}),
+            Answer::Withheld(kept)
+        );
     }
 
     #[test]

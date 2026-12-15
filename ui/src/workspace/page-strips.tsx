@@ -74,10 +74,11 @@ export function PageStripAt({ terminal }: { terminal: string }) {
   const keys = <>
     {s.ask && <ActionKey type="button" title={s.keyHint ?? `Opens ${s.host} in the browser on this computer.${s.said?.withheld ? ' Its answer does not reach the sandbox.' : ''}`}
       onClick={() => void call('host.environment_page_open', { ask: s.ask! }).then(({ paste }) => {
-        // Opened, and its sign-in's answer has to be pasted: the strip says so in the question's place.
-        const opened = paste && s.said && pageStrip({ ...s.said, kind: 'opened', paste });
-        if (paste && s.said) signInPastes(s.said.target, s.said.terminal);
-        if (opened) pageStrips.tell(key, opened, true);
+        // Opened, and its sign-in's answer has to be pasted, or goes into the sandbox that asked: the strip says so in the
+        // question's place.
+        const opened = s.said && (paste || s.said.signin) && pageStrip({ ...s.said, kind: 'opened', paste });
+        if (paste && s.said && !s.said.offline) signInPastes(s.said.target, s.said.terminal);
+        if (opened) pageStrips.tell(key, opened, opened.keep);
         else done();
       }, (e: unknown) => (done(), fail(e)))}>{s.key ?? 'Open in my browser'}</ActionKey>}
     {s.address && <ActionKey type="button" title="Copies the address, so you can open it yourself."

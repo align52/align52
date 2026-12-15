@@ -96,6 +96,32 @@ test('a page a sandbox asked for says, before and after its key, that its answer
   assert.equal(after?.keep, true);
 });
 
+test('a coding agent’s own sign-in in a sandbox says, before and after its key, that its answer goes into the sandbox, and nothing more', () => {
+  const asks: PageSaid = { ...base, host: 'claude.com', program: 'claude', environment: 'Sandbox 1', sandbox: true, kind: 'asks', why: 'sandbox', ask: 'q9', signin: 'Claude Code' };
+  const before = pageStrip(asks);
+  assert.equal(before?.title, 'claude on Sandbox 1 wants to open claude.com');
+  assert.equal(before?.sub, 'It is the sign-in of Claude Code: its answer goes back into the sandbox.');
+  assert.equal(before?.key, undefined);
+  assert.equal(before?.keyHint, 'Opens claude.com in the browser on this computer. When you finish there, its answer goes into Sandbox 1, to the program that asked.');
+  // After “Open in my browser”: carried; the line says where the answer goes and leaves by itself.
+  const after = pageStrip({ ...asks, kind: 'opened', paste: null });
+  assert.equal(after?.title, 'Opened claude.com in your browser');
+  assert.equal(after?.sub, 'When you finish there, its answer goes into Sandbox 1, to claude.');
+  assert.equal(after?.keep, undefined);
+  // Its port taken here: the family's line, as for any environment.
+  const taken = pageStrip({ ...asks, kind: 'opened', paste: { port: 54545, taken: true } });
+  assert.equal(taken?.sub, 'Its answer does not reach Sandbox 1: another program on this computer holds port 54545 and gets it. If the page shows a code, paste it into the session.');
+  // Its port waits for another sign-in: the key's hint says the answer comes back to the sandbox, not that it never does.
+  const port = pageStrip({ ...asks, why: 'port', port: 54545, holder: 'build-box', own: false });
+  assert.ok(port?.keyHint?.endsWith('and its answer comes back to Sandbox 1. If that sign-in’s page is still open in your browser, finishing it would send its answer to Sandbox 1 too.'), port?.keyHint);
+  // A sandbox with no network: the sign-in cannot finish there, before and after the key, and no code is to be pasted.
+  const offline: PageSaid = { ...asks, signin: undefined, offline: 'Claude Code', withheld: true };
+  assert.equal(pageStrip(offline)?.sub, 'It is the sign-in of Claude Code, which cannot finish in a sandbox with no network.');
+  assert.equal(pageStrip(offline)?.keyHint, 'Opens claude.com in the browser on this computer. Its answer does not reach Sandbox 1, which has no network.');
+  const gone = pageStrip({ ...offline, kind: 'opened', paste: { port: 54545, taken: false, sandbox: true } });
+  assert.equal(gone?.sub, 'Its answer does not reach Sandbox 1, which has no network: the sign-in of Claude Code cannot finish there.');
+});
+
 test('a page past four carried at once on its environment says, as a sandbox’s does, that its answer does not reach it', () => {
   const many = pageStrip({ ...base, paste: { port: 1455, taken: false, many: true } });
   assert.equal(many?.title, 'Opened github.com in your browser');
