@@ -291,12 +291,13 @@ pub(crate) fn workspace_environment() -> Vec<(&'static str, std::ffi::OsString)>
     {
         vars.push(("RUSTUP_HOME", dir));
     }
-    // An agent's kept place passes only as Align52 set it: its own folder, mounted there.
+    // An agent's variable for its kept sign-in passes only as Align52 set it: the place, mounted.
     for agent in super::signin::Agent::ALL {
-        if std::env::var(agent.variable()).as_deref() == Ok(agent.folder())
+        if let Some(variable) = agent.variable()
+            && std::env::var(variable).as_deref() == Ok(agent.folder())
             && Path::new(agent.folder()).is_dir()
         {
-            vars.push((agent.variable(), agent.folder().into()));
+            vars.push((variable, agent.folder().into()));
         }
     }
     if network != "none"
@@ -468,11 +469,8 @@ pub fn build_workspace_run_args(spec: &WorkspaceRunSpec) -> Result<Vec<String>, 
         format!("{git_mask}:/work/.git:ro"),
     ]);
     args.extend(super::agents::mount_args(&spec.agents));
-    args.extend(super::signin::mount_args(
-        &spec.signins,
-        &spec.user,
-        spec.limits.memory / 2,
-    ));
+    args.extend(super::signin::mount_args(&spec.signins));
+
     args.extend([
         "-w".into(),
         "/work".into(),
@@ -486,7 +484,7 @@ mkdir -p "$HOME/.local/share"
 ln -s "$1" "$HOME/.local/share/align52"
 if [ -d "$2/.local/bin" ]; then ln -s "$2/.local/bin" "$HOME/.local/bin"; fi
 if [ -d "$2/.opencode/bin" ]; then mkdir "$HOME/.opencode"; ln -s "$2/.opencode/bin" "$HOME/.opencode/bin"; fi
-{agents}{signins}{KEEP_ALIVE_SH}"#, agents = super::agents::start_lines(&spec.agents), signins = super::signin::start_lines(&spec.signins)),
+{agents}{signins}{KEEP_ALIVE_SH}"#, agents = super::agents::start_lines(&spec.agents), signins = super::signin::start_lines(&spec.signins, spec.user.uid)),
         "workspace".into(),
         spec.user.data_tmpfs_target(),
         spec.user.home.clone(),

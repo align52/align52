@@ -17,7 +17,7 @@ import {
   sandboxStore,
 } from './sandbox.ts';
 import type { SessionPick } from './session-choice.ts';
-import { keyMark, noteKeyThrough, noteSignInKept } from './sandbox-key.ts';
+import { keyMark, noteKeyThrough, noteSignInBusy, noteSignInKept } from './sandbox-key.ts';
 
 let wired = false;
 
@@ -163,6 +163,7 @@ export async function openSandbox(project: Project, agent: string, useKey = fals
   if (env) noteKeyThrough(env.id, res.key_through);
   // Its start made the place its agent keeps its own sign-in in: its pane says so once (sandbox-signin.ts).
   if (env) noteSignInKept(env.id, res.signin_kept);
+  if (env) noteSignInBusy(env.id, res.signin_busy);
   return { env, sandbox, preparing: res.preparing ?? null };
 }
 

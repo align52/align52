@@ -320,6 +320,7 @@ impl HostSandboxes {
         let summary = sandbox::SandboxSummary::from(&rec);
         // Asked once whatever the session's agent, so nothing of the start is kept after it.
         let made_here = manager.signin_made(rec.id, rec.agent.as_deref().unwrap_or_default());
+        let busy_here = manager.signin_busy(rec.id, rec.agent.as_deref().unwrap_or_default());
         let environment = json!({
             "id": rec.id,
             "name": rec.name,
@@ -341,6 +342,12 @@ impl HostSandboxes {
             // beside the key's line: an agent given the key uses the key, as that line says.
             "signin_kept": rec.agent.as_deref()
                 .filter(|_| made_here && key_through.is_none())
+                .and_then(sandbox::signin::Agent::of_id)
+                .map(sandbox::signin::Agent::name),
+            // The session's agent whose kept sign-in a sandbox of another project has open, or
+            // null: the page tells once that it signs in for this sandbox alone. Not with the key.
+            "signin_busy": rec.agent.as_deref()
+                .filter(|_| busy_here && key_through.is_none())
                 .and_then(sandbox::signin::Agent::of_id)
                 .map(sandbox::signin::Agent::name),
         }))

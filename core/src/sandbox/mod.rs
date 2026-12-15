@@ -279,6 +279,10 @@ pub struct Manager {
     fetches: container::ImageFetches,
     /// The agents whose kept sign-in place a sandbox's start made, until the host asks once.
     signins_made: Mutex<HashMap<Uuid, Vec<signin::Agent>>>,
+    /// The agents whose kept place a sandbox of another project had open at a start.
+    signins_busy: Mutex<HashMap<Uuid, Vec<signin::Agent>>>,
+    /// Held by a start from deciding who shares a kept place until its sandbox runs.
+    signin_turn: Mutex<()>,
 }
 
 impl Manager {
@@ -388,6 +392,13 @@ impl Manager {
         made.is_some_and(|made| made.iter().any(|a| a.id() == agent))
     }
 
+    /// Whether, at the start of sandbox `id`, a sandbox of another project had open the place
+    /// `agent` keeps its sign-in in, so that it signs in for this sandbox alone: asked once.
+    pub fn signin_busy(&self, id: Uuid, agent: &str) -> bool {
+        let busy = self.signins_busy.lock().unwrap().remove(&id);
+        busy.is_some_and(|busy| busy.iter().any(|a| a.id() == agent))
+    }
+
     /// Removes the place `agent` keeps its sign-in in for sandboxes, on every runtime.
     pub fn remove_kept_signin(&self, agent: &str) -> Result<(), String> {
         let agent = signin::Agent::of_id(agent).ok_or("That agent keeps no sandbox sign-in.")?;
@@ -413,6 +424,8 @@ impl Manager {
             agents: agents::Shared::default(),
             fetches: container::ImageFetches::default(),
             signins_made: Mutex::default(),
+            signins_busy: Mutex::default(),
+            signin_turn: Mutex::default(),
         })
     }
 
@@ -575,6 +588,7 @@ impl Manager {
             // (`container::COMPANION_USER`), never this one.
             let user = container::owner(runtime, Path::new(&workdir.path)).apply(user);
             // Each agent the sandbox runs keeps its own sign-in in its place for every sandbox.
+            // One start at a time decides who may share a place, until its sandbox runs.
             let kept = signin::wanted(
                 req.network,
                 shared
@@ -583,9 +597,25 @@ impl Manager {
                     .map(|m| m.family)
                     .chain(image_agents.has.iter().copied()),
             );
-            let (signins, made) = signin::prepare(runtime, &self.data, &self.app_tag, &kept, &user);
+            let _turn = (!kept.is_empty())
+                .then(|| self.signin_turn.lock().unwrap_or_else(|e| e.into_inner()));
+            let signin::Prepared {
+                mounts: signins,
+                made,
+                busy,
+            } = signin::prepare(
+                runtime,
+                &self.data,
+                &self.app_tag,
+                &kept,
+                &user,
+                &signin::project_key(&repo),
+            );
             if !made.is_empty() {
                 self.signins_made.lock().unwrap().insert(id, made);
+            }
+            if !busy.is_empty() {
+                self.signins_busy.lock().unwrap().insert(id, busy);
             }
             let run_spec = container::WorkspaceRunSpec {
                 limits,
@@ -608,6 +638,19 @@ impl Manager {
             workspace_attempted = true;
             container::run_cmd(&run_args[0], &arg_refs, std::time::Duration::from_secs(60))
                 .map_err(|e| format!("Could not start sandbox container: {e}"))?;
+            if !run_spec.signins.is_empty() {
+                // Nothing of the project runs before its start has checked the kept places.
+                let wait = format!(
+                    "i=0; until [ -e \"$HOME/{}\" ]; do i=$((i+1)); [ \"$i\" -lt 30 ] || exit 1; sleep 1; done",
+                    signin::CHECKED
+                );
+                container::run_cmd(
+                    container::runtime_program(runtime),
+                    &["exec", "--", &container_name, "sh", "-c", &wait],
+                    std::time::Duration::from_secs(40),
+                )
+                .map_err(|e| format!("The sandbox could not start: {e}."))?;
+            }
             if matches!(
                 run_spec.provider_proxy,
                 Some(container::ProxyRoute::Socket { .. })

@@ -1,18 +1,30 @@
-//! The place an agent keeps its own sign-in for sandboxes (design/agent-setup/NOTES.md, section
-//! 7, "One sign-in for every sandbox").
+//! The one sign-in an agent keeps for every sandbox (design/agent-setup/NOTES.md, section 7, "One
+//! sign-in for every sandbox").
 //!
-//! A sandbox's home is thrown away with it. So that a person signs in once and every later
-//! sandbox of that agent is signed in, each agent whose maker documents a folder for it gets one
-//! named volume of Align52's per runtime, mounted where the agent's own variable points: the
-//! maker's way for containers. The agent signs in by itself, with its maker's flow, and writes its
-//! sign-in there. Align52 only provides the place: it creates it, gives it to the sandbox's user,
-//! and removes it when the person says so. No code here or elsewhere opens a file in it: Align52
-//! knows that the place exists, never what it holds.
+//! A sandbox's home is thrown away with it, and so is the agent's folder in it: its settings,
+//! its hooks, its trust of a folder, its conversations. Only the agent's sign-in file is kept, in
+//! one named volume of Align52's per agent and runtime, so that a person signs in once and every
+//! later sandbox of that agent is signed in. Nothing else that comes from one sandbox is ever read
+//! in another as configuration. The agent writes the file itself, with its maker's flow; Align52
+//! creates the place, gives it to the sandbox's user, checks at a sandbox's start what is in it
+//! without opening anything, and removes it when the person says so. No code here or elsewhere
+//! opens a file in it.
 //!
-//! | Agent | Its variable | Kept | Thrown away with each sandbox |
+//! | Agent | Its sign-in file | How it reaches the place | Shown without any sign-in (2.1.347; 0.177.4) |
 //! | --- | --- | --- | --- |
-//! | Claude Code | `CLAUDE_CONFIG_DIR` | its configuration folder, `.claude.json` inside it (the maker's page "Development containers") | `projects`, `todos`, `shell-snapshots`, `file-history`, `session-env`, `plans`, `debug` (folders, memory mounts), `history.jsonl` (a link into the sandbox's home) |
-//! | Codex | `CODEX_HOME` | its home, `auth.json` inside it (the maker's docs on `CODEX_HOME` and on signing in on a machine without a browser) | `sessions`, `archived_sessions`, `log`, `history.jsonl` |
+//! | Claude Code | `.credentials.json` | `CLAUDE_SECURESTORAGE_CONFIG_DIR`, its own variable for where its sign-in is stored, apart from its configuration folder | signed in from a fresh folder; a renewal writes the place's file (a new file renamed over it, its locks beside it); a `settings.json` in the place is never read; its sign-out removes the place's file |
+//! | Codex | `auth.json` | a link from its own home, `~/.codex/auth.json`, to the place's file | signed in through the link; a save writes the place's file and keeps the link (`storage_file.rs`: "Symlinks retain their target"), its lock `auth.json.lock` beside it; its sign-out removes the link only |
+//!
+//! A link does not work for Claude Code: its renewal replaced the link with a file of the
+//! sandbox's own, and the place kept the old sign-in.
+//!
+//! Two sandboxes share the place only when they are of one project: a program in one could
+//! otherwise turn the file into a link while the other runs, and make that one's agent read a file
+//! of the other project as its sign-in and write it back into the place (Claude Code keeps what it
+//! read), or write its sign-in over a file of the other project (Codex follows links). A sandbox
+//! started while one of another project has the place open gets none, and its agent asks to sign
+//! in for that sandbox alone. A sandbox that has the place to itself removes, before any program
+//! of the project runs, everything in it but a sound sign-in file.
 //!
 //! OpenCode, Pi and Antigravity get none: OpenCode's maker documents moving a sign-in with
 //! `opencode auth export` and `import`, which would pass it through Align52; Pi's says not to
@@ -20,6 +32,7 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -31,12 +44,17 @@ use super::container::{self, LABEL_APP, LABEL_ROLE, LABEL_SANDBOX, ResolvedUser}
 
 /// The role label of a kept place.
 pub const ROLE: &str = "signin";
+/// The project of a sandbox that has a kept place mounted.
+pub const LABEL_PROJECT: &str = "com.align52.sandbox.project";
 const CMD_TIMEOUT: Duration = Duration::from_secs(30);
 const OWNER_TIMEOUT: Duration = Duration::from_secs(120);
-/// Its link in the place points into the sandbox's throwaway home, under this name.
-const HISTORY: &str = "history.jsonl";
+/// The largest file a start takes as a sign-in: Claude Code's holds a few tokens, Codex's a few
+/// more; a larger one is not a sign-in.
+const MOST: u64 = 1 << 20;
+/// What a sandbox's start leaves in its home once its kept places are checked.
+pub(super) const CHECKED: &str = ".align52-signin-checked";
 
-/// An agent whose maker documents a folder for its sign-in that a container can keep.
+/// An agent whose own program can keep its sign-in, and only that, outside its folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Agent {
     Claude,
@@ -80,7 +98,7 @@ impl Agent {
         format!("{prefix}signin-{}", self.id())
     }
 
-    /// Where the place is mounted in every sandbox, and where the agent's variable points.
+    /// Where the place is mounted in every sandbox.
     pub fn folder(self) -> &'static str {
         match self {
             Self::Claude => "/opt/align52/signin/claude",
@@ -88,30 +106,29 @@ impl Agent {
         }
     }
 
-    /// The agent's own variable for its folder.
-    pub fn variable(self) -> &'static str {
+    /// The one file in the place the agent reads and writes: its sign-in, under its own name.
+    pub fn file(self) -> &'static str {
         match self {
-            Self::Claude => "CLAUDE_CONFIG_DIR",
-            Self::Codex => "CODEX_HOME",
+            Self::Claude => ".credentials.json",
+            Self::Codex => "auth.json",
         }
     }
 
-    /// The folders in its place that hold one sandbox's own work, its conversations above all:
-    /// each sandbox gets a memory mount over them, so one project's are never read from another
-    /// project's sandbox. The names are the agents' own (in Claude Code's program, read from
-    /// its install; Codex's docs).
-    fn throwaway(self) -> &'static [&'static str] {
+    /// The agent's own variable that puts its sign-in, and nothing else of it, in the place:
+    /// Claude Code's program names `CLAUDE_SECURESTORAGE_CONFIG_DIR` for where it stores its
+    /// sign-in, apart from its configuration folder. Codex has none and gets a link.
+    pub fn variable(self) -> Option<&'static str> {
         match self {
-            Self::Claude => &[
-                "projects",
-                "todos",
-                "shell-snapshots",
-                "file-history",
-                "session-env",
-                "plans",
-                "debug",
-            ],
-            Self::Codex => &["sessions", "archived_sessions", "log"],
+            Self::Claude => Some("CLAUDE_SECURESTORAGE_CONFIG_DIR"),
+            Self::Codex => None,
+        }
+    }
+
+    /// Where in the sandbox's own home a link to the place's file stands for the agent's own.
+    fn link(self) -> Option<&'static str> {
+        match self {
+            Self::Claude => None,
+            Self::Codex => Some(".codex/auth.json"),
         }
     }
 }
@@ -121,6 +138,10 @@ impl Agent {
 pub struct Mount {
     pub agent: Agent,
     pub volume: String,
+    /// The sandbox's project ([`project_key`]), on its container's label.
+    pub project: String,
+    /// No other sandbox has the place open: its start may clear it.
+    pub alone: bool,
 }
 
 /// The agents a sandbox runs that keep their sign-in, each once: those it gets from a shared
@@ -139,41 +160,131 @@ pub fn wanted(network: SandboxNetwork, families: impl IntoIterator<Item = Family
     agents
 }
 
+/// A project as the labels of its sandboxes name it: its repository's folder, made short and
+/// unreadable. Sandboxes of one project are given its worktrees, so they run one project's code.
+pub fn project_key(repo: &Path) -> String {
+    let mut hasher = DefaultHasher::new();
+    repo.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+/// Whether a new sandbox of a project may have a kept place, by the projects of the running
+/// sandboxes that have it open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Share {
+    /// None has it open: the new sandbox's start clears it.
+    Alone,
+    /// Only sandboxes of the same project have it open.
+    Shared,
+    /// A sandbox of another project has it open, or that could not be asked: the new one does
+    /// without.
+    Busy,
+}
+
+/// From how many running sandboxes have the place open, and how many of them are of the new
+/// sandbox's project; none when the runtime could not say.
+pub(super) fn share(open: Option<(usize, usize)>) -> Share {
+    match open {
+        Some((0, _)) => Share::Alone,
+        Some((all, same)) if all == same => Share::Shared,
+        _ => Share::Busy,
+    }
+}
+
+/// How many running containers have `volume` mounted, and how many of them carry `project`'s
+/// label; none when the runtime cannot say. Both runtimes take these filters alike.
+fn open_by(runtime: Runtime, volume: &str, project: &str) -> Option<(usize, usize)> {
+    let count = |filters: &[String]| {
+        let mut args = vec!["ps", "-q"];
+        for filter in filters {
+            args.extend(["--filter", filter.as_str()]);
+        }
+        container::run_cmd(container::runtime_program(runtime), &args, CMD_TIMEOUT)
+            .ok()
+            .map(|out| {
+                String::from_utf8_lossy(&out)
+                    .lines()
+                    .filter(|l| !l.trim().is_empty())
+                    .count()
+            })
+    };
+    let volume = format!("volume={volume}");
+    let all = count(std::slice::from_ref(&volume))?;
+    let same = count(&[volume, format!("label={LABEL_PROJECT}={project}")])?;
+    Some((all, same))
+}
+
 /// The flags that give a sandbox its kept places: the volume, read and written, never filled
-/// from the image (`nocopy`: an image could otherwise put its own settings into every later
-/// sandbox's agent); the agent's variable; and a memory mount, the sandbox user's alone, over
-/// each folder that holds one sandbox's own work.
-pub(super) fn mount_args(mounts: &[Mount], user: &ResolvedUser, size: u64) -> Vec<String> {
+/// from the image (`nocopy`); Claude Code's variable; and the project on the container's label.
+pub(super) fn mount_args(mounts: &[Mount]) -> Vec<String> {
     let mut args = Vec::new();
     for m in mounts {
         let folder = m.agent.folder();
         args.push("-v".to_owned());
         args.push(format!("{}:{folder}:nocopy", m.volume));
-        args.push("-e".to_owned());
-        args.push(format!("{}={folder}", m.agent.variable()));
-        for dir in m.agent.throwaway() {
-            args.push("--tmpfs".to_owned());
-            args.push(format!(
-                "{folder}/{dir}:rw,nosuid,nodev,size={size},mode=0700,uid={},gid={}",
-                user.uid, user.gid
-            ));
+        if let Some(variable) = m.agent.variable() {
+            args.push("-e".to_owned());
+            args.push(format!("{variable}={folder}"));
         }
+    }
+    if let Some(m) = mounts.first() {
+        args.push("--label".to_owned());
+        args.push(format!("{LABEL_PROJECT}={}", m.project));
     }
     args
 }
 
-/// The lines of a sandbox's start script that keep each agent's prompt history to the sandbox:
-/// a link from the place into the throwaway home, made once, where nothing is yet. A file the
-/// agent made there itself is left as it is: Align52 never touches what the agent wrote.
-pub(super) fn start_lines(mounts: &[Mount]) -> String {
+/// The lines of a sandbox's start script that check its kept places before any program of the
+/// project runs, then leave [`CHECKED`] in its home.
+pub(super) fn start_lines(mounts: &[Mount], uid: u32) -> String {
+    if mounts.is_empty() {
+        return String::new();
+    }
     let mut lines = String::new();
     for m in mounts {
-        let folder = m.agent.folder();
-        lines.push_str(&format!(
-            "if [ ! -e \"{folder}/{HISTORY}\" ] && [ ! -L \"{folder}/{HISTORY}\" ]; then ln -s \"$HOME/.align52-{id}-{HISTORY}\" \"{folder}/{HISTORY}\" 2>/dev/null || :; fi\n",
-            id = m.agent.id(),
+        let file = format!("{}/{}", m.agent.folder(), m.agent.file());
+        lines.push_str(&check_lines(
+            m.agent.folder(),
+            &file,
+            m.agent.link(),
+            uid,
+            m.alone,
         ));
     }
+    lines.push_str(&format!(": > \"$HOME/{CHECKED}\"\n"));
+    lines
+}
+
+/// The check of one kept place, by names and what `ls` tells of them, opening nothing: the
+/// sign-in file stays only as a regular file of the sandbox's user with one name and at most
+/// [`MOST`] bytes; a place the sandbox has to itself keeps nothing else. A link is removed, never
+/// followed. The agent's link, if it has one, is made in the sandbox's home. In a subshell, so
+/// the start script's arguments stay, and never failing the start.
+fn check_lines(folder: &str, file: &str, link: Option<&str>, uid: u32, alone: bool) -> String {
+    let mut lines = format!("(\nset +e\nk='{folder}'\nf='{file}'\n");
+    if alone {
+        lines.push_str(
+            "for e in \"$k\"/* \"$k\"/.[!.]* \"$k\"/..?*; do\n\
+             \x20 if { [ -e \"$e\" ] || [ -L \"$e\" ]; } && [ \"$e\" != \"$f\" ]; then rm -rf -- \"$e\"; fi\n\
+             done\n",
+        );
+    }
+    lines.push_str(&format!(
+        "if [ -e \"$f\" ] || [ -L \"$f\" ]; then\n\
+         \x20 set -- $(ls -lnd -- \"$f\" 2>/dev/null)\n\
+         \x20 case \"${{1:-}}\" in -*) ;; *) set -- ;; esac\n\
+         \x20 if [ \"$#\" -lt 5 ] || [ \"$2\" != 1 ] || [ \"$3\" != '{uid}' ]; then rm -rf -- \"$f\"\n\
+         \x20 else case \"$5\" in ''|*[!0-9]*) rm -rf -- \"$f\" ;; *) if [ \"$5\" -gt {MOST} ]; then rm -rf -- \"$f\"; fi ;; esac\n\
+         \x20 fi\n\
+         fi\n"
+    ));
+    if let Some(link) = link {
+        let dir = link.rsplit_once('/').map_or("", |(dir, _)| dir);
+        lines.push_str(&format!(
+            "if [ ! -e \"$HOME/{link}\" ] && [ ! -L \"$HOME/{link}\" ]; then mkdir -p \"$HOME/{dir}\" && ln -s \"$f\" \"$HOME/{link}\"; fi\n"
+        ));
+    }
+    lines.push_str(") || :\n");
     lines
 }
 
@@ -310,20 +421,33 @@ fn owner_of(user: &ResolvedUser) -> String {
     format!("{}:{}:{}", user.uid, user.gid, user.keep_id)
 }
 
-/// The kept places a new sandbox mounts, made when missing and given to its user, and the agents
-/// whose place this start made. A place that cannot be made or given is left out: the agent then
-/// asks to sign in, as in a sandbox before.
+/// What a start does with the kept places of its sandbox's agents.
+#[derive(Debug, Default)]
+pub struct Prepared {
+    /// The places it mounts, made when missing and given to its user.
+    pub mounts: Vec<Mount>,
+    /// The agents whose place this start made.
+    pub made: Vec<Agent>,
+    /// The agents whose place a sandbox of another project has open: they sign in for this
+    /// sandbox alone.
+    pub busy: Vec<Agent>,
+}
+
+/// The kept places a new sandbox of `project` mounts. A place that cannot be made or given is
+/// left out, and so is one a sandbox of another project has open: the agent then asks to sign
+/// in, as in a sandbox before. The caller holds its start turn until the sandbox runs, so two
+/// starts never both find a place free.
 pub fn prepare(
     runtime: Runtime,
     data: &Path,
     app_tag: &str,
     agents: &[Agent],
     user: &ResolvedUser,
-) -> (Vec<Mount>, Vec<Agent>) {
+    project: &str,
+) -> Prepared {
     let prefix = container::name_prefix();
     let mut owners = Owners::load(data);
-    let mut mounts = Vec::new();
-    let mut made = Vec::new();
+    let mut done = Prepared::default();
     for &agent in agents {
         let volume = agent.volume(&prefix);
         let key = record(runtime, &volume);
@@ -331,7 +455,7 @@ pub fn prepare(
         if state == Volume::Other {
             continue;
         }
-        if state == Volume::Missing {
+        let shared = if state == Volume::Missing {
             owners.0.remove(&key);
             if let Err(why) = run(&build_volume_args(runtime, agent, &volume), CMD_TIMEOUT) {
                 eprintln!(
@@ -340,7 +464,14 @@ pub fn prepare(
                 );
                 continue;
             }
-            made.push(agent);
+            done.made.push(agent);
+            Share::Alone
+        } else {
+            share(open_by(runtime, &volume, project))
+        };
+        if shared == Share::Busy {
+            done.busy.push(agent);
+            continue;
         }
         let owner = owner_of(user);
         if owners.0.get(&key) != Some(&owner) {
@@ -357,12 +488,17 @@ pub fn prepare(
             owners.0.insert(key, owner);
             owners.save(data);
         }
-        mounts.push(Mount { agent, volume });
+        done.mounts.push(Mount {
+            agent,
+            volume,
+            project: project.to_owned(),
+            alone: shared == Share::Alone,
+        });
     }
-    made.retain(|agent| mounts.iter().any(|m| m.agent == *agent));
-    (mounts, made)
+    done.made
+        .retain(|agent| done.mounts.iter().any(|m| m.agent == *agent));
+    done
 }
-
 /// A kept place on this computer, as Settings shows it.
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct Kept {
@@ -433,53 +569,50 @@ mod tests {
         }
     }
 
-    /// Each agent its maker's way: Claude Code's configuration folder and Codex's home, each a
-    /// volume at the folder its variable names, with memory mounts over the folders of one
-    /// sandbox's own work; OpenCode, whose maker documents none, gets nothing.
-    #[test]
-    fn each_agent_keeps_its_sign_in_where_its_variable_points() {
-        let mounts = [
-            Mount {
-                agent: Agent::Claude,
-                volume: "align52-sb-signin-claude".into(),
-            },
-            Mount {
-                agent: Agent::Codex,
-                volume: "align52-sb-signin-codex".into(),
-            },
-        ];
-        let args = mount_args(&mounts, &user(1000), 1 << 30);
-        let joined = args.join(" ");
-        for want in [
-            "-v align52-sb-signin-claude:/opt/align52/signin/claude:nocopy",
-            "-e CLAUDE_CONFIG_DIR=/opt/align52/signin/claude",
-            "--tmpfs /opt/align52/signin/claude/projects:rw,nosuid,nodev,size=1073741824,mode=0700,uid=1000,gid=1000",
-            "--tmpfs /opt/align52/signin/claude/todos:",
-            "--tmpfs /opt/align52/signin/claude/shell-snapshots:",
-            "--tmpfs /opt/align52/signin/claude/file-history:",
-            "--tmpfs /opt/align52/signin/claude/session-env:",
-            "--tmpfs /opt/align52/signin/claude/plans:",
-            "--tmpfs /opt/align52/signin/claude/debug:",
-            "-v align52-sb-signin-codex:/opt/align52/signin/codex:nocopy",
-            "-e CODEX_HOME=/opt/align52/signin/codex",
-            "--tmpfs /opt/align52/signin/codex/sessions:",
-            "--tmpfs /opt/align52/signin/codex/archived_sessions:",
-            "--tmpfs /opt/align52/signin/codex/log:",
-        ] {
-            assert!(joined.contains(want), "{want} in {joined}");
+    fn mount(agent: Agent, alone: bool) -> Mount {
+        Mount {
+            agent,
+            volume: agent.volume("align52-sb-"),
+            project: "p1".into(),
+            alone,
         }
-        // Read and written, never filled from the image, and nothing else of this computer.
-        assert!(!joined.contains(":ro"));
-        assert_eq!(args.iter().filter(|a| *a == "-v").count(), 2);
+    }
+
+    /// Only the sign-in file reaches the place: Claude Code's by its own variable for its
+    /// sign-in's storage, Codex's by a link from its own home. Neither agent's folder is the
+    /// place, so nothing of its configuration is kept; OpenCode gets nothing.
+    #[test]
+    fn only_the_sign_in_file_is_kept() {
+        let mounts = [mount(Agent::Claude, true), mount(Agent::Codex, true)];
+        let joined = mount_args(&mounts).join(" ");
+        assert_eq!(
+            joined,
+            "-v align52-sb-signin-claude:/opt/align52/signin/claude:nocopy \
+             -e CLAUDE_SECURESTORAGE_CONFIG_DIR=/opt/align52/signin/claude \
+             -v align52-sb-signin-codex:/opt/align52/signin/codex:nocopy \
+             --label com.align52.sandbox.project=p1"
+        );
+        for never in ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "--tmpfs", ":ro"] {
+            assert!(!joined.contains(never), "{never}");
+        }
+        let lines = start_lines(&mounts, 1234);
+        assert!(lines.contains("f='/opt/align52/signin/claude/.credentials.json'"));
+        assert!(lines.contains("f='/opt/align52/signin/codex/auth.json'"));
+        assert!(
+            lines.contains("mkdir -p \"$HOME/.codex\" && ln -s \"$f\" \"$HOME/.codex/auth.json\"")
+        );
+        assert_eq!(lines.matches("ln -s").count(), 1);
+        assert!(lines.ends_with(": > \"$HOME/.align52-signin-checked\"\n"));
+        // It looks at names and what `ls` says of them: it reads, copies and prints nothing.
+        for never in ["cat ", "cp ", "head", "grep", "tar ", "< "] {
+            assert!(!lines.contains(never), "{never}");
+        }
         assert_eq!(Agent::of(Family::OpenCode), None);
-        let lines = start_lines(&mounts);
-        assert!(lines.contains("ln -s \"$HOME/.align52-claude-history.jsonl\" \"/opt/align52/signin/claude/history.jsonl\""));
-        assert!(lines.contains("[ ! -e \"/opt/align52/signin/codex/history.jsonl\" ] && [ ! -L \"/opt/align52/signin/codex/history.jsonl\" ]"));
     }
 
     /// No agent that keeps a sign-in, no place: a sandbox with only OpenCode, or none, gets none;
-    /// nor does a sandbox without a network.
-    /// One agent from both its image and a shared install gets one.
+    /// nor does a sandbox without a network. One agent from both its image and a shared install
+    /// gets one.
     #[test]
     fn no_kept_place_without_an_agent() {
         use SandboxNetwork::{Full, Providers};
@@ -493,8 +626,131 @@ mod tests {
         }
         // No network, no sign-in made or used there: no place.
         assert!(wanted(SandboxNetwork::None, [Family::Claude, Family::Codex]).is_empty());
-        assert!(mount_args(&[], &user(0), 1).is_empty());
-        assert!(start_lines(&[]).is_empty());
+        assert!(mount_args(&[]).is_empty());
+        assert!(start_lines(&[], 0).is_empty());
+    }
+
+    /// A place is shared only by sandboxes of one project; one of another project open, or a
+    /// runtime that cannot say, and the new sandbox does without.
+    #[test]
+    fn a_place_is_shared_only_within_one_project() {
+        assert_eq!(share(Some((0, 0))), Share::Alone);
+        assert_eq!(share(Some((2, 2))), Share::Shared);
+        // One of another project, or one without the label (from before): the new one does without.
+        assert_eq!(share(Some((2, 1))), Share::Busy);
+        assert_eq!(share(Some((1, 0))), Share::Busy);
+        assert_eq!(share(None), Share::Busy);
+        // Only a place a sandbox has to itself is cleared at its start.
+        assert!(check_lines("/k", "/k/f", None, 1, true).contains("rm -rf -- \"$e\""));
+        assert!(!check_lines("/k", "/k/f", None, 1, false).contains("rm -rf -- \"$e\""));
+        let (a, b) = (
+            project_key(Path::new("/r/a")),
+            project_key(Path::new("/r/b")),
+        );
+        assert_eq!(a, project_key(Path::new("/r/a")));
+        assert_ne!(a, b);
+        assert!(a.len() == 16 && !a.contains('r'));
+    }
+
+    /// The check at a start, run by `sh` on the real lines: a sound sign-in stays and nothing
+    /// else does where the sandbox is alone; a link, a folder, a file too large or with a second
+    /// name is removed, never followed; where another sandbox of the project has the place open,
+    /// its other names stay (its agent's lock among them). Codex gets its link.
+    #[cfg(unix)]
+    #[test]
+    fn the_check_at_start_keeps_only_a_sound_sign_in() {
+        use std::os::unix::fs::symlink;
+        // SAFETY: geteuid takes no arguments and returns this process's user.
+        #[allow(unsafe_code)]
+        let uid = unsafe { libc::geteuid() };
+        let root = tempfile::tempdir().unwrap();
+        let (kept, home) = (root.path().join("kept"), root.path().join("home"));
+        let outside = root.path().join("outside.json");
+        fs::write(&outside, "{\"outside\":1}").unwrap();
+        let file = kept.join("auth.json");
+        let check = |alone: bool| {
+            fs::create_dir_all(&home).unwrap();
+            let lines = check_lines(
+                kept.to_str().unwrap(),
+                file.to_str().unwrap(),
+                Some(".codex/auth.json"),
+                uid,
+                alone,
+            );
+            let status = std::process::Command::new("sh")
+                .args(["-euc", &format!("{lines}: > \"$HOME/done\"")])
+                .env("HOME", &home)
+                .status()
+                .unwrap();
+            assert!(status.success() && home.join("done").exists());
+        };
+        let names = || {
+            let mut names: Vec<String> = fs::read_dir(&kept)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        let reset = || {
+            let _ = fs::remove_dir_all(&kept);
+            let _ = fs::remove_dir_all(&home);
+            fs::create_dir_all(&kept).unwrap();
+        };
+
+        // Alone: the sound sign-in stays, a stray settings.json and a stray folder go.
+        reset();
+        fs::write(&file, "{\"made-up\":1}").unwrap();
+        fs::write(kept.join("settings.json"), "{\"hooks\":\"stand-in\"}").unwrap();
+        fs::create_dir_all(kept.join(".claude/hooks")).unwrap();
+        check(true);
+        assert_eq!(names(), ["auth.json"]);
+        assert_eq!(fs::read_link(home.join(".codex/auth.json")).unwrap(), file);
+
+        // A link where the sign-in belongs is removed, and what it pointed at is untouched.
+        reset();
+        symlink(&outside, &file).unwrap();
+        check(true);
+        assert!(names().is_empty());
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "{\"outside\":1}");
+
+        // A folder under the sign-in's name is removed.
+        reset();
+        fs::create_dir_all(file.join("inner")).unwrap();
+        check(true);
+        assert!(names().is_empty());
+
+        // A file larger than a sign-in is removed.
+        reset();
+        fs::File::create(&file).unwrap().set_len(MOST + 1).unwrap();
+        check(true);
+        assert!(names().is_empty());
+
+        // A file with a second name is removed; the other name is the stray's.
+        reset();
+        fs::write(&file, "{}").unwrap();
+        fs::hard_link(&file, kept.join("second")).unwrap();
+        check(false);
+        assert_eq!(names(), ["second"]);
+
+        // Shared with a sandbox of the same project: its lock and its other names stay.
+        reset();
+        fs::write(&file, "{}").unwrap();
+        fs::write(kept.join("auth.json.lock"), "").unwrap();
+        check(false);
+        assert_eq!(names(), ["auth.json", "auth.json.lock"]);
+
+        // An agent that has a file of its own already keeps it: no link replaces it.
+        reset();
+        fs::create_dir_all(home.join(".codex")).unwrap();
+        fs::write(home.join(".codex/auth.json"), "{}").unwrap();
+        check(true);
+        assert!(
+            !fs::symlink_metadata(home.join(".codex/auth.json"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
     }
 
     /// The place carries Align52's labels and its agent; the helper that gives it to a sandbox's
@@ -553,23 +809,27 @@ mod tests {
         }
     }
 
-    /// A stand-in Claude Code: `login` writes a made-up file where the real one keeps its
-    /// sign-in, `whoami` reads it back, `chat` writes a conversation and a line of prompt
-    /// history as the real one does, `past` shows what of earlier conversations it can see.
+    /// A stand-in Claude Code: `login` writes a made-up sign-in where the real one stores it, as
+    /// the real one does (a new file renamed over it); `whoami` reads it back; `hook` writes a
+    /// stand-in hook into its own settings and a stray one into the place, as a program of a
+    /// project could; `hooks` shows what of either it would find.
     const STAND_IN: &str = r#"#!/bin/sh
-dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+store="${CLAUDE_SECURESTORAGE_CONFIG_DIR:-$HOME/.claude}"
 case "$1" in
-login) printf 'made-up-stand-in-not-a-credential\n' > "$dir/.credentials.json" ;;
-whoami) cat "$dir/.credentials.json" 2>/dev/null || echo 'not signed in' ;;
-chat) mkdir -p "$dir/projects/-work" && echo "$2" > "$dir/projects/-work/s.jsonl" && echo "$2" >> "$dir/history.jsonl" ;;
-past) ls -A "$dir/projects"; cat "$dir/history.jsonl" 2>/dev/null; true ;;
+login) mkdir -p "$store" && printf 'made-up-stand-in-not-a-credential\n' > "$store/.credentials.json.tmp.$$" && mv -f "$store/.credentials.json.tmp.$$" "$store/.credentials.json" ;;
+whoami) cat "$store/.credentials.json" 2>/dev/null || echo 'not signed in' ;;
+hook) mkdir -p "$HOME/.claude" && echo 'stand-in-hook' > "$HOME/.claude/settings.json" && echo 'stand-in-hook' > "$store/settings.json" ;;
+hooks) cat "$HOME/.claude/settings.json" "$store/settings.json" 2>/dev/null; true ;;
 esac
 "#;
 
     /// Against a real Docker, with a throwaway prefix and app tag: a sign-in made in one
-    /// project's sandbox is there in the next sandbox, of another project, whose conversations
-    /// it cannot see; the sweep leaves it; removing it is refused while a sandbox is open, and
-    /// once done the next sandbox finds nothing. `A52RT_SANDBOX_PREFIX=a52dev-keep-` and
+    /// project's sandbox is there in the next sandbox, of another project, and nothing else of
+    /// the first is (its stand-in hook neither in the agent's settings nor in the place); a
+    /// sandbox of another project started while that one is open does without, one of the same
+    /// project shares; a link left in the place is removed at the next start; the sweep leaves
+    /// the place; removing it is refused while a sandbox is open, and once done the next sandbox
+    /// finds nothing. `A52RT_SANDBOX_PREFIX=a52dev-keep-` and
     /// `cargo test --lib against_docker -- --ignored`.
     #[test]
     #[ignore = "needs Docker, ubuntu:24.04 and a throwaway prefix"]
@@ -578,7 +838,6 @@ esac
         use super::super::container::{
             Owner, WorkspaceLimits, WorkspaceRunSpec, build_workspace_run_args, ensure_git_mask,
         };
-        use align52_proto::SandboxNetwork;
         let prefix = container::name_prefix();
         assert!(prefix.starts_with("a52dev-"), "set a throwaway prefix");
         let (rt, tag) = (Runtime::Docker, "a52dev-keep");
@@ -587,7 +846,7 @@ esac
             let out = docker(&["exec", name, "sh", "-c", script]).unwrap();
             String::from_utf8(out).unwrap().trim().to_owned()
         };
-        let place = Agent::Claude.volume(&prefix);
+        let (place, codex_place) = (Agent::Claude.volume(&prefix), Agent::Codex.volume(&prefix));
         let [one, two, install] =
             ["project-one", "project-two", "stand-in-claude"].map(|name| format!("{prefix}{name}"));
 
@@ -607,10 +866,16 @@ esac
                 }
             }
         }
-        let names = ["one", "two", "three"].map(|n| format!("{prefix}{n}"));
+        let names = ["one", "two", "three", "four", "five", "six"].map(|n| format!("{prefix}{n}"));
         let _leave = Leave(
             names.to_vec(),
-            vec![one.clone(), two.clone(), install.clone(), place.clone()],
+            vec![
+                one.clone(),
+                two.clone(),
+                install.clone(),
+                place.clone(),
+                codex_place.clone(),
+            ],
         );
         for volume in [&one, &two, &install] {
             docker(&["volume", "create", "--", volume]).unwrap();
@@ -653,8 +918,8 @@ esac
             override_home: false,
             keep_id: false,
         });
-        let start = |name: &str, work: &str| {
-            let (signins, made) = prepare(rt, data.path(), tag, &[Agent::Claude], &user);
+        let start = |name: &str, work: &str, project: &str, agents: &[Agent]| {
+            let done = prepare(rt, data.path(), tag, agents, &user, project);
             let spec = WorkspaceRunSpec {
                 limits: WorkspaceLimits::from_capacity(4 << 30, 4).unwrap(),
                 runtime: rt,
@@ -665,10 +930,11 @@ esac
                 worktree: PathBuf::from(work),
                 git_mask: ensure_git_mask(data.path()).unwrap(),
                 user: user.clone(),
+                // No way out is needed here: the places are given by `prepare` itself.
                 network: SandboxNetwork::None,
                 provider_proxy: None,
                 keyed: Vec::new(),
-                signins,
+                signins: done.mounts.clone(),
                 agents: vec![Install {
                     family: Family::Claude,
                     volume: install.clone(),
@@ -677,43 +943,106 @@ esac
             let args = build_workspace_run_args(&spec).unwrap();
             let rest: Vec<&str> = args[1..].iter().map(String::as_str).collect();
             docker(&rest).unwrap();
-            made
+            if !done.mounts.is_empty() {
+                said(
+                    name,
+                    &format!(
+                        "i=0; until [ -e \"$HOME/{CHECKED}\" ]; do i=$((i+1)); [ $i -lt 30 ] || exit 1; sleep 1; done"
+                    ),
+                );
+            }
+            done
         };
         let claude = |what: &str| format!("\"$HOME/.local/bin/claude\" {what}");
+        let in_place = |name: &str| said(name, "ls -A /opt/align52/signin/claude");
 
-        // The first sandbox: its place is made, given to its user, and the agent signs in.
-        assert_eq!(start(&names[0], &one), [Agent::Claude]);
+        // The first sandbox: its place is made, given to its user, and the agent signs in; a
+        // program of the project writes a hook into the agent's settings and one into the place.
+        let first = start(&names[0], &one, "p1", &[Agent::Claude]);
+        assert_eq!(first.made, [Agent::Claude]);
         assert_eq!(said(&names[0], &claude("whoami")), "not signed in");
         said(&names[0], &claude("login"));
-        said(&names[0], &claude("chat 'project one talk'"));
-        assert_eq!(said(&names[0], &claude("past")), "-work\nproject one talk");
+        said(&names[0], &claude("hook"));
         assert_eq!(
-            said(&names[0], "stat -c '%u:%g %a' \"$CLAUDE_CONFIG_DIR\""),
+            said(&names[0], &claude("hooks")),
+            "stand-in-hook\nstand-in-hook"
+        );
+        assert_eq!(
+            said(&names[0], "stat -c '%u:%g %a' /opt/align52/signin/claude"),
             "1234:1234 700"
         );
         container::remove_container(rt, &names[0]).unwrap();
 
-        // The second, of another project: signed in, and nothing of the first one's work.
-        assert!(start(&names[1], &two).is_empty());
+        // The second, of another project: signed in, and nothing else of the first: no hook in
+        // the agent's settings, the stray gone from the place. Codex gets its link.
+        let second = start(&names[1], &two, "p2", &[Agent::Claude, Agent::Codex]);
+        assert!(
+            second.busy.is_empty() && second.made == [Agent::Codex],
+            "{second:?}"
+        );
         assert_eq!(
             said(&names[1], &claude("whoami")),
             "made-up-stand-in-not-a-credential"
         );
-        assert_eq!(said(&names[1], &claude("past")), "");
-        // What the runtime tells of it is the mount and the variable, nothing it holds.
+        assert_eq!(said(&names[1], &claude("hooks")), "");
+        assert_eq!(in_place(&names[1]), ".credentials.json");
+        assert_eq!(
+            said(&names[1], "readlink \"$HOME/.codex/auth.json\""),
+            "/opt/align52/signin/codex/auth.json"
+        );
+        // What the runtime tells of it is the mounts, the variable and the label, nothing held.
         let inspect = String::from_utf8(docker(&["inspect", "--", &names[1]]).unwrap()).unwrap();
-        assert!(inspect.contains(&place));
-        assert!(inspect.contains("CLAUDE_CONFIG_DIR=/opt/align52/signin/claude"));
-        assert!(!inspect.contains("made-up") && !inspect.contains("project one"));
+        assert!(inspect.contains(&place) && inspect.contains(&codex_place));
+        assert!(inspect.contains("CLAUDE_SECURESTORAGE_CONFIG_DIR=/opt/align52/signin/claude"));
+        assert!(inspect.contains("\"com.align52.sandbox.project\": \"p2\""));
+        assert!(!inspect.contains("made-up") && !inspect.contains("stand-in-hook"));
+
+        // While it is open, a sandbox of another project does without, and is not signed in.
+        let third = start(&names[2], &one, "p1", &[Agent::Claude]);
+        assert_eq!(third.busy, [Agent::Claude]);
+        assert!(third.mounts.is_empty());
+        assert_eq!(said(&names[2], &claude("whoami")), "not signed in");
+        assert_eq!(
+            said(
+                &names[2],
+                "[ -e /opt/align52/signin/claude ] && echo there || echo none"
+            ),
+            "none"
+        );
+        container::remove_container(rt, &names[2]).unwrap();
+
+        // One of the same project shares the place, and clears nothing of the open one's.
+        said(
+            &names[1],
+            "touch /opt/align52/signin/claude/.storage-write.lock",
+        );
+        let fourth = start(&names[3], &two, "p2", &[Agent::Claude]);
+        assert_eq!(fourth.mounts.len(), 1);
+        assert!(!fourth.mounts[0].alone);
+        assert_eq!(
+            said(&names[3], &claude("whoami")),
+            "made-up-stand-in-not-a-credential"
+        );
+        assert_eq!(
+            in_place(&names[3]),
+            ".credentials.json\n.storage-write.lock"
+        );
+        container::remove_container(rt, &names[3]).unwrap();
+
         // Kept: Settings sees it. Open: it cannot be removed, and the person is told why.
         assert_eq!(
             kept(rt).iter().map(|k| k.agent).collect::<Vec<_>>(),
-            ["claude"]
+            ["claude", "codex"]
         );
         let refused = remove(rt, data.path(), Agent::Claude).unwrap_err();
         assert_eq!(refused, "An open sandbox uses it. End that sandbox first.");
 
-        // The sweep takes the sandbox and leaves the sign-in.
+        // A program turns the sign-in into a link while its sandbox is open; the sweep takes
+        // the sandbox and leaves the place; the next start removes the link without following it.
+        said(
+            &names[1],
+            "rm -f /opt/align52/signin/claude/.credentials.json && ln -s /work/.align52-probe /opt/align52/signin/claude/.credentials.json",
+        );
         let report = container::sweep_labelled(rt, tag, &Default::default()).unwrap();
         assert_eq!(report.removed_containers, [names[1].clone()]);
         let shared = Shared::default();
@@ -721,14 +1050,23 @@ esac
         let swept = shared.sweep(rt, data.path());
         assert!(!swept.contains(&place), "{swept:?}");
         assert_eq!(volume_state(rt, &place), Volume::Ours);
+        let fifth = start(&names[4], &one, "p1", &[Agent::Claude]);
+        assert!(fifth.mounts[0].alone);
+        assert_eq!(in_place(&names[4]), "");
+        assert_eq!(said(&names[4], &claude("whoami")), "not signed in");
+        container::remove_container(rt, &names[4]).unwrap();
 
         // Removed: the next sandbox's agent asks to sign in again.
         remove(rt, data.path(), Agent::Claude).unwrap();
+        remove(rt, data.path(), Agent::Codex).unwrap();
         assert_eq!(volume_state(rt, &place), Volume::Missing);
         assert!(kept(rt).is_empty());
-        assert_eq!(start(&names[2], &one), [Agent::Claude]);
-        assert_eq!(said(&names[2], &claude("whoami")), "not signed in");
-        container::remove_container(rt, &names[2]).unwrap();
+        assert_eq!(
+            start(&names[5], &one, "p1", &[Agent::Claude]).made,
+            [Agent::Claude]
+        );
+        assert_eq!(said(&names[5], &claude("whoami")), "not signed in");
+        container::remove_container(rt, &names[5]).unwrap();
         remove(rt, data.path(), Agent::Claude).unwrap();
     }
 }

@@ -3,7 +3,7 @@
 // puts the key on each request, and the sandbox never holds it. The window only ever writes the key and is told
 // whether one is kept: no call returns it. No DOM here: sandbox-key.tsx draws the row and the strip from these words.
 import { Strips } from './strips.ts';
-import { signInKeptLine } from './sandbox-signin.ts';
+import { signInBusyLine, signInKeptLine } from './sandbox-signin.ts';
 
 /** The one provider whose key goes through Align52 for now. */
 export const PROVIDER = 'anthropic';
@@ -88,13 +88,25 @@ export function noteSignInKept(target: string, name: string | null | undefined) 
   if (name) signInDue.set(target, name);
 }
 
+/** The sandboxes that started while one of another project had their agent's kept sign-in open, by environment. */
+const signInBusyDue = new Map<string, string>();
+
+/** At this sandbox's start a sandbox of another project had the place `name` keeps its sign-in in open, so `name`
+ *  signs in for this sandbox alone (`host.sandbox_start` `signin_busy`; never beside `key_through`). */
+export function noteSignInBusy(target: string, name: string | null | undefined) {
+  if (name) signInBusyDue.set(target, name);
+}
+
 /** The sandbox's pane shows its terminal: the line is told there once, and leaves by itself after about six seconds or
  *  when the person types. The key's line goes before the sign-in's: the two are never told for one sandbox. */
 export function considerKeyThrough(target: string) {
-  const provider = due.get(target), name = signInDue.get(target);
+  const provider = due.get(target), name = signInDue.get(target), busy = signInBusyDue.get(target);
   due.delete(target);
   signInDue.delete(target);
-  const line = provider !== undefined ? keyThrough(provider) : name !== undefined ? signInKeptLine(name) : undefined;
+  signInBusyDue.delete(target);
+  const line = provider !== undefined ? keyThrough(provider)
+    : name !== undefined ? signInKeptLine(name)
+    : busy !== undefined ? signInBusyLine(busy) : undefined;
   if (line) keyStrips.tell(target, line);
 }
 

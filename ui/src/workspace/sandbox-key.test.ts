@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { KEEP, NAME, REMOVE, USES_KEY, considerKeyThrough, keyCore, keyFootLine, keyHint, keyMark, keyStrips, keyThrough, noteKeyThrough, noteSignInKept, usesKey } from './sandbox-key.ts';
-import { SIGNIN_KEPT, SIGNIN_REMOVE, signInHint, signInKeptLine, signInRow, signInRows } from './sandbox-signin.ts';
+import { KEEP, NAME, REMOVE, USES_KEY, considerKeyThrough, keyCore, keyFootLine, keyHint, keyMark, keyStrips, keyThrough, noteKeyThrough, noteSignInBusy, noteSignInKept, usesKey } from './sandbox-key.ts';
+import { SIGNIN_KEPT, SIGNIN_REMOVE, signInBusyLine, signInHint, signInKeptLine, signInRow, signInRows } from './sandbox-signin.ts';
 import { askWords } from './sandbox-ask.ts';
 
 test('a start uses the kept key only when its line was shown before it, on the sheet and on the ask alike', () => {
@@ -113,9 +113,26 @@ test('a kept sign-in in Settings says what it is, who can read it, and what remo
   assert.equal(signInRow(claude.name), 'Claude Code sign-in');
   assert.equal(SIGNIN_KEPT, 'Kept for every sandbox');
   assert.equal(SIGNIN_REMOVE, 'Remove from sandboxes');
-  assert.equal(signInHint(claude), 'Every program in a sandbox here can read it. Removing it makes the next sandbox ask Claude Code to sign in again; open sandboxes must end first. It does not end the sign-in at Anthropic.');
+  assert.equal(signInHint(claude), 'Every program in a sandbox here can read it and replace it: the next sandbox’s Claude Code works on whatever sign-in is there. Removing it makes the next sandbox ask Claude Code to sign in again; open sandboxes must end first. It does not end the sign-in at Anthropic.');
   assert.ok(signInHint({ agent: 'codex', name: 'Codex', runtime: 'docker' }).endsWith('It does not end the sign-in at OpenAI.'));
   // One row per agent, whichever runtimes keep one.
   assert.deepEqual(signInRows([claude, { ...claude, runtime: 'podman' }]).map((k) => k.runtime), ['docker']);
   assert.deepEqual(signInRows([]), []);
+});
+
+test('a sandbox that started while another project’s sandbox had the kept sign-in open says once that its sign-in is its own', () => {
+  noteSignInBusy('sb-busy', 'Codex');
+  considerKeyThrough('sb-busy');
+  assert.deepEqual(keyStrips.shown('sb-busy')?.value, signInBusyLine('Codex'));
+  assert.equal(signInBusyLine('Codex').title, 'Codex signs in for this sandbox only');
+  assert.equal(signInBusyLine('Codex').sub, 'A sandbox of another project has the kept sign-in open.');
+  keyStrips.dropWhere(() => true);
+  considerKeyThrough('sb-busy');
+  assert.equal(keyStrips.shown('sb-busy'), undefined);
+  // The key goes first here too.
+  noteKeyThrough('sb-busy-key', 'anthropic');
+  noteSignInBusy('sb-busy-key', 'Claude Code');
+  considerKeyThrough('sb-busy-key');
+  assert.deepEqual(keyStrips.shown('sb-busy-key')?.value, keyThrough('anthropic'));
+  keyStrips.dropWhere(() => true);
 });
