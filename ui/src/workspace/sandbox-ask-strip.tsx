@@ -6,15 +6,21 @@
 import { Key } from '../kit/key.tsx';
 import type { SandboxNetwork } from '../../../core/proto/protocol.ts';
 import { askWords } from './sandbox-ask.ts';
+import { usesKey } from './sandbox-key.ts';
+import { useKeyKept } from './sandbox-key.tsx';
 import { FootStrip } from './strip.tsx';
 
-/** The ask, by the names of its agent and project. Its second line wraps: what the sandbox reaches is never cut. */
-export function SandboxAskStrip({ agent, project, network, onOpen, onClose }: {
-  agent: string; project: string; network: SandboxNetwork; onOpen: () => void; onClose: () => void;
+/** The ask, by the names of its agent and project. Its second line wraps: what the sandbox reaches is never cut. When a
+ *  key for sandboxes is kept and this sandbox would get it (`agentId`, its network), it says so before the start, and
+ *  only then does its key start the sandbox with the kept key (`onOpen(true)`). */
+export function SandboxAskStrip({ agent, agentId, project, network, onOpen, onClose }: {
+  agent: string; agentId: string; project: string; network: SandboxNetwork; onOpen: (useKey: boolean) => void; onClose: () => void;
 }) {
-  const w = askWords(agent, project, network);
+  const kept = useKeyKept(usesKey(agentId, network, true));
+  const keyed = usesKey(agentId, network, kept);
+  const w = askWords(agent, project, network, keyed);
   return (
     <FootStrip tone="asks" title={w.title} sub={w.sub} wrap onClose={onClose} closeHint={w.close}
-      keys={<Key rank="primary" title={w.openHint} onClick={onOpen}>{w.open}</Key>} />
+      keys={<Key rank="primary" title={w.openHint} onClick={() => onOpen(keyed)}>{w.open}</Key>} />
   );
 }
