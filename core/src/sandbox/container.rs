@@ -696,8 +696,8 @@ enum Watched {
 /// ends as stalled. There is no limit on the whole: with its progress and a stop on screen, the
 /// person on a slow line decides. Docker without a terminal says nothing while one part
 /// downloads: the largest part of the companion's image is about 50 MB, so a line below about
-/// 1.3 Mbit/s would reach this.
-const COMPANION_SILENCE: Duration = Duration::from_secs(300);
+/// 0.45 Mbit/s would reach this.
+const COMPANION_SILENCE: Duration = Duration::from_secs(15 * 60);
 
 struct Pulling {
     ticket: Uuid,
@@ -1894,7 +1894,7 @@ mod tests {
         assert!(fetches.current.lock().unwrap().is_none());
         assert_eq!(
             stalled(Runtime::Docker, COMPANION_SILENCE),
-            "the download stalled: Docker said nothing new for 5 minutes"
+            "the download stalled: Docker said nothing new for 15 minutes"
         );
         let said = download_failed(
             Runtime::Podman,
@@ -1902,7 +1902,7 @@ mod tests {
             &stalled(Runtime::Podman, COMPANION_SILENCE),
         );
         assert!(
-            said.contains("(the download stalled: Podman said nothing new for 5 minutes). Check"),
+            said.contains("(the download stalled: Podman said nothing new for 15 minutes). Check"),
             "{said}"
         );
     }
