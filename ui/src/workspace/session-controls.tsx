@@ -5,7 +5,7 @@ import { sessionWeekly, type Placed } from './accounts.ts';
 import { useFarLimits } from './far-limits.ts';
 import { I } from '../ui.tsx';
 import { MenuChip, pendingPref } from './form.tsx';
-import { sessionChoice, modelList, nearestPoint, sliderPlace, switchModel, type AgentChoices, type ModelOption, type SessionPick } from './session-choice.ts';
+import { sessionChoice, modelList, nearestPoint, shownChoice, sliderPlace, switchModel, type AgentChoices, type ModelOption, type SessionPick } from './session-choice.ts';
 import { useUsageView } from './statistics.tsx';
 import { percent } from './statistics-read.ts';
 import './session-controls.css';
@@ -34,7 +34,9 @@ export function useSessionChoice(agent: string, persist?: (pick: SessionPick) =>
   const [drafts, setDrafts] = useState<Record<string, SessionPick>>({});
   const saved = useDefaults ? sessionDefaults().find(row => row.agent === agent) : undefined;
   const picked = persist ? saved ?? {} : drafts[agent] ?? {};
-  return selectionFor(agent, choices, saved, picked, persist ?? (pick => setDrafts(rows => ({...rows, [agent]:pick}))));
+  const s = selectionFor(agent, choices, saved, picked, persist ?? (pick => setDrafts(rows => ({...rows, [agent]:pick}))));
+  // A session started in another place gets from here only what is picked here: the keys name nothing else (`shownChoice`).
+  return shownChoice(s, picked, useDefaults);
 }
 
 type Selection = ReturnType<typeof selectionFor>;

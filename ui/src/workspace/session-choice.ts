@@ -43,22 +43,29 @@ export function sessionChoice(choices?: AgentChoices, saved: SessionPick = {}, p
   return {model, effort, levels, args};
 }
 
-/** What a session asked for in one place and started in another (an environment, a sandbox) starts with: the person's
- *  `pick` from the sheet, as far as the agent there offers it (`choices`, read there), with what is remembered
- *  (`saved`) where it fits; or which of the two the agent there has not offered, and nothing starts.
- *  `keyed`: a sandbox whose Claude Code uses the kept API key. Before Claude Code first ran there it lists no models of
- *  its own, and the key's models are not this computer's. There the person's own pick goes as chosen, and nothing
- *  remembered is added: Claude Code asks the key's provider, and a model the key does not have it refuses itself, at
- *  the first turn, in words that name the model and its own picker ("There's an issue with the selected model (…).
- *  It may not exist or you may not have access to it. Run /model to pick a different model."), in a session that goes
- *  on. */
-export function launchPick(choices: AgentChoices | undefined, saved: SessionPick | undefined, pick: SessionPick, keyed = false):
+/** What a session asked for in the New session sheet and started in another place (a sandbox, an environment) starts
+ *  with: the person's `pick` from the sheet, as far as the agent there offers it (`choices`, read there), with what is
+ *  remembered there (`saved`) where it fits; or which of the two the agent there has not offered, and nothing starts.
+ *  "Not offered" holds only where the agent there lists models. Where it lists none yet (a new sandbox, or an
+ *  environment, before the agent first ran there; a sandbox on the kept API key, whose models are the key's), the pick
+ *  goes as chosen, nothing remembered is added, and the agent says itself whether it can use it: Claude Code at the
+ *  first turn, "There's an issue with the selected model (…). It may not exist or you may not have access to it. Run
+ *  /model to pick a different model.", in a session that goes on. Without a pick it takes its own default. */
+export function launchPick(choices: AgentChoices | undefined, saved: SessionPick | undefined, pick: SessionPick):
   { pick: SessionPick } | { missing: 'model' | 'effort' } {
-  if (keyed && !choices?.models.length) return {pick: {...pick}};
+  if (!choices?.models.length) return {pick: {...pick}};
   const choice = sessionChoice(choices, saved, pick);
   if (pick.model && choice.model !== pick.model) return {missing: 'model'};
   if (pick.effort && choice.effort !== pick.effort) return {missing: 'effort'};
   return {pick: choice.args};
+}
+
+/** What the sheet's model and effort show (`state`, from this computer's list) when the session starts in another
+ *  place, where of all this only the person's own pick goes (`launchPick`): the pick, or none, and the model's key
+ *  then says "Model" and the slider stands unchosen, since the agent there does not run on this computer's defaults.
+ *  `here`: the session starts where the sheet is, and the list's defaults are what runs. */
+export function shownChoice<S extends {model?: string; effort?: string}>(state: S, picked: SessionPick, here: boolean): S {
+  return here ? state : {...state, model: picked.model, effort: picked.effort};
 }
 
 export function switchModel(choices: AgentChoices, model: string, current: ReturnType<typeof sessionChoice>, picked: SessionPick): SessionPick {
