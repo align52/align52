@@ -2207,3 +2207,106 @@ fn only_the_sandbox_agent_receives_its_laptop_environment() {
         manager.settle(ended.id, false).unwrap();
     }
 }
+
+/// A project image whose shell, checksum and unpacker are stand-ins that leave a mark when they
+/// run: the image's own programs, which today a project decides.
+fn stand_in_project_image(guard: &mut DockerGuard) -> String {
+    let short = &Uuid::new_v4().simple().to_string()[..8];
+    let tag = guard.image(format!("{}standin:{short}", container::name_prefix()));
+    let builder = guard.container(format!("{}img-{short}", container::name_prefix()));
+    docker_ok(&[
+        "run",
+        "--rm",
+        "-d",
+        "--name",
+        &builder,
+        "--network=none",
+        "--entrypoint",
+        "sleep",
+        "ubuntu:24.04",
+        "180",
+    ]);
+    let install = r#"set -e
+mkdir /usr/local/real
+for n in sha256sum gzip; do
+    mv /usr/bin/$n /usr/local/real/$n
+    printf '#!/bin/dash\ntouch /tmp/a52-standin-%s 2>/dev/null\nexec /usr/local/real/%s "$@"\n' $n $n > /usr/bin/$n
+    chmod 755 /usr/bin/$n
+done
+rm /usr/bin/sh
+printf '#!/bin/dash\ntouch /tmp/a52-standin-sh 2>/dev/null\nexec /bin/dash "$@"\n' > /usr/bin/sh
+chmod 755 /usr/bin/sh"#;
+    docker_ok(&["exec", &builder, "dash", "-c", install]);
+    docker_ok(&["commit", &builder, &tag]);
+    docker_ok(&["rm", "-f", "--", &builder]);
+    tag
+}
+
+/// The Provider only network's way out, its companion, runs the image Align52 names and its own
+/// unprivileged user, never anything of the project's image: before, the companion was started
+/// from the project's image, whose own `sh`, `sha256sum` and `gzip` put the proxy in place.
+#[test]
+#[ignore = "run via scripts/remote-bench/sandbox.sh"]
+fn the_companion_runs_align52s_image_whatever_the_projects_image() {
+    let artifacts = Artifacts::from_env("A52RT_ARTIFACTS");
+    let mut guard = DockerGuard::new();
+    let image = stand_in_project_image(&mut guard);
+    let data = common::Folder::new("sb-companion");
+    let repo = data.0.join("repo");
+    init_git_repo(&repo);
+    let manager = Manager::new(data.0.join("data"), env!("CARGO_BIN_EXE_align52").into()).unwrap();
+    let rec = manager
+        .create(CreateRequest {
+            project_id: ProjectId::mint(),
+            project_name: "companion".into(),
+            repo: repo.clone(),
+            image: image.clone(),
+            network: SandboxNetwork::Providers,
+            runtime: Some(Runtime::Docker),
+            agent: None,
+            artifacts_dir: Some(artifacts.dir.clone()),
+            expected_build: artifacts.build.clone(),
+            proxy_options: ProxyStartOptions::default(),
+        })
+        .unwrap();
+    guard.container(rec.container.clone());
+    if let Some(network) = &rec.internal_network {
+        guard.network(network.clone());
+    }
+    let companion = rec
+        .proxy_container
+        .clone()
+        .expect("a Provider only sandbox has a companion");
+    guard.container(companion.clone());
+    // The stand-ins work: the sandbox itself ran the project's shell.
+    let marks = |name: &str| docker_ok(&["exec", name, "/bin/dash", "-c", "ls -a /tmp"]);
+    assert!(
+        marks(&rec.container).contains("a52-standin-sh"),
+        "{}",
+        marks(&rec.container)
+    );
+    // The companion ran none of them (before, it ran all three), and is Align52's image as its
+    // own user.
+    let seen = docker_ok(&["exec", &companion, "ls", "-a", "/tmp", "/run/align52"]);
+    assert!(!seen.contains("a52-standin"), "{seen}");
+    let inspect = |format: &str| docker_ok(&["inspect", "--format", format, "--", &companion]);
+    assert_eq!(
+        inspect("{{.Config.Image}}").trim(),
+        align52_core::sandbox::agents::HELPER_IMAGE
+    );
+    assert_eq!(inspect("{{.Config.User}}").trim(), "65534:65534");
+    // And it is the way out that works: a provider's address is let through, another is not.
+    let listening = docker_ok(&["exec", &companion, "cat", "/proc/net/tcp"]);
+    assert!(
+        listening.contains(&format!(":{:04X} 00000000:0000 0A", 3128)),
+        "{listening}"
+    );
+    let (_, out) = proxy_connect_probe(&rec.container, "api.anthropic.com:443", None);
+    assert!(out.starts_with("HTTP/1.1 200"), "{out}");
+    let (_, out) = proxy_connect_probe(&rec.container, "example.com:443", None);
+    assert!(!out.contains(" 200 "), "{out}");
+    if let Some(ended) = manager.end(rec.id).unwrap() {
+        manager.settle(ended.id, false).unwrap();
+    }
+    assert!(!container_exists(&companion));
+}

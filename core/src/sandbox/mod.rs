@@ -453,8 +453,6 @@ impl Manager {
                     id,
                     &self.app_tag,
                     &short,
-                    &req.image,
-                    &user,
                     artifacts,
                     &req.expected_build,
                     &req.proxy_options,
@@ -480,7 +478,8 @@ impl Manager {
                 worktree: PathBuf::from(&workdir.path),
                 git_mask,
                 // On Linux what the sandbox writes into `/work` belongs to the project folder's
-                // owner; the companion proxy keeps the image's user.
+                // owner. The companion proxy is Align52's image as its own user
+                // (`container::COMPANION_USER`), never this one.
                 user: container::owner(runtime, Path::new(&workdir.path)).apply(user),
                 network: req.network,
                 provider_proxy,
@@ -495,13 +494,16 @@ impl Manager {
                 run_spec.provider_proxy,
                 Some(container::ProxyRoute::Socket { .. })
             ) {
-                // The verified executable lives on the companion's read-only mount.
-                let script = "set -eu; fifo=/tmp/.align52-egress-ready; mkfifo \"$fifo\"; /run/align52-egress/align52 sandbox-proxy --relay --listen 127.0.0.1:3128 --ready-file \"$fifo\" </dev/null >/dev/null 2>&1 & read -r ready <\"$fifo\"; rm -f \"$fifo\"; test \"$ready\" = 'A52 PROXY READY'";
+                // The verified executable lives on the companion's read-only mount. The relay
+                // says ready only after one connect to the companion worked; otherwise it says
+                // why, and that is the start's reason (`proxy::relay`).
+                let script = "set -eu; fifo=/tmp/.align52-egress-ready; mkfifo \"$fifo\"; /run/align52-egress/align52 sandbox-proxy --relay --listen 127.0.0.1:3128 --ready-file \"$fifo\" </dev/null >/dev/null 2>&1 & read -r ready <\"$fifo\"; rm -f \"$fifo\"; [ \"$ready\" = 'A52 PROXY READY' ] || { printf '%s\\n' \"${ready#A52 PROXY FAILED }\" >&2; exit 1; }";
                 container::run_cmd(
                     container::runtime_program(runtime),
                     &["exec", "--", &container_name, "sh", "-ec", script],
                     std::time::Duration::from_secs(30),
-                )?;
+                )
+                .map_err(|e| format!("The sandbox could not start: {e}."))?;
             }
 
             let created = SystemTime::now()

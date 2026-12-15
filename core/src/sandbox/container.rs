@@ -479,20 +479,27 @@ pub fn build_internal_network_args(
     args
 }
 
-/// Pure argv builder for starting the companion egress-proxy container.
+/// The companion's own user: no user of any image's, and no privilege.
+pub const COMPANION_USER: (u32, u32) = (65534, 65534);
+
+/// Pure argv builder for starting the companion egress-proxy container. It
+/// runs the image Align52 names ([`super::agents::HELPER_IMAGE`]) as
+/// [`COMPANION_USER`], never the project's image: everything that puts the
+/// proxy in place and runs it (its shell, `sha256sum`, `gzip`) is then
+/// Align52's choice, not the project's.
 pub fn build_proxy_run_args(
     runtime: Runtime,
     id: Uuid,
     app_tag: &str,
     proxy_name: &str,
     internal_net: &str,
-    image: &str,
-    user: &ResolvedUser,
 ) -> Vec<String> {
-    let mut args = vec![
+    let (uid, gid) = COMPANION_USER;
+    vec![
         runtime_program(runtime).into(),
         "run".into(),
-        "--pull=never".into(),
+        // Align52's own image, pulled the first time it is missing.
+        "--pull=missing".into(),
         "--log-driver=none".into(),
         "-d".into(),
         "--rm".into(),
@@ -516,25 +523,36 @@ pub fn build_proxy_run_args(
         "--cpus=1".into(),
         "--pids-limit=128".into(),
         "--tmpfs".into(),
-        format!(
-            "/run/align52:rw,exec,nosuid,nodev,size=256m,mode=0700,uid={},gid={}",
-            user.uid, user.gid
-        ),
+        format!("/run/align52:rw,exec,nosuid,nodev,size=256m,mode=0700,uid={uid},gid={gid}"),
         "--tmpfs".into(),
         "/tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777".into(),
-    ];
-    if let Some(u) = &user.explicit_user {
-        args.push("--user".into());
-        args.push(u.clone());
-    }
-    args.extend([
+        "--user".into(),
+        format!("{uid}:{gid}"),
         "--entrypoint".into(),
         "sh".into(),
-        image.into(),
+        super::agents::HELPER_IMAGE.into(),
         "-c".into(),
         KEEP_ALIVE_SH.into(),
-    ]);
-    args
+    ]
+}
+
+/// How long the companion's image may take to download the first time.
+const COMPANION_PULL_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// The companion's image is downloaded on its own, before the companion starts, the first time
+/// it is missing: with its own time limit, and, if it fails, a sentence that says what was
+/// fetched, why, and the runtime's own reason (offline, for one), not a start that timed out.
+fn fetch_companion_image(runtime: Runtime) -> Result<(), String> {
+    let prog = runtime_program(runtime);
+    let image = super::agents::HELPER_IMAGE;
+    if run_cmd(prog, &["image", "inspect", "--", image], CMD_TIMEOUT).is_ok() {
+        return Ok(());
+    }
+    run_cmd(prog, &["pull", "--", image], COMPANION_PULL_TIMEOUT)
+        .map(drop)
+        .map_err(|e| {
+            format!("Could not download {image}, the image of the sandbox's egress proxy: {e}")
+        })
 }
 
 /// Ensures the read-only empty file `<data>/sandbox/.git-mask` exists.
@@ -791,14 +809,13 @@ pub fn start_provider_proxy(
     id: Uuid,
     app_tag: &str,
     short: &str,
-    image: &str,
-    user: &ResolvedUser,
     artifacts_dir: &Path,
     expected_build: &str,
     opts: &ProxyStartOptions,
     full: bool,
 ) -> Result<StartedProxy, String> {
     let manifest = load_manifest(artifacts_dir, expected_build)?;
+    fetch_companion_image(runtime)?;
     let prefix = name_prefix();
     let net_name = format!("{prefix}net-{short}");
     let proxy_name = format!("{prefix}px-{short}");
@@ -817,8 +834,7 @@ pub fn start_provider_proxy(
             // Podman internal bridges still expose their host gateway. Only
             // the trusted companion has a network interface. An anonymous
             // volume carries one Unix socket and the verified relay binary.
-            let mut args =
-                build_proxy_run_args(runtime, id, app_tag, &proxy_name, bridge, image, user);
+            let mut args = build_proxy_run_args(runtime, id, app_tag, &proxy_name, bridge);
             args.splice(
                 2..2,
                 [
@@ -869,8 +885,7 @@ pub fn start_provider_proxy(
         .map_err(|e| format!("Could not create sandbox network: {e}"))?;
 
     let setup = (|| -> Result<StartedProxy, String> {
-        let run_args =
-            build_proxy_run_args(runtime, id, app_tag, &proxy_name, &net_name, image, user);
+        let run_args = build_proxy_run_args(runtime, id, app_tag, &proxy_name, &net_name);
         run_cmd(&run_args[0], &as_strs(&run_args[1..]), RUN_TIMEOUT)
             .map_err(|e| format!("Could not start sandbox egress proxy: {e}"))?;
 
@@ -1607,6 +1622,33 @@ mod tests {
     #[test]
     fn a_container_is_removed_with_its_anonymous_volumes() {
         assert_eq!(REMOVE, ["rm", "-f", "-v", "--"]);
+    }
+
+    /// The companion is Align52's image as its own unprivileged user, whatever the project's
+    /// image; the proof that runs it is in `core/tests/sandbox.rs`.
+    #[test]
+    fn the_companion_runs_align52s_image_as_its_own_user() {
+        for runtime in [Runtime::Docker, Runtime::Podman] {
+            let args = build_proxy_run_args(runtime, Uuid::nil(), "a52dev", "px", "net");
+            let at = args.iter().position(|a| a == "--entrypoint").unwrap();
+            assert_eq!(
+                args[at + 1..at + 3],
+                ["sh", super::super::agents::HELPER_IMAGE]
+            );
+            let user = args.iter().position(|a| a == "--user").unwrap();
+            assert_eq!(args[user + 1], "65534:65534");
+            assert!(args.contains(&"--pull=missing".to_owned()));
+            assert!(
+                !args
+                    .iter()
+                    .any(|a| a == "--pull=never" || a == "--privileged")
+            );
+            let tmpfs = args
+                .iter()
+                .find(|a| a.starts_with("/run/align52:"))
+                .unwrap();
+            assert!(tmpfs.ends_with("uid=65534,gid=65534"), "{tmpfs}");
+        }
     }
 
     /// A sandbox's folder and its mask are canonical paths, and a mount flag refuses the `\\?\`

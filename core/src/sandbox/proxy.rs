@@ -23,6 +23,8 @@ const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub const READY_LINE: &str = "A52 PROXY READY";
+/// What a relay that cannot reach its companion says in place of [`READY_LINE`], with why.
+pub const FAILED_LINE: &str = "A52 PROXY FAILED";
 
 #[derive(Clone, Debug)]
 pub struct ProxyConfig {
@@ -194,12 +196,65 @@ pub fn run_cli(args: Vec<std::ffi::OsString>) -> Result<(), String> {
 }
 
 fn ready(config: &ProxyConfig) -> io::Result<()> {
+    say(config, READY_LINE)
+}
+
+/// One line to whoever waits on the ready file: [`READY_LINE`], or [`FAILED_LINE`] and why.
+fn say(config: &ProxyConfig, line: &str) -> io::Result<()> {
     if let Some(path) = &config.ready_file {
         let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
-        writeln!(file, "{READY_LINE}")?;
+        writeln!(file, "{line}")?;
         file.flush()?;
     }
     Ok(())
+}
+
+/// Where the companion listens on Podman: a socket in a volume mounted into this companion and,
+/// read-only, into its one sandbox, and into nothing else.
+#[cfg(unix)]
+const SOCKET: &str = "/run/align52-egress/proxy.sock";
+
+/// Binds the companion's socket so that the sandbox's user can connect to it. The companion runs
+/// as its own user and under `umask 077`, so the socket would be its user's alone, and the sandbox's
+/// relay, another user, would be refused every connect. 0666 lets any user connect; the volume
+/// it is in is mounted only into this companion and, read-only, into this one sandbox.
+#[cfg(unix)]
+fn bind_socket(path: &std::path::Path) -> io::Result<tokio::net::UnixListener> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let listener = tokio::net::UnixListener::bind(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666))?;
+    Ok(listener)
+}
+
+/// The sandbox's relay: it listens where the sandbox's programs find their proxy and carries each
+/// connection to the companion's socket. It says ready only after one connect to that socket worked,
+/// so a way out that does not work stops the sandbox's start with its reason, instead of a sandbox
+/// that starts and then cannot reach its provider.
+#[cfg(unix)]
+async fn relay(config: ProxyConfig, socket: &std::path::Path) -> io::Result<()> {
+    use tokio::net::UnixStream;
+    let permits = Arc::new(Semaphore::new(MAX_TUNNELS));
+    let tcp = TcpListener::bind(config.listen).await?;
+    if let Err(e) = UnixStream::connect(socket).await {
+        let why = format!("the sandbox cannot reach its egress proxy ({e})");
+        let _ = say(&config, &format!("{FAILED_LINE} {why}"));
+        return Err(io::Error::new(e.kind(), why));
+    }
+    ready(&config)?;
+    let socket = socket.to_owned();
+    loop {
+        let (mut client, _) = tcp.accept().await?;
+        let Ok(permit) = permits.clone().try_acquire_owned() else {
+            continue;
+        };
+        let socket = socket.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            if let Ok(mut server) = UnixStream::connect(&socket).await {
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
+            }
+        });
+    }
 }
 
 pub async fn serve(config: ProxyConfig) -> io::Result<()> {
@@ -210,26 +265,11 @@ pub async fn serve(config: ProxyConfig) -> io::Result<()> {
 
 #[cfg(unix)]
 async fn socket_proxy(config: ProxyConfig, relay: bool) -> io::Result<()> {
-    use tokio::net::{UnixListener, UnixStream};
-    const SOCKET: &str = "/run/align52-egress/proxy.sock";
-    let permits = Arc::new(Semaphore::new(MAX_TUNNELS));
     if relay {
-        let tcp = TcpListener::bind(config.listen).await?;
-        ready(&config)?;
-        loop {
-            let (mut client, _) = tcp.accept().await?;
-            let Ok(permit) = permits.clone().try_acquire_owned() else {
-                continue;
-            };
-            tokio::spawn(async move {
-                let _permit = permit;
-                if let Ok(mut server) = UnixStream::connect(SOCKET).await {
-                    let _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
-                }
-            });
-        }
+        return self::relay(config, std::path::Path::new(SOCKET)).await;
     }
-    let listener = UnixListener::bind(SOCKET)?;
+    let permits = Arc::new(Semaphore::new(MAX_TUNNELS));
+    let listener = bind_socket(std::path::Path::new(SOCKET))?;
     ready(&config)?;
     let config = Arc::new(config);
     loop {
@@ -457,6 +497,58 @@ async fn write_error(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The companion runs as its own user under `umask 077`; its socket is still one the
+    /// sandbox's user, another user, can connect to.
+    #[cfg(unix)]
+    #[test]
+    fn the_companions_socket_is_one_the_sandboxs_user_can_connect_to() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("proxy.sock");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _listener = rt.block_on(async { bind_socket(&path) }).unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o666, "{mode:o}");
+    }
+
+    /// A relay that cannot reach its companion's socket says why in place of ready, and stops.
+    #[cfg(unix)]
+    #[test]
+    fn the_relay_does_not_say_ready_when_it_cannot_reach_its_companion() {
+        let dir = tempfile::tempdir().unwrap();
+        let ready_file = dir.path().join("ready");
+        std::fs::write(&ready_file, "").unwrap();
+        let config = ProxyConfig {
+            full: false,
+            listen: "127.0.0.1:0".parse().unwrap(),
+            ready_file: Some(ready_file.clone()),
+            allow_extra: Vec::new(),
+            allow_private_for_extra: false,
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let ended = rt.block_on(async {
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                relay(config, &dir.path().join("absent.sock")),
+            )
+            .await
+        });
+        let failed = ended.expect("the relay stops at once").unwrap_err();
+        assert!(
+            failed.to_string().contains("cannot reach its egress proxy"),
+            "{failed}"
+        );
+        let said = std::fs::read_to_string(&ready_file).unwrap();
+        assert!(said.starts_with(FAILED_LINE), "{said}");
+        assert!(!said.contains(READY_LINE), "{said}");
+    }
 
     #[test]
     fn full_accepts_public_ports_and_refuses_runtime_hostnames() {
