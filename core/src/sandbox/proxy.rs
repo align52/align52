@@ -697,6 +697,7 @@ mod tests {
             "console.anthropic.com",
             "x.platform.claude.com",
             "platform.claude.com.example",
+            "auth.api.openai.org",
         ] {
             assert!(!cfg.permits_authority(host, 443, false), "{host}");
         }

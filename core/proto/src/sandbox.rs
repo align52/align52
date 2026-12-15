@@ -81,11 +81,20 @@ pub const MODEL_PROVIDER_HOSTS: &[&str] = &[
     // Anthropic / Claude Code
     "api.anthropic.com",
     // Claude Code's sign-in made in a sandbox: it exchanges the browser's code for its token and
-    // renews it at `https://platform.claude.com/v1/oauth/token` (its program, 2.1.347). The
-    // pages of the sign-in open in the person's browser, not from the sandbox.
+    // renews it at `https://platform.claude.com/v1/oauth/token`, and asks for the account at
+    // `https://api.anthropic.com/api/oauth/profile` (its program in the shared install,
+    // `.local/share/claude/versions/2.1.347`, Claude Code 2.1.347). Its pages
+    // (`https://claude.com/cai/oauth/authorize`, `https://platform.claude.com/oauth/code/success`)
+    // open in the person's browser, not from the sandbox; nothing of `claude.ai` or `claude.com`
+    // is needed from it.
     "platform.claude.com",
     // OpenAI / Codex
     "api.openai.com",
+    // Codex's sign-in made in a sandbox: its issuer, token renewal
+    // (`https://auth.openai.com/oauth/token`) and device sign-in (`/api/accounts/deviceauth/...`)
+    // are all on this host (its program, `vendor/x86_64-unknown-linux-musl/bin/codex` of
+    // `@openai/codex` 0.177.4-linux-x64). Its `auth.api.openai.org` is for an agent's own
+    // identity, not a person's sign-in, and is not added.
     "auth.openai.com",
     "chatgpt.com",
     // Google / Gemini / Antigravity
@@ -228,6 +237,7 @@ mod tests {
             "console.anthropic.com",
             "evil.platform.claude.com",
             "platform.claude.com.evil.test",
+            "auth.api.openai.org",
         ] {
             assert!(!is_allowed_provider_host(not), "{not}");
         }

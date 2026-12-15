@@ -576,6 +576,7 @@ impl Manager {
             let user = container::owner(runtime, Path::new(&workdir.path)).apply(user);
             // Each agent the sandbox runs keeps its own sign-in in its place for every sandbox.
             let kept = signin::wanted(
+                req.network,
                 shared
                     .mounts
                     .iter()

@@ -23,8 +23,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use align52_proto::Uuid;
 use align52_proto::target::Runtime;
+use align52_proto::{SandboxNetwork, Uuid};
 
 use super::agents::{Family, HELPER_IMAGE, LABEL_AGENT};
 use super::container::{self, LABEL_APP, LABEL_ROLE, LABEL_SANDBOX, ResolvedUser};
@@ -124,9 +124,13 @@ pub struct Mount {
 }
 
 /// The agents a sandbox runs that keep their sign-in, each once: those it gets from a shared
-/// install and those its image brings. A sandbox without such an agent gets no place.
-pub fn wanted(families: impl IntoIterator<Item = Family>) -> Vec<Agent> {
+/// install and those its image brings. A sandbox without such an agent gets no place, nor does
+/// one without a network: no sign-in can be made or used there, and its way out carries nothing.
+pub fn wanted(network: SandboxNetwork, families: impl IntoIterator<Item = Family>) -> Vec<Agent> {
     let mut agents = Vec::new();
+    if network == SandboxNetwork::None {
+        return agents;
+    }
     for agent in families.into_iter().filter_map(Agent::of) {
         if !agents.contains(&agent) {
             agents.push(agent);
@@ -473,16 +477,22 @@ mod tests {
         assert!(lines.contains("[ ! -e \"/opt/align52/signin/codex/history.jsonl\" ] && [ ! -L \"/opt/align52/signin/codex/history.jsonl\" ]"));
     }
 
-    /// No agent that keeps a sign-in, no place: a sandbox with only OpenCode, or none, gets none.
+    /// No agent that keeps a sign-in, no place: a sandbox with only OpenCode, or none, gets none;
+    /// nor does a sandbox without a network.
     /// One agent from both its image and a shared install gets one.
     #[test]
     fn no_kept_place_without_an_agent() {
-        assert!(wanted([]).is_empty());
-        assert!(wanted([Family::OpenCode]).is_empty());
-        assert_eq!(
-            wanted([Family::Claude, Family::OpenCode, Family::Claude]),
-            vec![Agent::Claude]
-        );
+        use SandboxNetwork::{Full, Providers};
+        assert!(wanted(Providers, []).is_empty());
+        assert!(wanted(Providers, [Family::OpenCode]).is_empty());
+        for network in [Providers, Full] {
+            assert_eq!(
+                wanted(network, [Family::Claude, Family::OpenCode, Family::Claude]),
+                vec![Agent::Claude]
+            );
+        }
+        // No network, no sign-in made or used there: no place.
+        assert!(wanted(SandboxNetwork::None, [Family::Claude, Family::Codex]).is_empty());
         assert!(mount_args(&[], &user(0), 1).is_empty());
         assert!(start_lines(&[]).is_empty());
     }
@@ -644,7 +654,7 @@ esac
             keep_id: false,
         });
         let start = |name: &str, work: &str| {
-            let (signins, made) = prepare(rt, data.path(), tag, &wanted([Family::Claude]), &user);
+            let (signins, made) = prepare(rt, data.path(), tag, &[Agent::Claude], &user);
             let spec = WorkspaceRunSpec {
                 limits: WorkspaceLimits::from_capacity(4 << 30, 4).unwrap(),
                 runtime: rt,
