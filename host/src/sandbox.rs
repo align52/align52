@@ -69,6 +69,8 @@ impl HostSandboxes {
                     rec.image.clone(),
                     rec.network,
                     rec.agent.clone(),
+                    // Whether its agent runs on a key through Align52 is not kept: no sign-in is carried into it.
+                    None,
                 );
             }
             let _ = host.targets.emit_environments(&app);
@@ -295,7 +297,12 @@ impl HostSandboxes {
             name: rec.name.clone(),
             hops: vec![Hop::Docker { container: rec.container.clone(), runtime: rec.runtime }],
         };
-        host.targets.register_sandbox(target, rec.image.clone(), rec.network, rec.agent.clone());
+        // Its agent runs on the key when one was handed to its companion (`create_keyed` hands none without a network
+        // or on a runtime the route does not serve).
+        let keyed = key_through.is_some()
+            && sandbox::key_route::serves(rec.runtime)
+            && rec.network != align52_proto::SandboxNetwork::None;
+        host.targets.register_sandbox(target, rec.image.clone(), rec.network, rec.agent.clone(), Some(keyed));
         let _ = host.targets.emit_environments(app);
         emit_sandboxes(app, manager);
 

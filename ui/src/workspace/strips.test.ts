@@ -87,7 +87,7 @@ test('a page a sandbox asked for says, before and after its key, that its answer
   assert.equal(pageStrip(sandboxed)?.sub, 'It asked in a sandbox, which never opens a page by itself. Nothing was opened.');
   // A return address on the sandbox's own machine: before the key, what to do instead.
   const before = pageStrip({ ...sandboxed, withheld: true });
-  assert.equal(before?.title, 'gh on Sandbox 1 wants to open github.com');
+  assert.equal(before?.title, 'A program in Sandbox 1 wants to open github.com');
   assert.equal(before?.sub, 'Asked in a sandbox: its answer will not reach it. If the page shows a code, paste it into the session.');
   // After “Open in my browser”: the host carried nothing, and the strip stays until the person types.
   const after = pageStrip({ ...sandboxed, kind: 'opened', paste: { port: 8085, taken: false, sandbox: true } });
@@ -96,18 +96,20 @@ test('a page a sandbox asked for says, before and after its key, that its answer
   assert.equal(after?.keep, true);
 });
 
-test('a coding agent’s own sign-in in a sandbox says, before and after its key, that its answer goes into the sandbox, and nothing more', () => {
+test('a coding agent’s own sign-in in a sandbox says, before and after its key, that its answer goes to a program in the sandbox, and nothing more', () => {
+  // The host sends no program name for a sandbox; one that came anyway is never said.
   const asks: PageSaid = { ...base, host: 'claude.com', program: 'claude', environment: 'Sandbox 1', sandbox: true, kind: 'asks', why: 'sandbox', ask: 'q9', signin: 'Claude Code' };
   const before = pageStrip(asks);
-  assert.equal(before?.title, 'claude on Sandbox 1 wants to open claude.com');
-  assert.equal(before?.sub, 'It is the sign-in of Claude Code: its answer goes back into the sandbox.');
+  assert.equal(before?.title, 'A program in Sandbox 1 wants to open claude.com');
+  assert.equal(before?.sub, 'The sign-in page of Claude Code: its answer goes to the program in the sandbox that asked.');
   assert.equal(before?.key, undefined);
-  assert.equal(before?.keyHint, 'Opens claude.com in the browser on this computer. When you finish there, its answer goes into Sandbox 1, to the program that asked.');
+  assert.equal(before?.keyHint, 'Opens claude.com in the browser on this computer. When you finish there, its answer goes to the program in Sandbox 1 that asked.');
   // After “Open in my browser”: carried; the line says where the answer goes and leaves by itself.
   const after = pageStrip({ ...asks, kind: 'opened', paste: null });
   assert.equal(after?.title, 'Opened claude.com in your browser');
-  assert.equal(after?.sub, 'When you finish there, its answer goes into Sandbox 1, to claude.');
+  assert.equal(after?.sub, 'When you finish there, its answer goes to the program in Sandbox 1 that asked.');
   assert.equal(after?.keep, undefined);
+  for (const strip of [before, after]) assert.ok(!JSON.stringify([strip?.title, strip?.sub, strip?.keyHint]).includes('claude on'), strip?.title);
   // Its port taken here: the family's line, as for any environment.
   const taken = pageStrip({ ...asks, kind: 'opened', paste: { port: 54545, taken: true } });
   assert.equal(taken?.sub, 'Its answer does not reach Sandbox 1: another program on this computer holds port 54545 and gets it. If the page shows a code, paste it into the session.');
@@ -116,12 +118,19 @@ test('a coding agent’s own sign-in in a sandbox says, before and after its key
   assert.ok(port?.keyHint?.endsWith('and its answer comes back to Sandbox 1. If that sign-in’s page is still open in your browser, finishing it would send its answer to Sandbox 1 too.'), port?.keyHint);
   // A sandbox with no network: the sign-in cannot finish there, before and after the key, and no code is to be pasted.
   const offline: PageSaid = { ...asks, signin: undefined, offline: 'Claude Code', withheld: true };
-  assert.equal(pageStrip(offline)?.sub, 'It is the sign-in of Claude Code, which cannot finish in a sandbox with no network.');
+  assert.equal(pageStrip(offline)?.sub, 'The sign-in page of Claude Code, which cannot finish in a sandbox with no network.');
   assert.equal(pageStrip(offline)?.keyHint, 'Opens claude.com in the browser on this computer. Its answer does not reach Sandbox 1, which has no network.');
   const gone = pageStrip({ ...offline, kind: 'opened', paste: { port: 54545, taken: false, sandbox: true } });
   assert.equal(gone?.sub, 'Its answer does not reach Sandbox 1, which has no network: the sign-in of Claude Code cannot finish there.');
+  assert.equal(gone?.keep, undefined);
+  // A sandbox on the API key through Align52: withheld, and the lines say why; no code is to be pasted.
+  const keyed: PageSaid = { ...asks, signin: undefined, keyed: 'Claude Code', withheld: true };
+  assert.equal(pageStrip(keyed)?.sub, 'The sign-in page of Claude Code: this sandbox uses the API key, and its answer does not reach it.');
+  assert.equal(pageStrip(keyed)?.keyHint, 'Opens claude.com in the browser on this computer. Its answer does not reach Sandbox 1, which uses the API key.');
+  const kept = pageStrip({ ...keyed, kind: 'opened', paste: { port: 54545, taken: false, sandbox: true } });
+  assert.equal(kept?.sub, 'Its answer does not reach Sandbox 1, which uses the API key.');
+  assert.equal(kept?.keep, undefined);
 });
-
 test('a page past four carried at once on its environment says, as a sandbox’s does, that its answer does not reach it', () => {
   const many = pageStrip({ ...base, paste: { port: 1455, taken: false, many: true } });
   assert.equal(many?.title, 'Opened github.com in your browser');

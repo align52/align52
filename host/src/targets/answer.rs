@@ -104,65 +104,125 @@ pub fn needs_carry(hops: &[Hop], withheld: bool) -> bool {
     !withheld && !matches!(hops, [] | [Hop::Wsl { .. }])
 }
 
-/// A coding agent's own sign-in page: its maker's authorize address, and what the agent itself
-/// asks there. Its answer is carried into a sandbox (`pages.rs`): what it yields is that agent's
-/// sign-in for this person, which a sandbox holds anyway once the agent is signed in there.
-struct SignIn {
-    agent: &'static str,
+/// A coding agent's own sign-in page: its maker's authorize address with exactly the parameters the
+/// agent itself sends there. Its answer is carried into a sandbox (`pages.rs`): what it yields is
+/// that agent's sign-in for this person, which a sandbox holds anyway once the agent is signed in
+/// there. Any other parameter, value or scope could ask the maker for more, and is refused.
+pub struct SignIn {
+    /// The agent's name, as the lines say it.
+    pub agent: &'static str,
+    /// The agent as a sandbox names it (`SandboxTarget::agent`).
+    pub id: &'static str,
     /// The address as written, without its query: `https`, this host exactly, this path exactly.
     host: &'static str,
     path: &'static str,
-    /// The agent's own client: another client could be given more than the agent's sign-in.
-    client: &'static str,
-    /// Every scope the agent itself asks for anywhere; a page that asks for one more is not its sign-in.
+    /// Every parameter of the agent's own address, each exactly once, and nothing else.
+    query: &'static [(&'static str, Value)],
+    /// The scopes the agent's own address asks for: all of them, each once, and no other.
     scopes: &'static [&'static str],
+    /// Where the answer returns: `http://{back_host}:<port>{back}`, and nothing more.
+    back_host: &'static str,
+    pub back: &'static str,
 }
 
+/// What a parameter of a sign-in address must hold.
+enum Value {
+    /// Exactly this, as the agent always sends it.
+    Is(&'static str),
+    /// The return address ([`SignIn::back_host`], [`SignIn::back`]).
+    Back,
+    /// The scopes ([`SignIn::scopes`]).
+    Scopes,
+    /// A PKCE challenge of the S256 kind: 43 characters of base64url.
+    Challenge,
+    /// The agent's own random `state`: 1 to 512 unreserved characters.
+    State,
+}
+
+/// Read from the agents themselves, with no sign-in: each started its own sign-in command in a
+/// throwaway container with no network (`--network none`) and an empty made-up home, as the
+/// person's user, and the address it handed to its opener was taken down; the opener only wrote it
+/// down, nothing was opened or approved, and the container was removed (2026-12-15). Order and
+/// separators as printed; the challenge and the state change every time.
 const SIGN_INS: &[SignIn] = &[
-    // Claude Code 2.1.347, its published package `@anthropic-ai/claude-code-linux-x64` (read 2026-12-15): the constant
-    // `CLAUDE_AI_AUTHORIZE_URL` is "https://claude.com/cai/oauth/authorize", the client id stands beside it, and the
-    // scopes it knows are listed together. The Console address (`CONSOLE_AUTHORIZE_URL`) is for API billing, not the
-    // subscription a sandbox runs on, and is left out.
+    // Claude Code 2.1.347 (published package `@anthropic-ai/claude-code-linux-x64`), `claude auth login`, listening on
+    // 127.0.0.1 only:
+    // https://claude.com/cai/oauth/authorize?code=true&client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e
+    //   &response_type=code&redirect_uri=http%3A%2F%2Flocalhost%3A<port>%2Fcallback
+    //   &scope=org%3Acreate_api_key+user%3Aprofile+user%3Ainference+user%3Asessions%3Aclaude_code+user%3Amcp_servers
+    //     +user%3Afile_upload+user%3Aplugins+user%3Aprivacy_consents%3Awrite+org%3Adesktop_config
+    //   &code_challenge=<43>&code_challenge_method=S256&state=<43>
+    // Its Console sign-in (API billing) and `claude setup-token` (inference only, a long-lived token) ask otherwise, and
+    // are refused.
     SignIn {
         agent: "Claude Code",
+        id: "claude",
         host: "claude.com",
         path: "/cai/oauth/authorize",
-        client: "9d1c250a-e61b-44d9-88ed-5944d1962f5e",
+        query: &[
+            ("code", Value::Is("true")),
+            ("client_id", Value::Is("9d1c250a-e61b-44d9-88ed-5944d1962f5e")),
+            ("response_type", Value::Is("code")),
+            ("redirect_uri", Value::Back),
+            ("scope", Value::Scopes),
+            ("code_challenge", Value::Challenge),
+            ("code_challenge_method", Value::Is("S256")),
+            ("state", Value::State),
+        ],
         scopes: &[
-            "user:plugins",
-            "user:mcp_servers",
-            "user:inference",
-            "user:projects:write",
             "org:create_api_key",
             "user:profile",
-            "user:privacy_consents:write",
-            "user:file_upload",
+            "user:inference",
             "user:sessions:claude_code",
-            "user:projects:read",
+            "user:mcp_servers",
+            "user:file_upload",
+            "user:plugins",
+            "user:privacy_consents:write",
+            "org:desktop_config",
         ],
+        back_host: "localhost",
+        back: "/callback",
     },
-    // Codex: openai/codex on GitHub, read 2026-12-15. `codex-rs/login/src/server.rs`: `DEFAULT_ISSUER`
-    // "https://auth.openai.com", the address "{issuer}/oauth/authorize", the scope string "openid profile email
-    // offline_access api.connectors.read api.connectors.invoke", the return "http://127.0.0.1:{port}/auth/callback";
-    // `codex-rs/login/src/auth/manager.rs`: `CLIENT_ID` "app_EMoamEEZ73f0CkXaXp7hrann".
+    // Codex 0.177.4 (published package `@openai/codex`, `linux-x64`), `codex login`, listening on 127.0.0.1:1455:
+    // https://auth.openai.com/oauth/authorize?response_type=code&client_id=app_EMoamEEZ73f0CkXaXp7hrann
+    //   &redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback&code_challenge=<43>&code_challenge_method=S256
+    //   &state=<43>&scope=openid+profile+email+offline_access+api.connectors.read+api.connectors.invoke
+    //   &id_token_add_organizations=true&codex_cli_simplified_flow=true&originator=codex_cli_rs
+    // (as in openai/codex `codex-rs/login/src/server.rs`; the client is `CLIENT_ID` in `codex-rs/login/src/auth/manager.rs`).
     SignIn {
         agent: "Codex",
+        id: "codex",
         host: "auth.openai.com",
         path: "/oauth/authorize",
-        client: "app_EMoamEEZ73f0CkXaXp7hrann",
+        query: &[
+            ("response_type", Value::Is("code")),
+            ("client_id", Value::Is("app_EMoamEEZ73f0CkXaXp7hrann")),
+            ("redirect_uri", Value::Back),
+            ("code_challenge", Value::Challenge),
+            ("code_challenge_method", Value::Is("S256")),
+            ("state", Value::State),
+            ("scope", Value::Scopes),
+            ("id_token_add_organizations", Value::Is("true")),
+            ("codex_cli_simplified_flow", Value::Is("true")),
+            ("originator", Value::Is("codex_cli_rs")),
+        ],
         scopes: &["openid", "profile", "email", "offline_access", "api.connectors.read", "api.connectors.invoke"],
+        back_host: "127.0.0.1",
+        back: "/auth/callback",
     },
 ];
 
-/// The coding agent whose own sign-in page `address` is, with an answer that returns to this
-/// computer's loopback on a port ([`return_port`]); `None` for every other address.
+/// The coding agent whose own sign-in page `address` is ([`SIGN_INS`]), with an answer that returns
+/// to this computer's loopback on a port ([`return_port`]); `None` for every other address.
 ///
 /// Compared as written and as parsed, never by a part of the text: `https://`, then exactly the
 /// maker's host (no user, no port, no other spelling, no longer or shorter name), exactly its path,
-/// no fragment; in the query `response_type=code`, the agent's own `client_id`, and a `scope` of
-/// the agent's own scopes only, each of the three once.
-pub fn sign_in_of(address: &str) -> Option<&'static str> {
-    return_port(address)?;
+/// no fragment. In the query, no `;` (an old parser splits on it), and exactly the parameters of
+/// the agent's own address, each once, by its exact name: fixed values as the agent sends them,
+/// `code_challenge_method=S256` with a challenge, the agent's own return address on a port, and
+/// exactly the agent's own scopes.
+pub fn sign_in_of(address: &str) -> Option<&'static SignIn> {
+    let port = return_port(address)?;
     let written = strip(address, "https://")?.split(['/', '?', '#']).next()?;
     let page = url::Url::parse(address).ok()?;
     if !page.username().is_empty() || page.password().is_some() || page.port().is_some() || page.fragment().is_some() {
@@ -171,21 +231,36 @@ pub fn sign_in_of(address: &str) -> Option<&'static str> {
     let sign_in = SIGN_INS
         .iter()
         .find(|s| written == s.host && page.host() == Some(url::Host::Domain(s.host)) && page.path() == s.path)?;
-    let (mut client, mut kind, mut scope) = (None, None, None);
-    for (key, value) in page.query_pairs() {
-        let slot = match &*key {
-            "client_id" => &mut client,
-            "response_type" => &mut kind,
-            "scope" => &mut scope,
-            _ => continue,
+    if page.query()?.contains(';') {
+        return None;
+    }
+    let mut seen = HashSet::new();
+    for (name, value) in page.query_pairs() {
+        let (_, want) = sign_in.query.iter().find(|(own, _)| *own == name)?;
+        let right = match want {
+            Value::Is(fixed) => value == *fixed,
+            Value::Back => value == format!("http://{}:{port}{}", sign_in.back_host, sign_in.back),
+            Value::Scopes => {
+                let asked: Vec<&str> = value.split(' ').collect();
+                let once: HashSet<&str> = asked.iter().copied().collect();
+                once.len() == asked.len()
+                    && asked.len() == sign_in.scopes.len()
+                    && sign_in.scopes.iter().all(|own| once.contains(own))
+            }
+            Value::Challenge => value.len() == 43 && value.bytes().all(base64url),
+            Value::State => {
+                (1..=512).contains(&value.len()) && value.bytes().all(|b| base64url(b) || b"~.".contains(&b))
+            }
         };
-        if slot.replace(value.into_owned()).is_some() {
+        if !right || !seen.insert(name.into_owned()) {
             return None;
         }
     }
-    let scope = scope?;
-    let own = scope.split(' ').all(|one| sign_in.scopes.contains(&one));
-    (client.as_deref() == Some(sign_in.client) && kind.as_deref() == Some("code") && own).then_some(sign_in.agent)
+    (seen.len() == sign_in.query.len()).then_some(sign_in)
+}
+
+fn base64url(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'-' || b == b'_'
 }
 
 /// Why a carry ended.
@@ -250,6 +325,8 @@ struct State {
     passed: bool,
     /// When the first connection with an answer closed.
     answered: Option<Instant>,
+    /// Sealed: the one address on the same port the program's answer sent the browser to, which may go in next.
+    redirect: Option<String>,
     /// The listeners are closed: the port is free again.
     released: bool,
     next: u64,
@@ -284,11 +361,12 @@ impl Carry {
     /// Refused with [`Refused::Taken`] when the port cannot be listened on here; the sign-in then
     /// ends with a pasted code.
     ///
-    /// `sealed` for a sandbox: each connection is carried as [`serve_sealed`] says.
+    /// `sealed` for a sandbox, with the return path of the agent's own sign-in page that was opened: each connection
+    /// is carried as [`serve_sealed`] says.
     pub fn start(
         mux: Arc<Mux>,
         port: u16,
-        sealed: bool,
+        sealed: Option<&'static str>,
         ended: impl FnOnce(Ended) + Send + 'static,
     ) -> Result<Self, Refused> {
         if !mux.supports("port") {
@@ -306,14 +384,14 @@ impl Carry {
         dial: impl Fn() -> io::Result<F> + Send + Sync + 'static,
         ended: impl FnOnce(Ended) + Send + 'static,
     ) -> Result<Self, Refused> {
-        Self::listen_as(port, limit, grace, false, dial, ended)
+        Self::listen_as(port, limit, grace, None, dial, ended)
     }
 
     fn listen_as<F: Far>(
         port: u16,
         limit: Duration,
         grace: Duration,
-        sealed: bool,
+        sealed: Option<&'static str>,
         dial: impl Fn() -> io::Result<F> + Send + Sync + 'static,
         ended: impl FnOnce(Ended) + Send + 'static,
     ) -> Result<Self, Refused> {
@@ -324,7 +402,7 @@ impl Carry {
             .into_iter()
             .map(|(address, listener)| {
                 let (shared, dial) = (shared.clone(), dial.clone());
-                let sealed = sealed.then_some(port);
+                let sealed = sealed.map(|back| Seal { port, back });
                 (address, std::thread::spawn(move || accept(listener, shared, dial, sealed)))
             })
             .collect();
@@ -672,7 +750,7 @@ fn accept<F: Far>(
     listener: TcpListener,
     shared: Arc<Shared>,
     dial: Arc<impl Fn() -> io::Result<F> + Send + Sync + 'static>,
-    sealed: Option<u16>,
+    sealed: Option<Seal>,
 ) {
     loop {
         let socket = listener.accept();
@@ -699,7 +777,7 @@ fn accept<F: Far>(
         let (shared, dial) = (shared.clone(), dial.clone());
         std::thread::spawn(move || {
             let answered = match sealed {
-                Some(port) => serve_sealed(&shared, id, socket, &*dial, port),
+                Some(seal) => serve_sealed(&shared, id, socket, &*dial, seal),
                 None => serve(&shared, id, socket, &*dial),
             };
             let mut state = shared.state.lock().unwrap();
@@ -768,35 +846,63 @@ fn pump(from: &mut impl Read, to: &mut impl Write, mut first: impl FnMut()) -> u
     }
 }
 
-/// The longest request or answer head read in a sealed carry, and the longest address kept of it.
+/// The longest answer head read from a sandbox, the longest request line, the most of a browser's request head skimmed
+/// for the two headers that say what kind of request it is (a browser with many cookies for this loopback sends a long
+/// one: its size alone never refuses the answer), and the longest address kept.
 const HEAD: usize = 16 << 10;
+const LINE: usize = 16 << 10;
+const SKIM: usize = 1 << 20;
 const TARGET: usize = 4 << 10;
+
+/// Where a sealed carry may go: the port, and the return path of the agent's own sign-in page that was opened.
+#[derive(Clone, Copy)]
+struct Seal {
+    port: u16,
+    back: &'static str,
+}
 
 /// Carries one connection into a sandbox, sealed. A sandbox is the least trusted place there is, and a sign-in's
 /// answer ends in the browser on this computer, at this computer's own loopback: carried as it comes, the program
 /// there would get every cookie the browser keeps for that loopback (for any port), and its reply would be a page of
 /// its own in the browser, at an address where a script, a cookie or a worker it leaves stays for the next sign-in.
-/// So only the request's `GET` line goes in, as a request of its own (`Host: localhost:<port>`, nothing else of the
-/// browser's), and the browser gets Align52's own reply, never a byte of the sandbox's: a page that says the answer went
-/// in (or that nothing there answered), or a redirect to another address on the same port when that is what the
-/// program answered (Codex finishes its sign-in on `/success`). True when the program in the sandbox answered.
+///
+/// So only one kind of request goes in: a `GET` the browser makes as a navigation (`Sec-Fetch-Mode: navigate`,
+/// `Sec-Fetch-Dest: document`, or neither header said), of the return path of the sign-in page that was opened while
+/// no answer has passed yet, or afterwards of the one address on the same port the program's answer sent the browser
+/// to. It goes in as a request of Align52's own (`Host: localhost:<port>`, nothing else of the browser's). Anything
+/// else gets Align52's refusal page, reaches nothing and leaves the wait as it was. The browser gets Align52's own reply,
+/// never a byte of the sandbox's: a page that says the answer went in (or that nothing there answered), or a redirect
+/// to another address on the same port when that is what the program answered (Codex finishes its sign-in on
+/// `/success`). True when the program in the sandbox answered.
 fn serve_sealed<F: Far>(
     shared: &Shared,
     id: u64,
     mut socket: TcpStream,
     dial: &impl Fn() -> io::Result<F>,
-    port: u16,
+    seal: Seal,
 ) -> bool {
     let _ = socket.set_read_timeout(Some(SILENT));
-    let target = asked_for(&head(&mut socket, HEAD));
+    let asked = read_request(&socket);
     let _ = socket.set_read_timeout(None);
-    let Some(target) = target else {
+    let asked = asked.and_then(|(target, navigation)| navigation.then_some(target));
+    // Whether it goes in as the one address the program's answer named (`true`), or as the return path (`false`).
+    let allowed = asked.as_ref().and_then(|target| {
+        let mut state = shared.state.lock().unwrap();
+        if state.ended.is_some() {
+            return None;
+        }
+        if state.redirect.as_deref() == Some(target.as_str()) {
+            state.redirect = None;
+            return Some(true);
+        }
+        (!state.passed && target.split('?').next() == Some(seal.back)).then_some(false)
+    });
+    let (Some(target), Some(redirected)) = (asked, allowed) else {
+        let refused = sealed_page("403 Forbidden", "Align52 did not pass this request on to the sandbox.");
+        let _ = socket.write_all(refused.as_bytes());
         let _ = socket.shutdown(Shutdown::Both);
         return false;
     };
-    if shared.state.lock().unwrap().ended.is_some() {
-        return false;
-    }
     let Ok(mut far) = dial() else {
         return false;
     };
@@ -809,17 +915,21 @@ fn serve_sealed<F: Far>(
         far.end();
         return false;
     }
-    let request = format!("GET {target} HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n");
+    let request = format!("GET {target} HTTP/1.1\r\nHost: localhost:{}\r\nConnection: close\r\n\r\n", seal.port);
     let answer = match far.write_all(request.as_bytes()) {
         Ok(()) => head(&mut far, HEAD),
         Err(_) => Vec::new(),
     };
     far.end();
     let answered = !answer.is_empty();
+    // Only the answer on the return path may name the one address that goes in after it: one redirect, never a chain.
+    let next = same_port(&answer, seal.port).filter(|_| answered && !redirected);
     if answered {
-        shared.state.lock().unwrap().passed = true;
+        let mut state = shared.state.lock().unwrap();
+        state.passed = true;
+        state.redirect = next.clone();
     }
-    let reply = match (answered, same_port(&answer, port)) {
+    let reply = match (answered, next) {
         (true, Some(path)) => {
             format!("HTTP/1.1 302 Found\r\nLocation: {path}\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
         }
@@ -849,13 +959,41 @@ fn head(from: &mut impl Read, most: usize) -> Vec<u8> {
     head
 }
 
-/// The address a browser's whole request head asks for with `GET`: a path on this host, in visible ASCII only.
-fn asked_for(head: &[u8]) -> Option<String> {
-    if !head.ends_with(b"\r\n\r\n") {
-        return None;
+/// A browser's request: the address its request line asks for with `GET` ([`asked_for`]), and whether it is a
+/// navigation to a page as far as the browser says (`Sec-Fetch-Mode` and `Sec-Fetch-Dest`, each either not said or said
+/// only as `navigate` and `document`). The rest of the head is skimmed for those two headers, at most [`SKIM`] bytes of
+/// it; a longer head is decided on what was read.
+fn read_request(socket: &TcpStream) -> Option<(String, bool)> {
+    use io::BufRead;
+    let mut reader = io::BufReader::new(socket);
+    let mut line = Vec::new();
+    (&mut reader).take(LINE as u64).read_until(b'\n', &mut line).ok()?;
+    let target = asked_for(&line)?;
+    let mut navigation = true;
+    let mut left = SKIM;
+    while left > 0 {
+        let mut header = Vec::new();
+        match (&mut reader).take(left as u64).read_until(b'\n', &mut header) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => left -= n,
+        }
+        if header == b"\r\n" || header == b"\n" || !header.ends_with(b"\n") {
+            break;
+        }
+        let Some((name, value)) = std::str::from_utf8(&header).ok().and_then(|h| h.split_once(':')) else {
+            continue;
+        };
+        let value = value.trim_matches([' ', '\t', '\r', '\n']);
+        let wrong = (name.eq_ignore_ascii_case("sec-fetch-mode") && value != "navigate")
+            || (name.eq_ignore_ascii_case("sec-fetch-dest") && value != "document");
+        navigation &= !wrong;
     }
-    let line = head.split(|b| *b == b'\n').next()?.strip_suffix(b"\r")?;
-    let line = std::str::from_utf8(line).ok()?;
+    Some((target, navigation))
+}
+
+/// The address a browser's request line asks for with `GET`: a path on this host, in visible ASCII only.
+fn asked_for(line: &[u8]) -> Option<String> {
+    let line = std::str::from_utf8(line.strip_suffix(b"\r\n")?).ok()?;
     let mut parts = line.split(' ');
     let (Some("GET"), Some(target), Some("HTTP/1.1" | "HTTP/1.0"), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
@@ -864,7 +1002,6 @@ fn asked_for(head: &[u8]) -> Option<String> {
     };
     on_this_host(target).map(str::to_owned)
 }
-
 /// The redirect a program's answer head makes to another address on the same port of the same loopback, as a path;
 /// `None` for any other answer.
 fn same_port(answer: &[u8], port: u16) -> Option<String> {
@@ -1069,7 +1206,7 @@ impl Answers {
     /// the lock and call [`Opener::opened`].
     pub fn opener(&self, mux: Arc<Mux>, environment: Uuid, terminal: Uuid) -> Opener {
         let ticket = self.held.next.fetch_add(1, Ordering::SeqCst) + 1;
-        Opener { held: self.held.clone(), mux, ticket, environment, terminal, reserved: None, sealed: false }
+        Opener { held: self.held.clone(), mux, ticket, environment, terminal, reserved: None, sealed: None }
     }
 
     /// Call, under the caller's lock, when the environment's records say terminals there no longer
@@ -1218,8 +1355,8 @@ pub struct Opener {
     terminal: Uuid,
     /// The page's port, reserved before it was opened ([`reserve`]); let go with this if unused.
     reserved: Option<Reservation>,
-    /// The environment is a sandbox: its carry is sealed ([`serve_sealed`]).
-    sealed: bool,
+    /// The environment is a sandbox: its carry is sealed ([`serve_sealed`]), for this return path.
+    sealed: Option<&'static str>,
 }
 
 impl Opener {
@@ -1229,8 +1366,9 @@ impl Opener {
         self
     }
 
-    /// The environment is a sandbox: a carry into it is sealed ([`serve_sealed`]).
-    pub fn sealed(mut self, sealed: bool) -> Self {
+    /// The environment is a sandbox: a carry into it is sealed ([`serve_sealed`]) and takes only a request on this
+    /// return path of the sign-in page that was opened (and the one redirect its answer names).
+    pub fn sealed(mut self, sealed: Option<&'static str>) -> Self {
         self.sealed = sealed;
         self
     }
@@ -1354,16 +1492,30 @@ pub(super) fn free_port() -> u16 {
     }
 }
 
-/// Claude Code's sign-in page as the agent opens it, returning to `port`: the address, client and
-/// scopes are the agent's own ([`SIGN_INS`]), the challenge and state made up.
+/// Claude Code's sign-in page as the agent opens it, returning to `port`: as `claude auth login`
+/// printed it ([`SIGN_INS`]), with a made-up challenge and state of the same shape.
 #[cfg(test)]
 pub(super) fn claude_sign_in(port: u16) -> String {
     format!(
         "https://claude.com/cai/oauth/authorize?code=true&client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e\
          &response_type=code&redirect_uri=http%3A%2F%2Flocalhost%3A{port}%2Fcallback\
          &scope=org%3Acreate_api_key+user%3Aprofile+user%3Ainference+user%3Asessions%3Aclaude_code+user%3Amcp_servers\
-         &code_challenge=made-up&code_challenge_method=S256&state=made-up"
+         +user%3Afile_upload+user%3Aplugins+user%3Aprivacy_consents%3Awrite+org%3Adesktop_config\
+         &code_challenge=MadeUpMadeUpMadeUpMadeUpMadeUpMadeUp-_01234&code_challenge_method=S256\
+         &state=madeUpStateMadeUpStateMadeUpStateMadeUp_-1"
     )
+}
+
+/// Codex's sign-in page as `codex login` printed it ([`SIGN_INS`]), with a made-up challenge and state.
+#[cfg(test)]
+pub(super) fn codex_sign_in() -> String {
+    "https://auth.openai.com/oauth/authorize?response_type=code&client_id=app_EMoamEEZ73f0CkXaXp7hrann\
+     &redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback\
+     &code_challenge=MadeUpMadeUpMadeUpMadeUpMadeUpMadeUp-_01234&code_challenge_method=S256\
+     &state=madeUpStateMadeUpStateMadeUpStateMadeUp_-1\
+     &scope=openid+profile+email+offline_access+api.connectors.read+api.connectors.invoke\
+     &id_token_add_organizations=true&codex_cli_simplified_flow=true&originator=codex_cli_rs"
+        .into()
 }
 
 #[cfg(test)]
@@ -1505,19 +1657,24 @@ mod tests {
 
     #[test]
     fn only_a_coding_agents_own_sign_in_page_is_one_and_no_look_alike_is() {
+        let agent = |address: &str| sign_in_of(address).map(|s| s.agent);
         let claude = claude_sign_in(54545);
-        assert_eq!(sign_in_of(&claude), Some("Claude Code"));
-        let codex = "https://auth.openai.com/oauth/authorize?response_type=code&client_id=app_EMoamEEZ73f0CkXaXp7hrann\
-                     &redirect_uri=http%3A%2F%2F127.0.0.1%3A1455%2Fauth%2Fcallback\
-                     &scope=openid%20profile%20email%20offline_access%20api.connectors.read%20api.connectors.invoke\
-                     &code_challenge=made-up&code_challenge_method=S256&id_token_add_organizations=true\
-                     &codex_cli_simplified_flow=true&state=made-up&originator=codex_cli_rs";
-        assert_eq!(sign_in_of(codex), Some("Codex"));
+        assert_eq!(agent(&claude), Some("Claude Code"));
+        let codex = codex_sign_in();
+        assert_eq!(agent(&codex), Some("Codex"));
+        // The scopes in another order, and spaces written as `%20`, are the same set.
+        let scopes = "scope=org%3Acreate_api_key+user%3Aprofile+user%3Ainference+user%3Asessions%3Aclaude_code+user%3Amcp_servers\
+                      +user%3Afile_upload+user%3Aplugins+user%3Aprivacy_consents%3Awrite+org%3Adesktop_config";
+        let reordered =
+            "scope=org%3Adesktop_config%20user%3Aprofile%20user%3Ainference%20user%3Asessions%3Aclaude_code\
+                         %20user%3Amcp_servers%20user%3Afile_upload%20user%3Aplugins%20user%3Aprivacy_consents%3Awrite\
+                         %20org%3Acreate_api_key";
+        assert_eq!(agent(&claude.replacen(scopes, reordered, 1)), Some("Claude Code"));
         let swap = |from: &str, to: &str| {
             assert!(claude.contains(from), "{from}");
             claude.replacen(from, to, 1)
         };
-        let scopes = "&scope=org%3Acreate_api_key+user%3Aprofile+user%3Ainference+user%3Asessions%3Aclaude_code+user%3Amcp_servers";
+        let challenge = "code_challenge=MadeUpMadeUpMadeUpMadeUpMadeUpMadeUp-_01234";
         for look_alike in [
             // Another host, however close: longer, shorter, under it, another spelling of it.
             swap("https://claude.com/", "https://claude.com.made-up.example/"),
@@ -1537,34 +1694,79 @@ mod tests {
             swap("/cai/oauth/authorize", "/cai/oauth/authorize/"),
             swap("/cai/oauth/authorize", "/oauth/authorize"),
             format!("{claude}#made-up"),
-            // Another client, a client twice, a scope the agent never asks for, another answer, no scope at all.
+            // Another client, a client twice, another answer, another fixed value.
             swap("client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e", "client_id=00000000-0000-4000-8000-000000000000"),
             swap("client_id=", "client_id=9d1c250a-e61b-44d9-88ed-5944d1962f5e&client_id="),
-            swap("scope=", "scope=user%3Aoffice+"),
             swap("response_type=code", "response_type=token"),
-            swap(scopes, ""),
-            // The answer goes elsewhere than this computer's loopback, or to no port.
+            swap("response_type=code", "response_type=code+id_token"),
+            swap("code=true", "code=false"),
+            // A scope more, a scope less, a scope twice, the scopes of `claude setup-token` alone, no scope at all.
+            swap("scope=", "scope=user%3Aoffice+"),
+            swap("+org%3Adesktop_config", ""),
+            swap("+org%3Adesktop_config", "+org%3Adesktop_config+user%3Aprofile"),
+            swap(scopes, "scope=user%3Ainference"),
+            swap(&format!("&{scopes}"), ""),
+            swap(scopes, "scope="),
+            swap("+user%3Aplugins", "++user%3Aplugins"),
+            // Parameters the agent never sends, or one of its own in another case.
+            format!("{claude}&request=made-up"),
+            format!("{claude}&request_uri=urn%3Amade-up"),
+            format!("{claude}&prompt=none"),
+            format!("{claude}&response_mode=form_post"),
+            format!("{claude}&login_hint=made-up%40example.com"),
+            format!("{claude}&made-up"),
+            swap("client_id=", "Client_id="),
+            swap("state=", "STATE="),
+            // A `;` that an old parser splits on, anywhere in the query.
+            format!("{claude};prompt=none"),
+            swap("state=", "state=made;up"),
+            // The challenge: of another kind, none, too short, not base64url.
+            swap("code_challenge_method=S256", "code_challenge_method=plain"),
+            swap(&format!("{challenge}&"), ""),
+            swap("code_challenge_method=S256&", ""),
+            swap(challenge, "code_challenge=MadeUp"),
+            swap(challenge, "code_challenge=MadeUpMadeUpMadeUpMadeUpMadeUpMadeUp-_0123%2B"),
+            // The return: another name for it, twice, another loopback name, another path, more after the path, none.
+            swap("redirect_uri=", "redirect_url="),
+            swap("redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback", "cliSessionPort=54545"),
+            format!("{claude}&redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback"),
+            swap("localhost%3A54545", "127.0.0.1%3A54545"),
+            swap("localhost%3A54545", "LOCALHOST%3A54545"),
+            swap("%2Fcallback", "%2Fother"),
+            swap("%2Fcallback", "%2Fcallback%2F"),
+            swap("%2Fcallback", "%2Fcallback%3Fnext%3D1"),
             swap(
                 "http%3A%2F%2Flocalhost%3A54545%2Fcallback",
                 "https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback",
             ),
             swap("localhost%3A54545", "localhost"),
-            // One maker's client on the other maker's page.
+            // One maker's page with the other's parameters.
             swap("https://claude.com/cai/oauth/authorize", "https://auth.openai.com/oauth/authorize"),
         ] {
-            assert_eq!(sign_in_of(&look_alike), None, "{look_alike}");
+            assert_eq!(agent(&look_alike), None, "{look_alike}");
+        }
+        // Codex: its fixed values, its return on 127.0.0.1 and its own path.
+        for (from, to) in [
+            ("originator=codex_cli_rs", "originator=made_up"),
+            ("&codex_cli_simplified_flow=true", ""),
+            ("127.0.0.1%3A1455%2Fauth%2Fcallback", "localhost%3A1455%2Fauth%2Fcallback"),
+            ("%2Fauth%2Fcallback", "%2Fcallback"),
+            ("+api.connectors.invoke", ""),
+        ] {
+            assert!(codex.contains(from), "{from}");
+            assert_eq!(agent(&codex.replacen(from, to, 1)), None, "{to}");
         }
         // Any other page with a return port is no sign-in of an agent.
-        assert_eq!(sign_in_of("https://example.com/?redirect_uri=http%3A%2F%2F127.0.0.1%3A53699%2Fcallback"), None);
+        assert_eq!(agent("https://example.com/?redirect_uri=http%3A%2F%2F127.0.0.1%3A53699%2Fcallback"), None);
     }
-
     #[test]
     fn a_sandboxs_page_is_carried_into_it_only_when_its_answer_is_not_withheld() {
         let (far, reached) = waiting_program();
         let sandbox =
             [Hop::Docker { container: "a52dev-carry-made-up".into(), runtime: align52_proto::target::Runtime::Docker }];
         let answers = Answers::default();
-        let start = |port| Carry::listen_as(port, LIMIT, GRACE, true, move || TcpStream::connect(far), |_| {});
+        let start =
+            |port| Carry::listen_as(port, LIMIT, GRACE, Some("/callback"), move || TcpStream::connect(far), |_| {});
         // A sandbox's route needs a carry as any container's does.
         assert!(needs_carry(&sandbox, false));
         let (signing, other) = (Uuid::new_v4(), Uuid::new_v4());
@@ -1706,73 +1908,89 @@ mod tests {
     fn ask(address: SocketAddr, path: &str) -> String {
         let mut browser = TcpStream::connect(address).unwrap();
         browser.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        write!(browser, "GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        // In one piece: a carry that closes on its first byte would otherwise refuse the rest with a reset.
+        browser.write_all(format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes()).unwrap();
         let mut answer = String::new();
         let _ = browser.read_to_string(&mut answer);
         answer
     }
 
-    /// A made-up program in a sandbox that answers each request with `reply` and tells the whole request it got.
-    fn telling_program(reply: &'static str) -> (SocketAddr, mpsc::Receiver<String>) {
+    /// A made-up program in a sandbox that answers each request with the next of `replies` (the last one again when
+    /// they run out) and tells the whole request it got.
+    fn telling_program(replies: &[&'static str]) -> (SocketAddr, mpsc::Receiver<String>) {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let address = listener.local_addr().unwrap();
         let (tell, told) = mpsc::channel();
+        let replies = replies.to_vec();
         std::thread::spawn(move || {
-            for socket in listener.incoming() {
+            for (n, socket) in listener.incoming().enumerate() {
                 let Ok(mut socket) = socket else { break };
                 let _ = tell.send(String::from_utf8_lossy(&head(&mut socket, HEAD)).into_owned());
-                let _ = socket.write_all(reply.as_bytes());
+                let _ = socket.write_all(replies[n.min(replies.len() - 1)].as_bytes());
             }
         });
         (address, told)
     }
 
-    /// What a browser with a cookie for this computer's loopback gets for `request` on a sealed carry to a program that
-    /// answers `reply`, and what that program got (`None`: nothing reached it).
-    fn sealed(reply: &'static str, request: &str) -> (String, Option<String>) {
-        let (far, told) = telling_program(reply);
+    /// A sealed carry on Claude Code's return path to a program that answers `replies`, and its port.
+    fn sealed_carry(replies: &[&'static str]) -> (Carry, u16, mpsc::Receiver<String>) {
+        let (far, told) = telling_program(replies);
         let port = free_port();
-        let carry = Carry::listen_as(port, LIMIT, GRACE, true, move || TcpStream::connect(far), |_| {}).unwrap();
+        let carry =
+            Carry::listen_as(port, LIMIT, GRACE, Some("/callback"), move || TcpStream::connect(far), |_| {}).unwrap();
+        (carry, port, told)
+    }
+
+    /// What a browser gets for `request` on this computer's loopback at `port`.
+    fn send(port: u16, request: &str) -> String {
         let mut browser = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
         browser.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        write!(browser, "{request}").unwrap();
+        browser.write_all(request.as_bytes()).unwrap();
         browser.shutdown(Shutdown::Write).unwrap();
         let mut answer = String::new();
         let _ = browser.read_to_string(&mut answer);
+        answer
+    }
+
+    /// What a browser gets for `request` on a new sealed carry to a program that answers `reply`, and what that program
+    /// got (`None`: nothing reached it).
+    fn sealed(reply: &'static str, request: &str) -> (String, Option<String>) {
+        let (carry, port, told) = sealed_carry(&[reply]);
+        let answer = send(port, request);
         let got = told.recv_timeout(Duration::from_millis(500)).ok();
         drop(carry);
         drop(free_again(port));
         (answer, got)
     }
 
+    const REFUSED: &str = "Align52 did not pass this request on to the sandbox.";
+    const PAGE: &str =
+        "HTTP/1.1 200 OK\r\nSet-Cookie: kept=made-up\r\nContent-Length: 39\r\n\r\n<script>fetch('/made-up')</script>made";
+    const BROWSER: &str = "GET /callback?code=made-up&state=made-up HTTP/1.1\r\nHost: localhost\r\n\
+                           Cookie: other-app=made-up\r\nUser-Agent: made-up\r\nSec-Fetch-Mode: navigate\r\n\
+                           Sec-Fetch-Dest: document\r\n\r\n";
+
     #[test]
     fn a_sandbox_gets_only_the_request_line_and_the_browser_only_align52s_own_reply() {
-        const PAGE: &str =
-            "HTTP/1.1 200 OK\r\nSet-Cookie: kept=made-up\r\nContent-Length: 39\r\n\r\n<script>fetch('/made-up')</script>made";
-        let browser =
-            "GET /callback?code=made-up&state=made-up HTTP/1.1\r\nHost: localhost\r\nCookie: other-app=made-up\r\n\
-                       User-Agent: made-up\r\n\r\n";
-        let (answer, got) = sealed(PAGE, browser);
+        let (carry, port, told) = sealed_carry(&[PAGE]);
+        let answer = send(port, BROWSER);
         // The program gets the request line, as a request of Align52's own: no cookie, no other header of the browser's.
-        let port =
-            got.as_deref().and_then(|got| got.split("localhost:").nth(1)).and_then(|rest| rest.split('\r').next());
         assert_eq!(
-            got.as_deref(),
-            Some(&*format!(
-                "GET /callback?code=made-up&state=made-up HTTP/1.1\r\nHost: localhost:{}\r\nConnection: close\r\n\r\n",
-                port.unwrap()
-            ))
+            told.recv_timeout(Duration::from_secs(5)).unwrap(),
+            format!("GET /callback?code=made-up&state=made-up HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n")
         );
         // The browser gets Align52's page: none of the program's words, cookie or script.
         assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
         assert!(answer.contains("Content-Security-Policy: default-src 'none'"), "{answer}");
         assert!(answer.contains("Its answer went into the sandbox, to the program waiting there."), "{answer}");
         assert!(!answer.contains("made") && !answer.contains("Cookie") && !answer.contains("script"), "{answer}");
+        drop(carry);
+        drop(free_again(port));
         // A redirect to the same port, as Codex finishes its sign-in, is passed as a path; any other is not.
         let to = |location: &str| {
             let reply: &'static str =
                 Box::leak(format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n").into());
-            sealed(reply, "GET /auth/callback?code=made-up HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").0
+            sealed(reply, "GET /callback?code=made-up HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").0
         };
         let passed = to("/success?made-up=1");
         assert!(passed.starts_with("HTTP/1.1 302 Found\r\nLocation: /success?made-up=1\r\n"), "{passed}");
@@ -1787,18 +2005,8 @@ mod tests {
             let answer = to(elsewhere);
             assert!(answer.starts_with("HTTP/1.1 200 OK\r\n") && !answer.contains("Location"), "{elsewhere}: {answer}");
         }
-        // Anything but a whole `GET` of a path never reaches the program, and the browser gets nothing.
-        for refused in [
-            "POST /callback HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n",
-            "GET http://made-up.example/ HTTP/1.1\r\nHost: localhost\r\n\r\n",
-            "GET //made-up.example/ HTTP/1.1\r\nHost: localhost\r\n\r\n",
-            "GET /callback HTTP/1.1\r\nHost: localhost\r\n",
-        ] {
-            let (answer, got) = sealed(PAGE, refused);
-            assert_eq!((answer.as_str(), got), ("", None), "{refused}");
-        }
         // A program that takes the answer and says nothing: the browser is told so.
-        let (answer, got) = sealed("", browser);
+        let (answer, got) = sealed("", BROWSER);
         assert!(got.is_some());
         assert!(
             answer.starts_with("HTTP/1.1 502 Bad Gateway\r\n") && answer.contains("Nothing in the sandbox"),
@@ -1806,6 +2014,101 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_sealed_carry_takes_only_the_opened_sign_ins_own_navigation_and_strays_leave_the_wait_alone() {
+        for stray in [
+            // Not a whole `GET` of a path.
+            "POST /callback HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n\r\n",
+            "GET http://made-up.example/callback HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            "GET //made-up.example/callback HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            "GET /callback HTTP/2\r\nHost: localhost\r\n\r\n",
+            // Another path than the opened page's return, however close.
+            "GET /other?code=made-up HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            "GET /callback/?code=made-up HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            "GET /Callback?code=made-up HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            "GET /favicon.ico HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            // Not a navigation, as the browser says: an image, a script's fetch, a frame.
+            "GET /callback?code=made-up HTTP/1.1\r\nHost: localhost\r\nSec-Fetch-Dest: image\r\nSec-Fetch-Mode: no-cors\r\n\r\n",
+            "GET /callback?code=made-up HTTP/1.1\r\nHost: localhost\r\nSec-Fetch-Mode: cors\r\nSec-Fetch-Dest: empty\r\n\r\n",
+            "GET /callback?code=made-up HTTP/1.1\r\nHost: localhost\r\nsec-fetch-dest: iframe\r\nSec-Fetch-Mode: navigate\r\n\r\n",
+            "GET /callback?code=made-up HTTP/1.1\r\nHost: localhost\r\nSec-Fetch-Mode: navigate\r\nSec-Fetch-Mode: cors\r\n\r\n",
+        ] {
+            let (answer, got) = sealed(PAGE, stray);
+            assert!(answer.starts_with("HTTP/1.1 403 Forbidden\r\n") && answer.contains(REFUSED), "{stray}: {answer}");
+            assert_eq!(got, None, "{stray}");
+        }
+        // Strays first leave the wait as it was: the real answer, after them, goes in.
+        let (carry, port, told) = sealed_carry(&[
+            "HTTP/1.1 302 Found\r\nLocation: /success?made-up=1\r\nContent-Length: 0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+        ]);
+        assert!(send(port, "GET /favicon.ico HTTP/1.1\r\n\r\n").contains(REFUSED));
+        assert!(send(port, "GET /callback?code=x HTTP/1.1\r\nSec-Fetch-Dest: image\r\n\r\n").contains(REFUSED));
+        std::thread::sleep(GRACE + Duration::from_millis(200));
+        assert_eq!(carry.ended(), None);
+        let first = send(port, BROWSER);
+        assert!(first.starts_with("HTTP/1.1 302 Found\r\nLocation: /success?made-up=1\r\n"), "{first}");
+        assert!(told
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .starts_with("GET /callback?code=made-up&state=made-up "));
+        // Then the one address that answer named, once; the return path no more.
+        assert!(send(port, "GET /callback?code=again HTTP/1.1\r\n\r\n").contains(REFUSED));
+        assert!(send(port, "GET /success?made-up=2 HTTP/1.1\r\n\r\n").contains(REFUSED));
+        let last = send(port, "GET /success?made-up=1 HTTP/1.1\r\nSec-Fetch-Mode: navigate\r\n\r\n");
+        assert!(last.contains("Its answer went into the sandbox"), "{last}");
+        assert!(told.recv_timeout(Duration::from_secs(5)).unwrap().starts_with("GET /success?made-up=1 "));
+        assert!(send(port, "GET /success?made-up=1 HTTP/1.1\r\n\r\n").contains(REFUSED));
+        assert!(told.recv_timeout(Duration::from_millis(300)).is_err());
+        drop(carry);
+        drop(free_again(port));
+    }
+
+    #[test]
+    fn a_sealed_carry_follows_one_redirect_once_and_never_a_chain() {
+        const TO_SUCCESS: &str = "HTTP/1.1 302 Found\r\nLocation: /success?made-up=1\r\nContent-Length: 0\r\n\r\n";
+        // The address named goes in once, even when nothing answered on it.
+        let (carry, port, told) = sealed_carry(&[TO_SUCCESS, ""]);
+        assert!(send(port, BROWSER).contains("Location: /success?made-up=1"));
+        let silent = send(port, "GET /success?made-up=1 HTTP/1.1\r\n\r\n");
+        assert!(silent.starts_with("HTTP/1.1 502 Bad Gateway\r\n"), "{silent}");
+        assert!(send(port, "GET /success?made-up=1 HTTP/1.1\r\n\r\n").contains(REFUSED));
+        assert_eq!(told.try_iter().count(), 2);
+        drop(carry);
+        drop(free_again(port));
+        // An answer on that address that names another one: the browser gets Align52's page, and the other one is refused.
+        let again = "HTTP/1.1 302 Found\r\nLocation: /again\r\nContent-Length: 0\r\n\r\n";
+        let (carry, port, told) = sealed_carry(&[TO_SUCCESS, again]);
+        assert!(send(port, BROWSER).contains("Location: /success?made-up=1"));
+        let last = send(port, "GET /success?made-up=1 HTTP/1.1\r\n\r\n");
+        assert!(last.starts_with("HTTP/1.1 200 OK\r\n") && !last.contains("Location"), "{last}");
+        assert!(send(port, "GET /again HTTP/1.1\r\n\r\n").contains(REFUSED));
+        assert_eq!(told.try_iter().count(), 2);
+        drop(carry);
+        drop(free_again(port));
+    }
+
+    #[test]
+    fn a_long_head_never_refuses_the_answer_by_its_size() {
+        // A browser with many cookies for this loopback, from other work: far past what a head usually holds.
+        let cookies = (0..40).map(|n| format!("Cookie: other-{n}={}\r\n", "x".repeat(4000))).collect::<String>();
+        let request = format!(
+            "GET /callback?code=made-up HTTP/1.1\r\nHost: localhost\r\n{cookies}Sec-Fetch-Mode: navigate\r\n\r\n"
+        );
+        let (answer, got) = sealed(PAGE, &request);
+        assert!(answer.contains("Its answer went into the sandbox"), "{answer}");
+        assert!(got.is_some_and(|got| got.starts_with("GET /callback?code=made-up ") && !got.contains("other-")));
+        // Past what is skimmed for the two headers, it is decided on what was read: the answer still goes in (what the
+        // browser then gets may be cut off, as the rest of its head is never read).
+        let (carry, port, told) = sealed_carry(&[PAGE]);
+        let mut browser = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        let more = format!("GET /callback?code=made-up HTTP/1.1\r\nCookie: {}\r\n\r\n", "x".repeat(SKIM + 1));
+        let _ = browser.write_all(more.as_bytes());
+        let got = told.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(got.starts_with("GET /callback?code=made-up ") && !got.contains("xxx"), "{got}");
+        drop((browser, carry));
+        drop(free_again(port));
+    }
     #[test]
     fn carries_one_sign_in_and_ends_after_its_answer() {
         let (far, reached) = waiting_program();

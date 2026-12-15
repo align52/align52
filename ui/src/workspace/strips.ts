@@ -136,6 +136,9 @@ export type PageSaid = {
    *  there (`offline`, withheld as well). */
   signin?: string;
   offline?: string;
+  /** Only for such a page in a sandbox whose agent runs on the API key through Align52, which refuses a sign-in of the
+   *  agent's own: withheld as well (host pages.rs `SandboxPage::Keyed`). */
+  keyed?: string;
 };
 
 /** `sandbox`: the page was asked for in a sandbox, and its answer is never carried there. `many`: four other terminals
@@ -188,9 +191,11 @@ const why = (said: PageSaid, where: string) => {
   switch (said.why) {
     case 'port': return `Its answer comes back on port ${said.port} here, which now waits for ${waitsFor(said, where)}.`;
     case 'sandbox': return said.signin
-      ? `It is the sign-in of ${said.signin}: its answer goes back into the sandbox.`
+      ? `The sign-in page of ${said.signin}: its answer goes to the program in the sandbox that asked.`
       : said.offline
-      ? `It is the sign-in of ${said.offline}, which cannot finish in a sandbox with no network.`
+      ? `The sign-in page of ${said.offline}, which cannot finish in a sandbox with no network.`
+      : said.keyed
+      ? `The sign-in page of ${said.keyed}: this sandbox uses the API key, and its answer does not reach it.`
       : said.withheld
       ? `Asked in a sandbox: its answer will not reach it. ${PASTE}`
       : 'It asked in a sandbox, which never opens a page by itself. Nothing was opened.';
@@ -205,21 +210,25 @@ const why = (said: PageSaid, where: string) => {
 export function pageStrip(said: PageSaid): PageStrip | undefined {
   const where = said.environment || 'the environment';
   const host = said.host || 'a page';
-  const program = said.program || 'A program';
+  // A program in a sandbox names itself and could take any name: a sandbox's lines never say it (the host sends none).
+  const program = said.sandbox ? 'A program' : said.program || 'A program';
   if (said.kind === 'opened') {
-    const who = said.program ? `${said.program} asked for it` : 'A program asked for it';
+    const who = said.program && !said.sandbox ? `${said.program} asked for it` : 'A program asked for it';
     const stop = { target: said.target, environment: where };
     const title = `Opened ${host} in your browser`;
     if (said.offline && said.paste?.sandbox) {
       return { tone: 'done', title, sub: `Its answer does not reach ${where}, which has no network: the sign-in of ${said.offline} cannot finish there.` };
     }
+    if (said.keyed && said.paste?.sandbox) {
+      return { tone: 'done', title, sub: `Its answer does not reach ${where}, which uses the API key.` };
+    }
     if (said.paste) return { tone: 'done', title, sub: pasteWords(said.paste, where), stop, keep: true };
     // A coding agent's sign-in, whose answer is carried into the sandbox that asked.
-    if (said.signin) return { tone: 'done', title, sub: `When you finish there, its answer goes into ${where}, to ${said.program || 'the program that asked'}.` };
+    if (said.signin) return { tone: 'done', title, sub: `When you finish there, its answer goes to the program in ${where} that asked.` };
     return { tone: 'done', title, sub: `${who} in this session on ${where}.`, stop };
   }
   if (said.kind === 'asks' && said.ask) {
-    const title = `${program} on ${where} wants to open ${host}`;
+    const title = said.sandbox ? `A program in ${where} wants to open ${host}` : `${program} on ${where} wants to open ${host}`;
     // The other sign-in waits through its own environment's forwarding (WSL): Align52 cannot end that wait.
     if (said.why === 'port' && said.direct) {
       const waits = `Its answer comes back on port ${said.port} here, where ${waitsFor(said, where)} waits that only ends in its own tab.`;
@@ -231,7 +240,8 @@ export function pageStrip(said: PageSaid): PageStrip | undefined {
       };
     }
     const strip: PageStrip = { tone: 'asks', title, sub: why(said, where), ask: said.ask, host, said };
-    if (said.signin) strip.keyHint = `Opens ${host} in the browser on this computer. When you finish there, its answer goes into ${where}, to the program that asked.`;
+    if (said.signin) strip.keyHint = `Opens ${host} in the browser on this computer. When you finish there, its answer goes to the program in ${where} that asked.`;
+    if (said.keyed) strip.keyHint = `Opens ${host} in the browser on this computer. Its answer does not reach ${where}, which uses the API key.`;
     if (said.offline) strip.keyHint = `Opens ${host} in the browser on this computer. Its answer does not reach ${where}, which has no network.`;
     // Its key ends the other wait as well, and says so; what that does to the other sign-in is said beside it.
     if (said.why === 'port') {

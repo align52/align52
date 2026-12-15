@@ -77,7 +77,7 @@ export function PageStripAt({ terminal }: { terminal: string }) {
         // Opened, and its sign-in's answer has to be pasted, or goes into the sandbox that asked: the strip says so in the
         // question's place.
         const opened = s.said && (paste || s.said.signin) && pageStrip({ ...s.said, kind: 'opened', paste });
-        if (paste && s.said && !s.said.offline) signInPastes(s.said.target, s.said.terminal);
+        if (paste && s.said && !s.said.offline && !s.said.keyed) signInPastes(s.said.target, s.said.terminal);
         if (opened) pageStrips.tell(key, opened, opened.keep);
         else done();
       }, (e: unknown) => (done(), fail(e)))}>{s.key ?? 'Open in my browser'}</ActionKey>}

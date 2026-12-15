@@ -195,6 +195,9 @@ struct SandboxTarget {
     target: Target,
     image: String,
     network: align52_proto::SandboxNetwork,
+    /// Its agent runs on a key through Align52 (`sandbox.rs`); `None` when that is not known (a sandbox found running
+    /// at the start).
+    keyed: Option<bool>,
 }
 struct State {
     saved: Result<store::Store, String>,
@@ -277,8 +280,9 @@ impl Manager {
         image: String,
         network: align52_proto::SandboxNetwork,
         agent: Option<String>,
+        keyed: Option<bool>,
     ) {
-        self.inner.lock().unwrap().sandboxes.insert(target.id, SandboxTarget { target, image, network, agent });
+        self.inner.lock().unwrap().sandboxes.insert(target.id, SandboxTarget { target, image, network, agent, keyed });
     }
     /// Removes a sandbox from target routing and stops its active mux without reloading
     /// attached windows yet, so container teardown and worktree survey finish before reload.
