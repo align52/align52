@@ -170,7 +170,7 @@ const pasteWords = (paste: PastePort, where: string) => `${paste.sandbox
   : paste.elsewhere
   ? `Its answer does not reach ${where}: port ${paste.port} here waits for another sign-in, which gets it.`
   : paste.closing
-  ? `Its answer does not reach ${where}: the sign-in whose wait you ended had not let go of port ${paste.port} yet.`
+  ? `Its answer does not reach ${where}: an earlier sign-in had not let go of port ${paste.port} yet.`
   : paste.taken
   ? `Its answer does not reach ${where}: another program on this computer holds port ${paste.port} and gets it.`
   : `Its answer does not reach ${where}: the Align52 there cannot take it on port ${paste.port}.`} ${PASTE}`;

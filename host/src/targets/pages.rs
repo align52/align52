@@ -885,8 +885,8 @@ mod tests {
 
     #[test]
     fn a_key_that_ended_a_wait_says_so_even_when_its_page_then_cannot_open_and_ends_no_wait_it_cannot_take() {
-        use super::super::answer::reserve;
-        let port = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
+        use super::super::answer::{free_port, reserve};
+        let port = free_port();
         let address = format!("https://auth.example/authorize?redirect_uri=http%3A%2F%2F127.0.0.1%3A{port}%2Fcallback");
         let (wsl, signing, asker, asking) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         let until = Instant::now() + Duration::from_secs(60);

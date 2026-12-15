@@ -1031,16 +1031,10 @@ fn a_stalled_board_channel_retires_when_its_write_deadline_expires() {
     assert_eq!(rx.recv().unwrap().kind, align52_proto::mux::Kind::Close);
 }
 
-/// A port that nothing listens on at this moment, on either loopback of this computer.
+/// A port that nothing listens on at this moment, on either loopback of this computer, and that no other test of this
+/// run is given.
 fn free_loopback_port() -> u16 {
-    use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
-    loop {
-        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
-        match TcpListener::bind((Ipv6Addr::LOCALHOST, port)) {
-            Err(why) if matches!(why.kind(), io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied) => {}
-            _ => return port,
-        }
-    }
+    answer::free_port()
 }
 
 #[test]

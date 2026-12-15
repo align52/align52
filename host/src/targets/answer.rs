@@ -125,8 +125,9 @@ pub enum Refused {
     /// The port is carried for another terminal's sign-in, maybe of another environment, which
     /// started after the page was asked about ([`reserve`]): that one gets the answer.
     Elsewhere,
-    /// The person's key ended the carry that waited on the port, and its listeners had not closed
-    /// yet when this page's were to be bound ([`take_over`]).
+    /// A carry that waited on the port has ended (its answer passed, its ten minutes, its terminal
+    /// or connection, the person's key), and its listeners had still not closed five seconds after
+    /// this page's were to be bound: Align52's own, not another program's.
     Closing,
 }
 
@@ -318,9 +319,25 @@ impl Holder {
             Kind::Direct { until } => Instant::now() < *until,
         }
     }
+    /// A carry whose wait has ended and whose listeners still hold the port: Align52's own, closing, and no program's
+    /// that keeps it.
+    fn closing(&self) -> Option<(Holding, Weak<Shared>)> {
+        let Kind::Carried(carried) = &self.kind else {
+            return None;
+        };
+        closing(carried).then(|| (self.holding, carried.clone()))
+    }
     fn other_than(&self, environment: Uuid, terminal: Uuid) -> bool {
         (self.holding.environment, self.holding.terminal) != (environment, terminal)
     }
+}
+
+/// Whether the carry has ended and its listeners have not closed yet.
+fn closing(carried: &Weak<Shared>) -> bool {
+    carried.upgrade().is_some_and(|shared| {
+        let state = lock(&shared.state);
+        state.ended.is_some() && !state.released
+    })
 }
 
 /// Whose sign-in waits on `port` of this computer at this moment, when that is not `terminal` of
@@ -333,16 +350,19 @@ pub fn waits_elsewhere(port: u16, environment: Uuid, terminal: Uuid) -> Option<H
 }
 
 /// The look-up and the reservation in one step: `port` is reserved for `terminal` of
-/// `environment`, unless another terminal's sign-in waits on it, which is said instead.
+/// `environment`, unless another terminal's sign-in waits on it, which is said instead. A wait
+/// that has ended whose listeners still close is no one's any more: the page's bind waits for them.
 pub fn reserve(port: u16, environment: Uuid, terminal: Uuid) -> Result<Reservation, Holding> {
     let mut holders = lock(&HOLDERS);
-    if let Some(h) = holders.get(&port).filter(|h| h.live() && h.other_than(environment, terminal)) {
+    let found = holders.get(&port);
+    if let Some(h) = found.filter(|h| h.live() && h.other_than(environment, terminal)) {
         return Err(h.holding);
     }
+    let after = found.and_then(Holder::closing);
     let holding = holding(environment, terminal);
     // This terminal's own earlier entry comes back if this one is let go unused.
     let previous = holders.insert(port, Holder { holding, kind: Kind::Reserved });
-    Ok(Reservation { port, holding, previous, bound: false, closing: false })
+    Ok(Reservation { port, holding, previous, bound: false, after })
 }
 
 /// Why [`take_over`] ended no wait.
@@ -360,7 +380,7 @@ pub enum Changed {
 
 /// The person's key ends the wait it named, `named`, and only that: the port is reserved for
 /// `terminal` of `environment` in the same step. A carry's wait is ended, and this waits until its
-/// port is free again, five seconds at most ([`Reservation::closing`] says if it was not). A wait
+/// port is free again, five seconds at most; the page's bind waits for it again if it is not. A wait
 /// through a route's own forwarding cannot be ended: the port is taken in front of it only when
 /// `carried` (this page's answer will be carried) and this computer can listen on it now. Call with
 /// no lock held that other work needs.
@@ -371,7 +391,7 @@ pub fn take_over(
     terminal: Uuid,
     carried: bool,
 ) -> Result<Reservation, Changed> {
-    let (mut reservation, shared) = {
+    let (reservation, shared) = {
         let mut holders = lock(&HOLDERS);
         let Some(h) = holders.get(&port).filter(|h| h.live()) else {
             return Err(Changed::Gone);
@@ -385,9 +405,10 @@ pub fn take_over(
             Kind::Direct { .. } => return Err(Changed::Held),
             Kind::Reserved => return Err(Changed::Other(h.holding)),
         };
+        let after = shared.as_ref().map(|shared| (h.holding, Arc::downgrade(shared)));
         let holding = holding(environment, terminal);
         holders.insert(port, Holder { holding, kind: Kind::Reserved });
-        (Reservation { port, holding, previous: None, bound: false, closing: false }, shared)
+        (Reservation { port, holding, previous: None, bound: false, after }, shared)
     };
     if let Some(shared) = shared {
         let mut state = lock(&shared.state);
@@ -395,11 +416,8 @@ pub fn take_over(
             state.ended = Some(Ended::Cancelled);
             shared.changed.notify_all();
         }
-        let (state, _) = shared
-            .changed
-            .wait_timeout_while(state, LET_GO, |state| !state.released)
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        reservation.closing = !state.released;
+        drop(state);
+        reservation.closed();
     }
     Ok(reservation)
 }
@@ -413,13 +431,33 @@ pub struct Reservation {
     holding: Holding,
     previous: Option<Holder>,
     bound: bool,
-    /// Taken over from a carry whose port was not free yet after five seconds.
-    closing: bool,
+    /// The carry of a wait that had ended, by itself or by the person's key, whose listeners were
+    /// still on the port when it was reserved, with its entry: Align52's own, which the page's bind
+    /// waits for, and so does the next page's if this one is let go while they still close.
+    after: Option<(Holding, Weak<Shared>)>,
 }
 
 impl Reservation {
     pub fn port(&self) -> u16 {
         self.port
+    }
+    /// Waits until the listeners of the wait that had ended ([`Reservation::after`]) have closed,
+    /// five seconds at most. True when they have, or when there were none.
+    fn closed(&self) -> bool {
+        let Some(shared) = self.after.as_ref().and_then(|(_, carried)| carried.upgrade()) else {
+            return true;
+        };
+        let state = lock(&shared.state);
+        let (state, _) = shared
+            .changed
+            .wait_timeout_while(state, LET_GO, |state| !state.released)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.released
+    }
+    /// Whether the listeners of a wait that had ended still hold the port, without waiting.
+    #[cfg(test)]
+    fn closing(&self) -> bool {
+        self.after.as_ref().is_some_and(|(_, carried)| closing(carried))
     }
     /// This terminal's earlier entry is not put back: its newer page replaces it.
     fn replaces(&mut self) {
@@ -453,9 +491,14 @@ impl Drop for Reservation {
         }
         let mut holders = lock(&HOLDERS);
         if holders.get(&self.port).is_some_and(|h| h.holding.serial == self.holding.serial) {
-            match self.previous.take() {
-                Some(previous) => holders.insert(self.port, previous),
-                None => holders.remove(&self.port),
+            // A wait that had ended and still closes keeps its entry, so that the next page waits for it too.
+            let after = self.after.take().filter(|(_, carried)| closing(carried));
+            match (self.previous.take(), after) {
+                (Some(previous), _) => holders.insert(self.port, previous),
+                (None, Some((holding, carried))) => {
+                    holders.insert(self.port, Holder { holding, kind: Kind::Carried(carried) })
+                }
+                (None, None) => holders.remove(&self.port),
             };
         }
     }
@@ -1009,15 +1052,44 @@ impl Opener {
         if carrying.carries.len() >= CARRIES {
             return Answer::PasteOnly(port, Refused::Many);
         }
+        // A wait that ended (its answer passed, its ten minutes, its terminal or connection, the person's key) may still
+        // be closing its listeners here: the bind waits for them, five seconds at most, under this connection's lock only.
+        let closed = reservation.closed();
         match start(port) {
             Ok(carry) => {
                 reservation.bind(&carry);
                 carrying.carries.insert(self.terminal, (self.ticket, carry));
                 Answer::Carried(port)
             }
-            // The wait the person's key ended had not let go of the port yet.
-            Err(Refused::Taken) if reservation.closing => Answer::PasteOnly(port, Refused::Closing),
+            // Align52's own listeners of that wait still hold the port, not another program.
+            Err(Refused::Taken) if !closed => Answer::PasteOnly(port, Refused::Closing),
             Err(why) => Answer::PasteOnly(port, why),
+        }
+    }
+}
+
+/// A port that nothing listens on at this moment, on either loopback or on every address, and that
+/// no other test of this run is given. It is taken below the ports the system hands out by itself,
+/// for port 0 and for a connection's own end (from 32768 on Linux, from 49152 on Windows and macOS),
+/// one after another from a start of this process's own: a port given back by one test is never
+/// handed to another meanwhile.
+#[cfg(test)]
+pub(super) fn free_port() -> u16 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    const FIRST: u64 = 20_000;
+    const ROOM: u64 = 12_000;
+    let start = u64::from(std::process::id()) * 7_919 % ROOM;
+    loop {
+        let port = (FIRST + (start + NEXT.fetch_add(1, Ordering::SeqCst)) % ROOM) as u16;
+        if held_everywhere(port) {
+            continue;
+        }
+        let Ok(_ipv4) = TcpListener::bind((Ipv4Addr::LOCALHOST, port)) else {
+            continue;
+        };
+        match TcpListener::bind((Ipv6Addr::LOCALHOST, port)) {
+            Err(why) if matches!(why.kind(), io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied) => {}
+            _ => return port,
         }
     }
 }
@@ -1194,17 +1266,6 @@ mod tests {
             answers.opener(able, ENVIRONMENT, other).opened(&sandbox, false, &page, |_| {}),
             Answer::Carried(port)
         );
-    }
-
-    /// A port that nothing listens on at this moment, on either loopback.
-    fn free_port() -> u16 {
-        loop {
-            let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap().local_addr().unwrap().port();
-            match TcpListener::bind((Ipv6Addr::LOCALHOST, port)) {
-                Err(why) if matches!(why.kind(), io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied) => {}
-                _ => return port,
-            }
-        }
     }
 
     /// A made-up program waiting for its answer: it reads one request, answers it and closes.
@@ -1855,7 +1916,7 @@ mod tests {
         assert_eq!(waits_elsewhere(port, other, asking), Some(named));
         // Free here: the key takes it for the carried page, in front of that environment's own forwarding.
         let reservation = take_over(port, named, other, asking, true).unwrap();
-        assert!(!reservation.closing);
+        assert!(!reservation.closing());
         let now = waits_elsewhere(port, ENVIRONMENT, signing).map(|h| (h.environment, h.terminal));
         assert_eq!(now, Some((other, asking)));
         // The end of the direct wait's terminal later takes nothing away from the page that took the port.
@@ -1890,7 +1951,7 @@ mod tests {
         // The key ends that wait; its exchange is still closing when the wait for its port is over.
         let named = waits_elsewhere(port, b, asking).unwrap();
         let reservation = take_over(port, named, b, asking, true).unwrap();
-        assert!(reservation.closing);
+        assert!(reservation.closing());
         let (other_far, _) = waiting_program();
         let ssh = [Hop::Ssh { host: "build-box".into() }];
         let answers = Answers::default();
@@ -1907,6 +1968,50 @@ mod tests {
         let taken = free_again(port);
         assert_eq!(opened_to(&answers, asking, port, other_far), Answer::PasteOnly(port, Refused::Taken));
         drop(taken);
+    }
+
+    #[test]
+    fn a_page_after_a_wait_that_ended_waits_for_its_listeners_and_never_blames_another_program() {
+        let (far, program) = holding_program();
+        let (other_far, _) = waiting_program();
+        let port = free_port();
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        // Whatever happens below, the close goes on before the carries are let go: a failure never leaves one waiting.
+        struct Opens(Arc<(Mutex<bool>, Condvar)>);
+        impl Drop for Opens {
+            fn drop(&mut self) {
+                *lock(&self.0 .0) = true;
+                self.0 .1.notify_all();
+            }
+        }
+        let opens = Opens(gate.clone());
+        let ssh = [Hop::Ssh { host: "build-box".into() }];
+        let (a, signing, asking) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let (on_a, on_c) = (Answers::default(), Answers::default());
+        let shut = gate.clone();
+        let opened = on_a.opener(able(), a, signing).carry(&ssh, false, &sign_in_page(port), move |port| {
+            let dial = move || TcpStream::connect(far).map(|stream| Slow { stream, gate: shut.clone() });
+            Carry::listen(port, LIMIT, GRACE, dial, |_| {})
+        });
+        assert_eq!(opened, Answer::Carried(port));
+        let mut browser = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        write!(browser, "GET /callback?code=made-up HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        assert_eq!(program.recv_timeout(Duration::from_secs(5)), Ok("reached"));
+        // Its terminal ends: no sign-in waits on the port any more, while Align52's own listeners are still closing.
+        on_a.ended(vec![signing]);
+        assert_eq!(waits_elsewhere(port, ENVIRONMENT, asking), None);
+        // Another environment's page that names the port waits for them; still there after the wait, its line says so.
+        assert_eq!(opened_to(&on_c, asking, port, other_far), Answer::PasteOnly(port, Refused::Closing));
+        // They close while the next page waits: that page's answer is carried.
+        let later = gate.clone();
+        let closes = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(Opens(later));
+        });
+        assert_eq!(opened_to(&on_c, asking, port, other_far), Answer::Carried(port));
+        closes.join().unwrap();
+        drop(opens);
+        drop(browser);
     }
 
     #[test]

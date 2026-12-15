@@ -117,7 +117,7 @@ test('every line that says an answer does not come back by itself is of one fami
     'Its answer does not reach the sandbox. If the page shows a code, paste it into the session.',
     'Its answer does not reach build-box while four other pages wait for theirs. If the page shows a code, paste it into the session.',
     'Its answer does not reach build-box: port 1455 here waits for another sign-in, which gets it. If the page shows a code, paste it into the session.',
-    'Its answer does not reach build-box: the sign-in whose wait you ended had not let go of port 1455 yet. If the page shows a code, paste it into the session.',
+    'Its answer does not reach build-box: an earlier sign-in had not let go of port 1455 yet. If the page shows a code, paste it into the session.',
     // A program on this computer holds the port: the answer goes to that program, not to the environment.
     'Its answer does not reach build-box: another program on this computer holds port 8976 and gets it. If the page shows a code, paste it into the session.',
     'Its answer does not reach build-box: the Align52 there cannot take it on port 9005. If the page shows a code, paste it into the session.',
