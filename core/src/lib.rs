@@ -51,6 +51,7 @@ mod terminal;
 pub mod terminal_owner;
 #[cfg(unix)]
 mod watch;
+pub mod wiped;
 
 /// The spelling used for a fixture program's working directory.
 #[cfg(feature = "fixtures")]

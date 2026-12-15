@@ -14,6 +14,7 @@ import { Glyph, I, ago } from '../ui.tsx';
 import { agentState } from '../way.ts';
 import { MenuChip, Row, Switch, setPref } from './form.tsx';
 import { PagesSetting } from './page-strips.tsx';
+import { SandboxKeyRow } from './sandbox-key.tsx';
 import { LOOSE, call, dismiss, newTerminal, laptopCommands, pref, records, redraw, runs, sentence } from './model.ts';
 
 /** What is typed into a terminal to sign an agent in. */
@@ -232,5 +233,6 @@ export function AgentsPane() {
     </Row>
     <h3>On environments</h3>
     <PagesSetting />
+    <SandboxKeyRow />
   </>;
 }

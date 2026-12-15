@@ -155,3 +155,10 @@ test('the ask says who asks for what, what it reaches, and what each key does', 
     'Full network. Asked from this session on this computer. A program in the sandbox could then send your sandbox sign-in anywhere.');
   assert.equal(FULL_NETWORK_RISK, 'A program in the sandbox could then send your sandbox sign-in anywhere.');
 });
+
+test('the ask says before the start that the sandbox would use the kept key, and only then', () => {
+  assert.equal(askWords('Claude Code', 'web-shop', 'providers', true).sub,
+    'Model providers only. Asked from this session on this computer. Uses your Anthropic API key through Align52.');
+  assert.equal(askWords('Claude Code', 'web-shop', 'providers').sub, 'Model providers only. Asked from this session on this computer.');
+  assert.ok(askWords('Claude Code', 'web-shop', 'full', true).sub.endsWith(' Uses your Anthropic API key through Align52.'));
+});

@@ -296,9 +296,12 @@ export type HostCalls = HostUpdateCalls & {
   /** Package R6 ephemeral container sandbox host calls. */
   'host.sandbox_list': { args: { project_id?: string }; result: { sandboxes: SandboxSummary[] } };
   'host.sandbox_start': {
-    args: { project_id: string; project_name: string; repo: string; image: string; network?: SandboxNetwork; runtime?: Runtime; agent?: string };
+    /** `use_key`: the person was told before this start that the sandbox uses the kept key; only then does it get it. */
+    args: { project_id: string; project_name: string; repo: string; image: string; network?: SandboxNetwork; runtime?: Runtime; agent?: string; use_key?: true };
     /** `preparing`: the agent whose shared install is filled before the page connects (core/src/sandbox/agents.rs). */
-    result: { environment: Environment; sandbox: SandboxSummary; preparing?: SandboxPreparing | null };
+    /** `key_through`: the provider whose key this computer keeps for sandboxes, which this one's agent uses through
+     *  Align52 (core/src/sandbox/key_route.rs); never the key. */
+    result: { environment: Environment; sandbox: SandboxSummary; preparing?: SandboxPreparing | null; key_through?: string | null };
   };
   /** Fills or refreshes that install; `said` is the one sentence when it failed, and the start goes on. */
   /** `stopped`: the person stopped the fill (`host.sandbox_prepare_stop`), and the sandbox ended. */

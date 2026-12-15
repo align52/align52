@@ -912,6 +912,18 @@ fn every_call_round_trips() {
     assert!(!format!("{set:?}").contains("sk-not-a-key"));
     round_trip::<call::KeySet>(set, (), seen);
     round_trip::<call::KeyRemove>(Server { server: server() }, (), seen);
+    let key = SandboxKey {
+        provider: "anthropic".into(),
+        key: "a52-made-up-provider-key".into(),
+    };
+    // Printing the arguments never shows the key.
+    assert!(!format!("{key:?}").contains("made-up"));
+    round_trip::<call::SandboxKeyKeep>(key, (), seen);
+    let anthropic = || SandboxKeyProvider {
+        provider: "anthropic".into(),
+    };
+    round_trip::<call::SandboxKeyRemove>(anthropic(), (), seen);
+    round_trip::<call::SandboxKeyStored>(anthropic(), true, seen);
     round_trip::<call::DeviceRevoke>(Ref { id: id(9) }, (), seen);
     let status = CoreStatus {
         terminal_set: None,
@@ -1065,7 +1077,7 @@ fn every_call_round_trips() {
 
     seen.dedup();
     assert_eq!(seen.as_slice(), Name::ALL, "every call in table order");
-    assert_eq!(Name::ALL.len(), 98);
+    assert_eq!(Name::ALL.len(), 101);
 }
 
 #[test]
@@ -1160,6 +1172,9 @@ fn access_follows_the_authorization_table() {
             "speech.terms",
             "key.set",
             "key.remove",
+            "sandbox_key.keep",
+            "sandbox_key.remove",
+            "sandbox_key.stored",
             "device.revoke",
             "core.retire",
             "fixture.stream",

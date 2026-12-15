@@ -13,6 +13,8 @@ import { PageStripAt, pageFootLine } from './page-strips.tsx';
 import { footLine, holdsOffers, paneFoot } from './strips.ts';
 import { BringStrip } from './agent-bring-strip.tsx';
 import { DriveStripAt, considerDrive, driveFootLine } from './drive-strip.tsx';
+import { KeyThroughStripAt } from './sandbox-key.tsx';
+import { considerKeyThrough, keyFootLine } from './sandbox-key.ts';
 import { SignInStrip } from './agent-signin-strip.tsx';
 import { signInStage, signInWaits } from './agent-signin.ts';
 // A workspace on screen: panes placed from the layout tree, each a tab bar over its terminal, with the question or
@@ -270,7 +272,11 @@ function Pane({ project, pane, index, sizes, focused, boardPages }: { boardPages
   const driveLine = focused && !held ? driveFootLine(project) : undefined;
   // The offer to sign the session's agent in where it runs, or the sign-in it started (agent-signin.ts).
   const signIn = id && !held && !setup ? signInAt(id, activeTarget, s?.agent) : undefined;
-  const foot = footLine<'sandbox' | 'bring' | 'page' | 'drive' | 'signin'>([
+  // A sandbox whose agent uses the key kept for sandboxes says so once its terminal shows (sandbox-key.ts).
+  const sandboxHere = !held && activeTarget !== LOCAL_TARGET && !!envStore.environmentById(activeTarget)?.sandbox;
+  useEffect(() => { if (focused && sandboxHere) considerKeyThrough(activeTarget); }, [focused, sandboxHere, activeTarget]);
+  const keyLine = sandboxHere ? keyFootLine(activeTarget) : undefined;
+  const foot = footLine<'sandbox' | 'bring' | 'page' | 'drive' | 'signin' | 'key'>([
     sandboxAsk && { key: `sandbox:${sandboxAsk.id}`, waits: true, value: 'sandbox' },
     // While its command runs it gives way to the line of the page it opened, which says where that page opened. Each
     // stage has a key of its own, so a line that comes back after a failure counts as new.
@@ -279,6 +285,7 @@ function Pane({ project, pane, index, sizes, focused, boardPages }: { boardPages
     bring && { key: `bring:${pane.id}:${bring.target}:${bring.step.phase}`, waits: bring.step.phase !== 'done', value: 'bring' },
     pageLine && { ...pageLine, value: 'page' },
     driveLine && { ...driveLine, value: 'drive' },
+    keyLine && { ...keyLine, value: 'key' },
   ], paneFoot(pane.id));
   const activeSandbox = !isSpecialTab && !hasRemotePane && activeTarget !== LOCAL_TARGET && envStore.environmentById(activeTarget)?.sandbox
     ? activeTarget
@@ -369,10 +376,11 @@ function Pane({ project, pane, index, sizes, focused, boardPages }: { boardPages
           <div class="qa"><ActionKey type="button" class="btn" onClick={() => void attach(id, true)}>Try again</ActionKey></div>
         </div>
       ) : q ? <QuestionStrip q={q} terminal={id} /> : hasResultChanges(th) && <ResultStrip t={th} />}
-      {foot === 'sandbox' && sandboxAsk && <SandboxAskStrip agent={agentName(sandboxAsk.agent)} project={projectName(sandboxAsk.project)} network={sandboxAsk.network}
-        onOpen={() => openSandboxAsk(sandboxAsk)} onClose={() => closeSandboxAsk(sandboxAsk)} />}
+      {foot === 'sandbox' && sandboxAsk && <SandboxAskStrip agent={agentName(sandboxAsk.agent)} agentId={sandboxAsk.agent} project={projectName(sandboxAsk.project)} network={sandboxAsk.network}
+        onOpen={(useKey) => openSandboxAsk(sandboxAsk, useKey)} onClose={() => closeSandboxAsk(sandboxAsk)} />}
       {foot === 'page' && id && <PageStripAt terminal={id} />}
       {foot === 'drive' && <DriveStripAt project={project} />}
+      {foot === 'key' && <KeyThroughStripAt target={activeTarget} />}
       {foot === 'signin' && signIn && <SignInStrip run={signIn.run} name={signIn.name} env={signIn.env}
         onSignIn={() => signInOnEnvironment(activeTarget, signIn.agent, project, pane.id)} onStop={() => stopSignIn(signIn.key)}
         onClose={() => closeSignIn(signIn.key)} />}
