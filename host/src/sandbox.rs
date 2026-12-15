@@ -256,38 +256,19 @@ impl HostSandboxes {
                 .join("remote-linux"),
         );
 
-        // A key through Align52 (core/src/sandbox/key_route.rs): only for a sandbox this
-        // computer's own core starts, as this one is, with a network, whose agent is Claude
-        // Code, and only when the person was told before the start (`may_use_key`). The host
-        // reads the key from the system's store itself and hands it to the sandbox's companion;
-        // the window never sees it, and the sandbox gets only the proxy's address and a stand-in.
-        let keys = match may_use_key(network, agent.as_deref(), args) {
-            true => sandbox::key_route::KeyStart {
-                keys: sandbox::key_keep::for_sandbox(&align52_core::secrets::System(crate::NAME), "anthropic")
-                    .into_iter()
-                    .collect(),
-                stand: None,
-            },
-            false => sandbox::key_route::KeyStart::default(),
-        };
-        let key_through = keys.keys.first().map(|k| k.provider());
-
         let rec = manager
-            .create_keyed(
-                CreateRequest {
-                    project_id,
-                    project_name,
-                    repo: PathBuf::from(repo),
-                    image,
-                    network,
-                    runtime,
-                    agent,
-                    artifacts_dir,
-                    expected_build: core.build.clone(),
-                    proxy_options: ProxyStartOptions::default(),
-                },
-                keys,
-            )
+            .create(CreateRequest {
+                project_id,
+                project_name,
+                repo: PathBuf::from(repo),
+                image,
+                network,
+                runtime,
+                agent,
+                artifacts_dir,
+                expected_build: core.build.clone(),
+                proxy_options: ProxyStartOptions::default(),
+            })
             .map_err(|why| Error::new(Code::Failed, why))?;
 
         let target = Target {
@@ -314,8 +295,6 @@ impl HostSandboxes {
             "environment": environment,
             "sandbox": summary,
             "preparing": preparing(manager.agent_waiting(rec.id)),
-            // The provider whose key this sandbox's agent uses through Align52, or null.
-            "key_through": key_through.filter(|_| sandbox::key_route::serves(rec.runtime)),
         }))
     }
 }
@@ -324,17 +303,6 @@ impl HostSandboxes {
 /// (or refreshed) by `host.sandbox_prepare` before the page connects. Nothing waits: null.
 fn preparing(waiting: Option<sandbox::agents::Waiting>) -> Value {
     waiting.map_or(Value::Null, |w| json!({ "agent": w.family.id(), "name": w.family.name(), "refresh": w.refresh }))
-}
-
-/// Whether a sandbox started with these arguments may get the key kept for sandboxes: only
-/// with a network, for Claude Code, and only when the start says the person was told so
-/// before it (`use_key: true`, which the page sets only where its New session sheet or a
-/// sandbox's ask showed "Uses your Anthropic API key through Align52"). Without that mark
-/// the sandbox starts without a key, and no line says it has one.
-fn may_use_key(network: SandboxNetwork, agent: Option<&str>, args: &Value) -> bool {
-    args.get("use_key").and_then(Value::as_bool) == Some(true)
-        && matches!(network, SandboxNetwork::Providers | SandboxNetwork::Full)
-        && agent == Some("claude")
 }
 
 fn parse_network(args: &Value) -> Result<SandboxNetwork, Error> {
@@ -379,25 +347,6 @@ mod tests {
         assert_eq!(parse_uuid(&json!({ "sandbox": "not-a-uuid" }), "sandbox").unwrap_err().code, Code::Invalid);
         let id = Uuid::new_v4();
         assert_eq!(parse_uuid(&json!({ "sandbox": id }), "sandbox").unwrap(), id);
-    }
-
-    #[test]
-    fn a_sandbox_gets_the_kept_key_only_when_the_person_was_told_before_its_start() {
-        use SandboxNetwork::{Full, None as NoNetwork, Providers};
-        let told = json!({ "use_key": true });
-        // Started before the page heard that a key is kept, or while this computer's core was
-        // away: the sheet and the ask showed no line, the start carries no mark, and no key goes.
-        for untold in [json!({}), json!({ "use_key": false }), json!({ "use_key": "true" }), json!({ "use_key": 1 })] {
-            assert!(!may_use_key(Providers, Some("claude"), &untold), "{untold}");
-            assert!(!may_use_key(Full, Some("claude"), &untold), "{untold}");
-        }
-        // Told, through the sheet or the ask, which send the same mark.
-        assert!(may_use_key(Providers, Some("claude"), &told));
-        assert!(may_use_key(Full, Some("claude"), &told));
-        // A mark never gives a key where none is used.
-        assert!(!may_use_key(NoNetwork, Some("claude"), &told));
-        assert!(!may_use_key(Providers, Some("codex"), &told));
-        assert!(!may_use_key(Providers, None, &told));
     }
 
     #[test]

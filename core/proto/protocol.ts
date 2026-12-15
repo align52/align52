@@ -2320,19 +2320,6 @@ export type SandboxAsk = { id: string, network: SandboxNetwork, };
 export type SandboxAsked = { project: string, network: SandboxNetwork, };
 
 /**
- * `sandbox_key.keep`: a provider's API key that this computer keeps for its
- * sandboxes, which reach the provider through Align52's proxy with it and
- * never hold it. No call returns it.
- */
-export type SandboxKey = { provider: string, key: string, };
-
-/**
- * `sandbox_key.remove`, `sandbox_key.stored`: the provider whose key for
- * sandboxes is removed, or asked about (yes or no, never the key).
- */
-export type SandboxKeyProvider = { provider: string, };
-
-/**
  * Outbound network policy for a project's sandbox containers.
  */
 export type SandboxNetwork = "none" | "providers" | "full";
@@ -3211,9 +3198,6 @@ export type Calls = {
   "speech.terms": { args: Empty; result: SpeechTerms; access: "device" };
   "key.set": { args: SetKey; result: null; access: "device" };
   "key.remove": { args: Server; result: null; access: "device" };
-  "sandbox_key.keep": { args: SandboxKey; result: null; access: "device" };
-  "sandbox_key.remove": { args: SandboxKeyProvider; result: null; access: "device" };
-  "sandbox_key.stored": { args: SandboxKeyProvider; result: boolean; access: "device" };
   "device.revoke": { args: Ref<DeviceId>; result: null; access: "device" };
   "core.status": { args: Empty; result: CoreStatus; access: "anyone" };
   "core.retire": { args: Retire; result: null; access: "device" };

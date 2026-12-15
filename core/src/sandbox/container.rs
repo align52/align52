@@ -253,9 +253,6 @@ pub struct WorkspaceRunSpec {
     pub network: SandboxNetwork,
     /// Only the verified companion supplies network access.
     pub provider_proxy: Option<ProxyRoute>,
-    /// The providers whose key goes through Align52's proxy (`key_route`): the sandbox gets the
-    /// proxy's address and the stand-in for each, never the key.
-    pub keyed: Vec<&'static str>,
     /// The shared installs of the person's agents, each mounted read-only (`agents.rs`).
     pub agents: Vec<super::agents::Mount>,
 }
@@ -298,25 +295,8 @@ pub(crate) fn workspace_environment() -> Vec<(&'static str, std::ffi::OsString)>
         for key in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
             vars.push((key, format!("http://{address}").into()));
         }
-        // The key route's address and stand-in pass only as Align52 set them: the
-        // proxy's own address, which no start command may name (`check_sandbox_command`).
-        let mut keyed = false;
-        for provider in super::key_route::PROVIDERS {
-            let wanted = super::key_route::agent_environment(provider.id, &address.to_string());
-            let set = |(name, value): &(&str, String)| {
-                std::env::var(name).as_deref() == Ok(value.as_str())
-            };
-            if !wanted.is_empty() && wanted.iter().all(set) {
-                keyed = true;
-                vars.extend(wanted.into_iter().map(|(name, value)| (name, value.into())));
-            }
-        }
-        let no_proxy = match keyed {
-            true => format!("localhost,127.0.0.1,::1,{}", address.ip()),
-            false => "localhost,127.0.0.1,::1".to_owned(),
-        };
         for key in ["NO_PROXY", "no_proxy"] {
-            vars.push((key, no_proxy.clone().into()));
+            vars.push((key, "localhost,127.0.0.1,::1".into()));
         }
     }
     vars
@@ -427,21 +407,9 @@ pub fn build_workspace_run_args(spec: &WorkspaceRunSpec) -> Result<Vec<String>, 
                 args.push("-e".into());
                 args.push(format!("{key}={proxy_url}"));
             }
-            // A client reaches the key route at the proxy's own address, not through it.
-            let no_proxy = match spec.keyed.is_empty() {
-                true => "localhost,127.0.0.1,::1".to_owned(),
-                false => format!("localhost,127.0.0.1,::1,{ip}"),
-            };
             for key in ["NO_PROXY", "no_proxy"] {
                 args.push("-e".into());
-                args.push(format!("{key}={no_proxy}"));
-            }
-            for provider in &spec.keyed {
-                let proxy = format!("{ip}:{PROXY_PORT}");
-                for (name, value) in super::key_route::agent_environment(provider, &proxy) {
-                    args.push("-e".into());
-                    args.push(format!("{name}={value}"));
-                }
+                args.push(format!("{key}=localhost,127.0.0.1,::1"));
             }
         }
     }
@@ -1254,7 +1222,6 @@ pub fn start_provider_proxy(
     expected_build: &str,
     opts: &ProxyStartOptions,
     full: bool,
-    keys: &super::key_route::KeyStart,
 ) -> Result<StartedProxy, String> {
     let manifest = load_manifest(artifacts_dir, expected_build)?;
     fetch_companion_image(runtime)?;
@@ -1309,7 +1276,6 @@ pub fn start_provider_proxy(
                 &manifest,
                 &opts.allow_hosts,
                 full,
-                keys,
             )?;
             Ok(StartedProxy {
                 proxy_container: proxy_name.clone(),
@@ -1359,7 +1325,6 @@ pub fn start_provider_proxy(
             &manifest,
             &opts.allow_hosts,
             full,
-            keys,
         )?;
 
         Ok(StartedProxy {
@@ -1406,7 +1371,6 @@ fn load_manifest(dir: &Path, expected_build: &str) -> Result<Manifest, String> {
     Ok(m)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn push_and_start_proxy(
     runtime: Runtime,
     proxy_name: &str,
@@ -1415,7 +1379,6 @@ fn push_and_start_proxy(
     manifest: &Manifest,
     allow_hosts: &[String],
     full: bool,
-    keys: &super::key_route::KeyStart,
 ) -> Result<(), String> {
     let x86 = manifest
         .targets
@@ -1475,22 +1438,10 @@ mkfifo "$fifo" /run/align52/address-ask /run/align52/address-answer
 
     // Pass extra allow-host flags safely via positional arguments after listen.
     let mut script = String::from(bootstrap);
-    // With keys, the proxy reads them from what follows the upload on this
-    // same standard input (`key_route::read_keys`): a background job's own
-    // standard input would be /dev/null, so it is handed on as descriptor 3.
     script.push_str(
         r#"
-if [ -n "${A52_KEYS:-}" ]; then
-exec 3<&0
-"$bin" sandbox-proxy --listen "$listen" --ready-file "$fifo" --keys-on-stdin ${A52_EXTRA_ARGS:-} <&3 3<&- >/dev/null 2>&1 &
-exec 3<&-
-else
 "$bin" sandbox-proxy --listen "$listen" --ready-file "$fifo" ${A52_EXTRA_ARGS:-} </dev/null >/dev/null 2>&1 &
-fi
-IFS= read -r ready < "$fifo""#,
-    );
-    script.push_str(
-        r#"
+IFS= read -r ready < "$fifo"
 rm -f "$fifo"
 [ "$ready" = "A52 PROXY READY" ]
 printf 'A52 READY\n'
@@ -1519,17 +1470,6 @@ printf 'A52 READY\n'
             extra_args.push_str(host);
         }
     }
-    // A test's stand-in provider: only a fixtures build's proxy takes it.
-    if let Some(stand) = keys
-        .stand
-        .as_deref()
-        .filter(|s| s.parse::<std::net::SocketAddr>().is_ok())
-    {
-        extra_args.push_str(&format!(
-            " --key-stand {stand} --key-stand-ca {}",
-            super::key_route::STAND_CA
-        ));
-    }
 
     let listen = format!("{proxy_ip}:{PROXY_PORT}");
     let prog = runtime_program(runtime);
@@ -1537,12 +1477,6 @@ printf 'A52 READY\n'
     crate::sys::no_window(&mut cmd);
     cmd.arg("exec").arg("-i");
     cmd.arg("-e").arg(format!("A52_EXTRA_ARGS={extra_args}"));
-    // Says only that keys follow the upload; the keys themselves never are
-    // an argument or a variable.
-    let handed = keys.keys.clone();
-    if !handed.is_empty() {
-        cmd.arg("-e").arg("A52_KEYS=1");
-    }
     cmd.args([
         "--",
         proxy_name,
@@ -1601,12 +1535,6 @@ printf 'A52 READY\n'
             (|| -> io::Result<()> {
                 stdin.write_all(&gz.size.to_be_bytes())?;
                 stdin.write_all(&bytes)?;
-                // The keys, right after the binary: the proxy reads them to
-                // the end of this input before it listens.
-                for key in &handed {
-                    stdin.write_all(key.bytes())?;
-                }
-                drop(handed);
                 stdin.flush()?;
                 drop(stdin);
                 if rollout::probe(&mut stdout)? != Probe::Ready {
@@ -2440,7 +2368,6 @@ mod tests {
             user: root,
             network: SandboxNetwork::None,
             provider_proxy: None,
-            keyed: Vec::new(),
             agents: Vec::new(),
         };
         let args = build_workspace_run_args(&spec).unwrap();
@@ -2518,7 +2445,6 @@ mod tests {
             user: owner.apply(image_user(0, "/root")),
             network: SandboxNetwork::None,
             provider_proxy: None,
-            keyed: Vec::new(),
             agents: vec![Mount {
                 family: Family::Claude,
                 volume: agent.clone(),
@@ -2621,7 +2547,6 @@ mod tests {
             },
             network: SandboxNetwork::None,
             provider_proxy: None,
-            keyed: Vec::new(),
             agents: Vec::new(),
         };
         let args = build_workspace_run_args(&spec).unwrap();
@@ -2665,7 +2590,6 @@ mod tests {
                 },
                 network: SandboxNetwork::None,
                 provider_proxy: None,
-                keyed: Vec::new(),
                 agents: Vec::new(),
             };
             let args = build_workspace_run_args(&spec).unwrap();
@@ -2739,7 +2663,6 @@ mod tests {
                 network: "a52rt-sb-net-aabbccddeeff".into(),
                 ip: "172.28.0.2".into(),
             }),
-            keyed: Vec::new(),
             agents: Vec::new(),
         };
         let args = build_workspace_run_args(&spec).unwrap();
@@ -2786,7 +2709,6 @@ mod tests {
             },
             network: SandboxNetwork::None,
             provider_proxy: None,
-            keyed: Vec::new(),
             agents: Vec::new(),
         };
         let plain = build_workspace_run_args(&spec).unwrap();

@@ -91,12 +91,6 @@ impl Speech {
         }
     }
 
-    /// The core's store of secrets, which a provider's key for sandboxes
-    /// shares under entries of its own (`sandbox::key_keep`).
-    pub(crate) fn vault(&self) -> Arc<dyn Vault> {
-        self.vault.clone()
-    }
-
     /// Whether a dictation is under way, which would be lost with the core.
     pub fn busy(&self) -> bool {
         let under_way = [DictationPhase::Recording, DictationPhase::Transcribing];

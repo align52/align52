@@ -17,7 +17,6 @@ import {
   sandboxStore,
 } from './sandbox.ts';
 import type { SessionPick } from './session-choice.ts';
-import { keyMark, noteKeyThrough } from './sandbox-key.ts';
 
 let wired = false;
 
@@ -53,7 +52,6 @@ export async function startSandboxRequest(
   pick?: SessionPick,
   prompt?: string,
   shown?: (tabId: string) => void,
-  useKey = false,
 ): Promise<{ target: string; tabId: string; attempt: string; sandbox: SandboxSummary | null; stopped?: boolean }> {
   const tabId = uuid7();
   const network = project.sandbox_network ?? 'providers';
@@ -96,7 +94,7 @@ export async function startSandboxRequest(
     const now = envStore.opening.get(tabId);
     if (now?.fetch) envStore.opening.set(tabId, { ...now, fetch: { ...now.fetch, done: true } });
     redraw();
-    opened = await openSandbox(project, agent, useKey);
+    opened = await openSandbox(project, agent);
   } catch (e) {
     leave();
     throw e;
@@ -138,9 +136,8 @@ export type OpenedSandbox = {
 };
 
 /** Starts a sandbox for a project with the project's image and network (a copy of the project may carry another
- *  network for this one sandbox), and lists it; this window stays where it is. `useKey`: the person was told before
- *  this start that the sandbox uses the kept key; without it the host gives it none (sandbox-key.ts `keyMark`). */
-export async function openSandbox(project: Project, agent: string, useKey = false): Promise<OpenedSandbox> {
+ *  network for this one sandbox), and lists it; this window stays where it is. */
+export async function openSandbox(project: Project, agent: string): Promise<OpenedSandbox> {
   const image = project.sandbox_image?.trim();
   if (!image) throw new Error(`Set a sandbox image for ${project.name} in Settings first.`);
   const network = project.sandbox_network ?? 'providers';
@@ -151,7 +148,6 @@ export async function openSandbox(project: Project, agent: string, useKey = fals
     image,
     network,
     agent,
-    ...keyMark(useKey),
   });
   const env = res.environment;
   const sandbox = res.sandbox;
@@ -159,8 +155,6 @@ export async function openSandbox(project: Project, agent: string, useKey = fals
   if (env && !envStore.environments.some((e) => e.id === env.id)) {
     envStore.setEnvironments([...envStore.environments, env]);
   }
-  // Its agent uses the key kept for sandboxes: its pane says so once it shows (sandbox-key.ts).
-  if (env) noteKeyThrough(env.id, res.key_through);
   return { env, sandbox, preparing: res.preparing ?? null };
 }
 

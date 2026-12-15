@@ -35,14 +35,6 @@ pub struct ProxyConfig {
     pub allow_extra: Vec<(String, u16)>,
     /// Whether `allow_extra` entries may resolve to private/loopback IPs (tests / fixtures only).
     pub allow_private_for_extra: bool,
-    /// The keys this computer handed at start, for a key through Align52
-    /// (`key_route`); none when it handed none.
-    pub keys: Option<Arc<super::key_route::Keys>>,
-    /// The sandbox's own network, the one listened on, and its prefix: only a
-    /// connection from inside it reaches the key route (`key_route::may_reach`).
-    pub key_net: Option<(std::net::Ipv4Addr, u8)>,
-    /// A test's stand-in for the provider (fixture builds only).
-    pub key_stand: Option<super::key_route::Stand>,
 }
 
 impl ProxyConfig {
@@ -53,9 +45,6 @@ impl ProxyConfig {
             ready_file,
             allow_extra: Vec::new(),
             allow_private_for_extra: false,
-            keys: None,
-            key_net: None,
-            key_stand: None,
         }
     }
     fn permits_authority(&self, host: &str, port: u16, fixture: bool) -> bool {
@@ -138,9 +127,6 @@ pub fn run_cli(args: Vec<std::ffi::OsString>) -> Result<(), String> {
     let mut allow_extra: Vec<(String, u16)> = Vec::new();
     #[allow(unused_mut)]
     let mut allow_private_for_extra = false;
-    let mut keys_on_stdin = false;
-    #[allow(unused_mut)]
-    let (mut stand_at, mut stand_ca): (Option<SocketAddr>, Option<PathBuf>) = (None, None);
 
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
@@ -181,58 +167,17 @@ pub fn run_cli(args: Vec<std::ffi::OsString>) -> Result<(), String> {
                 allow_extra.push((host, port));
                 allow_private_for_extra = true;
             }
-            // The keys come on standard input, after this computer's upload,
-            // never as an argument (`key_route`).
-            "--keys-on-stdin" => keys_on_stdin = true,
-            #[cfg(feature = "fixtures")]
-            "--key-stand" => {
-                let value = iter
-                    .next()
-                    .and_then(|v| v.into_string().ok())
-                    .ok_or("sandbox-proxy --key-stand needs <ip:port>")?;
-                stand_at = Some(
-                    value
-                        .parse()
-                        .map_err(|_| format!("invalid --key-stand: {value}"))?,
-                );
-            }
-            #[cfg(feature = "fixtures")]
-            "--key-stand-ca" => {
-                stand_ca = Some(PathBuf::from(
-                    iter.next()
-                        .ok_or("sandbox-proxy --key-stand-ca needs a path")?,
-                ));
-            }
             other => return Err(format!("unknown sandbox-proxy argument: {other}")),
         }
     }
 
     let listen = listen.ok_or("sandbox-proxy requires --listen <ip:port>")?;
-    let keys = match keys_on_stdin {
-        true => {
-            let keys = super::key_route::read_keys(io::stdin().lock())
-                .map_err(|_| "The sandbox proxy could not read the keys it was handed.")?;
-            super::key_route::seal();
-            Some(Arc::new(keys))
-        }
-        false => None,
-    };
-    let key_stand = stand_at
-        .zip(stand_ca)
-        .map(|(at, ca)| super::key_route::Stand { at, ca });
-    let key_net = match (&keys, listen.ip()) {
-        (Some(_), std::net::IpAddr::V4(ip)) => super::key_route::network_of(ip),
-        _ => None,
-    };
     let config = ProxyConfig {
         full,
         listen,
         ready_file,
         allow_extra,
         allow_private_for_extra,
-        keys,
-        key_net,
-        key_stand,
     };
 
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -335,8 +280,7 @@ async fn socket_proxy(config: ProxyConfig, relay: bool) -> io::Result<()> {
         let config = config.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            // The key route serves connections from the sandbox's network only.
-            let _ = handle_client(client, &config, false).await;
+            let _ = handle_client(client, &config).await;
         });
     }
 }
@@ -357,10 +301,7 @@ pub async fn serve_listener(listener: TcpListener, config: Arc<ProxyConfig>) -> 
             res = listener.accept() => res,
             _ = tokio::signal::ctrl_c() => return Ok(()),
         };
-        let (stream, peer) = accepted?;
-        let key_peer = stream.local_addr().is_ok_and(|local| {
-            super::key_route::may_reach(peer.ip(), local.ip(), &config.listen, config.key_net)
-        });
+        let (stream, _) = accepted?;
         let Ok(permit) = permits.clone().try_acquire_owned() else {
             let mut stream = stream;
             let _ = write_error(&mut stream, 503, "Service Unavailable").await;
@@ -369,17 +310,14 @@ pub async fn serve_listener(listener: TcpListener, config: Arc<ProxyConfig>) -> 
         let cfg = config.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            let _ = handle_client(stream, &cfg, key_peer).await;
+            let _ = handle_client(stream, &cfg).await;
         });
     }
 }
 
-/// `key_peer`: the connection comes from the sandbox's own network to the
-/// address listened on (`key_route::may_reach`), which the key route asks.
 async fn handle_client(
     mut client: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     config: &ProxyConfig,
-    key_peer: bool,
 ) -> io::Result<()> {
     let mut buf = Vec::with_capacity(1024);
     let header_end =
@@ -413,27 +351,6 @@ async fn handle_client(
     }
 
     let tunnel = method.eq_ignore_ascii_case("CONNECT");
-    // A request to the proxy itself, when this computer handed it a key: the
-    // key route, which puts the key on and sends it to the provider only.
-    if let Some(keys) = &config.keys
-        && !tunnel
-        && super::key_route::addressed(target, &config.listen)
-    {
-        // From anywhere but the sandbox's own network: closed, with no answer.
-        if !key_peer {
-            return Ok(());
-        }
-        let head = std::str::from_utf8(&buf[..header_end - 4]).unwrap_or("");
-        return super::key_route::forward(
-            client,
-            head,
-            &buf[header_end..],
-            keys,
-            &config.listen,
-            config.key_stand.as_ref(),
-        )
-        .await;
-    }
     let destination = if tunnel {
         parse_host_port(target)
     } else if config.full {
@@ -611,9 +528,6 @@ mod tests {
             ready_file: Some(ready_file.clone()),
             allow_extra: Vec::new(),
             allow_private_for_extra: false,
-            keys: None,
-            key_net: None,
-            key_stand: None,
         };
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -703,9 +617,6 @@ mod tests {
                 ready_file: None,
                 allow_extra: vec![("localhost".into(), up_port)],
                 allow_private_for_extra: true,
-                keys: None,
-                key_net: None,
-                key_stand: None,
             });
             let proxy_task = tokio::spawn(serve_listener(proxy_listener, cfg));
 

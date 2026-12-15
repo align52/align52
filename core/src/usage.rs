@@ -1829,13 +1829,7 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
     if !limit_histories.is_empty() {
         let source = extra_limit_turns.as_deref().unwrap_or(&turns);
         let plans = crate::agents::opencode::plans();
-        // In a sandbox whose Claude Code runs on a key through Align52, its
-        // turns are the key's: they explain no rise of a plan's limit.
-        let claude_on_key = crate::sandbox::key_route::claude_on_key();
         for (agent, _, _, t) in source {
-            if agent == "claude" && claude_on_key {
-                continue;
-            }
             if t.tokens.total > 0 && !models::excluded_turn(agent, t.model.as_deref()) {
                 let Some(paid) = limits::paid_by(agent, t.model.as_deref(), &plans) else {
                     continue;

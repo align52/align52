@@ -11,8 +11,6 @@ import { takeWindowRequest } from '../page.ts';
 import { LOCAL_TARGET, uuid7 } from '../client.ts';
 import { LOCAL_ENVIRONMENT, envStore } from './environments.ts';
 import { SANDBOX_TARGET, hasSandboxImage, sandboxChoiceForProject, sandboxNetworkLabel } from './sandbox.ts';
-import { USES_KEY, usesKey } from './sandbox-key.ts';
-import { useKeyKept } from './sandbox-key.tsx';
 import { EnvironmentMark } from './environment-mark.tsx';
 import { MenuChip } from './form.tsx';
 import { EffortSlider, ModelChip, useSessionChoice } from './session-controls.tsx';
@@ -24,13 +22,12 @@ const leaf = (path: string) => path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() 
 // A detached plan has no terminals. Its owning workspace consumes the one-use
 // request and starts the session the New session sheet asked for.
 const requestPrefix = 'align52.newSession.';
-/** `useKey`: the sheet showed that this sandbox uses the kept key (sandbox-key.ts `keyMark`); only then may it. */
-type Request = {project?: string; agent: string; pick?: SessionPick; prompt?: string; target?: string; useKey?: boolean};
+type Request = {project?: string; agent: string; pick?: SessionPick; prompt?: string; target?: string};
 export const standaloneSession = new URLSearchParams(location.search).has('session-sheet');
 
-function startSelection({project, agent, pick, prompt = '', target, useKey = false}: Request) {
+function startSelection({project, agent, pick, prompt = '', target}: Request) {
   const folder = project ? records.projects.get(project) : undefined;
-  if (target === SANDBOX_TARGET && folder) return startSandboxSession(folder, agent, pick, prompt, useKey === true);
+  if (target === SANDBOX_TARGET && folder) return startSandboxSession(folder, agent, pick, prompt);
   if (target && (target !== LOCAL_TARGET || target !== records.activeTarget)) return startRemoteSession(folder, agent, target, pick, prompt);
   if (folder && runs(records.agents.get(agent))) return startProjectSession(folder, agent, pick, prompt);
 }
@@ -136,15 +133,11 @@ function SessionSheet({close}: {close: () => void}) {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
   const selection = useSessionChoice(agent, undefined, onTarget);
-  // A sandbox that would get the person's kept key says so here, before the start (sandbox-key.ts `usesKey`).
-  const network = target === SANDBOX_TARGET ? pickedEnvironment?.sandbox_network : undefined;
-  const keyed = usesKey(agent, network, useKeyKept(usesKey(agent, network, true)));
   const ready = !!agent && (!!project || !onTarget);
   const action = !ready ? 'Start' : prompt.trim() ? `Start ${agentName(agent)} and send` : `Start ${agentName(agent)}`;
   const start = () => {
     if (!ready || sending) return;
-    // The key is used only when the line above said so: `keyed` is what this sheet shows now.
-    const request = {project:project?.id, agent, target, pick:onTarget ? selection.args : selection.picked, prompt:prompt.trim() ? prompt : '', useKey:keyed};
+    const request = {project:project?.id, agent, target, pick:onTarget ? selection.args : selection.picked, prompt:prompt.trim() ? prompt : ''};
     if (standaloneSession) {
       setSending(true);
       void startFromSheet(request).then(close, reason => { setSending(false); setError(reason instanceof Error ? reason.message : String(reason)); });
@@ -184,7 +177,7 @@ function SessionSheet({close}: {close: () => void}) {
         options={environments.map(e => ({value:e.id,label:e.name,content:<span class="session-entry"><EnvironmentMark env={e}/>{e.name}
           {e.sandbox && e.sandbox_network && <small>{sandboxNetworkLabel(e.sandbox_network)}</small>}</span>}))}/></div>}
       {challenge ? <SignInPane prompt={challenge}/> : rollout ? <RolloutPane rollout={rollout} onRetry={inventory.retry}
-        onChooseEnvironment={() => pickEnv(LOCAL_TARGET)}/> : keyed ? <p class="session-message">{USES_KEY}</p> :
+        onChooseEnvironment={() => pickEnv(LOCAL_TARGET)}/> :
         remote && !inventory.agents && !inventory.error && <p class="session-message">Checking agents on {envStore.environmentById(target)?.name}…</p>}
       {remote && inventory.agents && !agents.length && <p class="session-message">{inventory.agents.find(a => !a.installed && a.command_fails)?.command_fails || `No available agents on ${envStore.environmentById(target)?.name}.`}</p>}
       <div class="kit-raster"/>

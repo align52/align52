@@ -1132,8 +1132,7 @@ export function resumeEnvironmentLaunch() {
   } });
 }
 
-/** `useKey`: the person was told before this start that the sandbox uses the kept key (sandbox-key.ts `keyMark`). */
-export async function startSandboxSession(project: Project, agent: string, pick?: SessionPick, prompt?: string, useKey = false) {
+export async function startSandboxSession(project: Project, agent: string, pick?: SessionPick, prompt?: string) {
   let shown: string | undefined;
   const reveal = (tabId: string) => {
     if (shown === tabId) return;
@@ -1142,7 +1141,7 @@ export async function startSandboxSession(project: Project, agent: string, pick?
     showPendingTab(project.id, tabId);
   };
   try {
-    const { tabId, stopped } = await startSandboxRequest(project, agent, pick, prompt, reveal, useKey);
+    const { tabId, stopped } = await startSandboxRequest(project, agent, pick, prompt, reveal);
     // The person stopped the download of its way out or its agent's fill: nothing of the sandbox is left, and its tab
     // goes with it.
     if (stopped) closeTab(project.id, tabId);
@@ -1169,16 +1168,15 @@ export function answerSandboxAsks() {
   });
 }
 /** The person agreed: starts the sandbox the way the New session sheet does, with the network asked for this one
- *  sandbox, and takes the window there, where the asking agent starts. `useKey`: the ask said that this sandbox uses
- *  the kept key; only then may it. */
-export function openSandboxAsk(ask: Ask, useKey = false) {
+ *  sandbox, and takes the window there, where the asking agent starts. */
+export function openSandboxAsk(ask: Ask) {
   sandboxAsks.open(ask, ({ project: id, agent, network }) => {
     const project = records.forTarget(LOCAL_TARGET).projects.get(id);
     if (!project) {
       fail(new Error('This project is no longer in Align52, so no sandbox was opened.'));
       return;
     }
-    void startSandboxSession(withNetwork(project, network), agent, undefined, undefined, useKey).catch(fail);
+    void startSandboxSession(withNetwork(project, network), agent).catch(fail);
   });
   redraw();
 }

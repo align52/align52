@@ -5,7 +5,6 @@
 // go are decided here; nothing here starts anything.
 import type { Project, SandboxNetwork, Session } from '../../../core/proto/protocol.ts';
 import { hasSandboxImage } from './sandbox.ts';
-import { USES_KEY } from './sandbox-key.ts';
 
 /** Where a tab of a project is shown (model.ts `placeOf`): this window, the main window, a tab window, or none. */
 export type Place = 'here' | 'main' | string | undefined;
@@ -89,13 +88,12 @@ const REACH: Record<SandboxNetwork, string> = { none: 'No network', providers: '
 export const FULL_NETWORK_RISK = 'A program in the sandbox could then send your sandbox sign-in anywhere.';
 
 /** The ask's words, readable on their own: who asks for what, what the sandbox would reach, where the request came
- *  from, whether it would get the person's kept key (`keyed`, sandbox-key.ts `usesKey`), and what each key does. */
-export function askWords(agent: string, project: string, network: SandboxNetwork, keyed = false) {
+ *  from, and what each key does. */
+export function askWords(agent: string, project: string, network: SandboxNetwork) {
   const reach = `${REACH[network]}. Asked from this session on this computer.`;
-  const facts = network === 'full' ? `${reach} ${FULL_NETWORK_RISK}` : reach;
   return {
     title: `${agent} asks for a sandbox for ${project}`,
-    sub: keyed ? `${facts} ${USES_KEY}.` : facts,
+    sub: network === 'full' ? `${reach} ${FULL_NETWORK_RISK}` : reach,
     open: 'Open the sandbox',
     openHint: `Start a sandbox for ${project} with ${REACH[network].toLowerCase()} and go there, where ${agent} starts.`,
     close: 'No sandbox',
