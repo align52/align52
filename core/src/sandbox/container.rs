@@ -699,9 +699,57 @@ enum Watched {
 /// 0.45 Mbit/s would reach this.
 const COMPANION_SILENCE: Duration = Duration::from_secs(15 * 60);
 
+/// A download's program as `follow` sees it: the runtime's own, or in tests one the test drives.
+trait Running: Send {
+    /// `Some(true)` once it ended well, `Some(false)` once it failed or was ended.
+    fn ended(&mut self) -> io::Result<Option<bool>>;
+    /// Ends it at once.
+    fn end(&mut self);
+    /// Waits until it has ended, after `end`.
+    fn wait_ended(&mut self);
+}
+
+impl Running for Child {
+    fn ended(&mut self) -> io::Result<Option<bool>> {
+        Ok(self.try_wait()?.map(|status| status.success()))
+    }
+    fn end(&mut self) {
+        let _ = self.kill();
+    }
+    fn wait_ended(&mut self) {
+        let _ = self.wait();
+    }
+}
+
+/// The time a download's silence is measured by: the real one, in tests one the test moves.
+type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
+
+/// A download under way: its program, and what it says on its two outputs.
+struct Download {
+    program: String,
+    child: Box<dyn Running>,
+    stdout: Box<dyn Read + Send>,
+    stderr: Box<dyn Read + Send>,
+}
+
+/// What a start learns of a download it waited for.
+fn fetched(
+    runtime: Runtime,
+    image: &str,
+    silence: Duration,
+    watched: Watched,
+) -> Result<Fetched, String> {
+    match watched {
+        Watched::Done => Ok(Fetched::Downloaded),
+        Watched::Stopped => Ok(Fetched::Stopped),
+        Watched::Failed(why) => Err(download_failed(runtime, image, &why)),
+        Watched::Stalled => Err(download_failed(runtime, image, &stalled(runtime, silence))),
+    }
+}
+
 struct Pulling {
     ticket: Uuid,
-    child: Arc<Mutex<Child>>,
+    child: Arc<Mutex<Box<dyn Running>>>,
     output: Arc<Mutex<String>>,
 }
 
@@ -772,16 +820,10 @@ impl ImageFetches {
         }
         let mut pull = Command::new(prog);
         pull.args(["pull", "--", image]);
-        match self.watch(ticket, pull, silence) {
-            Watched::Done => Ok(Fetched::Downloaded),
-            Watched::Stopped => Ok(Fetched::Stopped),
-            Watched::Failed(why) => Err(download_failed(runtime, image, &why)),
-            Watched::Stalled => Err(download_failed(runtime, image, &stalled(runtime, silence))),
-        }
+        fetched(runtime, image, silence, self.watch(ticket, pull, silence))
     }
 
-    /// Runs `cmd` with its output kept for `progress`, until it ends, `stop(ticket)` ends it, or
-    /// it says nothing new, on either of its outputs, for `silence`.
+    /// Runs `cmd` and follows it (`follow`) by the real time.
     fn watch(&self, ticket: Uuid, mut cmd: Command, silence: Duration) -> Watched {
         let program = cmd.get_program().to_string_lossy().into_owned();
         crate::sys::no_window(&mut cmd);
@@ -791,28 +833,55 @@ impl ImageFetches {
         let Ok(mut child) = cmd.spawn() else {
             return Watched::Failed(format!("{program} is unavailable"));
         };
-        let stdout = child.stdout.take().unwrap();
-        let stderr = child.stderr.take().unwrap();
+        let download = Download {
+            program,
+            stdout: Box::new(child.stdout.take().unwrap()),
+            stderr: Box::new(child.stderr.take().unwrap()),
+            child: Box::new(child),
+        };
+        self.follow(ticket, download, silence, Arc::new(Instant::now))
+    }
+
+    /// Follows a download with its output kept for `progress`, until it ends, `stop(ticket)` ends
+    /// it, or it says nothing new, on either of its outputs, for `silence` by `now`.
+    fn follow(&self, ticket: Uuid, download: Download, silence: Duration, now: Clock) -> Watched {
+        let Download {
+            program,
+            child,
+            stdout,
+            stderr,
+        } = download;
         // Each line on either output is a word from the runtime (Podman tells its progress on
-        // its error output).
-        let heard = Arc::new(Mutex::new(Instant::now()));
+        // its error output). Each output is read to its end whatever it carries, so the program
+        // never waits on a full pipe; past 256 KiB its lines still count as words, unkept.
+        let heard = Arc::new(Mutex::new(now()));
+        let (reading, read) = mpsc::channel::<()>();
         let keep = |from: Box<dyn Read + Send>, into: Arc<Mutex<String>>| {
             let heard = Arc::clone(&heard);
+            let now = Arc::clone(&now);
+            let reading = reading.clone();
             std::thread::spawn(move || {
-                for line in BufReader::new(from).lines().map_while(Result::ok) {
-                    *heard.lock().unwrap() = Instant::now();
+                let mut from = BufReader::new(from);
+                let mut line = Vec::new();
+                while from.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+                    *heard.lock().unwrap() = now();
                     let mut into = into.lock().unwrap();
                     if into.len() < 256 << 10 {
-                        into.push_str(&line);
+                        into.push_str(
+                            String::from_utf8_lossy(&line).trim_end_matches(['\r', '\n']),
+                        );
                         into.push('\n');
                     }
+                    line.clear();
                 }
+                drop(reading);
             });
         };
         let output = Arc::new(Mutex::new(String::new()));
         let errors = Arc::new(Mutex::new(String::new()));
-        keep(Box::new(stdout), Arc::clone(&output));
-        keep(Box::new(stderr), Arc::clone(&errors));
+        keep(stdout, Arc::clone(&output));
+        keep(stderr, Arc::clone(&errors));
+        drop(reading);
         let child = Arc::new(Mutex::new(child));
         *self.current.lock().unwrap() = Some(Pulling {
             ticket,
@@ -821,32 +890,44 @@ impl ImageFetches {
         });
         // A stop that came before the download was in `current` ends it here.
         if self.stopped.lock().unwrap().contains(&ticket) {
-            let _ = child.lock().unwrap().kill();
+            child.lock().unwrap().end();
         }
-        let status = loop {
+        let ended = loop {
             let mut running = child.lock().unwrap();
-            match running.try_wait() {
-                Ok(Some(status)) => break Some(status),
-                Ok(None) if heard.lock().unwrap().elapsed() < silence => {
-                    drop(running);
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                _ => {
-                    let _ = running.kill();
-                    let _ = running.wait();
-                    break None;
-                }
+            let unknown = match running.ended() {
+                Ok(Some(well)) => break Some(well),
+                Ok(None) => false,
+                Err(_) => true,
+            };
+            // The time first, then the last word: a word heard in between counts as heard now.
+            let at = now();
+            let quiet = at.saturating_duration_since(*heard.lock().unwrap());
+            if unknown || quiet >= silence {
+                running.end();
+                running.wait_ended();
+                break None;
             }
+            drop(running);
+            std::thread::sleep(Duration::from_millis(50));
         };
         *self.current.lock().unwrap() = None;
         if self.take_stopped(ticket) {
             return Watched::Stopped;
         }
-        match status {
-            Some(status) if status.success() => Watched::Done,
-            Some(_) => {
-                // The reader may still be taking the last line in.
-                std::thread::sleep(Duration::from_millis(100));
+        match ended {
+            Some(true) => Watched::Done,
+            Some(false) => {
+                // Its reason may still be on its way through a reader: both outputs closed with
+                // the program, so this waits until they are read to their end, up to 2 s (an
+                // output that a program it left behind still holds would never end).
+                let bound = now() + Duration::from_secs(2);
+                while let Err(mpsc::RecvTimeoutError::Timeout) =
+                    read.recv_timeout(Duration::from_millis(50))
+                {
+                    if now() >= bound {
+                        break;
+                    }
+                }
                 Watched::Failed(
                     reason(&errors.lock().unwrap())
                         .unwrap_or_else(|| format!("{program} returned an error")),
@@ -855,6 +936,7 @@ impl ImageFetches {
             None => Watched::Stalled,
         }
     }
+
     /// How far the download under way is; `None` while there is none or it tells no parts.
     pub fn progress(&self) -> Option<PullProgress> {
         let output = Arc::clone(&self.current.lock().unwrap().as_ref()?.output);
@@ -873,7 +955,7 @@ impl ImageFetches {
             self.stopped.lock().unwrap().insert(ticket);
         }
         if let Some(pulling) = pulling {
-            let _ = pulling.child.lock().unwrap().kill();
+            pulling.child.lock().unwrap().end();
         }
     }
 
@@ -1738,6 +1820,7 @@ pub fn run_cmd(program: &str, args: &[&str], limit: Duration) -> Result<Vec<u8>,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     /// A sandbox without a network has no companion: it never asks the runtime for the image.
     /// One with a network waits for it only when it is missing.
@@ -1789,6 +1872,112 @@ mod tests {
         );
     }
 
+    /// Waits for what the code under test does, however slow the machine is: nothing here is
+    /// decided by a time. The bound only turns a hang into a failure.
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let bound = Instant::now() + Duration::from_secs(120);
+        while !done() {
+            assert!(Instant::now() < bound, "{what}: not after two minutes");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Time that moves only when the test moves it, and that counts how often it was read.
+    #[derive(Clone)]
+    struct Hands {
+        at: Arc<Mutex<Instant>>,
+        reads: Arc<AtomicUsize>,
+    }
+
+    impl Hands {
+        fn new() -> Self {
+            Self {
+                at: Arc::new(Mutex::new(Instant::now())),
+                reads: Arc::new(AtomicUsize::new(0)),
+            }
+        }
+        fn clock(&self) -> Clock {
+            let hands = self.clone();
+            Arc::new(move || {
+                hands.reads.fetch_add(1, Ordering::SeqCst);
+                *hands.at.lock().unwrap()
+            })
+        }
+        fn on(&self, by: Duration) {
+            *self.at.lock().unwrap() += by;
+        }
+        /// Waits until the watch has read the time twice since it was moved: it has decided at
+        /// least once by the time as it is now. Only the watch reads it while nothing is said.
+        fn looked(&self) {
+            let from = self.reads.load(Ordering::SeqCst);
+            until("the watch looked at the time", || {
+                self.reads.load(Ordering::SeqCst) >= from + 2
+            });
+        }
+    }
+
+    /// A download's program that the test drives: it ends when the test says, or when it is ended.
+    #[derive(Clone, Default)]
+    struct Stand {
+        ended: Arc<Mutex<Option<bool>>>,
+        killed: Arc<AtomicBool>,
+    }
+
+    impl Stand {
+        fn ends(&self, well: bool) {
+            *self.ended.lock().unwrap() = Some(well);
+        }
+        fn killed(&self) -> bool {
+            self.killed.load(Ordering::SeqCst)
+        }
+    }
+
+    impl Running for Stand {
+        fn ended(&mut self) -> io::Result<Option<bool>> {
+            Ok(*self.ended.lock().unwrap())
+        }
+        fn end(&mut self) {
+            self.killed.store(true, Ordering::SeqCst);
+            self.ended.lock().unwrap().get_or_insert(false);
+        }
+        fn wait_ended(&mut self) {}
+    }
+
+    /// Follows `stand` on its own thread by `hands`; the test writes what it says.
+    fn follow_stand(
+        fetches: &Arc<ImageFetches>,
+        stand: &Stand,
+        hands: &Hands,
+    ) -> (
+        std::thread::JoinHandle<Watched>,
+        io::PipeWriter,
+        io::PipeWriter,
+    ) {
+        let (stdout, says) = io::pipe().unwrap();
+        let (stderr, complains) = io::pipe().unwrap();
+        let download = Download {
+            program: "docker".to_owned(),
+            child: Box::new(stand.clone()),
+            stdout: Box::new(stdout),
+            stderr: Box::new(stderr),
+        };
+        let theirs = Arc::clone(fetches);
+        let clock = hands.clock();
+        let following = std::thread::spawn(move || {
+            theirs.follow(Uuid::new_v4(), download, COMPANION_SILENCE, clock)
+        });
+        until("the download began", || {
+            fetches.current.lock().unwrap().is_some()
+        });
+        (following, says, complains)
+    }
+
+    /// How the followed download ended, once it has.
+    fn ended(following: std::thread::JoinHandle<Watched>) -> Watched {
+        until("the watch ended", || following.is_finished());
+        following.join().unwrap()
+    }
+
     fn sleeper() -> Command {
         if cfg!(windows) {
             // Silent while it waits, as a download of one large part is.
@@ -1807,27 +1996,24 @@ mod tests {
         }
     }
 
-    /// The person's stop ends the download's program at once; afterwards nothing of it runs and
-    /// no stop is left over.
+    /// The person's stop ends the download's program: it does not run to its end. Afterwards
+    /// nothing of it runs and no stop is left over.
     #[test]
     fn a_stopped_download_ends_its_program() {
         let fetches = Arc::new(ImageFetches::default());
         let ticket = Uuid::new_v4();
         let watching = {
             let fetches = Arc::clone(&fetches);
-            std::thread::spawn(move || fetches.watch(ticket, sleeper(), Duration::from_secs(60)))
+            std::thread::spawn(move || fetches.watch(ticket, sleeper(), Duration::from_secs(600)))
         };
-        let until = Instant::now() + Duration::from_secs(10);
-        while fetches.current.lock().unwrap().is_none() {
-            assert!(Instant::now() < until, "the download never began");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        until("the download began", || {
+            fetches.current.lock().unwrap().is_some()
+        });
         let child = Arc::clone(&fetches.current.lock().unwrap().as_ref().unwrap().child);
-        let stopped_at = Instant::now();
         fetches.stop(ticket);
         assert_eq!(watching.join().unwrap(), Watched::Stopped);
-        assert!(stopped_at.elapsed() < Duration::from_secs(3));
-        assert!(child.lock().unwrap().try_wait().unwrap().is_some());
+        // Ended, and not well: had the stop not ended it, it would have slept its 30 s and ended well.
+        assert_eq!(child.lock().unwrap().ended().unwrap(), Some(false));
         assert!(fetches.current.lock().unwrap().is_none());
         assert!(fetches.stopped.lock().unwrap().is_empty());
         assert_eq!(fetches.progress(), None);
@@ -1851,50 +2037,72 @@ mod tests {
                 )
             })
         };
-        std::thread::sleep(Duration::from_millis(250));
+        until("the start waits for its turn", || {
+            fetches.waiting.lock().unwrap().contains(&ticket)
+        });
         fetches.stop(ticket);
         assert_eq!(waiting.join().unwrap(), Ok(Fetched::Stopped));
         drop(other);
         assert!(fetches.stopped.lock().unwrap().is_empty());
     }
 
-    /// A download has no limit on the whole: one that keeps telling something goes on past the
-    /// silence allowed. One that says nothing for all of it ends as stalled, with a reason that
-    /// says so.
+    /// A download has no limit on the whole: one that keeps telling something is never ended,
+    /// however long it runs. One that says nothing for all of the silence allowed ends as
+    /// stalled, with a reason that says so. The time is the test's own, moved by hand, and the
+    /// words are the test's: the machine's speed decides nothing.
     #[test]
     fn a_download_ends_only_when_it_goes_quiet() {
-        let fetches = ImageFetches::default();
-        let talking = if cfg!(windows) {
-            let mut cmd = Command::new("powershell");
-            cmd.args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "1..4 | % { 'part'; Start-Sleep -Milliseconds 700 }",
-            ]);
-            cmd
-        } else {
-            let mut cmd = Command::new("sh");
-            cmd.args(["-c", "for i in 1 2 3 4; do echo part; sleep 0.7; done"]);
-            cmd
-        };
-        let began = Instant::now();
-        assert_eq!(
-            fetches.watch(Uuid::new_v4(), talking, Duration::from_millis(1500)),
-            Watched::Done
-        );
-        assert!(began.elapsed() > Duration::from_millis(1500));
+        let fetches = Arc::new(ImageFetches::default());
+        let hands = Hands::new();
+        let short = COMPANION_SILENCE - Duration::from_secs(1);
+        let part = |n: usize| format!("{n:012x}: Download complete");
 
-        let began = Instant::now();
-        assert_eq!(
-            fetches.watch(Uuid::new_v4(), sleeper(), Duration::from_millis(1500)),
-            Watched::Stalled
-        );
-        assert!(began.elapsed() < Duration::from_secs(10));
+        // A word every 14 minutes 59 seconds, for 12 hours: it is never ended.
+        let talking = Stand::default();
+        let (following, mut says, complains) = follow_stand(&fetches, &talking, &hands);
+        for n in 1..=48 {
+            writeln!(says, "{}", part(n)).unwrap();
+            until("the word was taken in", || {
+                fetches.progress().is_some_and(|p| p.done == n)
+            });
+            hands.on(short);
+            hands.looked();
+            assert!(!talking.killed(), "ended after {n} words");
+        }
+        talking.ends(true);
+        assert_eq!(ended(following), Watched::Done);
+        assert!(!talking.killed());
+        drop((says, complains));
+
+        // Quiet after three words: a second short of the silence allowed it runs on; at the
+        // whole of it, it is ended as stalled.
+        let quiet = Stand::default();
+        let (following, mut says, complains) = follow_stand(&fetches, &quiet, &hands);
+        for n in 1..=3 {
+            writeln!(says, "{}", part(n)).unwrap();
+            until("the word was taken in", || {
+                fetches.progress().is_some_and(|p| p.done == n)
+            });
+        }
+        hands.on(short);
+        hands.looked();
+        assert!(!quiet.killed());
+        hands.on(Duration::from_secs(1));
+        let watched = ended(following);
+        assert_eq!(watched, Watched::Stalled);
+        assert!(quiet.killed());
         assert!(fetches.current.lock().unwrap().is_none());
-        assert_eq!(
-            stalled(Runtime::Docker, COMPANION_SILENCE),
-            "the download stalled: Docker said nothing new for 15 minutes"
+        drop((says, complains));
+        let said = fetched(
+            Runtime::Docker,
+            super::super::agents::HELPER_IMAGE,
+            COMPANION_SILENCE,
+            watched,
+        )
+        .unwrap_err();
+        assert!(
+            said.contains("Docker could not download docker.io/library/buildpack-deps:bookworm-curl, the image that carries the sandbox's network (the download stalled: Docker said nothing new for 15 minutes). Check"),
+            "{said}"
         );
         let said = download_failed(
             Runtime::Podman,
@@ -1905,6 +2113,28 @@ mod tests {
             said.contains("(the download stalled: Podman said nothing new for 15 minutes). Check"),
             "{said}"
         );
+    }
+
+    /// A failed download gives the runtime's reason also when its reader takes the last line in
+    /// only after the watch saw the program end.
+    #[test]
+    fn a_failed_download_keeps_its_reason_read_after_its_end() {
+        let fetches = Arc::new(ImageFetches::default());
+        let hands = Hands::new();
+        let failing = Stand::default();
+        let (following, says, mut complains) = follow_stand(&fetches, &failing, &hands);
+        writeln!(complains, "Trying to pull docker.io/library/x:1...").unwrap();
+        failing.ends(false);
+        until("the watch saw the end", || {
+            fetches.current.lock().unwrap().is_none()
+        });
+        writeln!(complains, "Error response from daemon: pull access denied").unwrap();
+        drop((says, complains));
+        assert_eq!(
+            ended(following),
+            Watched::Failed("Error response from daemon: pull access denied".to_owned())
+        );
+        assert!(!failing.killed());
     }
 
     /// The reason is the runtime's line that names an error, not Podman's progress before it.

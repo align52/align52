@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { mock } from 'node:test';
 import { EnvironmentStore } from './environments.ts';
 import {
   SANDBOX_TARGET,
@@ -167,20 +167,24 @@ test('SandboxStore tracks running and awaiting_settle sandboxes and diff tab IDs
 });
 
 // The download of the image a sandbox's way out runs in, before the sandbox starts (sandbox-live.ts
-// `startSandboxRequest`). A stand-in host records the calls in their order.
+// `startSandboxRequest`). A stand-in host records the calls in their order. The tests wait for what the page does, never
+// for a time: `fetching` settles when the page asks for the download, by then the stage is up and the poll is set.
 function standIn(answers: { needed?: boolean; fetch?: () => Promise<unknown>; progress?: unknown }) {
   const calls: string[] = [];
+  let asked: () => void = () => {};
+  const fetching = new Promise<void>((r) => { asked = r; });
   const ask = async (name: string, args: Record<string, unknown>) => {
     calls.push(name);
     if (name === 'host.sandbox_fetch_needed') return { needed: answers.needed ?? false, image: 'docker.io/library/buildpack-deps:bookworm-curl' };
     if (name === 'host.sandbox_fetch_progress') return { progress: answers.progress ?? null };
     if (name === 'host.sandbox_fetch') {
       assert.equal(typeof args.ticket, 'string');
+      asked();
       return answers.fetch ? answers.fetch() : { stopped: false };
     }
     throw new Error(`unexpected ${name}`);
   };
-  return { calls, ask };
+  return { calls, ask, fetching };
 }
 
 test('a sandbox without a network asks for no image and waits for nothing', async () => {
@@ -201,22 +205,34 @@ test('an image that is there shows no download stage', async () => {
 });
 
 test('the stages show the download before it begins, and how far it is while it runs', async () => {
-  let finish: (v: unknown) => void = () => {};
-  const host = standIn({ needed: true, progress: { done: 2 }, fetch: () => new Promise((r) => { finish = r; }) });
-  const seen: string[] = [];
-  const running = fetchBeforeStart(host.ask, 'full', 't1', {
-    shown: (image) => seen.push(`shown ${image}`),
-    progress: (p) => { if (p) seen.push(`progress ${p.done}`); },
-  }, 5);
-  await new Promise((r) => setTimeout(r, 40));
-  assert.equal(seen[0], 'shown docker.io/library/buildpack-deps:bookworm-curl');
-  assert.ok(seen.includes('progress 2'), seen.join(', '));
-  assert.ok(host.calls.indexOf('host.sandbox_fetch_needed') < host.calls.indexOf('host.sandbox_fetch'));
-  finish({ stopped: false });
-  assert.equal(await running, 'fetched');
-  const polled = host.calls.length;
-  await new Promise((r) => setTimeout(r, 30));
-  assert.equal(host.calls.length, polled, 'no progress is asked once the download ended');
+  // The poll's timer is moved by hand: the test decides when a second has passed, not the machine's speed.
+  mock.timers.enable({ apis: ['setInterval'] });
+  try {
+    let finish: (v: unknown) => void = () => {};
+    const host = standIn({ needed: true, progress: { done: 2 }, fetch: () => new Promise((r) => { finish = r; }) });
+    const seen: string[] = [];
+    let told: () => void = () => {};
+    const progressed = new Promise<void>((r) => { told = r; });
+    const running = fetchBeforeStart(host.ask, 'full', 't1', {
+      shown: (image) => seen.push(`shown ${image}`),
+      progress: (p) => { if (p) { seen.push(`progress ${p.done}`); told(); } },
+    });
+    await host.fetching;
+    assert.deepEqual(seen, ['shown docker.io/library/buildpack-deps:bookworm-curl']);
+    assert.ok(host.calls.indexOf('host.sandbox_fetch_needed') < host.calls.indexOf('host.sandbox_fetch'));
+    assert.ok(!host.calls.includes('host.sandbox_fetch_progress'));
+    mock.timers.tick(1000);
+    assert.equal(host.calls.filter((c) => c === 'host.sandbox_fetch_progress').length, 1, 'a second on, the page asks how far');
+    await progressed;
+    assert.deepEqual(seen, ['shown docker.io/library/buildpack-deps:bookworm-curl', 'progress 2']);
+    finish({ stopped: false });
+    assert.equal(await running, 'fetched');
+    const polled = host.calls.length;
+    mock.timers.tick(60_000);
+    assert.equal(host.calls.length, polled, 'no progress is asked once the download ended');
+  } finally {
+    mock.timers.reset();
+  }
 });
 
 test('a stopped or failed download starts nothing', async () => {
@@ -266,7 +282,7 @@ test('a stop pressed as the download ends still starts nothing', async () => {
   let finish: (v: unknown) => void = () => {};
   const host = standIn({ needed: true, fetch: () => new Promise((r) => { finish = r; }) });
   const running = fetchBeforeStart(host.ask, 'providers', 't1', { shown: () => {}, progress: () => {}, stopped: () => pressed });
-  await new Promise((r) => setTimeout(r, 10));
+  await host.fetching;
   pressed = true;
   finish({ stopped: false });
   assert.equal(await running, 'stopped');
