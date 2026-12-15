@@ -5,7 +5,7 @@ import { dragWords } from './board-drag.ts';
 import { LOCAL_TARGET } from '../client.ts';
 import { envStore } from './environments.ts';
 import { isRemoteTab, tabTargetOf } from './environments-live.ts';
-import { MissingAgentPane, RolloutPane, SetupStrip, SignInPane } from './remote-pane.tsx';
+import { MissingAgentPane, OpeningPane, RolloutPane, SetupStrip, SignInPane } from './remote-pane.tsx';
 import { isSandboxDiffTab, sandboxIdFromDiffTab } from './sandbox.ts';
 import { PendingSandboxStrip, SandboxBar, SandboxDiffPane } from './sandbox-pane.tsx';
 import { SandboxAskStrip } from './sandbox-ask-strip.tsx';
@@ -251,8 +251,10 @@ function Pane({ project, pane, index, sizes, focused, boardPages }: { boardPages
   const showRollout = !showPrompt && !showMissing && !!activeRollout
     && (activeRollout.showSteps || activeRollout.phase === 'failed')
     && (!!remoteTab?.connecting || activeRollout.phase !== 'ready' || !engines.get(id ?? '')?.attached);
-  const showWarmConnecting = !showPrompt && !showMissing && !showRollout && !!remoteTab?.connecting;
-  const hasRemotePane = showPrompt || showMissing || showRollout || showWarmConnecting;
+  // A sandbox being started has no environment yet: its tab shows the start's stages from `envStore.opening`.
+  const showOpening = !!id && !!remoteTab && envStore.opening.has(id);
+  const showWarmConnecting = !showOpening && !showPrompt && !showMissing && !showRollout && !!remoteTab?.connecting;
+  const hasRemotePane = showOpening || showPrompt || showMissing || showRollout || showWarmConnecting;
   // The offer to bring the person's setup stands at the foot of the pane its agent was set up in, under that agent's
   // environment's tabs.
   const bringHere = brings.get(pane.id);
@@ -320,6 +322,7 @@ function Pane({ project, pane, index, sizes, focused, boardPages }: { boardPages
           onChooseEnvironment={openEnvChooser}
         />
       )}
+      {showOpening && id && <OpeningPane tab={id} />}
       {showWarmConnecting && <div class="rt-pane rt-connecting"><Loading label="Connecting" /></div>}
       {id && <ServerRows terminal={id}/>}
       {id && ui.find === id && <TerminalFind key={id} id={id} />}

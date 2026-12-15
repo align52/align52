@@ -20,8 +20,8 @@ import {
   rolloutErrorMessage,
 } from './environments.ts';
 import { answerEnvironmentPrompt, cancelEnvironment } from './environments-live.ts';
-import { fillStopWords, preparingStage, sandboxNetworkLabel } from './sandbox.ts';
-import { stopPreparing } from './sandbox-live.ts';
+import { fetchStage, fetchStopWords, fillStopWords, preparingStage, sandboxNetworkLabel } from './sandbox.ts';
+import { stopFetch, stopPreparing } from './sandbox-live.ts';
 import { fail } from '../page.ts';
 import { Mark } from '../kit/index.ts';
 import { type SetupView, setupStrip, setupWords } from './agent-setup.ts';
@@ -37,6 +37,53 @@ function PaneHead({ target }: { target: string }) {
       <span class="rt-pane-addr mono" title={addr}>{addr}</span>
       {env.sandbox && env.sandbox_network && <span class="sb-bar-net">{sandboxNetworkLabel(env.sandbox_network)}</span>}
     </header>
+  );
+}
+
+/** A sandbox being started, before it exists: the same stages as `RolloutPane`, from the moment it is asked for, with
+ *  the download of the image its way out runs in first when that is missing, how far it is, and its stop. */
+export function OpeningPane({ tab }: { tab: string }) {
+  const opening = envStore.opening.get(tab);
+  if (!opening) return null;
+  const fetch = opening.fetch;
+  const stages = [
+    ...(fetch ? [fetchStage(fetch)] : []),
+    { name: 'Start sandbox', detail: opening.image, done: false, active: !fetch || fetch.done },
+    { name: 'Probe sandbox', detail: '', done: false, active: false },
+    { name: 'Push Align52', detail: '', done: false, active: false },
+    { name: 'Connected', detail: '', done: false, active: false },
+  ].map((s, i) => ({ ...s, num: String(i + 1).padStart(2, '0') }));
+  const stop = fetch && !fetch.done ? fetchStopWords() : null;
+  return (
+    <section class="rt-pane" data-opening={tab} aria-label="Starting a sandbox">
+      <header class="rt-pane-head">
+        <EnvironmentMark env={{ hops: [{ kind: 'docker', container: '', runtime: 'docker' }] }} />
+        <span class="rt-pane-name">New sandbox</span>
+        <span class="rt-pane-addr mono" title={opening.image}>{opening.image}</span>
+        <span class="sb-bar-net">{sandboxNetworkLabel(opening.network)}</span>
+      </header>
+      <div class="rt-stages" role="list" aria-label="Connection steps">
+        {stages.map((s) => (
+          <div key={s.num} class="rt-stage" role="listitem" data-done={s.done || undefined} data-active={s.active || undefined}>
+            <span class="rt-num mono">{s.num}</span>
+            <span class="rt-stage-name">{s.name}</span>
+            <span class="rt-stage-detail mono" title={s.detail}>{s.detail}</span>
+            <span class="rt-stage-mark" aria-hidden={!s.done && !s.active}>
+              {s.done ? <I n="check" /> : s.active ? <Loading local label={s.name} /> : null}
+            </span>
+          </div>
+        ))}
+      </div>
+      {stop && (
+        <div class="rt-pane-foot rt-fill-stop">
+          <ActionKey rank="quiet" tone="gone" type="button" class="rt-quiet" disabled={!!fetch?.stopping}
+            onClick={() => void stopFetch(tab).catch(fail)}>
+            {stop.key}
+          </ActionKey>
+          <span class="rt-fill-means" title={stop.means}>{stop.means}</span>
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -72,7 +119,10 @@ export function RolloutPane({
   // A new sandbox that makes its agent ready has started by then: that row follows its start.
   const preparing = env.sandbox ? envStore.preparing.get(rollout.target) : undefined;
   const prep = preparing && preparingStage(preparing);
+  // One that downloaded the image its way out runs in before it started keeps that row first, checked.
+  const fetchedImage = env.sandbox ? envStore.fetched.get(rollout.target) : undefined;
   const stages: Array<{ num: string; name: string; detail: string; done: boolean; active: boolean; said?: string }> = [
+    ...(fetchedImage ? [fetchStage({ image: fetchedImage, done: true })] : []),
     { name: env.sandbox ? 'Start sandbox' : 'Sign in', detail: firstDetail, done: rollout.done.auth || !!preparing, active: activeStep === 1 && !preparing },
     ...(prep ? [prep] : []),
     { name: `Probe ${env.name}`, detail: machine, done: rollout.done.probe, active: activeStep === 2 },

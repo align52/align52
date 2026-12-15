@@ -411,6 +411,22 @@ export class EnvironmentStore {
     /** The person pressed Stop: the key keeps its words and waits. */
     stopping?: boolean;
   }>();
+  /** A sandbox being started, by the tab its session will take, from the moment it is asked for until the sandbox
+   *  exists: its stages show at once, with the download of the image its way out runs in when that is missing. */
+  readonly opening = new Map<string, {
+    image: string;
+    network: import('../../../core/proto/protocol.ts').SandboxNetwork;
+    fetch?: {
+      image: string;
+      ticket: string;
+      done: boolean;
+      progress?: import('./sandbox.ts').SandboxFetchProgress | null;
+      /** The person pressed Stop download: the key keeps its words and waits. */
+      stopping?: boolean;
+    };
+  }>();
+  /** Started sandboxes that downloaded that image first: their start stages keep its row, checked. */
+  readonly fetched = new Map<TargetId, string>();
   /** Active sign-in prompt per target (metadata only — never holds typed secrets). */
   readonly prompts = new Map<TargetId, EnvironmentPrompt>();
   /** Prompt IDs already answered or cancelled so each prompt is consumed at most once. */

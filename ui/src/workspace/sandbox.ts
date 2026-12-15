@@ -77,6 +77,76 @@ export function preparingStage(p: {
   };
 }
 
+/** How far the download of the image a sandbox's way out runs in is, as the runtime tells it (core:
+ *  `container::PullProgress`): the parts it named and those downloaded. Podman names none: then no count, no share. */
+export interface SandboxFetchProgress {
+  done: number;
+  total: number;
+}
+
+/** An image by its name alone, as people know it: without Docker Hub's long prefix and without its tag, so that the
+ *  count after it is never what a narrow pane cuts. */
+export const shortImage = (image: string): string =>
+  image.replace(/^docker\.io\/library\//, '').replace(/(@.*|:[^/]*)$/, '');
+
+/** The stage of that download, in the form of the fill's: what is fetched, what for, that it happens once, and how far
+ *  it is when the runtime says so. Done, it stays among the stages with a check. */
+export function fetchStage(p: { image: string; done: boolean; progress?: SandboxFetchProgress | null }) {
+  const image = shortImage(p.image);
+  const q = p.progress;
+  const told = !p.done && q && q.total > 0
+    ? (q.done < q.total ? `Downloading ${image}: ${q.done} of ${q.total} parts` : `Unpacking ${image}`)
+    : '';
+  return {
+    name: 'Getting sandbox networks ready',
+    detail: told || `Once, for every sandbox: ${image}`,
+    done: p.done,
+    active: !p.done,
+  };
+}
+
+/** The stop key at that stage, and what pressing it means, beside it: nothing of the sandbox exists yet, and the
+ *  runtime keeps the parts it has (a stopped `docker pull` keeps its finished layers). */
+export function fetchStopWords() {
+  return { key: 'Stop download', means: 'The sandbox does not start. The parts already downloaded stay for next time.' };
+}
+
+/** Asks the host; `host.sandbox_*` in the app, a stand-in in tests. */
+export type SandboxAsk = (name: string, args: Record<string, unknown>) => Promise<any>;
+
+/** Before a sandbox with a network starts, the image its way out runs in is downloaded when it is missing, as a stage
+ *  the person sees (`shown`, then `progress` every `every` ms), and only then may it start. A sandbox without a network
+ *  starts at once and asks for no image. 'stopped': the person stopped the download, and nothing may start. A failed
+ *  download throws its sentence, and nothing was started. An app without the calls answers 'present'; its start
+ *  downloads the image itself. */
+export async function fetchBeforeStart(
+  ask: SandboxAsk,
+  network: SandboxNetwork,
+  ticket: string,
+  hooks: { shown: (image: string) => void; progress: (p: SandboxFetchProgress | null) => void },
+  every = 1000,
+): Promise<'none' | 'present' | 'fetched' | 'stopped'> {
+  if (network === 'none') return 'none';
+  let needed: { needed: boolean; image: string } | null;
+  try {
+    needed = await ask('host.sandbox_fetch_needed', { network });
+  } catch (e) {
+    if ((e as { code?: string } | null)?.code === 'unknown') return 'present';
+    throw e;
+  }
+  if (!needed?.needed) return 'present';
+  hooks.shown(needed.image);
+  const poll = setInterval(() => {
+    void ask('host.sandbox_fetch_progress', { ticket }).then((r) => hooks.progress(r?.progress ?? null)).catch(() => {});
+  }, every);
+  try {
+    const res = await ask('host.sandbox_fetch', { ticket });
+    return res?.stopped ? 'stopped' : 'fetched';
+  } finally {
+    clearInterval(poll);
+  }
+}
+
 export interface SandboxSummary {
   stop_reason?: string;
   low_disk_discard_bytes?: number;

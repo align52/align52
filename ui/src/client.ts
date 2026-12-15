@@ -6,7 +6,7 @@ import type {
   Look, Pref, Preview,
   Project, Question, SandboxNetwork, Session, SessionId, Set as RowSet, Shortcut, Terminal, Thought, TurnResult, Welcome,
 } from '../../core/proto/protocol.ts';
-import type { SandboxDiffResponse, SandboxFillProgress, SandboxPreparing, SandboxSettleResponse, SandboxSummary } from './workspace/sandbox.ts';
+import type { SandboxDiffResponse, SandboxFetchProgress, SandboxFillProgress, SandboxPreparing, SandboxSettleResponse, SandboxSummary } from './workspace/sandbox.ts';
 import { MAX_DATA, MAX_FRAME, VERSION } from '../../core/proto/protocol.ts';
 
 /** What the host gives each page (design §12). */
@@ -307,6 +307,14 @@ export type HostCalls = HostUpdateCalls & {
   'host.sandbox_prepare_progress': { args: { sandbox: TargetId }; result: { progress: SandboxFillProgress | null; others?: number } };
   /** Stops that fill and ends the sandbox; `discarded` when the half install was thrown away. */
   'host.sandbox_prepare_stop': { args: { sandbox: TargetId }; result: { sandbox: SandboxSummary | null; discarded: boolean } };
+  /** Whether a start with `network` first waits for the image its way out runs (`image`, Align52's own); never for
+   *  network none. Then the page shows that download as a stage before `host.sandbox_start`. */
+  'host.sandbox_fetch_needed': { args: { network?: SandboxNetwork; runtime?: Runtime }; result: { needed: boolean; image: string } };
+  /** Downloads that image under the page's `ticket`; `stopped` when the person stopped it. A failure is the sentence. */
+  'host.sandbox_fetch': { args: { ticket: string; runtime?: Runtime }; result: { stopped: boolean } };
+  /** How far that download is, when the runtime tells its parts; null otherwise. */
+  'host.sandbox_fetch_progress': { args: { ticket: string }; result: { progress: SandboxFetchProgress | null } };
+  'host.sandbox_fetch_stop': { args: { ticket: string }; result: Record<string, never> };
   'host.sandbox_end': { args: { sandbox: TargetId }; result: { sandbox: SandboxSummary | null } };
   'host.sandbox_diff': { args: { sandbox: TargetId; path?: string }; result: SandboxDiffResponse };
   'host.sandbox_settle': { args: { sandbox: TargetId; keep: boolean }; result: SandboxSettleResponse };

@@ -1133,16 +1133,24 @@ export function resumeEnvironmentLaunch() {
 }
 
 export async function startSandboxSession(project: Project, agent: string, pick?: SessionPick, prompt?: string) {
-  let shown = false;
+  let shown: string | undefined;
   const reveal = (tabId: string) => {
-    shown = true;
+    if (shown === tabId) return;
+    shown = tabId;
     show(project.id);
     showPendingTab(project.id, tabId);
   };
-  const { tabId, stopped } = await startSandboxRequest(project, agent, pick, prompt, reveal);
-  // The person stopped its agent's fill, which ended the sandbox: its tab goes with it.
-  if (stopped) closeTab(project.id, tabId);
-  else if (!shown) reveal(tabId);
+  try {
+    const { tabId, stopped } = await startSandboxRequest(project, agent, pick, prompt, reveal);
+    // The person stopped the download of its way out or its agent's fill: nothing of the sandbox is left, and its tab
+    // goes with it.
+    if (stopped) closeTab(project.id, tabId);
+    else reveal(tabId);
+  } catch (e) {
+    // The tab showed the start's stages from the start: a start that failed takes it away, and its sentence is said.
+    if (shown) closeTab(project.id, shown);
+    throw e;
+  }
 }
 
 /** The sandbox requests (`align52 sandbox`) this window asks the person about, each at the foot of its session's pane

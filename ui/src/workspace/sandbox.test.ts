@@ -5,6 +5,9 @@ import {
   SANDBOX_TARGET,
   SandboxStore,
   hasSandboxImage,
+  fetchBeforeStart,
+  fetchStage,
+  fetchStopWords,
   fillProgressWords,
   fillStopWords,
   isSandboxDiffTab,
@@ -160,4 +163,85 @@ test('SandboxStore tracks running and awaiting_settle sandboxes and diff tab IDs
   assert.equal(store.awaitingSettle('p1').length, 1);
   store.remove(id);
   assert.equal(store.byId(id), undefined);
+});
+
+// The download of the image a sandbox's way out runs in, before the sandbox starts (sandbox-live.ts
+// `startSandboxRequest`). A stand-in host records the calls in their order.
+function standIn(answers: { needed?: boolean; fetch?: () => Promise<unknown>; progress?: unknown }) {
+  const calls: string[] = [];
+  const ask = async (name: string, args: Record<string, unknown>) => {
+    calls.push(name);
+    if (name === 'host.sandbox_fetch_needed') return { needed: answers.needed ?? false, image: 'docker.io/library/buildpack-deps:bookworm-curl' };
+    if (name === 'host.sandbox_fetch_progress') return { progress: answers.progress ?? null };
+    if (name === 'host.sandbox_fetch') {
+      assert.equal(typeof args.ticket, 'string');
+      return answers.fetch ? answers.fetch() : { stopped: false };
+    }
+    throw new Error(`unexpected ${name}`);
+  };
+  return { calls, ask };
+}
+
+test('a sandbox without a network asks for no image and waits for nothing', async () => {
+  const host = standIn({ needed: true });
+  const shown: string[] = [];
+  const got = await fetchBeforeStart(host.ask, 'none', 't1', { shown: (i) => shown.push(i), progress: () => {} });
+  assert.equal(got, 'none');
+  assert.deepEqual(host.calls, []);
+  assert.deepEqual(shown, []);
+});
+
+test('an image that is there shows no download stage', async () => {
+  const host = standIn({ needed: false });
+  const shown: string[] = [];
+  assert.equal(await fetchBeforeStart(host.ask, 'providers', 't1', { shown: (i) => shown.push(i), progress: () => {} }), 'present');
+  assert.deepEqual(host.calls, ['host.sandbox_fetch_needed']);
+  assert.deepEqual(shown, []);
+});
+
+test('the stages show the download before it begins, and how far it is while it runs', async () => {
+  let finish: (v: unknown) => void = () => {};
+  const host = standIn({ needed: true, progress: { done: 2, total: 6 }, fetch: () => new Promise((r) => { finish = r; }) });
+  const seen: string[] = [];
+  const running = fetchBeforeStart(host.ask, 'full', 't1', {
+    shown: (image) => seen.push(`shown ${image}`),
+    progress: (p) => { if (p) seen.push(`progress ${p.done}/${p.total}`); },
+  }, 5);
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(seen[0], 'shown docker.io/library/buildpack-deps:bookworm-curl');
+  assert.ok(seen.includes('progress 2/6'), seen.join(', '));
+  assert.ok(host.calls.indexOf('host.sandbox_fetch_needed') < host.calls.indexOf('host.sandbox_fetch'));
+  finish({ stopped: false });
+  assert.equal(await running, 'fetched');
+  const polled = host.calls.length;
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(host.calls.length, polled, 'no progress is asked once the download ended');
+});
+
+test('a stopped or failed download starts nothing', async () => {
+  const stopped = standIn({ needed: true, fetch: async () => ({ stopped: true }) });
+  assert.equal(await fetchBeforeStart(stopped.ask, 'providers', 't1', { shown: () => {}, progress: () => {} }), 'stopped');
+  const failed = standIn({ needed: true, fetch: async () => { throw new Error('The sandbox did not start: Docker could not download it.'); } });
+  await assert.rejects(fetchBeforeStart(failed.ask, 'providers', 't1', { shown: () => {}, progress: () => {} }), /did not start/);
+  for (const host of [stopped, failed]) assert.ok(!host.calls.includes('host.sandbox_start'));
+  // An app without the calls goes on to its start, which downloads the image itself.
+  const old = async () => { throw Object.assign(new Error('unknown'), { code: 'unknown' }); };
+  assert.equal(await fetchBeforeStart(old, 'providers', 't1', { shown: () => {}, progress: () => {} }), 'present');
+});
+
+test('the download stage says what, what for, once, and how far; its stop says what stopping does', () => {
+  const image = 'docker.io/library/buildpack-deps:bookworm-curl';
+  assert.deepEqual(fetchStage({ image, done: false }), {
+    name: 'Getting sandbox networks ready',
+    detail: 'Once, for every sandbox: buildpack-deps',
+    done: false,
+    active: true,
+  });
+  assert.equal(fetchStage({ image, done: false, progress: { done: 2, total: 6 } }).detail, 'Downloading buildpack-deps: 2 of 6 parts');
+  assert.equal(fetchStage({ image, done: false, progress: { done: 6, total: 6 } }).detail, 'Unpacking buildpack-deps');
+  assert.equal(fetchStage({ image, done: true, progress: { done: 6, total: 6 } }).detail, 'Once, for every sandbox: buildpack-deps');
+  assert.equal(fetchStage({ image: 'ghcr.io/x/y@sha256:ab', done: true }).detail, 'Once, for every sandbox: ghcr.io/x/y');
+  assert.equal(fetchStage({ image: 'localhost:5000/proxy:1', done: true }).detail, 'Once, for every sandbox: localhost:5000/proxy');
+  assert.ok(!/%/.test(JSON.stringify(fetchStage({ image, done: false, progress: { done: 1, total: 3 } }))));
+  assert.deepEqual(fetchStopWords(), { key: 'Stop download', means: 'The sandbox does not start. The parts already downloaded stay for next time.' });
 });

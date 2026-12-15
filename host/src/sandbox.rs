@@ -114,6 +114,30 @@ impl HostSandboxes {
                 Ok(json!({ "sandboxes": sandboxes }))
             }
             "host.sandbox_start" => self.start(app, page, manager, args),
+            // A start with a network first waits for the image its companion runs: the page asks
+            // whether it must, and if so shows that download as a stage, with how far it is and a
+            // stop, before it calls `host.sandbox_start`. Nothing of the sandbox exists until then,
+            // so a failure or a stop leaves nothing behind. A sandbox without a network asks the
+            // runtime nothing.
+            "host.sandbox_fetch_needed" => {
+                let needed = manager
+                    .companion_missing(parse_runtime(args)?, parse_network(args)?)
+                    .map_err(|why| Error::new(Code::Failed, why))?;
+                Ok(json!({ "needed": needed, "image": sandbox::agents::HELPER_IMAGE }))
+            }
+            "host.sandbox_fetch" => {
+                let ticket = parse_uuid(args, "ticket")?;
+                let fetched = manager
+                    .fetch_companion(parse_runtime(args)?, ticket)
+                    .map_err(|why| Error::new(Code::Failed, why))?;
+                Ok(json!({ "stopped": fetched == sandbox::Fetched::Stopped }))
+            }
+            // How far that download is, when the runtime tells its parts (Docker does, Podman not).
+            "host.sandbox_fetch_progress" => Ok(json!({ "progress": manager.companion_progress() })),
+            "host.sandbox_fetch_stop" => {
+                manager.stop_companion_fetch(parse_uuid(args, "ticket")?);
+                Ok(json!({}))
+            }
             // Fills or refreshes the shared install a new sandbox's agent waits for, before the
             // page connects. A fill that fails is one sentence; the start goes on either way.
             "host.sandbox_prepare" => {
@@ -204,17 +228,8 @@ impl HostSandboxes {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| Error::new(Code::Invalid, "Set a sandbox image in Settings first."))?
             .to_owned();
-        let network: SandboxNetwork = match args.get("network") {
-            Some(Value::Null) | None => SandboxNetwork::Providers,
-            Some(v) => serde_json::from_value(v.clone())
-                .map_err(|_| Error::new(Code::Invalid, "Choose a valid sandbox network setting."))?,
-        };
-        let runtime: Option<Runtime> = match args.get("runtime") {
-            Some(Value::Null) | None => None,
-            Some(v) => Some(
-                serde_json::from_value(v.clone()).map_err(|_| Error::new(Code::Invalid, "Choose Docker or Podman."))?,
-            ),
-        };
+        let network = parse_network(args)?;
+        let runtime = parse_runtime(args)?;
         let agent =
             args.get("agent").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
 
@@ -290,6 +305,23 @@ fn preparing(waiting: Option<sandbox::agents::Waiting>) -> Value {
     waiting.map_or(Value::Null, |w| json!({ "agent": w.family.id(), "name": w.family.name(), "refresh": w.refresh }))
 }
 
+fn parse_network(args: &Value) -> Result<SandboxNetwork, Error> {
+    match args.get("network") {
+        Some(Value::Null) | None => Ok(SandboxNetwork::Providers),
+        Some(v) => serde_json::from_value(v.clone())
+            .map_err(|_| Error::new(Code::Invalid, "Choose a valid sandbox network setting.")),
+    }
+}
+
+fn parse_runtime(args: &Value) -> Result<Option<Runtime>, Error> {
+    match args.get("runtime") {
+        Some(Value::Null) | None => Ok(None),
+        Some(v) => serde_json::from_value(v.clone())
+            .map(Some)
+            .map_err(|_| Error::new(Code::Invalid, "Choose Docker or Podman.")),
+    }
+}
+
 fn parse_uuid(args: &Value, name: &str) -> Result<Uuid, Error> {
     serde_json::from_value(args[name].clone())
         .map_err(|_| Error::new(Code::Invalid, format!("The {name} identity is invalid.")))
@@ -329,6 +361,21 @@ mod tests {
             preparing(Some(Waiting { family: Family::OpenCode, refresh: true })),
             json!({ "agent": "opencode", "name": "OpenCode", "refresh": true })
         );
+    }
+
+    /// The fetch's question reads the network the start reads; a sandbox without a network is
+    /// never told to wait for the companion's image, and no runtime is asked.
+    #[test]
+    fn a_start_without_a_network_waits_for_no_image() {
+        assert_eq!(parse_network(&json!({})).unwrap(), SandboxNetwork::Providers);
+        assert_eq!(parse_network(&json!({ "network": "none" })).unwrap(), SandboxNetwork::None);
+        assert_eq!(parse_network(&json!({ "network": "elsewhere" })).unwrap_err().code, Code::Invalid);
+        assert!(matches!(parse_runtime(&json!({ "runtime": "podman" })).unwrap(), Some(Runtime::Podman)));
+        assert!(parse_runtime(&json!({})).unwrap().is_none());
+        let dir = tempfile::tempdir().unwrap();
+        let sandboxes = HostSandboxes::new(dir.path().to_path_buf(), dir.path().join("core"));
+        let manager = sandboxes.manager().unwrap();
+        assert_eq!(manager.companion_missing(None, parse_network(&json!({ "network": "none" })).unwrap()), Ok(false));
     }
 
     #[test]

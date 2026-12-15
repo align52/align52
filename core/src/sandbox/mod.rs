@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use crate::isolate::{self, Git, KeepOutcome};
 use crate::state::Worktree;
 
-pub use container::{ProxyStartOptions, SweepReport};
+pub use container::{Fetched, ProxyStartOptions, PullProgress, SweepReport};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -266,6 +266,7 @@ pub struct Manager {
     store: Mutex<Store>,
     address_links: Mutex<HashMap<Uuid, address_policy::Link>>,
     agents: agents::Shared,
+    fetches: container::ImageFetches,
 }
 
 impl Manager {
@@ -318,6 +319,46 @@ impl Manager {
         self.agents.discard(runtime, &self.data, waited)
     }
 
+    /// Whether a new sandbox with `network` must first wait for the image its companion runs
+    /// (`agents::HELPER_IMAGE`). The page asks before `create`, and shows the download as a stage.
+    /// A sandbox without a network has no companion: false, and the runtime is not asked.
+    pub fn companion_missing(
+        &self,
+        runtime: Option<Runtime>,
+        network: SandboxNetwork,
+    ) -> Result<bool, String> {
+        if network == SandboxNetwork::None {
+            return Ok(false);
+        }
+        let runtime = runtime
+            .or_else(container::detect_runtime)
+            .ok_or("Docker or Podman is required to start a sandbox.")?;
+        Ok(container::companion_missing(runtime, network))
+    }
+
+    /// Downloads the companion's image for a start that waits under `ticket`, unless it is there.
+    /// Nothing of the sandbox exists yet: a failure or a stop leaves nothing to undo.
+    pub fn fetch_companion(
+        &self,
+        runtime: Option<Runtime>,
+        ticket: Uuid,
+    ) -> Result<container::Fetched, String> {
+        let runtime = runtime
+            .or_else(container::detect_runtime)
+            .ok_or("Docker or Podman is required to start a sandbox.")?;
+        self.fetches.fetch(runtime, ticket)
+    }
+
+    /// How far the companion's image download is, when the runtime tells its parts.
+    pub fn companion_progress(&self) -> Option<container::PullProgress> {
+        self.fetches.progress()
+    }
+
+    /// The person stopped the start that waits under `ticket` for the companion's image.
+    pub fn stop_companion_fetch(&self, ticket: Uuid) {
+        self.fetches.stop(ticket);
+    }
+
     pub fn new(data: PathBuf, watcher: PathBuf) -> Result<Self, String> {
         fs::create_dir_all(&data)
             .map_err(|e| format!("Could not prepare Align52 data folder: {e}"))?;
@@ -330,6 +371,7 @@ impl Manager {
             store: Mutex::new(store),
             address_links: Mutex::default(),
             agents: agents::Shared::default(),
+            fetches: container::ImageFetches::default(),
         })
     }
 
@@ -847,4 +889,21 @@ fn remove_kept_receipt(workdir: &Workdir) {
     disk::clear(Path::new(&workdir.path));
     let receipt = PathBuf::from(&workdir.path).with_extension("kept-result");
     let _ = fs::remove_file(receipt);
+}
+
+#[cfg(test)]
+mod fetch_tests {
+    use super::*;
+
+    /// A start without a network waits for no image and asks no runtime, even where none is.
+    #[test]
+    fn a_sandbox_without_a_network_waits_for_no_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = Manager::new(dir.path().join("data"), dir.path().join("watcher")).unwrap();
+        assert_eq!(
+            manager.companion_missing(None, SandboxNetwork::None),
+            Ok(false)
+        );
+        assert_eq!(manager.companion_progress(), None);
+    }
 }

@@ -6,10 +6,12 @@ import { agentName, call, records, redraw } from '../page.ts';
 import { connectEnvironment } from './environments-live.ts';
 import { envStore } from './environments.ts';
 import {
+  SANDBOX_TARGET,
   type SandboxDiffResponse,
   type SandboxSettleResponse,
   type SandboxSummary,
   type SandboxesChanged,
+  fetchBeforeStart,
   sandboxDiffTab,
   sandboxStore,
 } from './sandbox.ts';
@@ -40,15 +42,87 @@ export async function loadSandboxes(): Promise<SandboxSummary[]> {
   }
 }
 
-/** `shown` is called once the session's tab exists: before its agent is made ready, so the tab shows that stage. */
+/** `shown` is called once the session's tab exists: at once, so the tab shows the start's stages from the moment the
+ *  sandbox is asked for, the download of the image its way out runs in first when that is missing. `stopped`: the person
+ *  stopped a download or a fill, or closed the tab before the sandbox existed; nothing of the sandbox is left. */
 export async function startSandboxRequest(
   project: Project,
   agent: string,
   pick?: SessionPick,
   prompt?: string,
   shown?: (tabId: string) => void,
-): Promise<{ target: string; tabId: string; attempt: string; sandbox: SandboxSummary; stopped?: boolean }> {
-  return enterSandbox(project, agent, await openSandbox(project, agent), pick, prompt, shown);
+): Promise<{ target: string; tabId: string; attempt: string; sandbox: SandboxSummary | null; stopped?: boolean }> {
+  const tabId = uuid7();
+  const network = project.sandbox_network ?? 'providers';
+  const stoppedHere = { target: '', tabId, attempt: '', sandbox: null, stopped: true };
+  // Until the sandbox exists its tab waits under SANDBOX_TARGET, and the pane shows the stages from `envStore.opening`.
+  envStore.opening.set(tabId, { image: project.sandbox_image?.trim() ?? '', network });
+  envStore.registerRemoteTab({ target: SANDBOX_TARGET, id: tabId, project: project.id, agent,
+    title: agent ? agentName(agent) : 'Terminal', connecting: true });
+  shown?.(tabId);
+  const closed = () => !envStore.remoteTabById(tabId);
+  const leave = () => {
+    envStore.opening.delete(tabId);
+    envStore.clearRemoteTab(SANDBOX_TARGET, tabId);
+    redraw();
+  };
+  let opened: OpenedSandbox;
+  try {
+    const ticket = uuid7();
+    const ask = (name: string, args: Record<string, unknown>) => call(name as 'host.sandbox_fetch', args as never);
+    const fetched = await fetchBeforeStart(ask, network, ticket, {
+      shown: (image) => {
+        const now = envStore.opening.get(tabId);
+        if (now) envStore.opening.set(tabId, { ...now, fetch: { image, ticket, done: false } });
+        redraw();
+      },
+      progress: (progress) => {
+        const now = envStore.opening.get(tabId);
+        // A tab closed while it downloads stops the download, as its key would.
+        if (closed() && now?.fetch && !now.fetch.stopping) return void stopFetch(tabId);
+        if (!now?.fetch || !progress) return;
+        envStore.opening.set(tabId, { ...now, fetch: { ...now.fetch, progress } });
+        redraw();
+      },
+    });
+    if (fetched === 'stopped' || closed()) {
+      leave();
+      return stoppedHere;
+    }
+    const now = envStore.opening.get(tabId);
+    if (now?.fetch) envStore.opening.set(tabId, { ...now, fetch: { ...now.fetch, done: true } });
+    redraw();
+    opened = await openSandbox(project, agent);
+  } catch (e) {
+    leave();
+    throw e;
+  }
+  if (closed()) {
+    // The person closed the tab while the sandbox started: it ends, and no session starts.
+    leave();
+    await endSandbox(opened.sandbox.id).catch(() => null);
+    return stoppedHere;
+  }
+  const image = envStore.opening.get(tabId)?.fetch?.image;
+  if (image) envStore.fetched.set(opened.env.id, image);
+  // The same tab goes on under the sandbox: `enterSandbox` puts it there before the waiting one goes.
+  return enterSandbox(project, agent, opened, pick, prompt, shown, tabId);
+}
+
+/** The person pressed Stop download: the download ends, and the waiting start answers `stopped`. */
+export async function stopFetch(tabId: string) {
+  const now = envStore.opening.get(tabId);
+  if (!now?.fetch || now.fetch.done || now.fetch.stopping) return;
+  envStore.opening.set(tabId, { ...now, fetch: { ...now.fetch, stopping: true } });
+  redraw();
+  try {
+    await call('host.sandbox_fetch_stop', { ticket: now.fetch.ticket });
+  } catch (e) {
+    const again = envStore.opening.get(tabId);
+    if (again?.fetch) envStore.opening.set(tabId, { ...again, fetch: { ...again.fetch, stopping: false } });
+    redraw();
+    throw e;
+  }
 }
 
 /** A sandbox started for a project, not entered yet: `enterSandbox` takes this window there. */
@@ -90,8 +164,8 @@ export async function enterSandbox(
   pick?: SessionPick,
   prompt?: string,
   shown?: (tabId: string) => void,
+  tabId = uuid7(),
 ): Promise<{ target: string; tabId: string; attempt: string; sandbox: SandboxSummary; stopped?: boolean }> {
-  const tabId = uuid7();
   const launch = {
     target: env.id,
     id: tabId,
@@ -109,6 +183,9 @@ export async function enterSandbox(
     title: agent ? agentName(agent) : 'Terminal',
     connecting: true,
   });
+  // The tab that waited while the sandbox started is this one now.
+  envStore.opening.delete(tabId);
+  envStore.clearRemoteTab(SANDBOX_TARGET, tabId);
   if (preparing) {
     // The start stages show at once, with one more row while the agent's install is filled.
     const row = { name: preparing.name, refresh: preparing.refresh };

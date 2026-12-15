@@ -10,8 +10,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, TryLockError, mpsc};
 use std::time::{Duration, Instant};
 
 use align52_proto::rollout::{self, Probe};
@@ -539,20 +539,271 @@ pub fn build_proxy_run_args(
 /// How long the companion's image may take to download the first time.
 const COMPANION_PULL_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// The companion's image is downloaded on its own, before the companion starts, the first time
-/// it is missing: with its own time limit, and, if it fails, a sentence that says what was
-/// fetched, why, and the runtime's own reason (offline, for one), not a start that timed out.
+/// The runtime as a person knows it.
+fn runtime_name(runtime: Runtime) -> &'static str {
+    match runtime {
+        Runtime::Docker => "Docker",
+        Runtime::Podman => "Podman",
+    }
+}
+
+/// What a person reads when the companion's image could not be had: the start stops before any
+/// container of the sandbox exists, and the sentence says what was fetched, what for, the
+/// runtime's own reason, and what to check.
+fn download_failed(runtime: Runtime, image: &str, why: &str) -> String {
+    format!(
+        "The sandbox did not start: {} could not download {image}, the image that carries the sandbox's network ({}). Check that this computer is online and can reach Docker Hub, then start the sandbox again.",
+        runtime_name(runtime),
+        why.trim().trim_end_matches('.')
+    )
+}
+
+fn image_present(prog: &str, image: &str) -> bool {
+    run_cmd(prog, &["image", "inspect", "--", image], CMD_TIMEOUT).is_ok()
+}
+
+/// The start's own guard: the page downloads the companion's image first, as a stage it shows
+/// (`ImageFetches`), so here it is found. When it is not (removed in between, or a start that
+/// did not ask first), it is downloaded on its own before the network and the companion exist,
+/// and a failure stops the start with `download_failed`.
 fn fetch_companion_image(runtime: Runtime) -> Result<(), String> {
     let prog = runtime_program(runtime);
     let image = super::agents::HELPER_IMAGE;
-    if run_cmd(prog, &["image", "inspect", "--", image], CMD_TIMEOUT).is_ok() {
+    if image_present(prog, image) {
         return Ok(());
     }
     run_cmd(prog, &["pull", "--", image], COMPANION_PULL_TIMEOUT)
         .map(drop)
-        .map_err(|e| {
-            format!("Could not download {image}, the image of the sandbox's egress proxy: {e}")
+        .map_err(|e| download_failed(runtime, image, &e))
+}
+
+/// Whether a new sandbox with `network` waits for the companion's image to download first. A
+/// sandbox without a network has no companion and asks the runtime nothing.
+pub fn companion_missing(runtime: Runtime, network: SandboxNetwork) -> bool {
+    needs_fetch(network, || {
+        image_present(runtime_program(runtime), super::agents::HELPER_IMAGE)
+    })
+}
+
+fn needs_fetch(network: SandboxNetwork, present: impl FnOnce() -> bool) -> bool {
+    network != SandboxNetwork::None && !present()
+}
+
+/// How far a download is, as the runtime tells it: the parts (layers) it named and those it has
+/// downloaded. Docker names every part when it begins; Podman does not, and then there is no
+/// count, only that it downloads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct PullProgress {
+    pub done: usize,
+    pub total: usize,
+}
+
+impl PullProgress {
+    /// Reads Docker's lines without a terminal (`<12 hex>: <status>`); `None` without any.
+    pub fn read(output: &str) -> Option<Self> {
+        let mut parts: Vec<(&str, bool)> = Vec::new();
+        for line in output.lines() {
+            let Some((id, status)) = line.trim().split_once(": ") else {
+                continue;
+            };
+            if id.len() != 12 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                continue;
+            }
+            let done = matches!(
+                status.trim(),
+                "Download complete" | "Pull complete" | "Already exists"
+            );
+            match parts.iter_mut().find(|(part, _)| *part == id) {
+                Some((_, was)) => *was |= done,
+                None => parts.push((id, done)),
+            }
+        }
+        (!parts.is_empty()).then(|| Self {
+            done: parts.iter().filter(|(_, done)| *done).count(),
+            total: parts.len(),
         })
+    }
+}
+
+/// How a download a person waits for ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fetched {
+    /// The image was there: nothing was downloaded, nothing was shown.
+    Present,
+    Downloaded,
+    /// The person stopped it: no sandbox starts, and the parts downloaded stay with the runtime.
+    Stopped,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Watched {
+    Done,
+    Failed(String),
+    Stopped,
+}
+
+struct Pulling {
+    ticket: Uuid,
+    child: Arc<Mutex<Child>>,
+    output: Arc<Mutex<String>>,
+}
+
+/// The downloads of the companion's image that a person waits for at a sandbox's start, before
+/// `Manager::create` runs: one at a time, each under a ticket its page made, with how far it is
+/// and a stop. A second start waits for the first one's download and sees its progress; when
+/// that one is stopped, the second downloads the rest itself.
+#[derive(Default)]
+pub struct ImageFetches {
+    turn: Mutex<()>,
+    current: Mutex<Option<Pulling>>,
+    stopped: Mutex<HashSet<Uuid>>,
+}
+
+impl ImageFetches {
+    /// Downloads [`super::agents::HELPER_IMAGE`] unless it is there, with five minutes for it.
+    pub fn fetch(&self, runtime: Runtime, ticket: Uuid) -> Result<Fetched, String> {
+        self.fetch_image(
+            runtime,
+            super::agents::HELPER_IMAGE,
+            ticket,
+            COMPANION_PULL_TIMEOUT,
+        )
+    }
+
+    fn fetch_image(
+        &self,
+        runtime: Runtime,
+        image: &str,
+        ticket: Uuid,
+        limit: Duration,
+    ) -> Result<Fetched, String> {
+        let _turn = loop {
+            if self.take_stopped(ticket) {
+                return Ok(Fetched::Stopped);
+            }
+            match self.turn.try_lock() {
+                Ok(turn) => break turn,
+                Err(TryLockError::Poisoned(turn)) => break turn.into_inner(),
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(100)),
+            }
+        };
+        let prog = runtime_program(runtime);
+        if image_present(prog, image) {
+            return Ok(Fetched::Present);
+        }
+        let mut pull = Command::new(prog);
+        pull.args(["pull", "--", image]);
+        match self.watch(ticket, pull, limit) {
+            Watched::Done => Ok(Fetched::Downloaded),
+            Watched::Stopped => Ok(Fetched::Stopped),
+            Watched::Failed(why) => Err(download_failed(runtime, image, &why)),
+        }
+    }
+
+    /// Runs `cmd` with its output kept for `progress`, until it ends, `limit` passes, or
+    /// `stop(ticket)` ends it.
+    fn watch(&self, ticket: Uuid, mut cmd: Command, limit: Duration) -> Watched {
+        let program = cmd.get_program().to_string_lossy().into_owned();
+        crate::sys::no_window(&mut cmd);
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let Ok(mut child) = cmd.spawn() else {
+            return Watched::Failed(format!("{program} is unavailable"));
+        };
+        let stdout = child.stdout.take().unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let output = Arc::new(Mutex::new(String::new()));
+        let seen = Arc::clone(&output);
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                let mut seen = seen.lock().unwrap();
+                if seen.len() < 256 << 10 {
+                    seen.push_str(&line);
+                    seen.push('\n');
+                }
+            }
+        });
+        let (tx_err, rx_err) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr.take(64 << 10).read_to_end(&mut buf);
+            let _ = tx_err.send(buf);
+        });
+        let child = Arc::new(Mutex::new(child));
+        *self.current.lock().unwrap() = Some(Pulling {
+            ticket,
+            child: Arc::clone(&child),
+            output,
+        });
+        // A stop that came before the download was in `current` ends it here.
+        if self.stopped.lock().unwrap().contains(&ticket) {
+            let _ = child.lock().unwrap().kill();
+        }
+        let deadline = Instant::now() + limit;
+        let status = loop {
+            let mut running = child.lock().unwrap();
+            match running.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) if Instant::now() < deadline => {
+                    drop(running);
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                _ => {
+                    let _ = running.kill();
+                    let _ = running.wait();
+                    break None;
+                }
+            }
+        };
+        *self.current.lock().unwrap() = None;
+        if self.take_stopped(ticket) {
+            return Watched::Stopped;
+        }
+        let err = rx_err
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap_or_default();
+        match status {
+            Some(status) if status.success() => Watched::Done,
+            Some(_) => Watched::Failed(
+                String::from_utf8_lossy(&err)
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .map_or_else(|| format!("{program} returned an error"), str::to_owned),
+            ),
+            None => Watched::Failed(format!(
+                "{program} took longer than {} minutes",
+                limit.as_secs() / 60
+            )),
+        }
+    }
+
+    /// How far the download under way is; `None` while there is none or it tells no parts.
+    pub fn progress(&self) -> Option<PullProgress> {
+        let output = Arc::clone(&self.current.lock().unwrap().as_ref()?.output);
+        let text = output.lock().unwrap().clone();
+        PullProgress::read(&text)
+    }
+
+    /// The person stopped the start that waits under `ticket`: its download ends, or, waiting
+    /// for another start's download, it stops waiting. When `fetch` returns, nothing of it runs.
+    pub fn stop(&self, ticket: Uuid) {
+        self.stopped.lock().unwrap().insert(ticket);
+        if let Some(pulling) = self
+            .current
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|p| p.ticket == ticket)
+        {
+            let _ = pulling.child.lock().unwrap().kill();
+        }
+    }
+
+    fn take_stopped(&self, ticket: Uuid) -> bool {
+        self.stopped.lock().unwrap().remove(&ticket)
+    }
 }
 
 /// Ensures the read-only empty file `<data>/sandbox/.git-mask` exists.
@@ -1411,6 +1662,230 @@ pub fn run_cmd(program: &str, args: &[&str], limit: Duration) -> Result<Vec<u8>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sandbox without a network has no companion: it never asks the runtime for the image.
+    /// One with a network waits for it only when it is missing.
+    #[test]
+    fn only_a_sandbox_with_a_network_waits_for_the_companions_image() {
+        assert!(!needs_fetch(SandboxNetwork::None, || panic!(
+            "a sandbox without a network asked for the image"
+        )));
+        for network in [SandboxNetwork::Providers, SandboxNetwork::Full] {
+            assert!(needs_fetch(network, || false));
+            assert!(!needs_fetch(network, || true));
+        }
+    }
+
+    /// Docker's own lines without a terminal, from a download on this laptop: the parts it named
+    /// and those downloaded. Podman names no parts: no count.
+    #[test]
+    fn a_download_tells_its_parts_as_the_runtime_names_them() {
+        let begun = "bookworm-curl: Pulling from library/buildpack-deps\n\
+                     286d8c291daa: Pulling fs layer\n\
+                     40748add9f4f: Pulling fs layer\n\
+                     e3e428093f5e: Already exists\n\
+                     30cf67d7101c: Waiting\n";
+        assert_eq!(
+            PullProgress::read(begun),
+            Some(PullProgress { done: 1, total: 4 })
+        );
+        let later = format!(
+            "{begun}286d8c291daa: Verifying Checksum\n286d8c291daa: Download complete\n\
+             40748add9f4f: Download complete\n40748add9f4f: Pull complete\n"
+        );
+        assert_eq!(
+            PullProgress::read(&later),
+            Some(PullProgress { done: 3, total: 4 })
+        );
+        let podman = "Trying to pull docker.io/library/buildpack-deps:bookworm-curl...\n\
+                      Getting image source signatures\n\
+                      Copying blob sha256:286d8c291daa\n";
+        assert_eq!(PullProgress::read(podman), None);
+        assert_eq!(PullProgress::read(""), None);
+    }
+
+    /// A failed download says what was fetched, what for, the runtime's reason, and what to check.
+    #[test]
+    fn a_failed_download_says_what_to_check() {
+        let said = download_failed(
+            Runtime::Docker,
+            super::super::agents::HELPER_IMAGE,
+            "Error response from daemon: Get \"https://registry-1.docker.io/v2/\": dial tcp: lookup registry-1.docker.io: no such host.",
+        );
+        assert!(said.starts_with("The sandbox did not start: Docker could not download docker.io/library/buildpack-deps:bookworm-curl, the image that carries the sandbox's network (Error response"), "{said}");
+        assert!(said.contains("no such host). Check that this computer is online and can reach Docker Hub, then start the sandbox again."), "{said}");
+        assert!(
+            download_failed(Runtime::Podman, "x", "y").contains(": Podman could not download x,")
+        );
+    }
+
+    fn sleeper() -> Command {
+        if cfg!(windows) {
+            let mut cmd = Command::new("ping");
+            cmd.args(["-n", "30", "127.0.0.1"]);
+            cmd
+        } else {
+            let mut cmd = Command::new("sleep");
+            cmd.arg("30");
+            cmd
+        }
+    }
+
+    /// The person's stop ends the download's program at once; afterwards nothing of it runs and
+    /// no stop is left over.
+    #[test]
+    fn a_stopped_download_ends_its_program() {
+        let fetches = Arc::new(ImageFetches::default());
+        let ticket = Uuid::new_v4();
+        let watching = {
+            let fetches = Arc::clone(&fetches);
+            std::thread::spawn(move || fetches.watch(ticket, sleeper(), Duration::from_secs(60)))
+        };
+        let until = Instant::now() + Duration::from_secs(10);
+        while fetches.current.lock().unwrap().is_none() {
+            assert!(Instant::now() < until, "the download never began");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let child = Arc::clone(&fetches.current.lock().unwrap().as_ref().unwrap().child);
+        let stopped_at = Instant::now();
+        fetches.stop(ticket);
+        assert_eq!(watching.join().unwrap(), Watched::Stopped);
+        assert!(stopped_at.elapsed() < Duration::from_secs(3));
+        assert!(child.lock().unwrap().try_wait().unwrap().is_some());
+        assert!(fetches.current.lock().unwrap().is_none());
+        assert!(fetches.stopped.lock().unwrap().is_empty());
+        assert_eq!(fetches.progress(), None);
+    }
+
+    /// A start that waits for another start's download and is stopped stops waiting, without
+    /// asking the runtime anything; a download that runs out of time says so.
+    #[test]
+    fn a_stop_while_waiting_for_another_download_asks_the_runtime_nothing() {
+        let fetches = Arc::new(ImageFetches::default());
+        let ticket = Uuid::new_v4();
+        let other = fetches.turn.lock().unwrap();
+        let waiting = {
+            let fetches = Arc::clone(&fetches);
+            std::thread::spawn(move || {
+                fetches.fetch_image(
+                    Runtime::Docker,
+                    "a52dev-sbx3-never/asked:none",
+                    ticket,
+                    Duration::from_secs(1),
+                )
+            })
+        };
+        std::thread::sleep(Duration::from_millis(250));
+        fetches.stop(ticket);
+        assert_eq!(waiting.join().unwrap(), Ok(Fetched::Stopped));
+        drop(other);
+        assert!(fetches.stopped.lock().unwrap().is_empty());
+
+        let limited = fetches.watch(Uuid::new_v4(), sleeper(), Duration::from_millis(300));
+        assert!(
+            matches!(&limited, Watched::Failed(why) if why.ends_with("took longer than 0 minutes")),
+            "{limited:?}"
+        );
+    }
+
+    /// A download of a name the registry does not have fails before any sandbox container
+    /// exists, with the runtime's reason in the sentence (Docker; it asks Docker Hub).
+    #[test]
+    #[ignore = "needs Docker and a network: cargo test -- --ignored the_companions_download_fails_closed_against_docker"]
+    fn the_companions_download_fails_closed_against_docker() {
+        let fetches = ImageFetches::default();
+        let image = "docker.io/library/a52dev-sbx3-missing:none";
+        let failed = fetches
+            .fetch_image(
+                Runtime::Docker,
+                image,
+                Uuid::new_v4(),
+                Duration::from_secs(120),
+            )
+            .unwrap_err();
+        assert!(
+            failed.starts_with(&format!("The sandbox did not start: Docker could not download {image}, the image that carries the sandbox's network (")),
+            "{failed}"
+        );
+        assert!(
+            failed.contains("Check that this computer is online"),
+            "{failed}"
+        );
+        println!("said: {failed}");
+        assert!(!image_present("docker", image));
+        assert!(fetches.current.lock().unwrap().is_none());
+    }
+
+    /// A real download tells its parts, and the person's stop ends it within a second; the parts
+    /// it downloaded stay with Docker, so the next download does not start over. The image is
+    /// not on this computer before, and is removed after.
+    #[test]
+    #[ignore = "needs Docker and a network: cargo test -- --ignored a_download_tells_its_parts_and_stops_against_docker"]
+    fn a_download_tells_its_parts_and_stops_against_docker() {
+        // An image whose parts were never on this computer: a download of parts Docker still
+        // keeps tells none (it says only "Pulling from" and the digest). Set another with
+        // A52_PROOF_IMAGE when this one was.
+        let image = std::env::var("A52_PROOF_IMAGE")
+            .unwrap_or_else(|_| "docker.io/library/perl:5.40-slim-bookworm".into());
+        let image: &'static str = Box::leak(image.into_boxed_str());
+        assert!(!image_present("docker", image), "{image} was already here");
+        struct Removed(&'static str);
+        impl Drop for Removed {
+            fn drop(&mut self) {
+                let _ = run_cmd("docker", &["image", "rm", "--", self.0], CMD_TIMEOUT);
+            }
+        }
+        let _removed = Removed(image);
+        let fetches = Arc::new(ImageFetches::default());
+        let ticket = Uuid::new_v4();
+        let fetching = {
+            let fetches = Arc::clone(&fetches);
+            std::thread::spawn(move || {
+                fetches.fetch_image(Runtime::Docker, image, ticket, Duration::from_secs(300))
+            })
+        };
+        let until = Instant::now() + Duration::from_secs(120);
+        let (seen, first) = loop {
+            if let Some(p) = fetches.progress().filter(|p| p.done > 0) {
+                let text = fetches
+                    .current
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(|c| c.output.lock().unwrap().clone())
+                    .unwrap_or_default();
+                break (p, text);
+            }
+            assert!(Instant::now() < until, "no part was told");
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        println!("told: {} of {} parts", seen.done, seen.total);
+        let stopped_at = Instant::now();
+        fetches.stop(ticket);
+        assert_eq!(fetching.join().unwrap(), Ok(Fetched::Stopped));
+        let took = stopped_at.elapsed();
+        println!("stopped in {} ms", took.as_millis());
+        assert!(took < Duration::from_secs(1));
+        assert!(fetches.current.lock().unwrap().is_none());
+        // The next download does not fetch again a part the stopped one had.
+        let had: HashSet<&str> = first
+            .lines()
+            .filter_map(|l| l.split_once(": "))
+            .filter(|(_, s)| matches!(*s, "Download complete" | "Pull complete" | "Already exists"))
+            .map(|(id, _)| id)
+            .collect();
+        let again = run_cmd("docker", &["pull", "--", image], Duration::from_secs(300)).unwrap();
+        let again = String::from_utf8_lossy(&again).into_owned();
+        let fetched: HashSet<&str> = again
+            .lines()
+            .filter_map(|l| l.split_once(": "))
+            .filter(|(_, s)| *s == "Download complete")
+            .map(|(id, _)| id)
+            .collect();
+        println!("the stopped download had {had:?}; the next one fetched {fetched:?}");
+        assert!(!had.is_empty());
+        assert!(had.is_disjoint(&fetched), "{again}");
+    }
 
     fn image_user(uid: u32, home: &str) -> ResolvedUser {
         ResolvedUser {
