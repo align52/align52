@@ -1,5 +1,5 @@
-//! The one sign-in an agent keeps for every sandbox (design/agent-setup/NOTES.md, section 7, "One
-//! sign-in for every sandbox").
+//! The one sign-in an agent keeps for every sandbox (design/agent-setup/NOTES.md, section 5, "Built:
+//! one sign-in for every sandbox").
 //!
 //! A sandbox's home is thrown away with it, and so is the agent's folder in it: its settings,
 //! its hooks, its trust of a folder, its conversations. Only the agent's sign-in file is kept, in
@@ -24,7 +24,9 @@
 //! read), or write its sign-in over a file of the other project (Codex follows links). A sandbox
 //! started while one of another project has the place open gets none, and its agent asks to sign
 //! in for that sandbox alone. A sandbox that has the place to itself removes, before any program
-//! of the project runs, everything in it but a sound sign-in file.
+//! of the project runs, everything in it but a sound sign-in file, after making the place and what
+//! it removes its own again; if what is left is anything else, the sandbox does not start, and the
+//! person is told to remove the kept sign-in in Settings › Agents.
 //!
 //! OpenCode, Pi and Antigravity get none: OpenCode's maker documents moving a sign-in with
 //! `opencode auth export` and `import`, which would pass it through Align52; Pi's says not to
@@ -51,8 +53,11 @@ const OWNER_TIMEOUT: Duration = Duration::from_secs(120);
 /// The largest file a start takes as a sign-in: Claude Code's holds a few tokens, Codex's a few
 /// more; a larger one is not a sign-in.
 const MOST: u64 = 1 << 20;
-/// What a sandbox's start leaves in its home once its kept places are checked.
+/// What a sandbox's start leaves in its home once its kept places are checked and sound.
 pub(super) const CHECKED: &str = ".align52-signin-checked";
+/// What it leaves instead, followed by the agent's id, for a place it could not make sound: the
+/// sandbox then does not start (`Manager::create`), and nothing of its project has run.
+pub(super) const UNSAFE: &str = ".align52-signin-unsafe-";
 
 /// An agent whose own program can keep its sign-in, and only that, outside its folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -131,6 +136,27 @@ impl Agent {
             Self::Codex => Some(".codex/auth.json"),
         }
     }
+
+    /// The provider whose key through Align52 the agent runs on instead of a sign-in
+    /// (`key_route`).
+    fn provider(self) -> &'static str {
+        match self {
+            Self::Claude => "anthropic",
+            Self::Codex => "openai",
+        }
+    }
+
+    /// What the agent itself puts beside its sign-in file while it writes it, as shell patterns:
+    /// its locks and the new file it renames over the old (the table above). Only these stay
+    /// beside the file while a sandbox of the same project has the place open.
+    fn beside(self) -> &'static str {
+        match self {
+            Self::Claude => {
+                ".storage-write.lock|.oauth_refresh.lock|.oauth_refresh.lock.owner|.credentials.json.tmp.*"
+            }
+            Self::Codex => "auth.json.lock|.auth-*",
+        }
+    }
 }
 
 /// One kept place mounted into a sandbox.
@@ -147,13 +173,19 @@ pub struct Mount {
 /// The agents a sandbox runs that keep their sign-in, each once: those it gets from a shared
 /// install and those its image brings. A sandbox without such an agent gets no place, nor does
 /// one without a network: no sign-in can be made or used there, and its way out carries nothing.
-pub fn wanted(network: SandboxNetwork, families: impl IntoIterator<Item = Family>) -> Vec<Agent> {
+/// Nor does an agent whose provider's key the sandbox is handed (`keyed`): the key wins there, so
+/// the place would only show its sign-in to the sandbox's programs.
+pub fn wanted(
+    network: SandboxNetwork,
+    families: impl IntoIterator<Item = Family>,
+    keyed: &[&str],
+) -> Vec<Agent> {
     let mut agents = Vec::new();
     if network == SandboxNetwork::None {
         return agents;
     }
     for agent in families.into_iter().filter_map(Agent::of) {
-        if !agents.contains(&agent) {
+        if !agents.contains(&agent) && !keyed.contains(&agent.provider()) {
             agents.push(agent);
         }
     }
@@ -235,56 +267,92 @@ pub(super) fn mount_args(mounts: &[Mount]) -> Vec<String> {
 }
 
 /// The lines of a sandbox's start script that check its kept places before any program of the
-/// project runs, then leave [`CHECKED`] in its home.
+/// project runs, then leave [`CHECKED`] in its home when every one is sound, or [`UNSAFE`] and
+/// the agent's id for each that is not.
 pub(super) fn start_lines(mounts: &[Mount], uid: u32) -> String {
     if mounts.is_empty() {
         return String::new();
     }
-    let mut lines = String::new();
+    let mut lines = String::from("unsafe=''\n");
     for m in mounts {
-        let file = format!("{}/{}", m.agent.folder(), m.agent.file());
-        lines.push_str(&check_lines(
-            m.agent.folder(),
-            &file,
-            m.agent.link(),
-            uid,
-            m.alone,
-        ));
+        lines.push_str(&check_lines(m.agent.folder(), m.agent, uid, m.alone));
+        lines.push_str(&format!(" || unsafe=\"$unsafe {}\"\n", m.agent.id()));
     }
-    lines.push_str(&format!(": > \"$HOME/{CHECKED}\"\n"));
+    lines.push_str(&format!(
+        "if [ -z \"$unsafe\" ]; then : > \"$HOME/{CHECKED}\"; else for a in $unsafe; do : > \"$HOME/{UNSAFE}$a\"; done; fi\n"
+    ));
     lines
 }
 
-/// The check of one kept place, by names and what `ls` tells of them, opening nothing: the
-/// sign-in file stays only as a regular file of the sandbox's user with one name and at most
-/// [`MOST`] bytes; a place the sandbox has to itself keeps nothing else. A link is removed, never
-/// followed. The agent's link, if it has one, is made in the sandbox's home. In a subshell, so
-/// the start script's arguments stay, and never failing the start.
-fn check_lines(folder: &str, file: &str, link: Option<&str>, uid: u32, alone: bool) -> String {
-    let mut lines = format!("(\nset +e\nk='{folder}'\nf='{file}'\n");
-    if alone {
-        lines.push_str(
-            "for e in \"$k\"/* \"$k\"/.[!.]* \"$k\"/..?*; do\n\
-             \x20 if { [ -e \"$e\" ] || [ -L \"$e\" ]; } && [ \"$e\" != \"$f\" ]; then rm -rf -- \"$e\"; fi\n\
-             done\n",
-        );
+/// What the core runs in a new sandbox to wait for its start's check: it says `checked`, or
+/// `unsafe` and an agent's id, or `late` when the check has not ended in 30 seconds (a program of
+/// an earlier sandbox can leave a very large tree in a place).
+pub(super) fn wait_script() -> String {
+    let ids = Agent::ALL.map(Agent::id).join(" ");
+    format!(
+        "i=0; while :; do [ -e \"$HOME/{CHECKED}\" ] && {{ echo checked; exit 0; }}; \
+         for a in {ids}; do [ -e \"$HOME/{UNSAFE}$a\" ] && {{ echo \"unsafe $a\"; exit 0; }}; done; \
+         i=$((i+1)); [ \"$i\" -lt 30 ] || {{ echo late; exit 0; }}; sleep 1; done"
+    )
+}
+
+/// The start's outcome from what [`wait_script`] said: a sandbox whose kept place is not sound,
+/// or whose check did not end in time, does not start, and the person is told what to do.
+pub(super) fn checked(said: &str) -> Result<(), String> {
+    match said.trim() {
+        "checked" => Ok(()),
+        said => match said.strip_prefix("unsafe ").and_then(Agent::of_id) {
+            Some(agent) => Err(format!(
+                "The sandbox did not start: the sign-in {} keeps for sandboxes could not be made safe to use here. Remove it in Settings › Agents, then start the sandbox again.",
+                agent.name()
+            )),
+            None => Err("The sandbox did not start: the check of the sign-in kept for sandboxes did not end in time. If this happens again, remove it in Settings › Agents.".to_owned()),
+        },
     }
-    lines.push_str(&format!(
-        "if [ -e \"$f\" ] || [ -L \"$f\" ]; then\n\
-         \x20 set -- $(ls -lnd -- \"$f\" 2>/dev/null)\n\
-         \x20 case \"${{1:-}}\" in -*) ;; *) set -- ;; esac\n\
-         \x20 if [ \"$#\" -lt 5 ] || [ \"$2\" != 1 ] || [ \"$3\" != '{uid}' ]; then rm -rf -- \"$f\"\n\
-         \x20 else case \"$5\" in ''|*[!0-9]*) rm -rf -- \"$f\" ;; *) if [ \"$5\" -gt {MOST} ]; then rm -rf -- \"$f\"; fi ;; esac\n\
-         \x20 fi\n\
-         fi\n"
-    ));
-    if let Some(link) = link {
+}
+
+/// The check of one kept place, by names and what `ls` tells of them, opening nothing. The place
+/// is made the sandbox's user's own again first (a program of an earlier sandbox may have taken
+/// away its right to write there), and each thing it removes is made removable first, never
+/// through a link. The sign-in file stays only as a regular file of the sandbox's user with one
+/// name and at most [`MOST`] bytes; a place the sandbox has to itself keeps nothing else, one a
+/// sandbox of the same project has open also what that sandbox's agent puts beside the file
+/// ([`Agent::beside`]). Then what is there is checked once more: anything else, or a place it
+/// could not make its own, fails it, and nothing of a failure is ignored. In a subshell, so the
+/// start script's arguments stay. The agent's link, if it has one, is made in the sandbox's home
+/// last; without it the agent only asks to sign in.
+fn check_lines(folder: &str, agent: Agent, uid: u32, alone: bool) -> String {
+    let file = format!("{folder}/{}", agent.file());
+    let beside = match alone {
+        true => String::new(),
+        false => format!("{}) [ ! -L \"$1\" ] ;; ", agent.beside()),
+    };
+    let mut lines = format!(
+        "(\n\
+         set +e\n\
+         k='{folder}'\n\
+         f='{file}'\n\
+         sound() {{ [ ! -L \"$f\" ] && [ -f \"$f\" ] && ls -lnd -- \"$f\" 2>/dev/null | {{ read -r m n u g s r && case \"$m\" in -*) true ;; *) false ;; esac && [ \"$n\" = 1 ] && [ \"$u\" = '{uid}' ] && case \"$s\" in ''|*[!0-9]*) false ;; *) [ \"$s\" -le {MOST} ] ;; esac; }}; }}\n\
+         fits() {{ if [ \"$1\" = \"$f\" ]; then sound; else case \"${{1##*/}}\" in {beside}*) false ;; esac; fi; }}\n\
+         chmod 700 \"$k\" && [ -r \"$k\" ] && [ -w \"$k\" ] && [ -x \"$k\" ] || exit 1\n\
+         for e in \"$k\"/* \"$k\"/.[!.]* \"$k\"/..?*; do\n\
+         \x20 {{ [ -e \"$e\" ] || [ -L \"$e\" ]; }} || continue\n\
+         \x20 fits \"$e\" && continue\n\
+         \x20 [ -L \"$e\" ] || chmod -R u+rwx -- \"$e\" 2>/dev/null\n\
+         \x20 rm -rf -- \"$e\" 2>/dev/null\n\
+         done\n\
+         for e in \"$k\"/* \"$k\"/.[!.]* \"$k\"/..?*; do\n\
+         \x20 {{ [ -e \"$e\" ] || [ -L \"$e\" ]; }} || continue\n\
+         \x20 fits \"$e\" || exit 1\n\
+         done\n"
+    );
+    if let Some(link) = agent.link() {
         let dir = link.rsplit_once('/').map_or("", |(dir, _)| dir);
         lines.push_str(&format!(
             "if [ ! -e \"$HOME/{link}\" ] && [ ! -L \"$HOME/{link}\" ]; then mkdir -p \"$HOME/{dir}\" && ln -s \"$f\" \"$HOME/{link}\"; fi\n"
         ));
     }
-    lines.push_str(") || :\n");
+    lines.push_str("exit 0\n)");
     lines
 }
 
@@ -428,15 +496,20 @@ pub struct Prepared {
     pub mounts: Vec<Mount>,
     /// The agents whose place this start made.
     pub made: Vec<Agent>,
-    /// The agents whose place a sandbox of another project has open: they sign in for this
+    /// The agents whose place another container has open (a sandbox of another project, or one
+    /// without a project's label), or whose use the runtime could not say: they sign in for this
     /// sandbox alone.
     pub busy: Vec<Agent>,
+    /// The agents whose place could not be given to the sandbox's user, in time or at all: they
+    /// sign in for this sandbox alone too, and the person is pointed to Settings › Agents.
+    pub unready: Vec<Agent>,
 }
 
 /// The kept places a new sandbox of `project` mounts. A place that cannot be made or given is
-/// left out, and so is one a sandbox of another project has open: the agent then asks to sign
-/// in, as in a sandbox before. The caller holds its start turn until the sandbox runs, so two
-/// starts never both find a place free.
+/// left out, and so is one another container has open unless all of them are sandboxes of the
+/// same project: the agent then asks to sign in, as in a sandbox before. The caller holds its
+/// start turn until the sandbox's start has checked its places, so two starts never both find a
+/// place free, and a removal never lands between.
 pub fn prepare(
     runtime: Runtime,
     data: &Path,
@@ -483,6 +556,7 @@ pub fn prepare(
                     "align52: the sandbox sign-in place for {} was not given to the sandbox's user: {why}",
                     agent.name()
                 );
+                done.unready.push(agent);
                 continue;
             }
             owners.0.insert(key, owner);
@@ -602,12 +676,43 @@ mod tests {
             lines.contains("mkdir -p \"$HOME/.codex\" && ln -s \"$f\" \"$HOME/.codex/auth.json\"")
         );
         assert_eq!(lines.matches("ln -s").count(), 1);
-        assert!(lines.ends_with(": > \"$HOME/.align52-signin-checked\"\n"));
+        // The mark only when every place is sound; otherwise one that names the agent.
+        assert!(lines.ends_with(
+            "if [ -z \"$unsafe\" ]; then : > \"$HOME/.align52-signin-checked\"; \
+             else for a in $unsafe; do : > \"$HOME/.align52-signin-unsafe-$a\"; done; fi\n"
+        ));
+        assert!(lines.contains(") || unsafe=\"$unsafe claude\"\n"));
+        assert!(lines.contains(") || unsafe=\"$unsafe codex\"\n"));
+        // Nothing of the check is ignored: no `|| :`, no `|| true`.
+        for never in ["|| :", "|| true"] {
+            assert!(!lines.contains(never), "{never}");
+        }
         // It looks at names and what `ls` says of them: it reads, copies and prints nothing.
         for never in ["cat ", "cp ", "head", "grep", "tar ", "< "] {
             assert!(!lines.contains(never), "{never}");
         }
         assert_eq!(Agent::of(Family::OpenCode), None);
+    }
+
+    /// A sandbox whose start could not make a place sound, or whose check did not end in time,
+    /// does not start, and the person is told where to remove the kept sign-in.
+    #[test]
+    fn a_start_with_an_unsound_place_does_not_start() {
+        assert_eq!(checked("checked\n"), Ok(()));
+        let unsafe_ = checked("unsafe codex\n").unwrap_err();
+        assert!(unsafe_.contains("the sign-in Codex keeps for sandboxes could not be made safe"));
+        for said in ["late", "", "unsafe someone"] {
+            let why = checked(said).unwrap_err();
+            assert!(why.contains("did not end in time"), "{said}");
+        }
+        for why in [unsafe_, checked("late").unwrap_err()] {
+            assert!(why.contains("Settings › Agents"), "{why}");
+        }
+        let wait = wait_script();
+        assert!(wait.contains("[ -e \"$HOME/.align52-signin-checked\" ]"));
+        assert!(
+            wait.contains("for a in claude codex; do [ -e \"$HOME/.align52-signin-unsafe-$a\" ]")
+        );
     }
 
     /// No agent that keeps a sign-in, no place: a sandbox with only OpenCode, or none, gets none;
@@ -616,16 +721,25 @@ mod tests {
     #[test]
     fn no_kept_place_without_an_agent() {
         use SandboxNetwork::{Full, Providers};
-        assert!(wanted(Providers, []).is_empty());
-        assert!(wanted(Providers, [Family::OpenCode]).is_empty());
+        assert!(wanted(Providers, [], &[]).is_empty());
+        assert!(wanted(Providers, [Family::OpenCode], &[]).is_empty());
         for network in [Providers, Full] {
             assert_eq!(
-                wanted(network, [Family::Claude, Family::OpenCode, Family::Claude]),
+                wanted(
+                    network,
+                    [Family::Claude, Family::OpenCode, Family::Claude],
+                    &[]
+                ),
                 vec![Agent::Claude]
             );
         }
         // No network, no sign-in made or used there: no place.
-        assert!(wanted(SandboxNetwork::None, [Family::Claude, Family::Codex]).is_empty());
+        assert!(wanted(SandboxNetwork::None, [Family::Claude, Family::Codex], &[]).is_empty());
+        // A sandbox on the key: Claude Code runs on the key and gets no place; Codex still does.
+        assert_eq!(
+            wanted(Providers, [Family::Claude, Family::Codex], &["anthropic"]),
+            vec![Agent::Codex]
+        );
         assert!(mount_args(&[]).is_empty());
         assert!(start_lines(&[], 0).is_empty());
     }
@@ -640,9 +754,17 @@ mod tests {
         assert_eq!(share(Some((2, 1))), Share::Busy);
         assert_eq!(share(Some((1, 0))), Share::Busy);
         assert_eq!(share(None), Share::Busy);
-        // Only a place a sandbox has to itself is cleared at its start.
-        assert!(check_lines("/k", "/k/f", None, 1, true).contains("rm -rf -- \"$e\""));
-        assert!(!check_lines("/k", "/k/f", None, 1, false).contains("rm -rf -- \"$e\""));
+        // A place a sandbox has to itself keeps only the file; one shared within a project also
+        // what the other sandbox's agent puts beside it.
+        let alone = check_lines("/k", Agent::Codex, 1, true);
+        let shared = check_lines("/k", Agent::Codex, 1, false);
+        assert!(alone.contains("case \"${1##*/}\" in *) false ;; esac"));
+        assert!(shared.contains(
+            "case \"${1##*/}\" in auth.json.lock|.auth-*) [ ! -L \"$1\" ] ;; *) false ;; esac"
+        ));
+        assert!(check_lines("/k", Agent::Claude, 1, false).contains(
+            ".storage-write.lock|.oauth_refresh.lock|.oauth_refresh.lock.owner|.credentials.json.tmp.*)"
+        ));
         let (a, b) = (
             project_key(Path::new("/r/a")),
             project_key(Path::new("/r/b")),
@@ -655,11 +777,14 @@ mod tests {
     /// The check at a start, run by `sh` on the real lines: a sound sign-in stays and nothing
     /// else does where the sandbox is alone; a link, a folder, a file too large or with a second
     /// name is removed, never followed; where another sandbox of the project has the place open,
-    /// its other names stay (its agent's lock among them). Codex gets its link.
+    /// its agent's lock stays and nothing else. A program of an earlier sandbox that took away the
+    /// right to write in the place or in a folder of it (`chmod 500`, `chmod 000`) does not stop
+    /// that: the place is made the user's own again first. A place it cannot make its own fails
+    /// the check, never in silence. Codex gets its link.
     #[cfg(unix)]
     #[test]
     fn the_check_at_start_keeps_only_a_sound_sign_in() {
-        use std::os::unix::fs::symlink;
+        use std::os::unix::fs::{PermissionsExt, symlink};
         // SAFETY: geteuid takes no arguments and returns this process's user.
         #[allow(unsafe_code)]
         let uid = unsafe { libc::geteuid() };
@@ -668,22 +793,25 @@ mod tests {
         let outside = root.path().join("outside.json");
         fs::write(&outside, "{\"outside\":1}").unwrap();
         let file = kept.join("auth.json");
-        let check = |alone: bool| {
+        let mode = |path: &Path, mode: u32| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap()
+        };
+        // Whether the check passed, by the mark the start script leaves.
+        let check_in = |folder: &Path, alone: bool| -> bool {
             fs::create_dir_all(&home).unwrap();
-            let lines = check_lines(
-                kept.to_str().unwrap(),
-                file.to_str().unwrap(),
-                Some(".codex/auth.json"),
-                uid,
-                alone,
-            );
+            let lines = check_lines(folder.to_str().unwrap(), Agent::Codex, uid, alone);
+            let script = format!("{lines} && : > \"$HOME/sound\" || : > \"$HOME/unsafe\"");
             let status = std::process::Command::new("sh")
-                .args(["-euc", &format!("{lines}: > \"$HOME/done\"")])
+                .args(["-euc", &script])
                 .env("HOME", &home)
                 .status()
                 .unwrap();
-            assert!(status.success() && home.join("done").exists());
+            assert!(status.success());
+            let (sound, unsafe_) = (home.join("sound").exists(), home.join("unsafe").exists());
+            assert!(sound != unsafe_);
+            sound
         };
+        let check = |alone: bool| check_in(&kept, alone);
         let names = || {
             let mut names: Vec<String> = fs::read_dir(&kept)
                 .unwrap()
@@ -693,58 +821,100 @@ mod tests {
             names
         };
         let reset = || {
+            if kept.exists() {
+                let _ = std::process::Command::new("chmod")
+                    .args(["-R", "u+rwx"])
+                    .arg(&kept)
+                    .status();
+            }
             let _ = fs::remove_dir_all(&kept);
             let _ = fs::remove_dir_all(&home);
             fs::create_dir_all(&kept).unwrap();
         };
+        let untouched = || assert_eq!(fs::read_to_string(&outside).unwrap(), "{\"outside\":1}");
 
         // Alone: the sound sign-in stays, a stray settings.json and a stray folder go.
         reset();
         fs::write(&file, "{\"made-up\":1}").unwrap();
         fs::write(kept.join("settings.json"), "{\"hooks\":\"stand-in\"}").unwrap();
         fs::create_dir_all(kept.join(".claude/hooks")).unwrap();
-        check(true);
+        assert!(check(true));
         assert_eq!(names(), ["auth.json"]);
         assert_eq!(fs::read_link(home.join(".codex/auth.json")).unwrap(), file);
 
         // A link where the sign-in belongs is removed, and what it pointed at is untouched.
         reset();
         symlink(&outside, &file).unwrap();
-        check(true);
+        assert!(check(true));
         assert!(names().is_empty());
-        assert_eq!(fs::read_to_string(&outside).unwrap(), "{\"outside\":1}");
+        untouched();
 
-        // A folder under the sign-in's name is removed.
+        // A folder under the sign-in's name is removed, even with a folder in it that cannot be
+        // written.
         reset();
-        fs::create_dir_all(file.join("inner")).unwrap();
-        check(true);
+        fs::create_dir_all(file.join("d")).unwrap();
+        fs::write(file.join("d/x"), "").unwrap();
+        mode(&file.join("d"), 0o500);
+        assert!(check(true));
         assert!(names().is_empty());
 
         // A file larger than a sign-in is removed.
         reset();
         fs::File::create(&file).unwrap().set_len(MOST + 1).unwrap();
-        check(true);
+        assert!(check(true));
         assert!(names().is_empty());
 
-        // A file with a second name is removed; the other name is the stray's.
+        // A file with a second name is removed, and so is the second name.
         reset();
         fs::write(&file, "{}").unwrap();
         fs::hard_link(&file, kept.join("second")).unwrap();
-        check(false);
-        assert_eq!(names(), ["second"]);
+        assert!(check(false));
+        assert!(names().is_empty());
 
-        // Shared with a sandbox of the same project: its lock and its other names stay.
+        // Shared with a sandbox of the same project: its agent's lock stays; a stray, or a link
+        // under the lock's name, goes.
         reset();
         fs::write(&file, "{}").unwrap();
+        fs::write(kept.join(".auth-tmp1"), "").unwrap();
+        symlink(&outside, kept.join("auth.json.lock")).unwrap();
+        fs::write(kept.join("settings.json"), "").unwrap();
+        assert!(check(false));
+        assert_eq!(names(), [".auth-tmp1", "auth.json"]);
+        reset();
         fs::write(kept.join("auth.json.lock"), "").unwrap();
-        check(false);
-        assert_eq!(names(), ["auth.json", "auth.json.lock"]);
+        assert!(check(false));
+        assert_eq!(names(), ["auth.json.lock"]);
+
+        // A program of an earlier sandbox plants a link and a lock, then takes away the right to
+        // write in the place: the link still goes, never followed.
+        for locked in [0o500, 0o000] {
+            reset();
+            symlink(&outside, &file).unwrap();
+            fs::write(kept.join("auth.json.lock"), "").unwrap();
+            mode(&kept, locked);
+            assert!(check(true), "{locked:o}");
+            assert!(names().is_empty(), "{locked:o}");
+            untouched();
+        }
+        // The same with a folder in it that cannot be written.
+        reset();
+        symlink(&outside, &file).unwrap();
+        fs::create_dir_all(kept.join("d")).unwrap();
+        fs::write(kept.join("d/x"), "").unwrap();
+        mode(&kept.join("d"), 0o500);
+        assert!(check(true));
+        assert!(names().is_empty());
+        untouched();
+
+        // A place the start cannot make its own fails the check: here one that is not there.
+        reset();
+        assert!(!check_in(&root.path().join("missing"), true));
 
         // An agent that has a file of its own already keeps it: no link replaces it.
         reset();
         fs::create_dir_all(home.join(".codex")).unwrap();
         fs::write(home.join(".codex/auth.json"), "{}").unwrap();
-        check(true);
+        assert!(check(true));
         assert!(
             !fs::symlink_metadata(home.join(".codex/auth.json"))
                 .unwrap()
@@ -752,7 +922,6 @@ mod tests {
                 .is_symlink()
         );
     }
-
     /// The place carries Align52's labels and its agent; the helper that gives it to a sandbox's
     /// user has no network, only the capabilities a change of owner needs, Align52's own image,
     /// and the place alone.
@@ -866,7 +1035,7 @@ esac
                 }
             }
         }
-        let names = ["one", "two", "three", "four", "five", "six"].map(|n| format!("{prefix}{n}"));
+        let names: Vec<String> = (1..=17).map(|n| format!("{prefix}s{n}")).collect();
         let _leave = Leave(
             names.to_vec(),
             vec![
@@ -918,7 +1087,8 @@ esac
             override_home: false,
             keep_id: false,
         });
-        let start = |name: &str, work: &str, project: &str, agents: &[Agent]| {
+        // A start as `Manager::create` makes it, with what its wait for the check said.
+        let try_start = |name: &str, work: &str, project: &str, agents: &[Agent]| {
             let done = prepare(rt, data.path(), tag, agents, &user, project);
             let spec = WorkspaceRunSpec {
                 limits: WorkspaceLimits::from_capacity(4 << 30, 4).unwrap(),
@@ -943,14 +1113,15 @@ esac
             let args = build_workspace_run_args(&spec).unwrap();
             let rest: Vec<&str> = args[1..].iter().map(String::as_str).collect();
             docker(&rest).unwrap();
-            if !done.mounts.is_empty() {
-                said(
-                    name,
-                    &format!(
-                        "i=0; until [ -e \"$HOME/{CHECKED}\" ]; do i=$((i+1)); [ $i -lt 30 ] || exit 1; sleep 1; done"
-                    ),
-                );
-            }
+            let outcome = match done.mounts.is_empty() {
+                true => Ok(()),
+                false => checked(&said(name, &wait_script())),
+            };
+            (done, outcome)
+        };
+        let start = |name: &str, work: &str, project: &str, agents: &[Agent]| {
+            let (done, outcome) = try_start(name, work, project, agents);
+            assert_eq!(outcome, Ok(()), "{name}");
             done
         };
         let claude = |what: &str| format!("\"$HOME/.local/bin/claude\" {what}");
@@ -1056,6 +1227,76 @@ esac
         assert_eq!(said(&names[4], &claude("whoami")), "not signed in");
         container::remove_container(rt, &names[4]).unwrap();
 
+        // A program of project one plants a link to a file of the next sandbox's worktree where
+        // Codex's sign-in belongs, and a lock, and takes away the right to write in the place or
+        // in a folder of it. Project two's next start still has a clean place: Codex's save
+        // goes into the place, never through the planted link.
+        let codex = "/opt/align52/signin/codex";
+        let plant = "ln -sf /work/.align52-probe auth.json && touch auth.json.lock";
+        let plants = [
+            format!("cd {codex} && {plant} && chmod 500 ."),
+            format!("cd {codex} && {plant} && mkdir d && touch d/x && chmod 500 d"),
+            format!(
+                "cd {codex} && rm -f auth.json && mkdir -p auth.json/d && touch auth.json/d/x && chmod 500 auth.json/d"
+            ),
+            format!("cd {codex} && {plant} && chmod 000 ."),
+        ];
+        for (i, planted) in plants.iter().enumerate() {
+            let (p1, p2) = (&names[6 + 2 * i], &names[7 + 2 * i]);
+            assert!(start(p1, &one, "p1", &[Agent::Codex]).mounts[0].alone);
+            said(p1, planted);
+            container::remove_container(rt, p1).unwrap();
+            let next = start(p2, &two, "p2", &[Agent::Codex]);
+            assert!(next.mounts[0].alone, "{planted}");
+            assert_eq!(said(p2, &format!("ls -A {codex}")), "", "{planted}");
+            assert_eq!(said(p2, &format!("stat -c '%u %a' {codex}")), "1234 700");
+            said(p2, "printf made-up > \"$HOME/.codex/auth.json\"");
+            assert_eq!(said(p2, &format!("ls -A {codex}")), "auth.json");
+            assert_eq!(
+                said(
+                    p2,
+                    "[ -e /work/.align52-probe ] && echo written || echo untouched"
+                ),
+                "untouched",
+                "{planted}"
+            );
+            container::remove_container(rt, p2).unwrap();
+        }
+        // A place its user cannot make its own again (given to another user by hand here) is not
+        // used: that sandbox does not start, and the person is told where to remove it.
+        let codex_mount = format!("{codex_place}:/k");
+        docker(&[
+            "run",
+            "--rm",
+            "-v",
+            &codex_mount,
+            "ubuntu:24.04",
+            "sh",
+            "-c",
+            "ln -sf /work/.align52-probe /k/auth.json && chown 0:0 /k && chmod 000 /k",
+        ])
+        .unwrap();
+        let (_, refused) = try_start(&names[14], &two, "p2", &[Agent::Codex]);
+        let why = refused.unwrap_err();
+        assert!(
+            why.contains("the sign-in Codex keeps for sandboxes could not be made safe"),
+            "{why}"
+        );
+        assert!(why.contains("Settings › Agents"), "{why}");
+        assert_eq!(
+            said(
+                &names[14],
+                "[ -e \"$HOME/.align52-signin-checked\" ] && echo yes || echo no"
+            ),
+            "no"
+        );
+        container::remove_container(rt, &names[14]).unwrap();
+        remove(rt, data.path(), Agent::Codex).unwrap();
+        let anew = start(&names[15], &two, "p2", &[Agent::Codex]);
+        assert_eq!(anew.made, [Agent::Codex]);
+        assert_eq!(said(&names[15], &format!("ls -A {codex}")), "");
+        container::remove_container(rt, &names[15]).unwrap();
+
         // Removed: the next sandbox's agent asks to sign in again.
         remove(rt, data.path(), Agent::Claude).unwrap();
         remove(rt, data.path(), Agent::Codex).unwrap();
@@ -1068,5 +1309,6 @@ esac
         assert_eq!(said(&names[5], &claude("whoami")), "not signed in");
         container::remove_container(rt, &names[5]).unwrap();
         remove(rt, data.path(), Agent::Claude).unwrap();
+        assert!(kept(rt).is_empty());
     }
 }

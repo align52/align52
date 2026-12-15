@@ -344,12 +344,15 @@ impl HostSandboxes {
                 .filter(|_| made_here && key_through.is_none())
                 .and_then(sandbox::signin::Agent::of_id)
                 .map(sandbox::signin::Agent::name),
-            // The session's agent whose kept sign-in a sandbox of another project has open, or
-            // null: the page tells once that it signs in for this sandbox alone. Not with the key.
+            // The session's agent whose kept sign-in this start did without, or null, and why
+            // (`open`: another container had it open or the runtime could not say; `unready`: it
+            // could not be given to the sandbox's user): the page tells once that it signs in
+            // for this sandbox alone. Not with the key.
             "signin_busy": rec.agent.as_deref()
-                .filter(|_| busy_here && key_through.is_none())
+                .filter(|_| busy_here.is_some() && key_through.is_none())
                 .and_then(sandbox::signin::Agent::of_id)
                 .map(sandbox::signin::Agent::name),
+            "signin_busy_why": busy_here.filter(|_| key_through.is_none()),
         }))
     }
 }

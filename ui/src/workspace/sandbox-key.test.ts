@@ -87,7 +87,7 @@ test('a sandbox whose start made its agent’s sign-in place says once that a si
   const line = keyStrips.shown('sb-signin')?.value;
   assert.deepEqual(line, signInKeptLine('Claude Code'));
   assert.equal(line?.title, 'Claude Code keeps its sign-in for your sandboxes');
-  assert.equal(line?.sub, 'Sign in here once. Settings › Agents removes it.');
+  assert.equal(line?.sub, 'Sign in here once. Programs in your sandboxes can read it. Settings › Agents removes it.');
   // Once only: the pane showing again tells nothing more.
   keyStrips.dropWhere(() => true);
   considerKeyThrough('sb-signin');
@@ -113,8 +113,12 @@ test('a kept sign-in in Settings says what it is, who can read it, and what remo
   assert.equal(signInRow(claude.name), 'Claude Code sign-in');
   assert.equal(SIGNIN_KEPT, 'Kept for every sandbox');
   assert.equal(SIGNIN_REMOVE, 'Remove from sandboxes');
-  assert.equal(signInHint(claude), 'Every program in a sandbox here can read it and replace it: the next sandbox’s Claude Code works on whatever sign-in is there. Removing it makes the next sandbox ask Claude Code to sign in again; open sandboxes must end first. It does not end the sign-in at Anthropic.');
-  assert.ok(signInHint({ agent: 'codex', name: 'Codex', runtime: 'docker' }).endsWith('It does not end the sign-in at OpenAI.'));
+  assert.equal(signInHint(claude), 'Every program in a sandbox here can read it and replace it: the next sandbox’s Claude Code works on whatever sign-in is there. Signing out of Claude Code in a sandbox removes it for every sandbox. Removing it makes the next sandbox ask Claude Code to sign in again; open sandboxes must end first. It does not end the sign-in at Anthropic.');
+  // Signing out differs by agent, and each row says only its own agent's.
+  const codex = signInHint({ agent: 'codex', name: 'Codex', runtime: 'docker' });
+  assert.ok(codex.includes(' Signing out of Codex in a sandbox does not remove it; Remove from sandboxes does. '));
+  assert.ok(!codex.includes('Claude Code') && !signInHint(claude).includes('Codex'));
+  assert.ok(codex.endsWith('It does not end the sign-in at OpenAI.'));
   // One row per agent, whichever runtimes keep one.
   assert.deepEqual(signInRows([claude, { ...claude, runtime: 'podman' }]).map((k) => k.runtime), ['docker']);
   assert.deepEqual(signInRows([]), []);
@@ -125,7 +129,9 @@ test('a sandbox that started while another project’s sandbox had the kept sign
   considerKeyThrough('sb-busy');
   assert.deepEqual(keyStrips.shown('sb-busy')?.value, signInBusyLine('Codex'));
   assert.equal(signInBusyLine('Codex').title, 'Codex signs in for this sandbox only');
-  assert.equal(signInBusyLine('Codex').sub, 'A sandbox of another project has the kept sign-in open.');
+  // True for every cause of doing without it: another project's sandbox, a container of no project, a runtime that
+  // could not say.
+  assert.equal(signInBusyLine('Codex').sub, 'Another container has the kept sign-in open, or Align52 could not check that none has.');
   keyStrips.dropWhere(() => true);
   considerKeyThrough('sb-busy');
   assert.equal(keyStrips.shown('sb-busy'), undefined);
@@ -134,5 +140,11 @@ test('a sandbox that started while another project’s sandbox had the kept sign
   noteSignInBusy('sb-busy-key', 'Claude Code');
   considerKeyThrough('sb-busy-key');
   assert.deepEqual(keyStrips.shown('sb-busy-key')?.value, keyThrough('anthropic'));
+  keyStrips.dropWhere(() => true);
+  // A place that could not be given to this sandbox's user, in time or at all, points to where it can be removed.
+  noteSignInBusy('sb-unready', 'Claude Code', 'unready');
+  considerKeyThrough('sb-unready');
+  assert.deepEqual(keyStrips.shown('sb-unready')?.value, signInBusyLine('Claude Code', 'unready'));
+  assert.equal(signInBusyLine('Claude Code', 'unready').sub, 'Align52 could not prepare the kept sign-in. If this happens again, remove it in Settings › Agents.');
   keyStrips.dropWhere(() => true);
 });

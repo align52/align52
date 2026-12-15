@@ -163,7 +163,7 @@ export async function openSandbox(project: Project, agent: string, useKey = fals
   if (env) noteKeyThrough(env.id, res.key_through);
   // Its start made the place its agent keeps its own sign-in in: its pane says so once (sandbox-signin.ts).
   if (env) noteSignInKept(env.id, res.signin_kept);
-  if (env) noteSignInBusy(env.id, res.signin_busy);
+  if (env) noteSignInBusy(env.id, res.signin_busy, res.signin_busy_why);
   return { env, sandbox, preparing: res.preparing ?? null };
 }
 

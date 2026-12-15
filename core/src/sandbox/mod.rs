@@ -279,9 +279,10 @@ pub struct Manager {
     fetches: container::ImageFetches,
     /// The agents whose kept sign-in place a sandbox's start made, until the host asks once.
     signins_made: Mutex<HashMap<Uuid, Vec<signin::Agent>>>,
-    /// The agents whose kept place a sandbox of another project had open at a start.
-    signins_busy: Mutex<HashMap<Uuid, Vec<signin::Agent>>>,
-    /// Held by a start from deciding who shares a kept place until its sandbox runs.
+    /// The agents whose kept place a start did without, and why (`signin_busy`).
+    signins_busy: Mutex<HashMap<Uuid, Vec<(signin::Agent, &'static str)>>>,
+    /// Held by a start from deciding who shares a kept place until its sandbox's start has
+    /// checked it, and by a removal of a place.
     signin_turn: Mutex<()>,
 }
 
@@ -392,16 +393,23 @@ impl Manager {
         made.is_some_and(|made| made.iter().any(|a| a.id() == agent))
     }
 
-    /// Whether, at the start of sandbox `id`, a sandbox of another project had open the place
-    /// `agent` keeps its sign-in in, so that it signs in for this sandbox alone: asked once.
-    pub fn signin_busy(&self, id: Uuid, agent: &str) -> bool {
-        let busy = self.signins_busy.lock().unwrap().remove(&id);
-        busy.is_some_and(|busy| busy.iter().any(|a| a.id() == agent))
+    /// Why the start of sandbox `id` did without the place `agent` keeps its sign-in in, so that
+    /// it signs in for this sandbox alone, or none: `open` when another container had it open or
+    /// the runtime could not say, `unready` when it could not be given to the sandbox's user.
+    /// Asked once.
+    pub fn signin_busy(&self, id: Uuid, agent: &str) -> Option<&'static str> {
+        let busy = self.signins_busy.lock().unwrap().remove(&id)?;
+        busy.into_iter()
+            .find(|(a, _)| a.id() == agent)
+            .map(|(_, why)| why)
     }
 
-    /// Removes the place `agent` keeps its sign-in in for sandboxes, on every runtime.
+    /// Removes the place `agent` keeps its sign-in in for sandboxes, on every runtime. Never
+    /// while a start decides: the runtime would otherwise make the place anew, unlabelled and
+    /// not the sandbox's user's, for the sandbox it then starts.
     pub fn remove_kept_signin(&self, agent: &str) -> Result<(), String> {
         let agent = signin::Agent::of_id(agent).ok_or("That agent keeps no sandbox sign-in.")?;
+        let _turn = self.signin_turn.lock().unwrap_or_else(|e| e.into_inner());
         for runtime in [Runtime::Docker, Runtime::Podman] {
             if crate::terminal::find(container::runtime_program(runtime)).is_some() {
                 signin::remove(runtime, &self.data, agent)?;
@@ -588,7 +596,11 @@ impl Manager {
             // (`container::COMPANION_USER`), never this one.
             let user = container::owner(runtime, Path::new(&workdir.path)).apply(user);
             // Each agent the sandbox runs keeps its own sign-in in its place for every sandbox.
-            // One start at a time decides who may share a place, until its sandbox runs.
+            // One start at a time decides who may share a place, until its sandbox's start has
+            // checked it; a removal waits for that too. A sandbox handed a provider's key does
+            // not get that provider's agent's place.
+            let keyed: Vec<&'static str> =
+                keys.keys.iter().map(key_route::Handed::provider).collect();
             let kept = signin::wanted(
                 req.network,
                 shared
@@ -596,6 +608,7 @@ impl Manager {
                     .iter()
                     .map(|m| m.family)
                     .chain(image_agents.has.iter().copied()),
+                &keyed,
             );
             let _turn = (!kept.is_empty())
                 .then(|| self.signin_turn.lock().unwrap_or_else(|e| e.into_inner()));
@@ -603,6 +616,7 @@ impl Manager {
                 mounts: signins,
                 made,
                 busy,
+                unready,
             } = signin::prepare(
                 runtime,
                 &self.data,
@@ -614,8 +628,11 @@ impl Manager {
             if !made.is_empty() {
                 self.signins_made.lock().unwrap().insert(id, made);
             }
-            if !busy.is_empty() {
-                self.signins_busy.lock().unwrap().insert(id, busy);
+            let without: Vec<_> = (busy.into_iter().map(|a| (a, "open")))
+                .chain(unready.into_iter().map(|a| (a, "unready")))
+                .collect();
+            if !without.is_empty() {
+                self.signins_busy.lock().unwrap().insert(id, without);
             }
             let run_spec = container::WorkspaceRunSpec {
                 limits,
@@ -629,7 +646,7 @@ impl Manager {
                 user,
                 network: req.network,
                 provider_proxy,
-                keyed: keys.keys.iter().map(key_route::Handed::provider).collect(),
+                keyed,
                 signins,
                 agents: shared.mounts,
             };
@@ -639,17 +656,22 @@ impl Manager {
             container::run_cmd(&run_args[0], &arg_refs, std::time::Duration::from_secs(60))
                 .map_err(|e| format!("Could not start sandbox container: {e}"))?;
             if !run_spec.signins.is_empty() {
-                // Nothing of the project runs before its start has checked the kept places.
-                let wait = format!(
-                    "i=0; until [ -e \"$HOME/{}\" ]; do i=$((i+1)); [ \"$i\" -lt 30 ] || exit 1; sleep 1; done",
-                    signin::CHECKED
-                );
-                container::run_cmd(
+                // Nothing of the project runs before its start has checked the kept places, and
+                // the sandbox does not start with one its start could not make sound.
+                let said = container::run_cmd(
                     container::runtime_program(runtime),
-                    &["exec", "--", &container_name, "sh", "-c", &wait],
+                    &[
+                        "exec",
+                        "--",
+                        &container_name,
+                        "sh",
+                        "-c",
+                        &signin::wait_script(),
+                    ],
                     std::time::Duration::from_secs(40),
                 )
                 .map_err(|e| format!("The sandbox could not start: {e}."))?;
+                signin::checked(&String::from_utf8_lossy(&said))?;
             }
             if matches!(
                 run_spec.provider_proxy,

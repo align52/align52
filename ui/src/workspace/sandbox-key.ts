@@ -88,13 +88,13 @@ export function noteSignInKept(target: string, name: string | null | undefined) 
   if (name) signInDue.set(target, name);
 }
 
-/** The sandboxes that started while one of another project had their agent's kept sign-in open, by environment. */
-const signInBusyDue = new Map<string, string>();
+/** The sandboxes that started without their agent's kept sign-in, by environment: the agent's name and why. */
+const signInBusyDue = new Map<string, { name: string; why: string }>();
 
-/** At this sandbox's start a sandbox of another project had the place `name` keeps its sign-in in open, so `name`
- *  signs in for this sandbox alone (`host.sandbox_start` `signin_busy`; never beside `key_through`). */
-export function noteSignInBusy(target: string, name: string | null | undefined) {
-  if (name) signInBusyDue.set(target, name);
+/** This sandbox's start did without the place `name` keeps its sign-in in, so `name` signs in for this sandbox alone
+ *  (`host.sandbox_start` `signin_busy` and `signin_busy_why`; never beside `key_through`). */
+export function noteSignInBusy(target: string, name: string | null | undefined, why?: string | null) {
+  if (name) signInBusyDue.set(target, { name, why: why ?? 'open' });
 }
 
 /** The sandbox's pane shows its terminal: the line is told there once, and leaves by itself after about six seconds or
@@ -106,7 +106,7 @@ export function considerKeyThrough(target: string) {
   signInBusyDue.delete(target);
   const line = provider !== undefined ? keyThrough(provider)
     : name !== undefined ? signInKeptLine(name)
-    : busy !== undefined ? signInBusyLine(busy) : undefined;
+    : busy !== undefined ? signInBusyLine(busy.name, busy.why) : undefined;
   if (line) keyStrips.tell(target, line);
 }
 
