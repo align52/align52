@@ -3,6 +3,7 @@
 // puts the key on each request, and the sandbox never holds it. The window only ever writes the key and is told
 // whether one is kept: no call returns it. No DOM here: sandbox-key.tsx draws the row and the strip from these words.
 import { Strips } from './strips.ts';
+import { signInKeptLine } from './sandbox-signin.ts';
 
 /** The one provider whose key goes through Align52 for now. */
 export const PROVIDER = 'anthropic';
@@ -77,13 +78,23 @@ export function noteKeyThrough(target: string, provider: string | null | undefin
   if (provider) due.set(target, provider);
 }
 
+/** The sandboxes whose start made the place their agent keeps its own sign-in in (sandbox-signin.ts), by their
+ *  environment, until their pane first shows. */
+const signInDue = new Map<string, string>();
+
+/** The host made, at this sandbox's start, the place `name` keeps its own sign-in in (`host.sandbox_start`
+ *  `signin_kept`). The host never says so beside `key_through`: an agent given the key uses the key. */
+export function noteSignInKept(target: string, name: string | null | undefined) {
+  if (name) signInDue.set(target, name);
+}
+
 /** The sandbox's pane shows its terminal: the line is told there once, and leaves by itself after about six seconds or
- *  when the person types. */
+ *  when the person types. The key's line goes before the sign-in's: the two are never told for one sandbox. */
 export function considerKeyThrough(target: string) {
-  const provider = due.get(target);
-  if (provider === undefined) return;
+  const provider = due.get(target), name = signInDue.get(target);
   due.delete(target);
-  const line = keyThrough(provider);
+  signInDue.delete(target);
+  const line = provider !== undefined ? keyThrough(provider) : name !== undefined ? signInKeptLine(name) : undefined;
   if (line) keyStrips.tell(target, line);
 }
 

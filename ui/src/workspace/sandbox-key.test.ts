@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { KEEP, NAME, REMOVE, USES_KEY, considerKeyThrough, keyCore, keyFootLine, keyHint, keyMark, keyStrips, keyThrough, noteKeyThrough, usesKey } from './sandbox-key.ts';
+import { KEEP, NAME, REMOVE, USES_KEY, considerKeyThrough, keyCore, keyFootLine, keyHint, keyMark, keyStrips, keyThrough, noteKeyThrough, noteSignInKept, usesKey } from './sandbox-key.ts';
+import { SIGNIN_KEPT, SIGNIN_REMOVE, signInHint, signInKeptLine, signInRow, signInRows } from './sandbox-signin.ts';
 import { askWords } from './sandbox-ask.ts';
 
 test('a start uses the kept key only when its line was shown before it, on the sheet and on the ask alike', () => {
@@ -78,4 +79,43 @@ test('a window showing an environment sends the key only to this computer’s ow
   reached.delete(LOCAL);
   assert.equal(keyCore(client, (t) => reached.has(t), LOCAL), undefined);
   assert.equal(sent.length, 3);
+});
+
+test('a sandbox whose start made its agent’s sign-in place says once that a sign-in made there stays, and how to end it', () => {
+  noteSignInKept('sb-signin', 'Claude Code');
+  considerKeyThrough('sb-signin');
+  const line = keyStrips.shown('sb-signin')?.value;
+  assert.deepEqual(line, signInKeptLine('Claude Code'));
+  assert.equal(line?.title, 'Claude Code keeps its sign-in for your sandboxes');
+  assert.equal(line?.sub, 'Sign in here once. Settings › Agents removes it.');
+  // Once only: the pane showing again tells nothing more.
+  keyStrips.dropWhere(() => true);
+  considerKeyThrough('sb-signin');
+  assert.equal(keyStrips.shown('sb-signin'), undefined);
+  // Nothing noted, nothing told.
+  noteSignInKept('sb-none', null);
+  considerKeyThrough('sb-none');
+  assert.equal(keyStrips.shown('sb-none'), undefined);
+});
+
+test('a sandbox that uses the kept key never also says its sign-in is kept: the key goes first, as the sheet said', () => {
+  noteKeyThrough('sb-both', 'anthropic');
+  noteSignInKept('sb-both', 'Claude Code');
+  considerKeyThrough('sb-both');
+  assert.deepEqual(keyStrips.shown('sb-both')?.value, keyThrough('anthropic'));
+  keyStrips.dropWhere(() => true);
+  considerKeyThrough('sb-both');
+  assert.equal(keyStrips.shown('sb-both'), undefined);
+});
+
+test('a kept sign-in in Settings says what it is, who can read it, and what removing it does and does not do', () => {
+  const claude = { agent: 'claude', name: 'Claude Code', runtime: 'docker' };
+  assert.equal(signInRow(claude.name), 'Claude Code sign-in');
+  assert.equal(SIGNIN_KEPT, 'Kept for every sandbox');
+  assert.equal(SIGNIN_REMOVE, 'Remove from sandboxes');
+  assert.equal(signInHint(claude), 'Every program in a sandbox here can read it. Removing it makes the next sandbox ask Claude Code to sign in again; open sandboxes must end first. It does not end the sign-in at Anthropic.');
+  assert.ok(signInHint({ agent: 'codex', name: 'Codex', runtime: 'docker' }).endsWith('It does not end the sign-in at OpenAI.'));
+  // One row per agent, whichever runtimes keep one.
+  assert.deepEqual(signInRows([claude, { ...claude, runtime: 'podman' }]).map((k) => k.runtime), ['docker']);
+  assert.deepEqual(signInRows([]), []);
 });

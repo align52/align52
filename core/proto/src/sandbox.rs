@@ -80,6 +80,10 @@ pub struct SandboxAsk {
 pub const MODEL_PROVIDER_HOSTS: &[&str] = &[
     // Anthropic / Claude Code
     "api.anthropic.com",
+    // Claude Code's sign-in made in a sandbox: it exchanges the browser's code for its token and
+    // renews it at `https://platform.claude.com/v1/oauth/token` (its program, 2.1.347). The
+    // pages of the sign-in open in the person's browser, not from the sandbox.
+    "platform.claude.com",
     // OpenAI / Codex
     "api.openai.com",
     "auth.openai.com",
@@ -209,5 +213,23 @@ mod tests {
         assert!(!is_allowed_provider_host("github.com"));
         assert!(!is_allowed_provider_host("127.0.0.1"));
         assert!(!is_allowed_provider_host("169.254.169.254"));
+    }
+
+    /// A sign-in made inside a sandbox reaches its maker's token host and no other of its
+    /// hosts: the sign-in pages open in the person's browser. Codex's (`auth.openai.com`) was
+    /// on the list already.
+    #[test]
+    fn a_sign_in_in_a_sandbox_reaches_its_token_host_and_nothing_wider() {
+        assert!(is_allowed_provider_host("platform.claude.com"));
+        assert!(is_allowed_provider_host("auth.openai.com"));
+        for not in [
+            "claude.ai",
+            "claude.com",
+            "console.anthropic.com",
+            "evil.platform.claude.com",
+            "platform.claude.com.evil.test",
+        ] {
+            assert!(!is_allowed_provider_host(not), "{not}");
+        }
     }
 }

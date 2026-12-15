@@ -10,6 +10,8 @@ import { KEYS_KEPT } from '../system.ts';
 import { Row } from './form.tsx';
 import { FootStrip } from './strip.tsx';
 import { KEEP, NAME, PROVIDER, REMOVE, ROW, heardKept, keyCore, keyHint, keyKept, keyStrips } from './sandbox-key.ts';
+import { SIGNIN_KEPT, SIGNIN_REMOVE, signInHint, signInRow, signInRows, type KeptSignIn } from './sandbox-signin.ts';
+import { call } from '../page.ts';
 
 keyStrips.onchange = () => redraw();
 // The person typed: the line, which only tells, leaves (terminal.ts).
@@ -51,7 +53,10 @@ export function SandboxKeyRow() {
     void stored().then((v) => current && keep(v), (e) => current && say(said(e)));
     return () => { current = false; };
   }, [here]);
-  if (!here || (kept === undefined && !err)) return null;
+  const signIns = useKeptSignIns();
+  const keyShown = here && (kept !== undefined || !!err);
+  // The heading shows when one of its rows does: the key's, or a sign-in an agent keeps for sandboxes.
+  if (!keyShown && !signIns.length) return null;
   const act = (work: () => Promise<unknown>, after: boolean) => {
     setBusy(true);
     void work().then(() => (keep(after), heardKept(after), setDraft(''), say('')), (e) => say(said(e))).finally(() => setBusy(false));
@@ -62,7 +67,7 @@ export function SandboxKeyRow() {
   };
   return <>
     <h3>In sandboxes</h3>
-    <Row name={ROW} hint={keyHint(!!kept)}>
+    {keyShown && <Row name={ROW} hint={keyHint(!!kept)}>
       {kept ? <>
         <span class="v">{KEYS_KEPT}</span>
         <ActionKey type="button" class="btn" disabled={busy} onClick={() => act(removeKey, false)}>{REMOVE}</ActionKey>
@@ -73,8 +78,43 @@ export function SandboxKeyRow() {
         <ActionKey type="button" class="btn" disabled={busy || !draft.trim()} onClick={store}>{KEEP}</ActionKey>
       </>}
       {err && <Failed as="span" class="v">{err}</Failed>}
-    </Row>
+    </Row>}
+    {signInRows(signIns).map((k) => <SignInRow key={k.agent} kept={k} />)}
   </>;
+}
+
+/** The places agents keep their own sign-in in for sandboxes, asked of the host when Settings shows; none when it
+ *  cannot say. Only that they exist is ever heard. */
+function useKeptSignIns(): KeptSignIn[] {
+  const [kept, keep] = useState<KeptSignIn[]>([]);
+  useEffect(() => {
+    let current = true;
+    void call('host.sandbox_signins', {}).then((v) => current && keep(v.kept), () => {});
+    const gone = (e: Event) => current && keep((k) => k.filter((o) => o.agent !== (e as CustomEvent<string>).detail));
+    addEventListener(SIGNIN_GONE, gone);
+    return () => { current = false; removeEventListener(SIGNIN_GONE, gone); };
+  }, []);
+  return kept;
+}
+
+const SIGNIN_GONE = 'align52-signin-removed';
+
+/** One agent's kept sign-in: the fact, and the key that removes it from sandboxes; its hint says what that does and
+ *  does not do. A sandbox that is open keeps it: the host refuses, and its sentence shows beside the key. */
+function SignInRow({ kept }: { kept: KeptSignIn }) {
+  const [err, say] = useState('');
+  const [busy, setBusy] = useState(false);
+  const remove = () => {
+    setBusy(true);
+    void call('host.sandbox_signin_remove', { agent: kept.agent })
+      .then(() => dispatchEvent(new CustomEvent(SIGNIN_GONE, { detail: kept.agent })), (e) => say(said(e)))
+      .finally(() => setBusy(false));
+  };
+  // A refusal takes the fact's place, so the row stays one row.
+  return <Row name={signInRow(kept.name)} hint={signInHint(kept)}>
+    {err ? <Failed as="span" class="v">{err}</Failed> : <span class="v">{SIGNIN_KEPT}</span>}
+    <ActionKey type="button" class="btn" disabled={busy} onClick={remove}>{SIGNIN_REMOVE}</ActionKey>
+  </Row>;
 }
 
 /** The line at the foot of a sandbox's pane whose agent uses the kept key. */

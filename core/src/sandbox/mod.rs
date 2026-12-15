@@ -11,6 +11,7 @@ pub mod container;
 pub mod key_keep;
 pub mod key_route;
 pub mod proxy;
+pub mod signin;
 
 /// Whether this core runs in a sandbox: `ALIGN52_SANDBOX=1` from the
 /// container's own environment, where no program of the sandbox changes it
@@ -276,6 +277,8 @@ pub struct Manager {
     address_links: Mutex<HashMap<Uuid, address_policy::Link>>,
     agents: agents::Shared,
     fetches: container::ImageFetches,
+    /// The agents whose kept sign-in place a sandbox's start made, until the host asks once.
+    signins_made: Mutex<HashMap<Uuid, Vec<signin::Agent>>>,
 }
 
 impl Manager {
@@ -368,6 +371,34 @@ impl Manager {
         self.fetches.stop(ticket);
     }
 
+    /// The places agents keep their sign-in in for sandboxes, on each runtime this computer has.
+    pub fn kept_signins(&self) -> Vec<signin::Kept> {
+        let mut kept = Vec::new();
+        for runtime in [Runtime::Docker, Runtime::Podman] {
+            if crate::terminal::find(container::runtime_program(runtime)).is_some() {
+                kept.extend(signin::kept(runtime));
+            }
+        }
+        kept
+    }
+
+    /// Whether the start of sandbox `id` made the place `agent` keeps its sign-in in: asked once.
+    pub fn signin_made(&self, id: Uuid, agent: &str) -> bool {
+        let made = self.signins_made.lock().unwrap().remove(&id);
+        made.is_some_and(|made| made.iter().any(|a| a.id() == agent))
+    }
+
+    /// Removes the place `agent` keeps its sign-in in for sandboxes, on every runtime.
+    pub fn remove_kept_signin(&self, agent: &str) -> Result<(), String> {
+        let agent = signin::Agent::of_id(agent).ok_or("That agent keeps no sandbox sign-in.")?;
+        for runtime in [Runtime::Docker, Runtime::Podman] {
+            if crate::terminal::find(container::runtime_program(runtime)).is_some() {
+                signin::remove(runtime, &self.data, agent)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn new(data: PathBuf, watcher: PathBuf) -> Result<Self, String> {
         fs::create_dir_all(&data)
             .map_err(|e| format!("Could not prepare Align52 data folder: {e}"))?;
@@ -381,6 +412,7 @@ impl Manager {
             address_links: Mutex::default(),
             agents: agents::Shared::default(),
             fetches: container::ImageFetches::default(),
+            signins_made: Mutex::default(),
         })
     }
 
@@ -538,6 +570,22 @@ impl Manager {
                 None
             };
 
+            // On Linux what the sandbox writes into `/work` belongs to the project folder's
+            // owner. The companion proxy is Align52's image as its own user
+            // (`container::COMPANION_USER`), never this one.
+            let user = container::owner(runtime, Path::new(&workdir.path)).apply(user);
+            // Each agent the sandbox runs keeps its own sign-in in its place for every sandbox.
+            let kept = signin::wanted(
+                shared
+                    .mounts
+                    .iter()
+                    .map(|m| m.family)
+                    .chain(image_agents.has.iter().copied()),
+            );
+            let (signins, made) = signin::prepare(runtime, &self.data, &self.app_tag, &kept, &user);
+            if !made.is_empty() {
+                self.signins_made.lock().unwrap().insert(id, made);
+            }
             let run_spec = container::WorkspaceRunSpec {
                 limits,
                 runtime,
@@ -547,13 +595,11 @@ impl Manager {
                 image: req.image.clone(),
                 worktree: PathBuf::from(&workdir.path),
                 git_mask,
-                // On Linux what the sandbox writes into `/work` belongs to the project folder's
-                // owner. The companion proxy is Align52's image as its own user
-                // (`container::COMPANION_USER`), never this one.
-                user: container::owner(runtime, Path::new(&workdir.path)).apply(user),
+                user,
                 network: req.network,
                 provider_proxy,
                 keyed: keys.keys.iter().map(key_route::Handed::provider).collect(),
+                signins,
                 agents: shared.mounts,
             };
             let run_args = container::build_workspace_run_args(&run_spec)?;

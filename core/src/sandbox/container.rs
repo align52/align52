@@ -206,7 +206,7 @@ pub struct WorkspaceLimits {
 }
 
 impl WorkspaceLimits {
-    fn from_capacity(bytes: u64, cpus: u64) -> Result<Self, String> {
+    pub(super) fn from_capacity(bytes: u64, cpus: u64) -> Result<Self, String> {
         if bytes == 0 || cpus == 0 {
             return Err(
                 "The container runtime did not report its memory and processor count.".into(),
@@ -256,6 +256,9 @@ pub struct WorkspaceRunSpec {
     /// The providers whose key goes through Align52's proxy (`key_route`): the sandbox gets the
     /// proxy's address and the stand-in for each, never the key.
     pub keyed: Vec<&'static str>,
+    /// The places the sandbox's agents keep their own sign-in in, one per agent for every
+    /// sandbox (`signin.rs`).
+    pub signins: Vec<super::signin::Mount>,
     /// The shared installs of the person's agents, each mounted read-only (`agents.rs`).
     pub agents: Vec<super::agents::Mount>,
 }
@@ -287,6 +290,14 @@ pub(crate) fn workspace_environment() -> Vec<(&'static str, std::ffi::OsString)>
         && Path::new(&dir).is_dir()
     {
         vars.push(("RUSTUP_HOME", dir));
+    }
+    // An agent's kept place passes only as Align52 set it: its own folder, mounted there.
+    for agent in super::signin::Agent::ALL {
+        if std::env::var(agent.variable()).as_deref() == Ok(agent.folder())
+            && Path::new(agent.folder()).is_dir()
+        {
+            vars.push((agent.variable(), agent.folder().into()));
+        }
     }
     if network != "none"
         && let Ok(url) = std::env::var("HTTP_PROXY")
@@ -457,6 +468,11 @@ pub fn build_workspace_run_args(spec: &WorkspaceRunSpec) -> Result<Vec<String>, 
         format!("{git_mask}:/work/.git:ro"),
     ]);
     args.extend(super::agents::mount_args(&spec.agents));
+    args.extend(super::signin::mount_args(
+        &spec.signins,
+        &spec.user,
+        spec.limits.memory / 2,
+    ));
     args.extend([
         "-w".into(),
         "/work".into(),
@@ -470,7 +486,7 @@ mkdir -p "$HOME/.local/share"
 ln -s "$1" "$HOME/.local/share/align52"
 if [ -d "$2/.local/bin" ]; then ln -s "$2/.local/bin" "$HOME/.local/bin"; fi
 if [ -d "$2/.opencode/bin" ]; then mkdir "$HOME/.opencode"; ln -s "$2/.opencode/bin" "$HOME/.opencode/bin"; fi
-{agents}{KEEP_ALIVE_SH}"#, agents = super::agents::start_lines(&spec.agents)),
+{agents}{signins}{KEEP_ALIVE_SH}"#, agents = super::agents::start_lines(&spec.agents), signins = super::signin::start_lines(&spec.signins)),
         "workspace".into(),
         spec.user.data_tmpfs_target(),
         spec.user.home.clone(),
@@ -2441,6 +2457,7 @@ mod tests {
             network: SandboxNetwork::None,
             provider_proxy: None,
             keyed: Vec::new(),
+            signins: Vec::new(),
             agents: Vec::new(),
         };
         let args = build_workspace_run_args(&spec).unwrap();
@@ -2519,6 +2536,7 @@ mod tests {
             network: SandboxNetwork::None,
             provider_proxy: None,
             keyed: Vec::new(),
+            signins: Vec::new(),
             agents: vec![Mount {
                 family: Family::Claude,
                 volume: agent.clone(),
@@ -2622,6 +2640,7 @@ mod tests {
             network: SandboxNetwork::None,
             provider_proxy: None,
             keyed: Vec::new(),
+            signins: Vec::new(),
             agents: Vec::new(),
         };
         let args = build_workspace_run_args(&spec).unwrap();
@@ -2666,6 +2685,7 @@ mod tests {
                 network: SandboxNetwork::None,
                 provider_proxy: None,
                 keyed: Vec::new(),
+                signins: Vec::new(),
                 agents: Vec::new(),
             };
             let args = build_workspace_run_args(&spec).unwrap();
@@ -2740,6 +2760,7 @@ mod tests {
                 ip: "172.28.0.2".into(),
             }),
             keyed: Vec::new(),
+            signins: Vec::new(),
             agents: Vec::new(),
         };
         let args = build_workspace_run_args(&spec).unwrap();
@@ -2787,6 +2808,7 @@ mod tests {
             network: SandboxNetwork::None,
             provider_proxy: None,
             keyed: Vec::new(),
+            signins: Vec::new(),
             agents: Vec::new(),
         };
         let plain = build_workspace_run_args(&spec).unwrap();

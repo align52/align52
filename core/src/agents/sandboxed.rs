@@ -74,7 +74,28 @@ impl Home {
     /// Writes what a run of `agent` in `folder` reads at its start. Nothing
     /// here fails the run.
     pub(crate) fn prepare(&self, agent: &str, folder: &Path) {
+        self.prepare_with(agent, folder, kept(agent));
+    }
+
+    /// [`Home::prepare`] with the agent's kept place, if the sandbox gives it one
+    /// (`sandbox/signin.rs`). That place holds what the agent wrote itself, its
+    /// sign-in among it, so no file there is ever opened: what answers its
+    /// questions is put there only where nothing is yet, as a new file. Its
+    /// first-run screens are left to it, sign-in included; once answered, they
+    /// are kept with the rest.
+    fn prepare_with(&self, agent: &str, folder: &Path, kept: Option<PathBuf>) {
         let folder = folder.to_string_lossy();
+        if let Some(kept) = kept {
+            match agent {
+                "claude" => {
+                    create(&kept.join(".claude.json"), kept_claude_state(&folder));
+                    create(&kept.join("settings.json"), claude_settings(None));
+                }
+                "codex" => create(&kept.join("config.toml"), codex_config(None, &folder)),
+                _ => {}
+            }
+            return;
+        }
         let file = |name: &str| self.folder.join(name);
         match agent {
             "claude" => {
@@ -101,6 +122,39 @@ fn user() -> Option<u32> {
 #[cfg(not(unix))]
 fn user() -> Option<u32> {
     None
+}
+
+/// The kept place of `agent` in this sandbox: its variable as Align52 set it,
+/// naming the place's own folder.
+fn kept(agent: &str) -> Option<PathBuf> {
+    let agent = crate::sandbox::signin::Agent::of_id(agent)?;
+    (std::env::var(agent.variable()).as_deref() == Ok(agent.folder()))
+        .then(|| agent.folder().into())
+}
+
+/// Writes `text` as `file` when no file of that name is there; one that is
+/// there is not opened.
+fn create(file: &Path, text: Option<String>) {
+    let Some(text) = text else { return };
+    let made = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(file);
+    if let Ok(mut made) = made {
+        let _ = std::io::Write::write_all(&mut made, text.as_bytes());
+    }
+}
+
+/// Claude Code's `.claude.json` in its kept place, before it wrote one: the
+/// run's folder trusted, and nothing else, so its own first-run screens and
+/// sign-in come next.
+fn kept_claude_state(folder: &str) -> Option<String> {
+    let mut state = Map::new();
+    add(
+        child(child(&mut state, "projects")?, folder)?,
+        "hasTrustDialogAccepted",
+    );
+    Some(written(state))
 }
 
 /// Puts what `with` makes of `file`'s text, none when it is not there, in
@@ -469,6 +523,47 @@ mod tests {
         assert_eq!(claude_state(Some(&written_state(dir.path())), WORK), None);
         let config = std::fs::read_to_string(dir.path().join(".codex/config.toml")).unwrap();
         assert_eq!(codex_config(Some(&config), WORK), None);
+    }
+
+    /// With a kept place, the answers go there and only as new files: a file
+    /// the agent wrote there is never replaced, nor read, and the throwaway
+    /// home gets nothing the agent would not read.
+    #[test]
+    fn a_kept_place_gets_the_answers_only_where_nothing_is_yet() {
+        let home_dir = tempfile::tempdir().unwrap();
+        let kept = tempfile::tempdir().unwrap();
+        let sandbox = home(home_dir.path(), false);
+        sandbox.prepare_with("claude", Path::new(WORK), Some(kept.path().into()));
+        assert_eq!(
+            read(&kept.path().join(".claude.json")),
+            json!({ "projects": { "/work": { "hasTrustDialogAccepted": true } } })
+        );
+        assert_eq!(
+            read(&kept.path().join("settings.json")),
+            json!({ "skipDangerousModePermissionPrompt": true })
+        );
+        assert!(!home_dir.path().join(".claude.json").exists());
+        sandbox.prepare_with("codex", Path::new(WORK), Some(kept.path().into()));
+        assert!(
+            std::fs::read_to_string(kept.path().join("config.toml"))
+                .unwrap()
+                .contains("trust_level = \"trusted\"")
+        );
+        // What the agent wrote stays as it wrote it, byte for byte, whatever it holds.
+        let theirs = b"{ made-up, not even JSON";
+        for name in [".claude.json", "settings.json", "config.toml"] {
+            std::fs::write(kept.path().join(name), theirs).unwrap();
+        }
+        sandbox.prepare_with("claude", Path::new(WORK), Some(kept.path().into()));
+        sandbox.prepare_with("codex", Path::new(WORK), Some(kept.path().into()));
+        for name in [".claude.json", "settings.json", "config.toml"] {
+            assert_eq!(
+                std::fs::read(kept.path().join(name)).unwrap(),
+                theirs,
+                "{name}"
+            );
+        }
+        assert!(!home_dir.path().join(".codex").exists());
     }
 
     fn written_state(home: &Path) -> String {

@@ -7,6 +7,7 @@ import type {
   Project, Question, SandboxNetwork, Session, SessionId, Set as RowSet, Shortcut, Terminal, Thought, TurnResult, Welcome,
 } from '../../core/proto/protocol.ts';
 import type { SandboxDiffResponse, SandboxFetchProgress, SandboxFillProgress, SandboxPreparing, SandboxSettleResponse, SandboxSummary } from './workspace/sandbox.ts';
+import type { KeptSignIn } from './workspace/sandbox-signin.ts';
 import { MAX_DATA, MAX_FRAME, VERSION } from '../../core/proto/protocol.ts';
 
 /** What the host gives each page (design §12). */
@@ -301,8 +302,14 @@ export type HostCalls = HostUpdateCalls & {
     /** `preparing`: the agent whose shared install is filled before the page connects (core/src/sandbox/agents.rs). */
     /** `key_through`: the provider whose key this computer keeps for sandboxes, which this one's agent uses through
      *  Align52 (core/src/sandbox/key_route.rs); never the key. */
-    result: { environment: Environment; sandbox: SandboxSummary; preparing?: SandboxPreparing | null; key_through?: string | null };
+    /** `signin_kept`: the name of the session's agent whose place for its own sign-in this start made
+     *  (core/src/sandbox/signin.rs); never beside `key_through`. */
+    result: { environment: Environment; sandbox: SandboxSummary; preparing?: SandboxPreparing | null; key_through?: string | null; signin_kept?: string | null };
   };
+  /** The places agents keep their own sign-in in for sandboxes: only that they exist, never what they hold. */
+  'host.sandbox_signins': { args: Record<string, never>; result: { kept: KeptSignIn[] } };
+  /** Removes `agent`'s place on every runtime; a sandbox that is open keeps it, and the call says to end it first. */
+  'host.sandbox_signin_remove': { args: { agent: string }; result: Record<string, never> };
   /** Fills or refreshes that install; `said` is the one sentence when it failed, and the start goes on. */
   /** `stopped`: the person stopped the fill (`host.sandbox_prepare_stop`), and the sandbox ended. */
   'host.sandbox_prepare': { args: { sandbox: TargetId }; result: { said: string | null; stopped?: boolean } };

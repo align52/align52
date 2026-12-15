@@ -140,6 +140,17 @@ impl HostSandboxes {
                 manager.stop_companion_fetch(parse_uuid(args, "ticket")?);
                 Ok(json!({}))
             }
+            // The places agents keep their own sign-in in for sandboxes (`sandbox::signin`):
+            // only that they exist; what they hold is never read.
+            "host.sandbox_signins" => Ok(json!({ "kept": manager.kept_signins() })),
+            "host.sandbox_signin_remove" => {
+                let agent = args
+                    .get("agent")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| Error::new(Code::Invalid, "The agent is missing."))?;
+                manager.remove_kept_signin(agent).map_err(|why| Error::new(Code::Failed, why))?;
+                Ok(json!({}))
+            }
             // Fills or refreshes the shared install a new sandbox's agent waits for, before the
             // page connects. A fill that fails is one sentence; the start goes on either way.
             "host.sandbox_prepare" => {
@@ -307,6 +318,8 @@ impl HostSandboxes {
         emit_sandboxes(app, manager);
 
         let summary = sandbox::SandboxSummary::from(&rec);
+        // Asked once whatever the session's agent, so nothing of the start is kept after it.
+        let made_here = manager.signin_made(rec.id, rec.agent.as_deref().unwrap_or_default());
         let environment = json!({
             "id": rec.id,
             "name": rec.name,
@@ -323,6 +336,13 @@ impl HostSandboxes {
             "preparing": preparing(manager.agent_waiting(rec.id)),
             // The provider whose key this sandbox's agent uses through Align52, or null.
             "key_through": key_through.filter(|_| sandbox::key_route::serves(rec.runtime)),
+            // The session's agent whose place for its own sign-in this start made, or null: the
+            // page tells once that a sign-in made here stays for the person's sandboxes. Never
+            // beside the key's line: an agent given the key uses the key, as that line says.
+            "signin_kept": rec.agent.as_deref()
+                .filter(|_| made_here && key_through.is_none())
+                .and_then(sandbox::signin::Agent::of_id)
+                .map(sandbox::signin::Agent::name),
         }))
     }
 }

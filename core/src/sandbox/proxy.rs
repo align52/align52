@@ -677,6 +677,31 @@ mod tests {
         }
     }
 
+    /// "Model providers only" lets an agent's sign-in made in the sandbox reach its maker's token
+    /// host, on 443 only, and nothing else of the maker's sign-in: its pages open in the person's
+    /// browser (`MODEL_PROVIDER_HOSTS`).
+    #[test]
+    fn the_way_out_lets_a_sign_in_reach_its_token_host_and_nothing_wider() {
+        let cfg = ProxyConfig::production(([127, 0, 0, 1], 0).into(), None);
+        for host in [
+            "platform.claude.com",
+            "auth.openai.com",
+            "api.anthropic.com",
+        ] {
+            assert!(cfg.permits_authority(host, 443, false), "{host}");
+            assert!(!cfg.permits_authority(host, 80, false), "{host}:80");
+        }
+        for host in [
+            "claude.ai",
+            "claude.com",
+            "console.anthropic.com",
+            "x.platform.claude.com",
+            "platform.claude.com.example",
+        ] {
+            assert!(!cfg.permits_authority(host, 443, false), "{host}");
+        }
+    }
+
     #[test]
     fn connect_proxy_allows_permitted_host_and_rejects_disallowed_hosts_and_methods() {
         let rt = tokio::runtime::Builder::new_current_thread()
