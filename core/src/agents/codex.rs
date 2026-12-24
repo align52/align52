@@ -5,19 +5,17 @@
 //! asks Codex's app server (`codex app-server`, `hooks/list`) for the hash of
 //! each of these hooks, and the run trusts exactly those with `-c
 //! hooks.state=…`, keeping the trust the person gave their own hooks. The
-//! run's folder is trusted for the run with `-c projects=…`, as 1.2 trusted
-//! a folder the person had chosen, so that Codex does not stop at its trust
-//! prompt and nothing is written to `~/.codex`; the setting adds that folder
-//! to the person's own trusted folders, which still apply. It runs without the shared
-//! background server (`--no-daemon`), so these settings are its own.
+//! project hooks can join that list only with a matching private installation
+//! receipt. Folder trust belongs to the person. The probe and the run use
+//! their own app server (`--no-daemon`).
 //!
 //! | Hook | Heard |
 //! | --- | --- |
 //! | `SessionStart` | `ready` |
 //! | `UserPromptSubmit` | `turn_started` with the prompt |
-//! | `PreToolUse` | `activity`; for `request_user_input`, a question answered in the terminal |
-//! | `PostToolUse` of `request_user_input` | `continued` |
-//! | `PermissionRequest` | a permission request: a confirm question the hook waits on |
+//! | `PreToolUse` | `activity`; for `request_user_input`, a question reported at once |
+//! | `PostToolUse` | `continued` |
+//! | `PermissionRequest` | a permission request, reported at once with no decision so Codex shows its own approval |
 //! | `Stop` | `turn_finished` with the last message |
 //! | `Interrupt` | `turn_interrupted` |
 //!
@@ -27,18 +25,14 @@
 //! a sub-agent. Every payload carries the thread id, which `codex resume`
 //! takes.
 //!
-//! A `PermissionRequest` hook may decide (the trial of design §14 D): Codex
-//! waits for it before it shows its own approval, and takes
-//! `hookSpecificOutput.decision`. `request_user_input` cannot be answered by
-//! a hook: no hook runs between the question and its answer except
-//! `PreToolUse`, whose output can allow, deny or change the call's input but
-//! not give its result. It is shown and answered in the terminal; the tool
-//! exists only in plan mode unless `default_mode_request_user_input` is on.
+//! Align52 never decides a `PermissionRequest` hook: it reports the request
+//! and exits at once with nothing on standard output so Codex shows its own
+//! approval prompt immediately.
 
 use std::ffi::OsString;
 use std::path::Path;
 
-use align52_proto::{Answer, Ask, Event, QuestionKind, ReplyVia, Response};
+use align52_proto::{Ask, Event};
 use serde_json::{Value, json};
 
 use super::rules::Rules;
@@ -73,10 +67,6 @@ pub const RULES: Rules = Rules {
     taken: &["-C", "--cd", "resume", "--"],
 };
 
-/// Seconds a hook that asked may wait for the person; Codex shows its own
-/// approval only after that.
-pub const WAIT: u32 = 600;
-
 /// The hook events a run reports, with the seconds Codex lets each run
 /// (it allows an `Interrupt` hook 3 s at most).
 const HOOKS: &[(&str, u32)] = &[
@@ -84,7 +74,7 @@ const HOOKS: &[(&str, u32)] = &[
     ("UserPromptSubmit", 30),
     ("PreToolUse", 30),
     ("PostToolUse", 30),
-    ("PermissionRequest", WAIT),
+    ("PermissionRequest", 30),
     ("Stop", 30),
     ("Interrupt", 3),
 ];
@@ -93,7 +83,7 @@ const QUESTION: &str = "request_user_input";
 
 /// `text` as a TOML basic string: JSON's escapes, and DEL escaped as TOML
 /// requires.
-fn toml(text: &str) -> String {
+pub(crate) fn toml(text: &str) -> String {
     serde_json::to_string(text)
         .unwrap_or_default()
         .replace('\u{7f}', "\\u007f")
@@ -106,7 +96,12 @@ fn command(exe: &Path) -> String {
 
 /// Reads the app server's answer to `hooks/list`: the trust of these hooks,
 /// and of every hook the person trusted, as one `hooks.state` setting.
-fn trusted(line: &str, command: &str) -> Option<Result<Vec<String>, String>> {
+fn trusted(
+    line: &str,
+    command: &str,
+    cwd: &Path,
+    owned: &std::collections::BTreeSet<String>,
+) -> Option<Result<Vec<String>, String>> {
     let message: Value = serde_json::from_str(line).ok()?;
     if message.get("id") != Some(&json!(2)) {
         return None;
@@ -120,19 +115,38 @@ fn trusted(line: &str, command: &str) -> Option<Result<Vec<String>, String>> {
     }
     let hooks = (message["result"]["data"].as_array().into_iter().flatten())
         .flat_map(|folder| folder["hooks"].as_array().into_iter().flatten());
-    let (mut ours, mut state) = (0, Vec::new());
+    let mut ours = std::collections::BTreeSet::new();
+    let mut state = Vec::new();
+    let project_file = cwd.join(".codex/hooks.json");
+    let page_command = super::page_hooks::command("codex");
     for hook in hooks {
         let (Some(key), Some(hash)) = (hook["key"].as_str(), hook["currentHash"].as_str()) else {
             continue;
         };
-        let mine = hook["source"] == "sessionFlags" && hook["command"] == command;
+        let event = hook["eventName"].as_str().unwrap_or_default();
+        let mine = hook["source"] == "sessionFlags"
+            && hook["command"] == command
+            && HOOKS
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case(event));
+        let board = owned.contains(key)
+            && hook["source"] == "project"
+            && hook["sourcePath"].as_str().map(Path::new) == Some(project_file.as_path())
+            && hook["handlerType"] == "command"
+            && hook["command"] == page_command
+            && match event {
+                "preToolUse" => hook["matcher"] == "exec_command",
+                "userPromptSubmit" | "postToolUse" | "stop" => hook["matcher"].is_null(),
+                _ => false,
+            };
         if mine {
-            ours += 1;
-        } else if hook["trustStatus"] != "trusted" {
+            ours.insert(event.to_ascii_lowercase());
+        } else if !board && hook["trustStatus"] != "trusted" {
             continue;
         }
         state.push(format!("{}={{trusted_hash={}}}", toml(key), toml(hash)));
     }
+    let ours = ours.len();
     if ours != HOOKS.len() {
         return Some(Err(format!(
             "Codex listed {ours} of the {} hooks Align52 attaches, so none was trusted",
@@ -162,27 +176,22 @@ impl Agent for Codex {
         Caps {
             events: true,
             resume: true,
-            permissions: Some(ReplyVia::Core),
-            questions: Some(ReplyVia::Terminal),
         }
     }
 
     fn launch(&self, run: &Run) -> Vec<String> {
-        let cwd = run.cwd.to_string_lossy();
         let mut argv: Vec<String> = vec![self.program().into(), "--no-daemon".into()];
-        // An inline table, which Codex adds to the person's `projects`; the
-        // dotted `projects.<folder>.trust_level` breaks on a folder with a
-        // dot, since Codex splits the key on every one.
-        argv.extend([
-            "-c".into(),
-            format!("projects={{{}={{trust_level=\"trusted\"}}}}", toml(&cwd)),
-        ]);
-        // As 1.2: a resumed conversation keeps its model.
+        // As 1.2: a resumed conversation keeps its model and effort.
         if run.resume.is_none() {
             argv.extend(
                 run.model
                     .into_iter()
                     .flat_map(|m| ["--model".into(), m.into()]),
+            );
+            argv.extend(
+                run.effort
+                    .into_iter()
+                    .flat_map(|e| ["-c".into(), format!("model_reasoning_effort={e}")]),
             );
         }
         let attached = self.attach(run.hook, run.home).into_iter();
@@ -225,8 +234,8 @@ impl Agent for Codex {
         &["OPENAI_API_KEY", "CODEX_HOME"]
     }
 
-    fn probe(&self, exe: &Path, cwd: &Path) -> Option<Probe> {
-        let mut argv = vec![self.program().to_owned()];
+    fn probe(&self, exe: &Path, cwd: &Path, data: Option<&Path>) -> Option<Probe> {
+        let mut argv = vec![self.program().to_owned(), "--no-daemon".into()];
         argv.extend(
             self.attach(exe, Path::new(""))
                 .into_iter()
@@ -243,11 +252,45 @@ impl Agent for Codex {
         ];
         let input = lines.iter().map(|l| format!("{l}\n")).collect();
         let command = command(exe);
+        let owned = data
+            .map(|d| super::page_hooks::codex_keys(d, cwd))
+            .unwrap_or_default();
+        let cwd = cwd.to_owned();
         Some(Probe {
             argv,
             input,
-            read: Box::new(move |line| trusted(line, &command)),
+            read: Box::new(move |line| trusted(line, &command, &cwd, &owned)),
         })
+    }
+
+    fn prompts(&self) -> &'static [super::Prompt] {
+        use super::Prompt;
+        &[
+            Prompt {
+                shows: "Trust this folder?",
+                asks: "Codex is asking whether to trust this folder",
+            },
+            Prompt {
+                shows: "Trust and continue",
+                asks: "Codex is asking whether to trust this folder",
+            },
+            Prompt {
+                shows: "hooks need review",
+                asks: "Codex is asking you to review hooks",
+            },
+            Prompt {
+                shows: "Continue without trusting",
+                asks: "Codex is asking you to review hooks",
+            },
+            Prompt {
+                shows: "Sign in with ChatGPT",
+                asks: "Codex is asking you to sign in",
+            },
+            Prompt {
+                shows: "Paste your API key",
+                asks: "Codex is asking you to sign in",
+            },
+        ]
     }
 
     fn detect(&self) -> Detect {
@@ -325,13 +368,9 @@ impl Agent for Codex {
                     Event::Activity { text },
                 )
             }
-            "PostToolUse" if tool == QUESTION => {
-                let event = Event::Continued { request: None };
-                said(format!("{name}:{call}"), subagent, resume, event)
-            }
+            "PostToolUse" => said(format!("{name}:{call}"), subagent, resume, Event::Continued),
             // A sub-agent's request is the sub-agent's, which the core does not
-            // follow (design §5, the guards): no hook waits for it, and Codex
-            // asks in its own terminal.
+            // follow (design §5, the guards).
             "PermissionRequest" if subagent => return Ok(None),
             "PermissionRequest" => {
                 let what = input.map(Value::to_string).unwrap_or_default();
@@ -339,7 +378,8 @@ impl Agent for Codex {
                     "{name}:{turn}:{}",
                     digest(&[tool.as_bytes(), what.as_bytes()])
                 );
-                Heard::Wait(permission(self.name(), request, tool, input))
+                let ask = permission(self.name(), request.clone(), tool, input);
+                said(request, subagent, resume, Event::Question { question: ask })
             }
             "Stop" => {
                 let answer = p.str("last_assistant_message").map(|a| fit(a, 512 << 10));
@@ -360,57 +400,18 @@ impl Agent for Codex {
         };
         Ok(Some(heard))
     }
-
-    fn reply(&self, _: &[String], payload: &[u8], answer: &Answer) -> Option<String> {
-        let p = Payload::parse(payload).ok()?;
-        if p.str("hook_event_name") != Some("PermissionRequest") {
-            return None;
-        }
-        let deny = |message: &str| json!({ "behavior": "deny", "message": message });
-        let decision = match &answer.response {
-            Response::Affirm => json!({ "behavior": "allow" }),
-            Response::Deny => deny("The person denied this in Align52."),
-            Response::Text { text } => deny(text),
-            Response::Choice { .. } | Response::Terminal => return None,
-        };
-        let output = json!({
-            "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": decision }
-        });
-        Some(output.to_string())
-    }
 }
 
-/// `request_user_input`'s questions as one question shown in the workspace:
-/// the first, with its options as choices when it is the only one.
+/// `request_user_input`'s question noticed from `PreToolUse`.
 fn asked(request: String, input: Option<&Value>) -> Ask {
-    let questions: Vec<&Value> = (input.and_then(|i| i.get("questions")?.as_array()))
+    let prompt = (input.and_then(|i| i.get("questions")?.as_array()))
         .into_iter()
         .flatten()
-        .collect();
-    let text = |q: &Value| q.get("question").and_then(Value::as_str).map(str::to_owned);
-    let prompt = questions.first().and_then(|q| text(q));
-    let labels: Vec<String> = match questions.as_slice() {
-        [only] => (only
-            .get("options")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten())
-        .filter_map(|o| Some(fit(o.get("label")?.as_str()?, 200)))
-        .collect(),
-        _ => Vec::new(),
-    };
-    let all: Vec<String> = questions.iter().filter_map(|q| text(q)).collect();
+        .find_map(|q| q.get("question")?.as_str())
+        .unwrap_or("Codex asks you something");
     Ask {
         request,
-        kind: match labels.is_empty() {
-            true => QuestionKind::Text,
-            false => QuestionKind::Choice { choices: labels },
-        },
-        prompt: fit(
-            &prompt.unwrap_or_else(|| "Codex asks you something".into()),
-            2000,
-        ),
-        detail: (all.len() > 1).then(|| fit(&all.join("\n"), 16 << 10)),
+        prompt: fit(prompt, 2000),
         source: None,
     }
 }

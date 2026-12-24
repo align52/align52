@@ -1,0 +1,96 @@
+/* The first screen: the letter as a ribbon of glass over the page's own board (hero-e.js). This sheet places the letter
+   for the still and for the live glass alike, and makes the install controls of the same two materials: glass and a
+   line of the app's terminal. */
+.stage {
+  --type:clamp(26px,2.96vw,42px); --words:calc(var(--gutter) + 13.9*var(--type));
+  --size:min(80svh,calc((100vw - var(--words) - 40px)*1.03));
+}
+/* A square, one letter high, whose top left corner lies in the letter's middle: the picture hangs around it. */
+.glass {position:absolute;left:calc((100% + var(--words))/2);top:calc(50% + 22px);width:var(--size);height:var(--size)}
+.glass::before {
+  content:"";position:absolute;left:calc(var(--size)*-1.1);top:calc(var(--size)*-.72);width:calc(var(--size)*2.2);height:calc(var(--size)*1.44);
+  background:url(assets/hero-e/still-wide.webp) center/100% 100% no-repeat;
+  -webkit-mask-image:linear-gradient(90deg,transparent 2%,#000 26%,#000 94%,transparent);mask-image:linear-gradient(90deg,transparent 2%,#000 26%,#000 94%,transparent)}
+#gl:not([hidden]) {z-index:0}
+.stage:has(#gl:not([hidden])) .glass::before {display:none}
+.hero {z-index:1;transform-origin:50% 50%}
+.hero h1 {font-size:var(--type)}
+.hero #install {width:min(436px,100%)}
+.top {background-clip:padding-box}
+/* While the glass is on the screen, the board behind it is out of the pointer's reach: .hit in site.css. */
+
+/* The main key: metal, with a cut piece of the letter's glass at its end. The light parts at the cut. */
+#primary-download {justify-content:flex-start;padding:0 66px 0 0;height:46px;font-size:15px;overflow:hidden}
+#primary-download .label {position:relative;z-index:1;flex:1;text-align:center;padding-left:10px}
+#primary-download::after {content:none}
+#primary-download .end {
+  position:absolute;inset:-1px -1px -1px auto;width:62px;display:grid;place-items:center;padding-left:14px;color:#fff;border-radius:0 9px 9px 0;
+  background:linear-gradient(107deg,transparent 11.4px,#fff 12px 12.8px,#19e3a2 13.8px,#00b98a 16px,#0f6cef 19px,#6c0fff 23px,#1b0d3f 28px,#0c0c13 34px,#14141c 78%,#1c2a55 92%,#0f6cef);
+  box-shadow:inset 0 1px 0 rgb(255 255 255/.34),inset 0 -1px 0 rgb(108 15 255/.55);transition:width .2s cubic-bezier(.2,.8,.2,1)}
+#primary-download svg {width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;overflow:visible}
+#primary-download .done {stroke-dasharray:1;stroke-dashoffset:1}
+#primary-download:is(:hover,:focus-visible) .end {width:72px}
+#primary-download:hover {filter:brightness(1.06)}
+/* A press sends the light through the key, left to right; it leaves by the glass, and the letter takes it up. */
+#primary-download::before {
+  content:"";position:absolute;top:0;bottom:0;left:0;width:190px;opacity:0;pointer-events:none;transform:translateX(-190px);
+  background:linear-gradient(107deg,transparent 12%,rgb(25 227 162/.75) 34%,rgb(15 108 239/.8) 54%,rgb(108 15 255/.75) 70%,transparent 90%)}
+[data-system=linux] #primary-download .arrow {transform:rotate(-135deg);transform-origin:8px 7.5px}
+[data-system=linux] #primary-download .floor {display:none}
+@media (prefers-reduced-motion:no-preference) {
+  #primary-download.sent::before {animation:e-through .46s linear}
+  #primary-download.sent .arrow {animation:e-fall .5s .12s cubic-bezier(.5,0,.9,.5) both}
+  #primary-download.sent .floor {animation:e-land .5s .34s ease-out}
+  #primary-download.sent .done {animation:e-done .3s .58s cubic-bezier(.3,0,.2,1) forwards,e-gone .2s 2.1s forwards}
+}
+@media (prefers-reduced-motion:reduce) {
+  #primary-download.sent .arrow,#primary-download.sent .floor {opacity:0}
+  #primary-download.sent .done {stroke-dashoffset:0}
+}
+@keyframes e-through {from {opacity:1;transform:translateX(-170px)} to {opacity:1;transform:translateX(330px)}}
+@keyframes e-fall {0% {translate:0 0;opacity:1} 70% {translate:0 7px;opacity:0} to {translate:0 7px;opacity:0}}
+@keyframes e-land {0% {transform:none;opacity:1} 40% {transform:translateY(1.4px);opacity:1} to {opacity:0}}
+@keyframes e-done {to {stroke-dashoffset:0}}
+@keyframes e-gone {to {opacity:0}}
+#primary-download.sent .floor {opacity:0}
+
+.hero .alternates button,.hero .alternates noscript a {height:46px}
+.hero .systems {transform-origin:100% 0}
+.hero .systems a {border-radius:7px}
+@media (prefers-reduced-motion:no-preference) {.hero .systems {animation:e-open .13s cubic-bezier(.2,.8,.2,1)}}
+@keyframes e-open {from {opacity:.4;transform:translateY(-4px) scale(.98)}}
+
+/* The command is a line of the app's terminal: its face, its cells of eight pixels, the shell's own sign, its cursor. */
+.hero .cmd {--cell:8px;margin-top:14px;min-height:44px;gap:0;justify-content:flex-start;font:calc(var(--cell)*1.661)/1.5 Hack,ui-monospace,Menlo,monospace}
+.hero .cmd::before {content:"%";flex:none;width:calc(var(--cell)*2);color:var(--fg2)}
+[data-system=windows] .hero .cmd::before {content:"PS>";width:calc(var(--cell)*4);letter-spacing:calc(var(--cell) - 1ch)}
+.hero .cmd::after {content:none}
+.hero .cmd code {flex:none;font:inherit;letter-spacing:calc(var(--cell) - 1ch);font-variant-ligatures:none;color:var(--terminal-text)}
+.hero .cmd code::after {content:"";display:inline-block;width:var(--cell);height:1.15em;margin-left:calc(var(--cell)*.5);vertical-align:-.2em;background:var(--terminal-text)}
+.hero .copy {margin-left:auto}
+.hero .copy:not([data-status=Copied]):hover {color:var(--fg)}
+.hero .copy[data-status=Copied] {color:#58deac}
+.lens,.pick {position:absolute;opacity:0;pointer-events:none;white-space:pre;line-height:1.5;letter-spacing:calc(var(--cell) - 1ch);font-variant-ligatures:none}
+.pick {background:var(--terminal-selection);color:var(--terminal-selected-text)}
+.lens {
+  width:calc(var(--cell)*6);height:30px;margin-top:-5px;overflow:hidden;border-radius:9px;background:#0b0b10;color:#fff;
+  box-shadow:inset 0 1px 0 rgb(255 255 255/.75),inset 1.5px 0 1px -.5px #19e3a2,inset -1.5px 0 1px -.5px #6c0fff,inset 0 -1px 1px #0f6cef,0 6px 14px -4px #000}
+.lens span {position:absolute;left:0;top:5px;transform-origin:0 50%;text-shadow:-1.1px 0 rgb(25 227 162/.75),1.1px 0 rgb(108 15 255/.95)}
+@media (prefers-reduced-motion:no-preference) {.hero .cmd code::after {animation:e-blink 1.1s steps(1) infinite}}
+@keyframes e-blink {55% {opacity:0}}
+
+@media (max-width:860px),(max-aspect-ratio:23/20) {
+  .stage {--type:clamp(17px,5.95vw,34px);--foot:max(26px,calc(env(safe-area-inset-bottom) + 14px));--block:calc(var(--foot) + 2.24*var(--type) + 124px);--size:min(calc((100svh - 64px - var(--block))*.96),100vw)}
+  .glass {left:50%;top:calc(64px + (100svh - 64px - var(--block))/2)}
+  .glass::before {background-image:url(assets/hero-e/still-narrow.webp);left:calc(var(--size)*-.66);width:calc(var(--size)*1.32);-webkit-mask-image:none;mask-image:none}
+  .hero {top:auto;bottom:var(--foot)}
+  .hero h1 {margin:0 0 18px}
+}
+@media (max-width:520px) {
+  .hero .cmd {--cell:min(7px,calc((100vw - 2*var(--gutter) - 40px)/48.5));margin-top:8px}
+  #primary-download,.hero .alternates button,.hero .alternates noscript a {height:46px}
+  #primary-download {padding-right:50px;font-size:14px}
+  #primary-download .end {width:50px;padding-left:12px}
+  #primary-download:is(:hover,:focus-visible) .end {width:54px}
+}
+@media (max-width:350px) {#primary-download {font-size:12px;padding-right:46px} #primary-download .label {padding-left:4px}}

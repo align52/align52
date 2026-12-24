@@ -13,9 +13,9 @@ use align52_core::client::{self, Client};
 use align52_core::roles::{self, shim};
 use align52_proto::call::{self, Call, Code};
 use align52_proto::{
-    Adopt, AnswerQuestion, Auth, Capture, Control, Event as Said, Frame, Hello, Mode, QuestionId,
-    Reason, Ref, Response, Role, Secret, Session, SessionEvent, SessionId, SessionState, ShimHold,
-    Status, TerminalKind, ThoughtId, VERSION, Versions,
+    Adopt, Auth, Capture, Control, Event as Said, Frame, Hello, Mode, Reason, Ref, Role, Secret,
+    Session, SessionEvent, SessionId, SessionState, ShimHold, Status, TerminalKind, ThoughtId,
+    VERSION, Versions,
 };
 #[cfg(unix)]
 use align52_proto::{OpenTerminal, StartTerminal, TerminalId, TerminalState};
@@ -95,10 +95,6 @@ fn started(s: &mut Scene, text: &str) -> (ThoughtId, SessionId, Secret) {
     (t, session, token)
 }
 
-fn answer(s: &mut Scene, id: QuestionId, response: Response) {
-    s.w.ok::<call::QuestionAnswer>(&AnswerQuestion { id, response });
-}
-
 /// Whether `ready` holds within ten seconds, asking again every few
 /// milliseconds: for what the core does without changing a record.
 fn soon(mut ready: impl FnMut() -> bool) -> bool {
@@ -168,16 +164,8 @@ fn event_reports_to_the_session_of_its_terminal() {
     }
 }
 
-fn waiting(request: &str, choices: &[&str]) -> String {
-    let question = serde_json::json!({
-        "request": request, "kind": "choice", "choices": choices, "prompt": "Which?"
-    });
-    serde_json::json!({ "id": request, "kind": "question", "question": question, "wait": true })
-        .to_string()
-}
-
 #[test]
-fn a_hook_reports_or_waits_and_prints_its_adapters_reply() {
+fn a_hook_reports_events_and_returns_at_once() {
     let mut s = Scene::new("rh");
     let (_, session, mut agent) = s.launch("tidy up");
     let token = token(&mut s, session);
@@ -192,29 +180,20 @@ fn a_hook_reports_or_waits_and_prints_its_adapters_reply() {
             .is_some_and(|l| l == "Reading notes.md")
     });
 
-    let mut waiter = hook();
-    waiter.stdin(Stdio::piped()).stdout(Stdio::piped());
-    let mut child = waiter.spawn().unwrap();
-    let payload = waiting("tool-7", &["keep", "drop"]);
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(payload.as_bytes())
-        .unwrap();
+    let question = serde_json::json!({
+        "id": "tool-7",
+        "kind": "question",
+        "question": { "request": "tool-7", "prompt": "Which?" }
+    })
+    .to_string();
+    let out = run(hook(), &question);
+    assert_eq!((out.status.code(), text(&out.stdout)), (Some(0), "".into()));
     let q = s.shown();
     assert_eq!(s.w.model.question(q).prompt, "Which?");
-    answer(&mut s, q, Response::Choice { choice: 1 });
-    let out = child.wait_with_output().unwrap();
-    assert_eq!(
-        (out.status.code(), text(&out.stdout)),
-        (Some(0), "drop\n".into())
-    );
-    s.w.until("the receipt", |m| {
-        m.question(q)
-            .answer
-            .as_ref()
-            .is_some_and(|a| a.delivered.is_some())
+    let continued = r#"{"id": "c1", "kind": "continued"}"#;
+    assert!(run(hook(), continued).status.success());
+    s.w.until("answered in its terminal", |m| {
+        m.question(q).answered.is_some()
     });
     agent.sync();
 }
@@ -713,6 +692,7 @@ fn fake_shim(sh: &Shell, agent: &str, holds: bool, command_on_path: bool) -> (Cl
     let mut c = Client::hello(stream, hello).unwrap().unwrap();
     let adopt = Adopt {
         project_command_on_path: Some(command_on_path),
+        board_via_hook: None,
         agent: agent.into(),
         cwd: "/".into(),
     };
@@ -769,10 +749,7 @@ fn a_follow_up_the_shim_cannot_hold_for_fails_and_is_never_typed() {
 // Many at once
 
 /// Held by each test that starts processes by the hundred, so that no two
-/// of them share the machine. A burst asks whether one core lets 200 clients
-/// in within their 5 s; while another test starts thousands of processes
-/// beside it on a small machine (the hosted Mac in CI), the processor is
-/// what keeps them waiting, not the core.
+/// of them compete with another process storm in this test binary.
 static MACHINE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The machine to this test alone, among those that hold [`MACHINE`].
@@ -780,21 +757,52 @@ fn alone() -> std::sync::MutexGuard<'static, ()> {
     MACHINE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Spawns every command at once, as a burst of hooks does, and returns
-/// their outputs.
+/// Start the whole burst before waiting. A single outer deadline catches a
+/// wedged core and reaps the load even when spawning or an assertion fails.
 fn burst(commands: Vec<Command>) -> Vec<Output> {
-    let children: Vec<Child> = commands
+    struct Running(Child);
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let files = Folder::new("role-burst");
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let children: Vec<_> = commands
         .into_iter()
-        .map(|mut c| {
-            c.stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-            c.spawn().unwrap()
+        .enumerate()
+        .map(|(i, mut command)| {
+            // While the parent waits for another child, even verbose failures
+            // must be able to finish writing without filling a pipe.
+            let stdout = files.0.join(format!("{i}.out"));
+            let stderr = files.0.join(format!("{i}.err"));
+            let child = command
+                .stdin(Stdio::null())
+                .stdout(std::fs::File::create(&stdout).unwrap())
+                .stderr(std::fs::File::create(&stderr).unwrap())
+                .spawn()
+                .unwrap();
+            (Running(child), stdout, stderr)
         })
         .collect();
     children
         .into_iter()
-        .map(|c| c.wait_with_output().unwrap())
+        .map(|(mut child, stdout, stderr)| {
+            let status = loop {
+                if let Some(status) = child.0.try_wait().unwrap() {
+                    break status;
+                }
+                assert!(Instant::now() < deadline, "role burst stalled for 120 s");
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            Output {
+                status,
+                stdout: std::fs::read(stdout).unwrap(),
+                stderr: std::fs::read(stderr).unwrap(),
+            }
+        })
         .collect()
 }
 
@@ -819,19 +827,63 @@ fn two_hundred_roles_started_at_once_start_one_core_and_all_get_through() {
         .map(|i| {
             let mut c = typed_in(&data.0, &shims, &real, &[&format!("print:{i}")]);
             c.env("ALIGN52_FIXTURE_SERVE", &serve);
+            c.env("ALIGN52_FIXTURE_ADMISSION_TIME", "1");
             c
         })
         .collect();
     let outs = burst(commands);
+    let mut timings = Vec::with_capacity(outs.len());
     for (i, out) in outs.iter().enumerate() {
         assert!(out.status.success(), "{i}: {}", text(&out.stderr));
         assert!(text(&out.stdout).contains(&format!("\n{i}\n")), "{i}");
-        assert_eq!(text(&out.stderr), "", "{i}");
+        let stderr = text(&out.stderr);
+        timings.push(
+            stderr
+                .lines()
+                .find_map(|line| line.strip_prefix("admission_us="))
+                .unwrap_or_else(|| panic!("{i}: {stderr}"))
+                .parse::<u64>()
+                .unwrap(),
+        );
     }
+    timings.sort_unstable();
+    println!(
+        "{} cold-start admissions, microseconds: min={} median={} max={} over_5s={}",
+        timings.len(),
+        timings[0],
+        timings[timings.len() / 2],
+        timings.last().unwrap(),
+        timings.iter().filter(|&&t| t >= 5_000_000).count()
+    );
     // Some adopted their agent, which then ran with its hooks.
     assert!(outs.iter().any(|out| got(out).contains("--hook")));
     let starts = std::fs::read_to_string(data.0.join("starts")).unwrap();
     assert_eq!(starts.lines().count(), 1, "{starts}");
+}
+
+/// A slow starter owns this gate through its ready signal. Hold it until the
+/// ordinary shim returns, so this covers the deadline independently of CPU load.
+#[test]
+fn a_cold_core_behind_the_start_lock_hits_the_interactive_shim_deadline() {
+    let dir = Folder::new("rdl");
+    let shims = shim::install(&dir.0, Path::new(EXE)).unwrap();
+    let gate = std::fs::File::create(dir.0.join("start.lock")).unwrap();
+    gate.lock().unwrap();
+    let start = Instant::now();
+    let out = burst(vec![typed_in(&dir.0, &shims, &dir.0, &["print:held"])])
+        .pop()
+        .unwrap();
+    let elapsed = start.elapsed();
+    assert!(
+        text(&out.stderr).contains("the core did not answer within 5 s"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(elapsed >= roles::WAIT);
+    println!(
+        "Interactive shim behind the cold-start gate: {} ms",
+        elapsed.as_millis()
+    );
 }
 
 #[test]
@@ -960,6 +1012,34 @@ fn event_start_to_exit() {
         ms(times[times.len() * 9 / 10]),
         ms(times[times.len() - 1]),
     );
+}
+
+#[test]
+fn show_and_read_the_run_request_for_each_revision() {
+    let dir = Folder::new("run-request");
+    std::fs::create_dir_all(dir.0.join(".align52/project")).unwrap();
+    let file = dir.0.join("timeline.html");
+    std::fs::write(&file, "<script>document.title='Playing'</script>").unwrap();
+    let command = |args: &[&str]| {
+        let mut cmd = bare(Path::new(EXE), args);
+        cmd.current_dir(&dir.0);
+        let output = run(cmd, "");
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        text(&output.stdout)
+    };
+    assert!(command(&["--help"]).contains("--run"));
+    command(&[
+        "show",
+        "timeline.html",
+        "--as",
+        "timeline",
+        "--run",
+        "Watch the timeline play",
+    ]);
+    assert!(command(&["read"]).contains("Watch the timeline play"));
+    assert!(command(&["read", "timeline"]).contains("Watch the timeline play"));
+    command(&["show", "timeline.html", "--as", "timeline"]);
+    assert!(!command(&["read", "timeline"]).contains("Watch the timeline play"));
 }
 
 /// Replay the agent's native boundary through the installed CLI and a fixture
@@ -1209,41 +1289,20 @@ fn board_levels_in_five_dialects() {
         let grants = [".codex/rules/align52-board.rules", "opencode.jsonc"];
         for level in [BoardLevel::Off, BoardLevel::Mention, BoardLevel::Remind] {
             settings(&mut scene, level);
-            let on = level != BoardLevel::Off;
-            let agents_text = std::fs::read_to_string(root.join("AGENTS.md")).unwrap();
-            let claude_path = root.join("CLAUDE.md");
-            if on {
-                let expected_agents = align52_core::plan_runs::standing(&[]);
-                let expected_claude = align52_core::plan_runs::standing_for("CLAUDE.md", &[]);
-                assert!(agents_text.contains(&expected_agents), "{agent}: AGENTS.md");
-                assert!(
-                    !agents_text.contains(align52_core::plan_runs::CLAUDE_BOARD),
-                    "{agent}: AGENTS.md must not carry Claude artifact line"
-                );
-                let claude_text = std::fs::read_to_string(&claude_path).unwrap();
-                assert!(claude_text.contains(&expected_claude), "{agent}: CLAUDE.md");
-            } else {
-                assert!(
-                    !agents_text.contains("align52 show"),
-                    "{agent}: AGENTS.md off"
-                );
-                assert!(
-                    !claude_path.exists(),
-                    "{agent}: CLAUDE.md removed when empty"
-                );
-            }
+            assert_eq!(
+                std::fs::read_to_string(root.join("AGENTS.md")).unwrap(),
+                personal,
+                "{agent}: AGENTS.md stays untouched at {level:?}"
+            );
+            assert!(
+                !root.join("CLAUDE.md").exists(),
+                "{agent}: CLAUDE.md is never created at {level:?}"
+            );
             for name in hooks.iter().chain(&grants) {
-                assert_eq!(root.join(name).is_file(), on, "{name}");
-            }
-            if on {
-                for file in &hooks[..3] {
-                    let contents = std::fs::read_to_string(root.join(file)).unwrap();
-                    assert_eq!(contents.contains("PreToolUse"), on, "{file}");
-                }
-                for file in &hooks[3..] {
-                    let contents = std::fs::read_to_string(root.join(file)).unwrap();
-                    assert_eq!(contents.contains("const watchShell = true;"), on, "{file}");
-                }
+                assert!(
+                    !root.join(name).exists(),
+                    "{agent}: standing file {name} must not be written at {level:?}"
+                );
             }
             std::fs::write(root.join("timer.ts"), "same").unwrap();
             hook(&begin);
@@ -1295,7 +1354,7 @@ fn board_levels_in_five_dialects() {
             let (_, _, token) = started(&mut shown, "Change this timer");
             let invoke = |args: &[&str], body: &str| {
                 let mut proc = role(&shown.data.0, &token, args);
-                proc.current_dir(&dir).env("ALIGN52_PAGES_EXE", EXE);
+                proc.current_dir(&dir).env("ALIGN52_RUN_PAGES_EXE", EXE);
                 let out = run(proc, body);
                 assert!(
                     out.status.success(),
@@ -1447,49 +1506,49 @@ fn managed_guide_kit_and_dialect_blocks_over_wire() {
     set(&mut scene, BoardLevel::Mention);
     assert_eq!(
         std::fs::read_to_string(dir.join(".align52/kit.css")).unwrap(),
-        align52_core::project_guide::KIT_CSS
+        align52_core::project_guide::kit_css()
     );
-    assert_eq!(
-        std::fs::read_to_string(dir.join(".align52/guide.md")).unwrap(),
-        align52_core::project_guide::guide()
-    );
-    let expected_agents = format!(
-        "Personal rules.\n<!-- align52:project -->\n{}\n<!-- /align52:project -->\n",
-        align52_core::plan_runs::standing(&[])
-    );
-    let expected_claude = format!(
-        "Claude rules.\n<!-- align52:project -->\n{}\n<!-- /align52:project -->\n",
-        align52_core::plan_runs::standing_for("CLAUDE.md", &[])
+    assert!(
+        !dir.join(".align52/guide.md").exists(),
+        "opening or toggling board level must not write .align52/guide.md"
     );
     assert_eq!(
         std::fs::read_to_string(dir.join("AGENTS.md")).unwrap(),
-        expected_agents
+        "Personal rules.\n"
     );
     assert_eq!(
         std::fs::read_to_string(dir.join("CLAUDE.md")).unwrap(),
-        expected_claude
+        "Claude rules.\n"
+    );
+    assert!(
+        scene
+            .data
+            .0
+            .join("kit/skills/align52-board/SKILL.md")
+            .is_file(),
+        "board kit unpacked in Align52's data folder"
     );
 
-    // Simulate an upgrade over stale managed files and stale blocks.
+    // Simulate an upgrade over a stale stylesheet under .align52/ while leaving
+    // any pre-existing .align52/guide.md, AGENTS.md and CLAUDE.md completely untouched.
     std::fs::write(dir.join(".align52/kit.css"), "/* stale */").unwrap();
-    std::fs::write(dir.join(".align52/guide.md"), "# stale").unwrap();
-    std::fs::write(
-        dir.join("AGENTS.md"),
-        "Personal rules.\n<!-- align52:project -->\nstale\n<!-- /align52:project -->\n",
-    )
-    .unwrap();
+    std::fs::write(dir.join(".align52/guide.md"), "# personal or legacy guide").unwrap();
     set(&mut scene, BoardLevel::Remind);
     assert_eq!(
         std::fs::read_to_string(dir.join(".align52/kit.css")).unwrap(),
-        align52_core::project_guide::KIT_CSS
+        align52_core::project_guide::kit_css()
     );
     assert_eq!(
         std::fs::read_to_string(dir.join(".align52/guide.md")).unwrap(),
-        align52_core::project_guide::guide()
+        "# personal or legacy guide"
     );
     assert_eq!(
         std::fs::read_to_string(dir.join("AGENTS.md")).unwrap(),
-        expected_agents
+        "Personal rules.\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("CLAUDE.md")).unwrap(),
+        "Claude rules.\n"
     );
 
     // An HTML page linking .align52/kit.css gets kit.css attached over the wire without copying it.
@@ -1504,6 +1563,7 @@ fn managed_guide_kit_and_dialect_blocks_over_wire() {
     let out = run(cmd, html);
     assert!(out.status.success(), "{}", text(&out.stderr));
     let listed = scene.w.ok::<call::PagesList>(&ListPages {
+        canvas: None,
         project_id: Some(scene.project),
         since: None,
         cursor: None,
@@ -1527,14 +1587,13 @@ fn managed_guide_kit_and_dialect_blocks_over_wire() {
         offset: Offset::ZERO,
         version: Some(page.version.clone()),
     });
-    assert_eq!(css.bytes, align52_core::project_guide::KIT_CSS.as_bytes());
-    assert!(
-        std::fs::read_to_string(dir.join("CLAUDE.md"))
-            .unwrap()
-            .contains("Existing areas: design.")
+    assert_eq!(css.bytes, align52_core::project_guide::kit_css().as_bytes());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("CLAUDE.md")).unwrap(),
+        "Claude rules.\n"
     );
 
-    // Off removes managed blocks (preserving personal lines) and keeps guide.md and kit.css.
+    // Off keeps personal files untouched and leaves existing .align52/ files in place.
     set(&mut scene, BoardLevel::Off);
     assert_eq!(
         std::fs::read_to_string(dir.join("AGENTS.md")).unwrap(),
@@ -1544,7 +1603,10 @@ fn managed_guide_kit_and_dialect_blocks_over_wire() {
         std::fs::read_to_string(dir.join("CLAUDE.md")).unwrap(),
         "Claude rules.\n"
     );
-    assert!(dir.join(".align52/guide.md").is_file());
+    assert_eq!(
+        std::fs::read_to_string(dir.join(".align52/guide.md")).unwrap(),
+        "# personal or legacy guide"
+    );
     assert!(dir.join(".align52/kit.css").is_file());
     scene.core.stop();
 }
@@ -1588,6 +1650,7 @@ fn retiring_the_core_keeps_draft_pages_while_a_normal_exit_bins_them() {
     };
     let page_state = |w: &mut Watch, name: &str| {
         let listed = w.ok::<call::PagesList>(&ListPages {
+            canvas: None,
             project_id: Some(project),
             since: None,
             cursor: None,
@@ -1598,6 +1661,17 @@ fn retiring_the_core_keeps_draft_pages_while_a_normal_exit_bins_them() {
             .find(|p| p.name == name)
             .unwrap_or_else(|| panic!("missing page {name}"))
             .state
+    };
+    let free = |w: &mut Watch| {
+        w.ok::<call::PagesList>(&ListPages {
+            canvas: None,
+            project_id: Some(project),
+            since: None,
+            cursor: None,
+        })
+        .tidy
+        .map(|t| t.free)
+        .unwrap_or_default()
     };
     let parse_token = |path: &Path| -> Secret {
         let raw = std::fs::read_to_string(path).unwrap();
@@ -1642,7 +1716,7 @@ fn retiring_the_core_keeps_draft_pages_while_a_normal_exit_bins_them() {
     let mut w3 = core3.watch();
     assert_eq!(page_state(&mut w3, "plan"), PageState::Draft);
 
-    // A normal exit of an adopted session still moves its draft to the idea bin.
+    // A normal exit of an adopted session leaves its draft on the board, free for another session.
     let mut c3 = core3.device();
     let shell2 = open_shell(&mut c3);
     c3.write(
@@ -1668,6 +1742,7 @@ fn retiring_the_core_keeps_draft_pages_while_a_normal_exit_bins_them() {
     let out2 = run(show2, "# Ephemeral draft\n");
     assert!(out2.status.success(), "{}", text(&out2.stderr));
     assert_eq!(page_state(&mut w3, "ephemeral"), PageState::Draft);
+    assert!(!free(&mut w3).contains(&"ephemeral".to_owned()));
 
     c3.write(shell2, b"done\r").unwrap();
     w3.until("second adopted session ends", |m| {
@@ -1675,7 +1750,8 @@ fn retiring_the_core_keeps_draft_pages_while_a_normal_exit_bins_them() {
             .get(&sess2)
             .is_none_or(|sess| sess.state == SessionState::Ended)
     });
-    assert_eq!(page_state(&mut w3, "ephemeral"), PageState::IdeaBin);
+    assert_eq!(page_state(&mut w3, "ephemeral"), PageState::Draft);
+    assert!(free(&mut w3).contains(&"ephemeral".to_owned()));
     assert_eq!(page_state(&mut w3, "plan"), PageState::Draft);
 
     drop(c3);
@@ -1713,6 +1789,7 @@ fn retire_with_relaunch_reopens_adopted_agent_and_plain_shell_preserving_ids_scr
     };
     let page_state = |w: &mut Watch, name: &str| {
         let listed = w.ok::<call::PagesList>(&ListPages {
+            canvas: None,
             project_id: Some(project),
             since: None,
             cursor: None,
@@ -1821,14 +1898,14 @@ fn retire_with_relaunch_reopens_adopted_agent_and_plain_shell_preserving_ids_scr
     resumed_screen.until("scrollback-before-update");
     resumed_screen.until("--resume handle-adopted-1");
 
-    // Exiting the resumed agent leaves the shell alive and retires its draft normally.
+    // Exiting the resumed agent leaves the shell alive and its draft on the board.
     resumed_screen.line("exit:0");
     w2.until("resumed session ends cleanly", |m| {
         m.sessions
             .get(&sess_id)
             .is_some_and(|sess| sess.state == SessionState::Ended && !sess.lost)
     });
-    assert_eq!(page_state(&mut w2, "plan"), PageState::IdeaBin);
+    assert_eq!(page_state(&mut w2, "plan"), PageState::Draft);
     resumed_screen.line("echo shell-still-alive");
     resumed_screen.until("shell-still-alive");
 
@@ -2029,6 +2106,7 @@ fn sigkill_relaunches_running_agent_with_latest_resume_handle_and_keeps_drafts()
     };
     let page_state = |w: &mut Watch, name: &str| {
         let listed = w.ok::<call::PagesList>(&ListPages {
+            canvas: None,
             project_id: Some(project),
             since: None,
             cursor: None,
@@ -2154,6 +2232,7 @@ fn sigterm_stops_orderly_and_relaunches_running_agent_preserving_scrollback_and_
     };
     let page_state = |w: &mut Watch, name: &str| {
         let listed = w.ok::<call::PagesList>(&ListPages {
+            canvas: None,
             project_id: Some(project),
             since: None,
             cursor: None,
@@ -2473,6 +2552,21 @@ fn align52_bin_bins_agent_pages_and_pieces_with_reason_and_refuses_person_pages(
 
     let mut s = Scene::new("agent-bin");
     let dir = PathBuf::from(&s.w.model.projects[&s.project].folder);
+    // Start the grace period before the agent writes either page. Obsolete
+    // values sent by a previous window must not change either deadline.
+    let settings = s.w.raw(
+        "settings.project",
+        serde_json::json!({
+            "project_id":s.project, "set":{"agents_md":true, "draft_days":0, "bin_days":90}
+        }),
+    );
+    assert!(matches!(settings, align52_proto::Outcome::Ok(_)));
+    s.w.ok::<call::PagesList>(&ListPages {
+        canvas: None,
+        project_id: Some(s.project),
+        since: None,
+        cursor: None,
+    });
     let (_, _, key) = started(&mut s, "Clean up board");
     let mut c = s.core.device();
 
@@ -2540,10 +2634,21 @@ fn align52_bin_bins_agent_pages_and_pieces_with_reason_and_refuses_person_pages(
         "Noted timeline-first on export-html/timeline.\n"
     );
     let listed = s.w.ok::<call::PagesList>(&ListPages {
+        canvas: None,
         project_id: Some(s.project),
         since: None,
         cursor: None,
     });
+    const DAY: u64 = 86_400_000;
+    let draft = listed
+        .pages
+        .iter()
+        .find(|p| p.name == "login-flow")
+        .unwrap();
+    assert_eq!(
+        listed.tidy.as_ref().unwrap().due["login-flow"].get(),
+        draft.time.get() + 14 * DAY
+    );
     let noted = listed
         .notes
         .iter()
@@ -2592,6 +2697,7 @@ fn align52_bin_bins_agent_pages_and_pieces_with_reason_and_refuses_person_pages(
 
     // Device sees binned metadata (who, session, reason) and bin_disk; agent's read hides them.
     let listed = s.w.ok::<call::PagesList>(&ListPages {
+        canvas: None,
         project_id: Some(s.project),
         since: None,
         cursor: None,
@@ -2606,6 +2712,10 @@ fn align52_bin_bins_agent_pages_and_pieces_with_reason_and_refuses_person_pages(
     assert_eq!(info.by.agent, "claude");
     assert!(info.by.session.is_some());
     assert_eq!(info.reason.as_deref(), Some("Replaced by login-flow-2"));
+    assert_eq!(
+        listed.tidy.as_ref().unwrap().due["login-flow"].get(),
+        info.at.get() + 30 * DAY
+    );
     assert!(listed.bin_disk.is_some());
 
     let export = listed
@@ -2705,6 +2815,19 @@ fn session_resume_reopens_exited_terminal_and_mints_new_one_when_shell_is_runnin
     });
     drop(screen1);
 
+    // The resumed agent reads the saved environment through the shim. The shell
+    // receives only the ordinary resume command, including in its scrollback.
+    let secret = align52_proto::Uuid::new_v4().to_string();
+    let command = align52_proto::AgentCommand {
+        agent: "fixture".into(),
+        command: format!("RESUME_ROUTE='{secret} two' fixture-agent"),
+    };
+    s.w.ok::<call::Put>(&align52_proto::Put {
+        target: align52_proto::PutTarget::Prefs(align52_proto::PrefPatch::AgentCommands(vec![
+            command,
+        ])),
+        if_rev: None,
+    });
     let resumed_t1 = s.w.ok::<call::SessionResume>(&Ref { id: s1 });
     assert_eq!(resumed_t1, t1, "reopens exited terminal in place");
     // A second resume while the first is still awaiting adoption or already live is refused.
@@ -2728,6 +2851,10 @@ fn session_resume_reopens_exited_terminal_and_mints_new_one_when_shell_is_runnin
     let mut reopened1 = Screen::open(&s.core, t1);
     reopened1.until("kept-scrollback");
     reopened1.until("--resume handle-resume-1");
+    reopened1.line("present:RESUME_ROUTE");
+    reopened1.until("variable present: true");
+    assert!(!reopened1.text().contains(&secret));
+    assert!(!s.w.model.stored().to_string().contains(&secret));
 
     // 2. Exit the agent while leaving its shell running: session.resume mints a fresh terminal id.
     reopened1.line("exit:0");
@@ -2777,13 +2904,13 @@ fn session_resume_reopens_exited_terminal_and_mints_new_one_when_shell_is_runnin
             resume: Some("handle-detached-3".into()),
             name: Some("detached-work".into()),
             named_at: None,
-            local_server: None,
             model: None,
             cwd: dir.to_string_lossy().into_owned(),
             exit: Some(0),
             error: None,
             lost: false,
             activity: Vec::new(),
+            sandbox_ask: None,
         })
         .unwrap();
         tx.commit().unwrap();
@@ -2829,7 +2956,7 @@ fn session_resume_refuses_unresumable_sessions_clearly() {
     drop(s.w);
     s.core.stop();
 
-    let make = |agent: &str, resume: Option<&str>, local: Option<&str>| Session {
+    let make = |agent: &str, resume: Option<&str>| Session {
         id: SessionId::mint(),
         rev: Rev::ZERO,
         project_id: project,
@@ -2842,21 +2969,20 @@ fn session_resume_refuses_unresumable_sessions_clearly() {
         resume: resume.map(str::to_owned),
         name: Some("test".into()),
         named_at: None,
-        local_server: local.map(str::to_owned),
         model: None,
         cwd: dir.clone(),
         exit: Some(0),
         error: None,
         lost: false,
         activity: Vec::new(),
+        sandbox_ask: None,
     };
 
-    let no_handle = make("fixture", None, None);
-    let blank_handle = make("fixture", Some("   "), None);
-    let silent = make("fixture-silent", Some("h-silent"), None);
-    let local = make("fixture", Some("h-local"), Some("http://127.0.0.1:11434"));
-    let valid = make("fixture", Some("h-valid"), None);
-    let unknown_agent = make("no-such-agent", Some("h-x"), None);
+    let no_handle = make("fixture", None);
+    let blank_handle = make("fixture", Some("   "));
+    let silent = make("fixture-silent", Some("h-silent"));
+    let valid = make("fixture", Some("h-valid"));
+    let unknown_agent = make("no-such-agent", Some("h-x"));
     {
         let (mut store, _) = align52_core::store::Store::open(
             &data.0.join("core.db"),
@@ -2864,14 +2990,7 @@ fn session_resume_refuses_unresumable_sessions_clearly() {
         )
         .unwrap();
         let mut tx = store.begin().unwrap();
-        for row in [
-            &no_handle,
-            &blank_handle,
-            &silent,
-            &local,
-            &valid,
-            &unknown_agent,
-        ] {
+        for row in [&no_handle, &blank_handle, &silent, &valid, &unknown_agent] {
             tx.insert_session(row).unwrap();
         }
         tx.commit().unwrap();
@@ -2927,10 +3046,6 @@ fn session_resume_refuses_unresumable_sessions_clearly() {
     assert_eq!(err.code, Code::Failed);
     assert!(err.message.contains("cannot resume"), "{}", err.message);
 
-    let err = w.refused::<call::SessionResume>(&Ref { id: local.id });
-    assert_eq!(err.code, Code::Invalid);
-    assert!(err.message.contains("local server"), "{}", err.message);
-
     let err = w.refused::<call::SessionResume>(&Ref {
         id: unknown_agent.id,
     });
@@ -2972,13 +3087,13 @@ fn session_resume_refuses_unresumable_sessions_clearly() {
         resume: Some("h-uninstalled".into()),
         name: Some("test".into()),
         named_at: None,
-        local_server: None,
         model: None,
         cwd: dir2,
         exit: Some(0),
         error: None,
         lost: false,
         activity: Vec::new(),
+        sandbox_ask: None,
     };
     {
         let (mut store, _) = align52_core::store::Store::open(
@@ -2997,4 +3112,239 @@ fn session_resume_refuses_unresumable_sessions_clearly() {
     assert!(err.message.contains("not installed"), "{}", err.message);
     drop(w2);
     core2.stop();
+}
+
+#[test]
+fn align52_chosen_marks_draft_records_and_updates_note_refuses_truth_and_bin_and_builds_to_truth() {
+    use align52_proto::{ListPages, PageState};
+
+    let mut s = Scene::new("agent-chosen");
+    let dir = PathBuf::from(&s.w.model.projects[&s.project].folder);
+    let (_, _, key) = started(&mut s, "Build board buckets");
+
+    let run_cli = |args: &[&str], stdin: &str| {
+        let mut cmd = role(&s.data.0, &key, args);
+        cmd.current_dir(&dir);
+        run(cmd, stdin)
+    };
+
+    // Show a parent page, a draft shown --on the parent, and a draft to bin.
+    let out = run_cli(
+        &["show", "-", "--in", "app", "--as", "overview"],
+        "# Overview\nMain board.",
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let out = run_cli(
+        &[
+            "show",
+            "-",
+            "--in",
+            "app",
+            "--as",
+            "buckets",
+            "--on",
+            "app/overview",
+        ],
+        "<section data-piece=\"three\">Three buckets</section><section data-piece=\"flat\">Flat</section>",
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let out = run_cli(
+        &["show", "-", "--in", "app", "--as", "discarded"],
+        "# Discarded\nOld idea.",
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let out = run_cli(&["bin", "app/discarded", "--why", "Dropped"], "");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+
+    // Add an unrelated note on the draft to confirm chosen does not overwrite it.
+    let out = run_cli(&["note", "app/buckets", "Keep compact cards"], "");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+
+    // Chosen from draft: sets state to Chosen, records note by calling agent, keeps --on link.
+    let out = run_cli(&["chosen", "app/buckets", "Three buckets by state"], "");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stdout).contains("app/buckets"),
+        "{}",
+        text(&out.stdout)
+    );
+
+    let listed = s.w.ok::<call::PagesList>(&ListPages {
+        canvas: None,
+        project_id: Some(s.project),
+        since: None,
+        cursor: None,
+    });
+    let buckets = listed
+        .pages
+        .iter()
+        .find(|p| p.area.as_deref() == Some("app") && p.name == "buckets")
+        .unwrap();
+    assert_eq!(buckets.state, PageState::Chosen);
+    assert_eq!(
+        serde_json::to_value(buckets).unwrap()["state"],
+        serde_json::json!("chosen")
+    );
+    assert_eq!(buckets.threads, ["app/overview"]);
+    let chosen_id = buckets.chosen_note.clone().unwrap();
+    let chosen_note = listed.notes.iter().find(|n| n.id == chosen_id).unwrap();
+    assert_eq!(chosen_note.text, "Three buckets by state");
+    assert_eq!(chosen_note.maker.agent, "claude");
+    assert!(chosen_note.maker.session.is_some());
+    assert_eq!(chosen_note.on.as_deref(), Some("app/buckets"));
+    let other_note = listed
+        .notes
+        .iter()
+        .find(|n| n.on.as_deref() == Some("app/buckets") && n.id != chosen_id)
+        .unwrap();
+    assert_eq!(other_note.text, "Keep compact cards");
+
+    // Read (unqualified and named) lists the state word `chosen` and the recorded note.
+    let out = run_cli(&["read"], "");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let read_all = text(&out.stdout);
+    assert!(read_all.contains("app/buckets (chosen)"), "{read_all}");
+    assert!(
+        read_all.contains(r#"on app/buckets): "Three buckets by state""#),
+        "{read_all}"
+    );
+    let out = run_cli(&["read", "app/buckets"], "");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let read_one = text(&out.stdout);
+    assert!(read_one.contains("app/buckets (chosen)"), "{read_one}");
+    assert!(
+        read_one.contains(r#"on app/buckets): "Three buckets by state""#),
+        "{read_one}"
+    );
+
+    // Chosen again updates the sentence in place without duplicating notes or touching other notes.
+    let out = run_cli(
+        &[
+            "chosen",
+            "app/buckets",
+            "Waiting on you, Being built, and Built",
+        ],
+        "",
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let listed = s.w.ok::<call::PagesList>(&ListPages {
+        canvas: None,
+        project_id: Some(s.project),
+        since: None,
+        cursor: None,
+    });
+    let notes_on_buckets: Vec<_> = listed
+        .notes
+        .iter()
+        .filter(|n| n.on.as_deref() == Some("app/buckets") && n.binned.is_none())
+        .collect();
+    assert_eq!(notes_on_buckets.len(), 2);
+    let updated = notes_on_buckets.iter().find(|n| n.id == chosen_id).unwrap();
+    assert_eq!(updated.text, "Waiting on you, Being built, and Built");
+    assert_eq!(updated.maker.agent, "claude");
+    assert!(updated.time >= other_note.time);
+    let out = run_cli(&["read"], "");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let read_updated = text(&out.stdout);
+    assert!(
+        read_updated.contains("app/buckets (chosen)"),
+        "{read_updated}"
+    );
+    assert!(
+        read_updated.contains(r#"on app/buckets): "Waiting on you, Being built, and Built""#),
+        "{read_updated}"
+    );
+    assert!(
+        !read_updated.contains("Three buckets by state"),
+        "{read_updated}"
+    );
+
+    // Refusal for IdeaBin: clear one-line error, state unchanged, no note added.
+    let out = run_cli(&["chosen", "app/discarded", "Try anyway"], "");
+    assert_eq!(out.status.code(), Some(1));
+    let bin_err = text(&out.stderr);
+    assert_eq!(bin_err.lines().count(), 1, "{bin_err}");
+    assert!(bin_err.contains("idea bin"), "{bin_err}");
+    let listed = s.w.ok::<call::PagesList>(&ListPages {
+        canvas: None,
+        project_id: Some(s.project),
+        since: None,
+        cursor: None,
+    });
+    assert_eq!(
+        listed
+            .pages
+            .iter()
+            .find(|p| p.name == "discarded")
+            .unwrap()
+            .state,
+        PageState::IdeaBin
+    );
+    assert!(
+        !listed
+            .notes
+            .iter()
+            .any(|n| n.on.as_deref() == Some("app/discarded"))
+    );
+
+    // Built from chosen moves to Truth and keeps the recorded note.
+    let out = run_cli(&["built", "app/buckets"], "");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let listed = s.w.ok::<call::PagesList>(&ListPages {
+        canvas: None,
+        project_id: Some(s.project),
+        since: None,
+        cursor: None,
+    });
+    assert_eq!(
+        listed
+            .pages
+            .iter()
+            .find(|p| p.name == "buckets")
+            .unwrap()
+            .state,
+        PageState::Truth
+    );
+    assert!(
+        listed
+            .notes
+            .iter()
+            .any(|n| n.id == chosen_id && n.text == "Waiting on you, Being built, and Built")
+    );
+    let out = run_cli(&["read"], "");
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    assert!(text(&out.stdout).contains("app/buckets (truth)"));
+
+    // Refusal for Truth: clear one-line error, state and note unchanged.
+    let out = run_cli(&["chosen", "app/buckets", "Change after built"], "");
+    assert_eq!(out.status.code(), Some(1));
+    let truth_err = text(&out.stderr);
+    assert_eq!(truth_err.lines().count(), 1, "{truth_err}");
+    assert!(truth_err.contains("already built"), "{truth_err}");
+    let listed = s.w.ok::<call::PagesList>(&ListPages {
+        canvas: None,
+        project_id: Some(s.project),
+        since: None,
+        cursor: None,
+    });
+    assert_eq!(
+        listed
+            .pages
+            .iter()
+            .find(|p| p.name == "buckets")
+            .unwrap()
+            .state,
+        PageState::Truth
+    );
+    assert_eq!(
+        listed
+            .notes
+            .iter()
+            .find(|n| n.id == chosen_id)
+            .unwrap()
+            .text,
+        "Waiting on you, Being built, and Built"
+    );
+
+    s.core.stop();
 }

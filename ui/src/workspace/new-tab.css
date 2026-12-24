@@ -1,0 +1,146 @@
+.bar[data-composing] { padding-left:var(--sp2); gap:var(--sp2); }
+.draft-head, .draft-address { display:flex; align-items:center; min-width:0; gap:var(--sp2); }
+.draft-head { flex:1; container:draft-head / inline-size; }
+.draft-address { max-width:100%; }
+.draft-address .surface-chip {
+  --key-ink-pad:9px; font:var(--f-label); gap:var(--key-gap); color:var(--fg); background:var(--track); box-shadow:none;
+  min-width:0; width:fit-content; white-space:nowrap;
+}
+.draft-address .surface-chip:first-child { --key-ink-pad:10px; flex:none; background:transparent; font-weight:600; }
+.draft-address .surface-chip:enabled:hover { background:var(--hover); }
+.draft-address .machine { display:flex; align-items:center; gap:var(--key-gap); flex:none; }
+.draft-address .surface-chip.place-key {
+  flex:1 1 auto; --key-ink-pad:11px;
+  --text-lift:0px; background:var(--sel);
+  box-shadow:inset 0 0 0 1px var(--line2),var(--key-shadow);
+}
+.draft-address .env-mark { color:var(--fg2); flex:none; }
+.draft-address .surface-chip.place-key .choice-name { font:var(--f-code); color:var(--fg2); }
+.draft-address .surface-chip:disabled > .i { display:block; }
+.draft-address .surface-chip:disabled { opacity:.62; }
+.draft-address .surface-chip:first-child .choice-name { font:inherit; }
+.draft-address .path { display:grid; white-space:nowrap; min-width:0; }
+.draft-address .path::before, .draft-address .path bdi { grid-area:1/1; min-width:0; }
+.draft-address .path::before { content:attr(data-path); visibility:hidden; overflow:hidden; }
+.draft-address .place-key .path { font:var(--f-code); color:var(--fg2); }
+/* In the strip left between window controls, keep a whole machine mark
+   when even the name alone no longer fits. */
+@container draft-head (width < 230px) {
+  .draft-address .surface-chip:first-child { flex:0 1 auto; }
+  .draft-address .surface-chip.place-key { flex:none; }
+  .draft-address .place-key :is(.machine-name,.path,.machine small,.place-box > :not(svg)) { display:none; }
+}
+.pane > .tide-room[data-room=draft] { display:block; }
+
+/* Centre the column in the pane independently of the lettering and of
+   any space needed to scroll a short pane. */
+.new-composer {
+  position:relative; height:100%; overflow:auto; padding:clamp(var(--sp4),24cqh - 72px,200px) var(--sp4) var(--sp4);
+  display:grid; grid-template-columns:minmax(0,624px); justify-content:center; align-content:start;
+}
+.draft-body { min-width:0; }
+.new-composer .wordmark { width:min(224px,90%); height:46px; margin:0 auto 32px; }
+
+/* The composer is one surface: the prompt is its body and its foot carries the agent, the model, the effort and
+   Start. Keys stand --pad from its edge and its corner is theirs plus that, so the curves run side by side. */
+.composer {
+  --pad:8px; --foot:calc(var(--action-h) + 2 * var(--pad));
+  position:relative; isolation:isolate; min-width:0;
+  border:var(--edge-w) solid transparent; border-radius:calc(var(--r-key) + var(--pad));
+  background:linear-gradient(color-mix(in srgb,var(--pane),#fff 2.5%),var(--pane) 70%) padding-box,var(--action-surface-edge) border-box;
+  box-shadow:var(--surface-shadow);
+}
+.composer .kit-field-box[data-lines] { height:calc(22px + 3 * round(22px * var(--ts),1px)); }
+.composer .kit-field-box[data-lines]::before { content:none; }
+.composer .kit-field-box[data-lines] .kit-field-remaining { visibility:hidden; }
+/* Lines scrolled past the top or the foot thin out inside the padding. */
+.composer .kit-field-box[data-lines] textarea {
+  height:100%; min-height:0; field-sizing:fixed; overflow:auto; font:var(--f-reading); caret-color:var(--fg);
+  padding:14px 17px var(--sp2) 16.5px;
+  mask-image:linear-gradient(transparent,#000 14px,#000 calc(100% - 8px),transparent);
+}
+/* The tooth of the paper: raster at the end far from the text, gone as soon as there is text. */
+.composer-grain {
+  position:absolute; z-index:var(--layer-under); inset:0 0 var(--foot) auto; width:216px; pointer-events:none;
+  border-top-right-radius:calc(var(--r-key) + var(--pad) - var(--edge-w)); background:linear-gradient(var(--fg2) 20%,transparent); opacity:.17;
+  mask-repeat:repeat-y; mask-position:right 0;
+}
+.composer:has(textarea:not(:placeholder-shown)) .composer-grain { opacity:0; }
+.composer-foot { display:flex; align-items:center; gap:var(--sp2); padding:calc(var(--pad) - var(--edge-w)); cursor:text; }
+.composer-foot :is(button,[role=slider]) { cursor:default; }
+.draft-tuning { display:flex; align-items:center; gap:6px; flex:1 1 auto; min-width:0; }
+.draft-go { display:contents; }
+.draft-tuning { grid-area:tuning; } .effort-place { grid-area:effort; } .start-slot { grid-area:start; justify-self:end; }
+.composer-foot .surface-chip { font:var(--f-label); min-width:0; white-space:nowrap; }
+.composer-foot .surface-chip .choice-name { font:inherit; }
+/* A model named after its source shows both or, where that is too long, its own name whole: the source is on the line
+   above, out of sight. The key's hint says all of it. */
+.composer-foot .surface-chip[aria-label=Model] > .choice-name:has(> span) { display:flex; flex-wrap:wrap; align-content:flex-end; justify-content:flex-end; height:1lh; }
+.composer-foot .surface-chip[aria-label=Model] > .choice-name > span { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.composer-foot .surface-chip:disabled > .i { display:block; }
+/* The agent is the one raised key here. The model beside it is a value: flat, a wash under the pointer. */
+.composer-foot .surface-chip[aria-label=Agent] { flex:none; }
+.composer-foot .surface-chip[aria-label=Agent] > .amark { width:16px; height:16px; flex:none; }
+/* One agent and no other to change to: its mark and name, not a key. */
+.draft-tuning[data-only] .surface-chip[aria-label=Agent]:disabled { color:var(--fg); }
+.draft-tuning[data-only] .surface-chip[aria-label=Agent]:disabled > .i { display:none; }
+/* OpenCode's mark is narrower than its square. */
+.draft-tuning[data-agent=opencode] .surface-chip > .amark { --ink-before:-2.75px; --ink-after:-2.75px; }
+.composer-foot .surface-chip[aria-label=Agent] small { margin-left:var(--sp2); font:var(--f-small); color:var(--fg2); }
+.composer-foot .surface-chip[aria-label=Model] { flex:0 1 auto; color:var(--fg2); background:none; box-shadow:none; }
+.composer-foot .surface-chip[aria-label=Model]:enabled:is(:hover,[aria-expanded=true]) { color:var(--fg); background:var(--quiet-hover); transform:none; }
+.composer-foot .surface-chip[aria-label=Model]:enabled:active { background:var(--quiet-down); transform:none; }
+/* Start keeps its room while there is nothing to start. "Sign in", without the shortcut, is the shorter word. */
+.start-slot { display:flex; justify-content:flex-end; flex:none; min-width:78px; min-height:var(--action-h); }
+
+/* The lists of the foot. Their insets sit outside the scrolling rows, so whole rows are seen at both ends. */
+.composer-foot :is(.session-models,.draft-agents) {
+  border-block-width:var(--pad-menu); padding-block:0; mask-image:none;
+  border-block-color:var(--pane); scroll-padding:0; scroll-snap-type:y mandatory; overscroll-behavior:contain;
+}
+.composer-foot :is(.session-models,.draft-agents) > button { scroll-snap-align:start; border-top:0; }
+/* The row the list opened on gives its light to the one under the pointer; its tick says that it is chosen. A row
+   reached by the arrows keeps its own. */
+:is(.composer-foot,.sandbox-deck) .surface-menu:hover > button:focus:not(:hover,:focus-visible) { background:none; }
+.draft-agents.surface-menu { min-width:212px; }
+.draft-agent { display:flex; align-items:center; gap:10px; }
+.draft-agent .amark { width:18px; height:18px; flex:none; }
+.draft-agent small { margin-left:auto; padding-left:var(--sp5); font:var(--f-small); color:var(--fg2); }
+.draft-agents.surface-menu > button:disabled { background:none; color:var(--fg2); opacity:1; }
+
+/* What arrives late is said under the composer, on the line of the prompt's text. Its keys end where Start does. */
+.new-composer :is(.session-status,.session-detail) { display:flex; align-items:center; gap:var(--sp2); min-height:var(--action-h); margin-top:var(--sp2); padding:0 9px 0 18px; }
+.new-composer .session-status { color:var(--fg2); font:var(--f-label); }
+.new-composer .session-status > :first-child { flex:1 1 auto; min-width:0; }
+.new-composer .session-status > .kit-key { flex:none; }
+.new-composer .session-message { margin:0; overflow-x:auto; white-space:nowrap; scrollbar-width:none; }
+.new-composer .session-status > .rt-pane { background:none; }
+.new-composer :is(.session-status,.session-detail) :is(.rt-pane-head,.rt-stage,.rt-pane-foot) { padding-inline:0; }
+.new-composer .session-detail > * { flex:1 1 auto; min-width:0; }
+.new-composer :is(.session-signin-line,.session-error) { margin:0; font:var(--f-label); white-space:pre; overflow:auto; scrollbar-width:none; color:var(--fail); }
+.new-composer .session-signin-rows p { white-space:nowrap; overflow-x:auto; scrollbar-width:none; display:flex; align-items:center; margin:0; font:var(--f-small); }
+/* Locked it steps back by its own colours: see-through it would show the deck that lies under its lower edge. */
+.new-composer[data-locked] .composer {
+  background:linear-gradient(color-mix(in srgb,color-mix(in srgb,var(--pane),#fff 2.5%) 62%,var(--bg)),color-mix(in srgb,var(--pane) 62%,var(--bg)) 70%) padding-box,linear-gradient(180deg,rgb(255 255 255/.093),rgb(255 255 255/.047) 24%,rgb(255 255 255/.037)) border-box;
+}
+.new-composer[data-locked] .composer > :not(.composer-grain) { opacity:.62; }
+.tide-room[data-room=draft] .tide { height:clamp(0px,100% - 420px,35%); }
+.draft-address .machine small { font:var(--f-small); color:var(--fg2); }
+.draft-address .machine small[data-reserve] { display:grid; }
+.draft-address .machine small[data-reserve]::before { content:attr(data-reserve); visibility:hidden; height:0; }
+
+@container (height < 510px) {
+  .new-composer .wordmark { display:none; }
+  .tide-room .new-composer { background:var(--bg); }
+}
+/* No room for one line of keys: who and what above, how hard and Start below. In a pane narrower still the effort has
+   a line of its own, as wide as the composer. */
+@container (width < 656px) {
+  .composer { --foot:calc(2 * var(--action-h) + 3 * var(--pad)); }
+  .composer-foot { display:grid; grid-template:"tuning tuning" auto "effort start" var(--action-h) / minmax(0,1fr) auto; }
+}
+@container (width < 400px) {
+  .composer { --foot:calc(3 * var(--action-h) + 4 * var(--pad)); }
+  .composer-foot { grid-template:"tuning" auto "effort" var(--action-h) "start" var(--action-h) / minmax(0,1fr); }
+  .effort-place { width:auto; }
+}

@@ -1,3 +1,4 @@
+import { Key as ActionKey } from '../kit/key.tsx';
 // Ink, shapes and labels use the same 640 × 400 coordinate space in the editor and exported SVG.
 // “The drawing bar” (the owner, 2026-11-28): the pad draws with the board Pen's own bar and shapes. A shape is a thing
 // of its own: selected by a press, moved by a drag, resized by its grips, recoloured and reweighted from the bar,
@@ -335,10 +336,10 @@ export function ScratchCanvas({ store, pad, palette, swatches, color, setColor, 
       })()}
     </svg>
     {offer && !locked && (history[offer.label === 'Undo' ? 'past' : 'future'].length > 0) &&
-      <button type="button" class="btn board-offer scratch-offer" onPointerEnter={() => setOffer({ ...offer, until: Infinity })}
+      <ActionKey type="button" class="btn board-offer scratch-offer" onPointerEnter={() => setOffer({ ...offer, until: Infinity })}
         onPointerLeave={() => setOffer({ ...offer, until: performance.now() + duration('--t-linger') })}
         onClick={() => travel(offer.label === 'Undo')}>
         <span>{offer.label}</span><kbd>{spell(offer.label === 'Undo' ? '⌘Z' : '⇧⌘Z')}</kbd>
-      </button>}
+      </ActionKey>}
   </div>;
 }

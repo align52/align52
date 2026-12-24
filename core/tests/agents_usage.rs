@@ -117,13 +117,7 @@ fn reports_survive_retries_and_restart_and_expire_at_the_supplied_reset() {
             r#"{"type":"session.step.ended","id":"step","data":{"tokens":{"input":12,"output":2,"reasoning":3,"cache":{"read":4,"write":5}}}}"#,
         ),
     ] {
-        s.w.ok::<call::Put>(&align52_proto::Put {
-            target: align52_proto::PutTarget::Prefs(align52_proto::PrefPatch::Agent(Some(
-                agent.into(),
-            ))),
-            if_rev: None,
-        });
-        let (_, sid, _) = s.launch("Read usage");
+        let (_, sid, _) = s.launch_as("Read usage", Some(agent));
         assert_eq!(s.w.model.session(sid).agent, agent);
         let token = s
             .log()
@@ -217,13 +211,7 @@ fn reports_survive_retries_and_restart_and_expire_at_the_supplied_reset() {
 #[test]
 fn a_turns_end_reads_its_session_on_with_its_sub_agents_and_the_view_draws_it() {
     let mut s = Scene::new("p8turn");
-    s.w.ok::<call::Put>(&align52_proto::Put {
-        target: align52_proto::PutTarget::Prefs(align52_proto::PrefPatch::Agent(Some(
-            "claude".into(),
-        ))),
-        if_rev: None,
-    });
-    let (_, sid, _) = s.launch("Count the tokens");
+    let (_, sid, _) = s.launch_as("Count the tokens", Some("claude"));
     let token = (s.log().launched.into_iter())
         .find(|r| r.session == sid)
         .unwrap()

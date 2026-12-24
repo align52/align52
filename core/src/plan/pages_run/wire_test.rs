@@ -87,6 +87,7 @@ fn a_device_runs_each_interpreter_in_the_shown_project() {
     ] {
         device
             .call::<call::PagesUpload>(&UploadPage {
+                project_id: None,
                 name: file.into(),
                 offset: Offset::ZERO,
                 bytes: source.as_bytes().into(),
@@ -97,6 +98,7 @@ fn a_device_runs_each_interpreter_in_the_shown_project() {
             .call::<call::PagesEdit>(&EditPage {
                 project_id: Some(project_id),
                 edit: PageEdit::Show(ShowPage {
+                    run_reason: None,
                     fresh_name: None,
                     source_path: None,
                     name: Some("laps".into()),
@@ -106,6 +108,9 @@ fn a_device_runs_each_interpreter_in_the_shown_project() {
                     threads: vec![],
                     anchors: vec![],
                     pieces: vec![],
+                    answer: None,
+                    marks: None,
+                    pick_one: None,
                 }),
             })
             .unwrap()
@@ -181,4 +186,191 @@ fn a_device_runs_each_interpreter_in_the_shown_project() {
             Code::Conflict
         );
     }
+}
+
+// Exercise the owner side of the remote protocol on a private local socket.
+// A second CLI process writes via the normal journal without signalling this
+// core. Both a parked list and the next content request must see its edit.
+#[test]
+fn linked_owner_observes_an_independent_show_and_rejects_the_old_revision() {
+    use align52_core::client;
+    use align52_proto::{board::*, *};
+    use std::fs;
+
+    let data = Folder::new("linked-data");
+    let folder = Folder::new("linked-folder");
+    let root = common::known_folder(&folder.0);
+    fs::create_dir_all(root.join(".align52/project")).unwrap();
+    let show = |text: &str| {
+        fs::write(root.join("draft.md"), text).unwrap();
+        let out = Command::new(EXE)
+            .current_dir(&root)
+            .args(["show", "draft.md", "--in", "app", "--as", "draft"])
+            .env("HOME", &root)
+            .env_remove("ALIGN52_DATA")
+            .env_remove("ALIGN52_TOKEN")
+            .env_remove("ALIGN52_SOCKET")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    show("First");
+    let core = Core::start(&data);
+    let id = core
+        .device()
+        .call::<call::ProjectAdd>(&AddProject {
+            id: ProjectId::mint(),
+            folder: root.to_string_lossy().into(),
+            name: None,
+            create: false,
+        })
+        .unwrap()
+        .unwrap();
+    let stream = client::connect(&core.data).unwrap();
+    #[cfg(unix)]
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(20)))
+        .unwrap();
+    let mut host = client::Client::hello(
+        stream,
+        Hello {
+            v: Versions(VERSION, VERSION),
+            role: Role::Host,
+            client: "linked-owner".into(),
+            auth: Some(Auth::Device {
+                device: DeviceId::mint(),
+                key: Secret([9; 32]),
+                register: Some(Register {
+                    name: "host".into(),
+                }),
+            }),
+            abilities: vec![call::HostBoardForward::NAME.as_str().into()],
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let owner = Uuid::now_v7();
+    let origin = Uuid::now_v7();
+    let project = Uuid::now_v7();
+    let member = ProjectId::mint();
+    host.call::<call::RemoteProjectBind>(&ProjectBind {
+        discard_waiting: vec![],
+        project_id: id,
+        owner_project_id: id,
+        member_target: owner,
+        board: ProjectBoard {
+            owner,
+            epoch: 7,
+            project,
+            members: vec![
+                Member {
+                    target: owner,
+                    project_id: id,
+                    checkout: root.to_string_lossy().into(),
+                },
+                Member {
+                    target: origin,
+                    project_id: member,
+                    checkout: "other".into(),
+                },
+            ],
+        },
+    })
+    .unwrap()
+    .unwrap();
+    let apply = |name: &str, args| BoardApply {
+        origin_target: origin,
+        validation: None,
+        forward: BoardForward {
+            project,
+            epoch: 7,
+            request: Uuid::now_v7(),
+            member_project_id: member,
+            actor: BoardActor::Device,
+            approval: None,
+            samples: vec![],
+            checkout: None,
+            upload_group: None,
+            name: name.into(),
+            args,
+        },
+    };
+    let before = host
+        .call::<call::RemoteBoardApply>(&apply("pages.list", json!({})))
+        .unwrap()
+        .unwrap()
+        .result;
+    assert_eq!(before["epoch"], 7);
+    assert_eq!(before["project"], json!(project));
+    let wait = CallId(9123);
+    host.send(&call::RemoteBoardApply::request(
+        wait,
+        &apply("pages.list", json!({"since":before["version"]})),
+    ))
+    .unwrap();
+    common::status(&mut host);
+    show("Later");
+    let after = loop {
+        if let Frame::Control(Control::Reply(reply)) = host.recv().unwrap()
+            && reply.id == wait
+        {
+            break call::RemoteBoardApply::result(reply.outcome)
+                .unwrap()
+                .result;
+        }
+    };
+    assert_ne!(before["version"], after["version"]);
+    let fetch = |index: &serde_json::Value| {
+        apply(
+            "pages.content",
+            json!({"name":"app/draft","version":index["pages"][0]["version"],"offset":0}),
+        )
+    };
+    assert_eq!(
+        host.call::<call::RemoteBoardApply>(&fetch(&before))
+            .unwrap()
+            .unwrap_err()
+            .code,
+        Code::Conflict
+    );
+    let content = host
+        .call::<call::RemoteBoardApply>(&fetch(&after))
+        .unwrap()
+        .unwrap()
+        .result;
+    assert_eq!(content["bytes"], json!(b"Later"));
+    // The host can still receive a status reply on the very same socket
+    // while content is blocked on another process's folder lock.
+    #[cfg(unix)]
+    {
+        let held = fs::File::open(&root).unwrap();
+        held.lock().unwrap();
+        let request = CallId(9124);
+        host.send(&call::RemoteBoardApply::request(request, &fetch(&after)))
+            .unwrap();
+        common::status(&mut host);
+        drop(held);
+        loop {
+            if let Frame::Control(Control::Reply(reply)) = host.recv().unwrap()
+                && reply.id == request
+            {
+                let read = call::RemoteBoardApply::result(reply.outcome).unwrap();
+                assert_eq!(read.result["bytes"], json!(b"Later"));
+                break;
+            }
+        }
+    }
+    let mut stale = fetch(&after);
+    stale.forward.epoch = 6;
+    assert_eq!(
+        host.call::<call::RemoteBoardApply>(&stale)
+            .unwrap()
+            .unwrap_err()
+            .code,
+        Code::Denied
+    );
 }

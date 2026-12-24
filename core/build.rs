@@ -36,6 +36,12 @@ fn embed_windows_resource(version: &str) {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        // Windows otherwise guesses that update-<hash>.exe is an installer.
+        // All integration tests run with the account that invoked Cargo.
+        println!("cargo:rustc-link-arg-tests=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg-tests=/MANIFESTUAC:level='asInvoker'");
+    }
     let mut res = tauri_winres::WindowsResource::new();
     let icon = Path::new("../host/icons/icon.ico");
     if icon.exists() {

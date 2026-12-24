@@ -27,9 +27,10 @@ if args[3] == "host-front" {
     exit(NSRunningApplication(processIdentifier: pid)?.isActive == true ? 0 : 9)
 }
 if ["peer-front", "talk-down", "talk-up"].contains(args[3]) {
-    // Send keys only while our own disposable peer has the keyboard.
+    // A release may reach the fixture host now showing the New session sheet.
     guard args.count == 5, let otherPID = Int32(args[4]),
-          let other = NSRunningApplication(processIdentifier: otherPID), other.isActive,
+          let other = NSRunningApplication(processIdentifier: otherPID),
+          other.isActive || (args[3] == "talk-up" && NSRunningApplication(processIdentifier: pid)?.isActive == true),
           other.executableURL?.standardizedFileURL == URL(fileURLWithPath: args[0]).standardizedFileURL else { exit(9) }
     if args[3] != "peer-front" {
         guard let event = CGEvent(keyboardEventSource: nil, virtualKey: 9, keyDown: args[3] == "talk-down") else { exit(10) }

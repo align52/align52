@@ -13,10 +13,14 @@
 //! Discard, after a Keep that brought all of it into its destination, or
 //! on the core's own account only by commands of git's that refuse when
 //! anything is in it.
-//! And git runs as the person's own would, filters and merge drivers
-//! included, with hooks off, no prompt, and a deadline on every command,
+//! Ordinary isolates use the person's drivers with attributes from their base.
+//! Sandboxes disable filters and external merge drivers. Both disable hooks
+//! and prompts and set a deadline on every command,
 //! whose output goes to files of the core's so that one that outlives a
 //! core that stopped finishes what it began.
+
+mod inspection;
+mod registration;
 
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
@@ -39,6 +43,7 @@ const LOOK: Duration = Duration::from_secs(60);
 const WRITE: Duration = Duration::from_secs(600);
 /// Most bytes kept of what a command prints; it is counted beyond that.
 const OUTPUT: usize = 16 << 20;
+pub(crate) const KEEP_BYTES: u64 = 2 << 30;
 /// Most bytes kept of what a command says went wrong.
 const ERRORS: usize = 16 << 10;
 /// The prefix of every branch this module makes.
@@ -57,7 +62,7 @@ const NO_COMMITS: &str = "the repository has no commits yet, so the run cannot s
 /// for long, the answers in the form this module reads, and untracked
 /// files seen wherever git itself decides whether a worktree is clean.
 /// Hooks go to a folder that never exists, added in [`Git::command`].
-const SETTINGS: [&str; 11] = [
+const SETTINGS: [&str; 12] = [
     "core.fsmonitor=false",
     "core.safecrlf=false",
     "color.ui=false",
@@ -65,6 +70,7 @@ const SETTINGS: [&str; 11] = [
     "gc.auto=0",
     "maintenance.auto=false",
     "submodule.recurse=false",
+    "diff.ignoreSubmodules=all",
     "status.showUntrackedFiles=normal",
     "diff.noprefix=false",
     "diff.mnemonicPrefix=false",
@@ -101,8 +107,13 @@ fn merge_conflict(files: Vec<String>) -> align52_proto::Error {
     error
 }
 
+#[derive(Clone)]
 pub struct Git {
     program: PathBuf,
+    sandbox: bool,
+    attr_source: bool,
+    settings: Vec<String>,
+    attrs: Option<String>,
     /// `<data>/worktrees`, canonical.
     root: PathBuf,
     env: Vec<(String, OsString)>,
@@ -120,9 +131,17 @@ struct Ran {
     err: String,
 }
 
+struct SpawnIo<'a> {
+    stdin: Option<&'a Path>,
+    out: &'a Path,
+    err: &'a Path,
+}
+
 /// A worktree's changes: the files, and the diff when one was asked for.
 #[derive(Default)]
 pub struct Listed {
+    pub oversized: Option<String>,
+    pub notices: Vec<(String, String)>,
     pub files: Vec<ChangedFile>,
     pub diff: Vec<u8>,
     pub size: u64,
@@ -216,12 +235,90 @@ impl Git {
                 root.display()
             ));
         }
-        Ok(Git {
+        let mut git = Git {
             program,
+            sandbox: false,
+            attr_source: false,
+            settings: vec![],
+            attrs: None,
             env: environment(&root),
             root,
             sessions,
-        })
+        };
+        git.attr_source = git
+            .run(
+                &git.root,
+                &["--attr-source=HEAD", "--version"],
+                LOOK,
+                &[],
+                ERRORS,
+            )?
+            .code
+            == Some(0);
+        Ok(git)
+    }
+
+    pub(crate) fn sandbox(data: &Path, repo: &Path, base: &str) -> Result<Self, String> {
+        let mut git = Self::new(data, Vec::new())?;
+        if !git.attr_source {
+            return Err(
+                "Sandbox review requires Git 2.41 or newer to read the base attributes.".into(),
+            );
+        }
+        git.sandbox = true;
+        git.env.push(("GIT_ALLOW_PROTOCOL".into(), "".into()));
+        git.env.push(("GIT_LFS_SKIP_SMUDGE".into(), "1".into()));
+        git.attrs = Some(base.to_owned());
+        git.env.push(("GIT_CONFIG_NOSYSTEM".into(), "1".into()));
+        git.env.push((
+            "GIT_CONFIG_GLOBAL".into(),
+            if cfg!(windows) { "NUL" } else { "/dev/null" }.into(),
+        ));
+        // Read names only, from the person's repository. Refuse includes before
+        // another command could resolve one relative to a linked checkout.
+        let config = git.run(
+            repo,
+            &["config", "--no-includes", "--null", "--name-only", "--list"],
+            LOOK,
+            &[],
+            OUTPUT,
+        )?;
+        if config.code != Some(0) || config.size > OUTPUT as u64 {
+            return Err("Git could not read the sandbox configuration completely.".into());
+        }
+        let names =
+            std::str::from_utf8(&config.out).map_err(|_| "The Git configuration is unreadable.")?;
+        for key in names.split('\0') {
+            if key.starts_with("include.")
+                || key.starts_with("includeif.")
+                || key == "extensions.worktreeconfig"
+            {
+                return Err("Sandbox review requires a repository without Git configuration includes or per-worktree configuration.".into());
+            }
+            if key.starts_with("filter.") {
+                if let Some((_, field)) = key.rsplit_once('.') {
+                    match field {
+                        "clean" | "process" | "smudge" => git.settings.push(format!("{key}=")),
+                        "required" => git.settings.push(format!("{key}=false")),
+                        _ => (),
+                    }
+                }
+            } else if key.starts_with("merge.") && key.ends_with(".driver") {
+                // Refuse an external merge driver instead of executing it.
+                return Err(
+                    "Sandbox review requires a repository without external merge drivers.".into(),
+                );
+            }
+        }
+        git.settings.push("core.filemode=true".into());
+        Ok(git)
+    }
+
+    /// Bind attributes to the recorded start even for ordinary isolated runs.
+    fn at_base(&self, base: &str) -> Self {
+        let mut git = self.clone();
+        git.attrs = Some(base.to_owned());
+        git
     }
 
     /// The worktree a record names, proven to be one this core made: a
@@ -246,6 +343,12 @@ impl Git {
         Ok(self.mine(name))
     }
 
+    /// The folder of the worktree a record names, when it is one this core
+    /// made ([`Git::own`]).
+    pub(crate) fn own_path(&self, w: &Workdir) -> Option<PathBuf> {
+        self.own(w).ok().map(|own| own.path.clone())
+    }
+
     /// The worktree of the name `name`, one the core gives, once it is this
     /// job's turn on it.
     fn mine(&self, name: &str) -> Own {
@@ -266,7 +369,7 @@ impl Git {
         match worktree {
             Worktree::New { name } if named(name) => self.make(repo, &self.mine(name)),
             Worktree::New { name } => Err(format!("{name} is no name Align52 gives a copy")),
-            Worktree::Again { workdir, .. } => self.again(repo, workdir),
+            Worktree::Again { workdir, .. } => self.at_base(&workdir.base).again(repo, workdir),
         }
     }
 
@@ -363,7 +466,7 @@ impl Git {
     fn again(&self, repo: &Path, w: &Workdir) -> Result<Workdir, String> {
         let own = self.own(w)?;
         if own.path.symlink_metadata().is_ok() {
-            if self.on_branch(&own).is_some() {
+            if self.on_branch(repo, &own).is_some() {
                 return Ok(w.clone());
             }
             return Err(format!(
@@ -388,12 +491,158 @@ impl Git {
 
     // Looking.
 
+    /// Only Git's untracked paths, including ignored output. The private
+    /// admin directory and both committed trees protect tracked work even
+    /// when its index entry was removed.
+    pub(crate) fn reclaimable(
+        &self,
+        repo: &Path,
+        w: &Workdir,
+        mut visit: impl FnMut(PathBuf),
+    ) -> Result<(), String> {
+        use std::io::{BufRead, BufReader};
+        let own = self.own(w)?;
+        let record = self
+            .registered_record(repo, &own)
+            .ok_or("The sandbox checkout could not be verified.")?;
+        let env = inside(&record, &own.path);
+        let head = self.run(&own.path, &["symbolic-ref", "HEAD"], LOOK, &env, ERRORS)?;
+        if head.code != Some(0) || text(&head.out) != format!("refs/heads/{}", own.branch) {
+            return Err("The sandbox branch changed.".into());
+        }
+        let deadline = std::time::Instant::now() + LOOK;
+        let names = |args: &[&str], visit: &mut dyn FnMut(PathBuf)| -> Result<bool, String> {
+            let mut child = self
+                .command(&own.path)
+                .args(args)
+                .envs(env.iter().copied())
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            let mut stdout = BufReader::new(child.stdout.take().unwrap());
+            let (done, reading) = mpsc::channel();
+            let waiter = std::thread::spawn(move || {
+                if reading
+                    .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                    .is_err()
+                {
+                    let _ = child.kill();
+                }
+                child.wait()
+            });
+            let mut row = Vec::new();
+            let mut complete = false;
+            while std::time::Instant::now() < deadline {
+                row.clear();
+                match stdout.read_until(0, &mut row) {
+                    Ok(0) => {
+                        complete = true;
+                        break;
+                    }
+                    Ok(_) if row.pop() == Some(0) => visit(bytes_path(&row)),
+                    _ => break,
+                }
+            }
+            drop(stdout);
+            if complete {
+                let _ = done.send(());
+            }
+            drop(done);
+            let status = waiter
+                .join()
+                .map_err(|_| "Git listing stopped.")?
+                .map_err(|e| e.to_string())?;
+            Ok(complete && status.success())
+        };
+        let mut protected = BTreeSet::new();
+        for args in [
+            vec!["ls-files", "--cached", "-z"],
+            vec!["ls-tree", "-rz", "--name-only", &w.base],
+            vec!["ls-tree", "-rz", "--name-only", "HEAD"],
+        ] {
+            if !names(&args, &mut |p| {
+                protected.insert(p);
+            })? {
+                // Keep tracked paths safe if a protection list was interrupted.
+                // The caller can still reclaim oversized files in this verified checkout.
+                return Ok(());
+            }
+        }
+        // A partial untracked list is safe once all three protection lists
+        // are complete. Keep candidates delivered before the deadline.
+        names(&["ls-files", "--others", "-z"], &mut |p| {
+            if !p.ancestors().any(|a| protected.contains(a))
+                && !protected
+                    .range(p.clone()..)
+                    .next()
+                    .is_some_and(|tracked| tracked.starts_with(&p))
+            {
+                visit(p);
+            }
+        })?;
+        Ok(())
+    }
+
+    /// The sandbox core writes its own board in the copy. Restore only that
+    /// reserved directory, including tracked board data, before Git checks
+    /// whether the copy is clean enough to remove without forcing it.
+    pub(crate) fn restore_sandbox_board(&self, repo: &Path, w: &Workdir) -> Result<(), String> {
+        let own = self.own(w)?;
+        let dir = crate::plan::files::DIR;
+        let board = crate::plan::files::path(&own.path, dir).map_err(|e| e.message)?;
+        let tracked = !self
+            .ok(repo, &["ls-tree", "-z", &w.base, "--", dir], LOOK)?
+            .is_empty();
+        if !board.exists() && !tracked {
+            return Ok(());
+        }
+        let status = self
+            .on_branch(repo, &own)
+            .ok_or("The sandbox checkout could not be verified.")?;
+        let work = folder(&own.path);
+        let env = inside(&status.record, &work);
+        let run = |args: &[&str]| {
+            let ran = self.run(&own.path, args, WRITE, &env, ERRORS)?;
+            if ran.code != Some(0) {
+                return Err(failed(args[0], &ran));
+            }
+            Ok(())
+        };
+        run(&["clean", "-fdx", "--", dir])?;
+        if tracked {
+            run(&["restore", "--source", &w.base, "--worktree", "--", dir])?;
+        }
+        Ok(())
+    }
+
+    /// The text the file `rel` has in the commit `rev` of the person's
+    /// repository, as git keeps it; `None` when that commit has no such file,
+    /// or it is no text git can give whole.
+    pub(crate) fn committed(&self, repo: &Path, rev: &str, rel: &str) -> Option<String> {
+        let spec = format!("{rev}:{rel}");
+        let ran = self
+            .run(
+                repo,
+                &["cat-file", "blob", spec.as_str()],
+                LOOK,
+                &[],
+                OUTPUT,
+            )
+            .ok()?;
+        if ran.code != Some(0) || ran.size > OUTPUT as u64 {
+            return None;
+        }
+        String::from_utf8(ran.out).ok()
+    }
+
     /// What a worktree holds against the commit it started from: its files
     /// and lines; whether removing it would lose nothing; and whether the
     /// folder and the branch are both gone.
     pub fn survey(&self, repo: &Path, w: &Workdir) -> Result<Found, String> {
         let own = self.own(w)?;
-        self.look(repo, w, &own)
+        self.at_base(&w.base).look(repo, w, &own)
     }
 
     fn look(&self, repo: &Path, w: &Workdir, own: &Own) -> Result<Found, String> {
@@ -408,9 +657,11 @@ impl Git {
                 ..Found::default()
             });
         }
-        let status = self.on_branch(own);
-        let listed = self.listed(repo, w, own, status.is_some(), None)?;
-        let bare = !here || status.is_some_and(|s| !s.changed && !s.ignored);
+        self.inspect(repo, own)?;
+        let status = self.registered_status(repo, own);
+        let listed = self.listed(repo, w, own, status.as_ref(), None)?;
+        let bare =
+            !here || (listed.files.is_empty() && status.is_some_and(|s| !s.changed && !s.ignored));
         let lines = |f: fn(&ChangedFile) -> Option<u32>| listed.files.iter().filter_map(f).sum();
         Ok(Found {
             files: listed.files.len() as u32,
@@ -426,14 +677,42 @@ impl Git {
     /// it, which names it back. That record is then named to every command
     /// that reads or writes the worktree's index and HEAD ([`inside`]), so
     /// a `.git` changed afterwards sends none of them anywhere else.
-    fn on_branch(&self, own: &Own) -> Option<Status> {
+    fn on_branch(&self, repo: &Path, own: &Own) -> Option<Status> {
+        self.inspect(repo, own).ok()?;
+        self.registered_status(repo, own)
+    }
+
+    fn registered_record(&self, repo: &Path, own: &Own) -> Option<PathBuf> {
         // Relative paths are git's too, from the folder of the file.
         let record = record(&own.path)?;
-        let back = std::fs::read_to_string(record.join("gitdir")).ok()?;
-        let back = std::fs::canonicalize(folder(&record).join(back.trim())).ok()?;
+        let common = self
+            .ok(
+                repo,
+                &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+                LOOK,
+            )
+            .ok()?;
+        if record.parent()?
+            != git_path(&common)
+                .ok()?
+                .canonicalize()
+                .ok()?
+                .join("worktrees")
+        {
+            return None;
+        }
+        let back = linked_path(&record, "gitdir").ok()?;
         if back != std::fs::canonicalize(own.path.join(".git")).ok()? {
             return None;
         }
+        if !self.attr_source {
+            self.legacy_attributes(repo, own, &record).ok()?;
+        }
+        Some(record)
+    }
+
+    fn registered_status(&self, repo: &Path, own: &Own) -> Option<Status> {
+        let record = self.registered_record(repo, own)?;
         let status = self.status(&own.path, folder(&record)).ok()?;
         (status.on == own.branch).then_some(status)
     }
@@ -450,7 +729,7 @@ impl Git {
             "--untracked-files=normal",
             "--ignored",
             "--no-renames",
-            "--ignore-submodules=none",
+            "--ignore-submodules=all",
         ];
         let ran = self.run(dir, &args, LOOK, &inside(&record, &folder(dir)), OUTPUT)?;
         if ran.code != Some(0) {
@@ -489,6 +768,15 @@ impl Git {
         w: &Workdir,
         diff: Option<Option<&str>>,
     ) -> Result<Listed, String> {
+        self.at_base(&w.base).list_at_base(repo, w, diff)
+    }
+
+    fn list_at_base(
+        &self,
+        repo: &Path,
+        w: &Workdir,
+        diff: Option<Option<&str>>,
+    ) -> Result<Listed, String> {
         let own = self.own(w)?;
         // “Packages and workers”. The working copy goes after a clean keep.
         // Review precisely the recorded change, even if the destination moves again.
@@ -498,10 +786,11 @@ impl Git {
                 return Err("Align52 has no saved commit for this result.".into());
             }
             let saved = kept_result(&receipt)?;
-            return self.diffs(repo, &[&saved.before, &saved.after], diff, None);
+            return self.diffs(repo, &[&saved.before, &saved.after], diff, &[]);
         }
-        let tied = self.on_branch(&own).is_some();
-        self.listed(repo, w, &own, tied, diff)
+        self.inspect(repo, &own)?;
+        let tied = self.registered_status(repo, &own);
+        self.listed(repo, w, &own, tied.as_ref(), diff)
     }
 
     /// [`Git::list`], for a worktree known to be tied to its folder or not.
@@ -510,18 +799,29 @@ impl Git {
         repo: &Path,
         w: &Workdir,
         own: &Own,
-        tied: bool,
+        tied: Option<&Status>,
         diff: Option<Option<&str>>,
     ) -> Result<Listed, String> {
-        if tied {
+        if (self.sandbox || !self.attr_source) && tied.is_none() && own.path.exists() {
+            return Err("The Git working copy could not be verified. Reviewing changed attributes requires Git 2.41 or newer.".into());
+        }
+        if let Some(status) = tied {
+            if let Some(path) = self.oversized_change(&own.path, &status.record)? {
+                return Ok(Listed {
+                    oversized: Some(path),
+                    ..Listed::default()
+                });
+            }
             let revs = ["--cached", w.base.as_str()];
-            return self.with_index(&own.path, |index| self.diffs(&own.path, &revs, diff, index));
+            return self.with_index(&own.path, &status.record, |env| {
+                self.diffs(&own.path, &revs, diff, env)
+            });
         }
         if !repo.is_dir() || self.tip(repo, own)?.is_none() {
             return Ok(Listed::default());
         }
         let tip = format!("refs/heads/{}", own.branch);
-        self.diffs(repo, &[w.base.as_str(), tip.as_str()], diff, None)
+        self.diffs(repo, &[w.base.as_str(), tip.as_str()], diff, &[])
     }
 
     fn diffs(
@@ -529,28 +829,32 @@ impl Git {
         dir: &Path,
         revs: &[&str],
         diff: Option<Option<&str>>,
-        index: Option<&Path>,
+        env: &[(&str, &OsStr)],
     ) -> Result<Listed, String> {
-        let env: Vec<_> = (index.map(|i| ("GIT_INDEX_FILE", i.as_os_str())))
-            .into_iter()
-            .collect();
         let args = |more: &[&'static str]| {
             let mut args = vec!["diff", "--no-renames", "--no-ext-diff", "--no-textconv"];
+            if self.sandbox {
+                args.extend(["--text", "--ignore-submodules=none", "--submodule=short"]);
+            }
             args.extend(more);
             args.extend(revs);
             args
         };
         let ran = self.run(
             dir,
-            &args(&["--raw", "--numstat", "-z"]),
+            &args(&["--raw", "--numstat", "--no-abbrev", "-z"]),
             LOOK,
-            &env,
+            env,
             OUTPUT,
         )?;
         if ran.code != Some(0) {
             return Err(failed("diff", &ran));
         }
+        if ran.size > OUTPUT as u64 {
+            return Err("The change list is too large to review completely.".into());
+        }
         let mut listed = Listed {
+            notices: self.collect_review_notices(dir, revs, env, &ran.out),
             files: files(&ran.out),
             ..Listed::default()
         };
@@ -559,7 +863,7 @@ impl Git {
             if let Some(only) = only {
                 patch.extend(["--", only]);
             }
-            let ran = self.run(dir, &patch, LOOK, &env, MAX_DIFF)?;
+            let ran = self.run(dir, &patch, LOOK, env, MAX_DIFF)?;
             if ran.code != Some(0) {
                 return Err(failed("diff", &ran));
             }
@@ -568,23 +872,45 @@ impl Git {
         Ok(listed)
     }
 
+    // Also cover copies awaiting review from before board cleanup. Use the
+    // same selection for the preview index and the actual Keep commit.
+    fn add_all(&self) -> &'static [&'static str] {
+        if self.sandbox {
+            &[
+                "--no-literal-pathspecs",
+                "add",
+                "--all",
+                "--",
+                ".",
+                ":(exclude).align52/project",
+            ]
+        } else {
+            &["add", "--all"]
+        }
+    }
+
     /// Runs `f` with an index of its own holding all of the worktree at
     /// `path`, untracked files too, and removes it afterwards. It starts as
     /// a copy of the worktree's, so only what changed is read again.
     fn with_index<T>(
         &self,
         path: &Path,
-        f: impl FnOnce(Option<&Path>) -> Result<T, String>,
+        record: &Path,
+        f: impl FnOnce(&[(&str, &OsStr)]) -> Result<T, String>,
     ) -> Result<T, String> {
         let index = folder(&self.temporary("index"));
         // Without the copy, adding reads every file instead of what changed.
-        if let Some(record) = record(path) {
-            let _ = std::fs::copy(record.join("index"), &index);
+        if let Err(e) = std::fs::copy(record.join("index"), &index)
+            && self.sandbox
+        {
+            return Err(format!("The review index could not be copied: {e}"));
         }
-        let env = [("GIT_INDEX_FILE", index.as_os_str())];
-        let added = self.run(path, &["add", "--all"], WRITE, &env, ERRORS);
+        let work = folder(path);
+        let mut env = inside(record, &work).to_vec();
+        env.push(("GIT_INDEX_FILE", index.as_os_str()));
+        let added = self.run(path, self.add_all(), WRITE, &env, ERRORS);
         let result = match added {
-            Ok(ran) if ran.code == Some(0) => f(Some(&index)),
+            Ok(ran) if ran.code == Some(0) => f(&env),
             Ok(ran) => Err(failed("add", &ran)),
             Err(e) => Err(e),
         };
@@ -609,6 +935,15 @@ impl Git {
         w: &Workdir,
         title: &str,
     ) -> Result<KeepOutcome, align52_proto::Error> {
+        self.at_base(&w.base).keep_at_base(repo, w, title)
+    }
+
+    fn keep_at_base(
+        &self,
+        repo: &Path,
+        w: &Workdir,
+        title: &str,
+    ) -> Result<KeepOutcome, align52_proto::Error> {
         let own = self.own(w)?;
         if !repo.is_dir() {
             return Err(format!(
@@ -626,28 +961,46 @@ impl Git {
                 "the folder was on no branch (a detached HEAD) when this run started, so there is no branch to keep it into. {by_hand}"
             ).into());
         };
+        self.inspect(repo, &own)?;
         self.tip(repo, &own)?;
         if own.path.symlink_metadata().is_ok() {
-            let Some(status) = self.on_branch(&own) else {
+            let Some(status) = self.registered_status(repo, &own) else {
                 return Err(format!(
                     "{} is no longer the copy on the branch {}: its link to git is gone or changed. Discard it, or take what is in it yourself",
                     own.path.display(),
                     own.branch
                 ).into());
             };
-            let status = if crate::board_permissions::finish_worker(
-                self.root.parent().expect("worktrees has a data folder"),
-                &own.path,
-            )? {
-                self.on_branch(&own).ok_or_else(|| {
+            let status = if !self.sandbox
+                && crate::board_permissions::finish_worker(
+                    self.root.parent().expect("worktrees has a data folder"),
+                    &own.path,
+                )? {
+                self.on_branch(repo, &own).ok_or_else(|| {
                     "The worktree changed while its launch settings were being removed.".to_owned()
                 })?
             } else {
                 status
             };
             pause("commit");
+            if self.sandbox {
+                if let Some(path) = self.oversized_change(&own.path, &status.record)? {
+                    return Err(
+                        format!("The changes exceed 2 GiB. The largest file is {path}.").into(),
+                    );
+                }
+                self.with_index(&own.path, &status.record, |env| {
+                    let tree = self.run(&own.path, &["write-tree"], LOOK, env, ERRORS)?;
+                    if tree.code != Some(0) {
+                        return Err(failed("write-tree", &tree));
+                    }
+                    let tree = text(&tree.out);
+                    self.check_gitlinks(repo, &w.base, &tree)?;
+                    self.check_symlinks(repo, &w.base, &tree)
+                })?;
+            }
             if status.changed {
-                self.commit_all(&own, &status.record, title)?;
+                self.commit_all(&own, &status.record, &w.base, title)?;
             }
         }
         let Some(tip) = self.tip(repo, &own)? else {
@@ -657,6 +1010,17 @@ impl Git {
             )
             .into());
         };
+        if !self.attr_source
+            && self.tree_attributes(repo, &w.base)? != self.tree_attributes(repo, &tip)?
+        {
+            return Err(
+                "Keeping a change to Git attributes requires Git 2.41 or newer."
+                    .to_owned()
+                    .into(),
+            );
+        }
+        self.check_gitlinks(repo, &w.base, &tip)?;
+        self.check_symlinks(repo, &w.base, &tip)?;
         let destination = format!("refs/heads/{to}");
         let Some(head) = self.commit_of(repo, to)? else {
             return Err(format!("the branch {to} is gone. {by_hand}").into());
@@ -709,10 +1073,80 @@ impl Git {
         })
     }
 
+    fn gitlinks(&self, repo: &Path, rev: &str) -> Result<BTreeSet<Vec<u8>>, String> {
+        let ran = self.run(repo, &["ls-tree", "-r", "-z", rev], LOOK, &[], OUTPUT)?;
+        if ran.code != Some(0) || ran.size > OUTPUT as u64 {
+            return Err("The Git tree could not be inspected completely.".to_owned());
+        }
+        Ok(ran
+            .out
+            .split(|&b| b == 0)
+            .filter(|row| row.starts_with(b"160000 "))
+            .map(Vec::from)
+            .collect())
+    }
+
+    fn inspect(&self, repo: &Path, own: &Own) -> Result<(), String> {
+        if self.sandbox && own.path.try_exists().map_err(|e| e.to_string())? {
+            self.repair_registration(repo, &own.path, &own.branch, &[])?;
+        }
+        inspection::inspect(&own.path)?;
+        if let Some(base) = &self.attrs
+            && own.path.exists()
+        {
+            for link in self.gitlinks(repo, base)? {
+                let (_, name) = link.split_at(
+                    link.iter()
+                        .position(|&b| b == b'\t')
+                        .ok_or("Invalid Git tree.")?
+                        + 1,
+                );
+                let name = bytes_path(name);
+                let mut dir = own.path.clone();
+                for part in name.components() {
+                    dir.push(part);
+                    if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+                        break;
+                    }
+                    if dir == own.path.join(&name)
+                        && dir.read_dir().map_err(|e| e.to_string())?.next().is_some()
+                    {
+                        return Err(format!(
+                            "Keep refused the nonempty submodule folder {}.",
+                            name.display()
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn check_gitlinks(&self, repo: &Path, base: &str, tree: &str) -> Result<(), String> {
+        let before = self.gitlinks(repo, base)?;
+        let after = self.gitlinks(repo, tree)?;
+        let difference = after.difference(&before).next().or_else(|| {
+            self.sandbox
+                .then(|| before.difference(&after).next())
+                .flatten()
+        });
+        if let Some(row) = difference {
+            let path = row
+                .splitn(2, |&b| b == b'\t')
+                .nth(1)
+                .ok_or("Invalid Git tree.")?;
+            return Err(format!(
+                "Keep refused the changed submodule at {}.",
+                bytes_path(path).display()
+            ));
+        }
+        Ok(())
+    }
+
     /// Commits everything uncommitted in the worktree on its branch, once
     /// it is clear the worktree is in the middle of nothing. Both commands
     /// are told the record of the worktree that was just proven its own.
-    fn commit_all(&self, own: &Own, record: &Path, title: &str) -> Result<(), String> {
+    fn commit_all(&self, own: &Own, record: &Path, base: &str, title: &str) -> Result<(), String> {
         if let Some(what) = midway(record) {
             return Err(format!(
                 "the copy is in the middle of {what}; finish or abort it in {} first",
@@ -721,12 +1155,19 @@ impl Git {
         }
         let work = folder(&own.path);
         let mut env = inside(record, &work).to_vec();
-        let added = self.run(&own.path, &["add", "--all"], WRITE, &env, ERRORS)?;
+        let added = self.run(&own.path, self.add_all(), WRITE, &env, ERRORS)?;
         if added.code != Some(0) {
             return Err(failed("add", &added));
         }
+        let tree = self.run(&own.path, &["write-tree"], LOOK, &env, ERRORS)?;
+        if tree.code != Some(0) {
+            return Err(failed("write-tree", &tree));
+        }
+        let tree = text(&tree.out);
+        self.check_gitlinks(record, base, &tree)?;
+        self.check_symlinks(record, base, &tree)?;
         let message = format!("{title}\n\nCommitted by Align52 when its changes were kept.\n");
-        env.extend(self.identity(&own.path));
+        env.extend(self.identity(record));
         let commit = ["commit", "--quiet", "--no-verify", "-m", &message];
         let ran = self.run(&own.path, &commit, WRITE, &env, ERRORS)?;
         match ran.code {
@@ -906,11 +1347,27 @@ impl Git {
         ))
     }
 
+    /// Explicit sandbox Discard needs no working-tree inspection, even after a refusal.
+    pub(crate) fn discard_sandbox(
+        &self,
+        repo: &Path,
+        w: &Workdir,
+    ) -> Result<(), align52_proto::Error> {
+        let own = self.own(w)?;
+        let tip = self.tip(repo, &own)?;
+        self.free(&own, true)?;
+        Ok(self.remove(repo, &own, true, tip.as_deref().unwrap_or(&w.base))?)
+    }
+
     /// Discard (design §7): removes the worktree, its uncommitted changes
     /// and its branch, commits that are nowhere else too. The project
     /// folder's files are never touched. Returns whether all of it was in
     /// its destination already, which is then a Keep that only tidied up.
     pub fn discard(&self, repo: &Path, w: &Workdir) -> Result<bool, align52_proto::Error> {
+        self.at_base(&w.base).discard_at_base(repo, w)
+    }
+
+    fn discard_at_base(&self, repo: &Path, w: &Workdir) -> Result<bool, align52_proto::Error> {
         let own = self.own(w)?;
         if w.changes == Changes::Kept {
             self.reverse_kept(repo, w, &own)?;
@@ -923,7 +1380,7 @@ impl Git {
         let kept = match (&tip, &w.destination) {
             (Some(tip), Some(to)) if *tip != w.base => {
                 let here = own.path.symlink_metadata().is_ok();
-                let whole = !here || self.on_branch(&own).is_some_and(|s| !s.changed);
+                let whole = !here || self.on_branch(repo, &own).is_some_and(|s| !s.changed);
                 let to = format!("refs/heads/{to}");
                 // A destination that is gone holds nothing.
                 whole && self.contains(repo, &to, tip).unwrap_or(false)
@@ -937,12 +1394,16 @@ impl Git {
 
     /// A clean copy held open at automatic keep can go when its session exits.
     pub(crate) fn clean_kept(&self, repo: &Path, w: &Workdir) -> Result<(), String> {
+        self.at_base(&w.base).clean_kept_at_base(repo, w)
+    }
+
+    fn clean_kept_at_base(&self, repo: &Path, w: &Workdir) -> Result<(), String> {
         let own = self.own(w)?;
         if own.path.is_dir()
             && let Some(tip) = self.tip(repo, &own)?
             && let Some(to) = &w.destination
             && self.contains(repo, &format!("refs/heads/{to}"), &tip)?
-            && self.on_branch(&own).is_some_and(|s| !s.changed)
+            && self.on_branch(repo, &own).is_some_and(|s| !s.changed)
             && self.free(&own, false).is_ok()
         {
             self.remove(repo, &own, false, &tip)?;
@@ -1032,6 +1493,10 @@ impl Git {
     /// git itself agrees nothing is in it. Otherwise returns what is there
     /// and removes nothing more.
     pub fn tidy(&self, repo: &Path, w: &Workdir) -> Result<Option<Found>, String> {
+        self.at_base(&w.base).tidy_at_base(repo, w)
+    }
+
+    fn tidy_at_base(&self, repo: &Path, w: &Workdir) -> Result<Option<Found>, String> {
         let own = self.own(w)?;
         pause("tidy");
         // In use: it stays as it is, for a later look.
@@ -1078,7 +1543,7 @@ impl Git {
         self.tip(repo, own)?;
         if own.path.symlink_metadata().is_ok() {
             let bare = |s: Status| s.at == at && !s.changed && !s.ignored;
-            if !self.on_branch(own).is_some_and(bare) {
+            if !self.on_branch(repo, own).is_some_and(bare) {
                 return Err(format!("{} holds something", own.path.display()));
             }
         }
@@ -1098,6 +1563,7 @@ impl Git {
                 patiently(|| std::fs::remove_dir_all(&own.path))
                     .map_err(|e| format!("{} could not be removed: {e}", own.path.display()))?;
             } else {
+                inspection::inspect(&own.path)?;
                 let remove = os(&["worktree", "remove"], &own.path, &[]);
                 self.ok(repo, &remove, WRITE)?;
             }
@@ -1227,10 +1693,14 @@ impl Git {
         if !named(name) || dir.parent()?.file_name()? != FOLDER {
             return None;
         }
-        let gitfile = std::fs::read_to_string(dir.join(".git")).ok()?;
-        let admin = dir.join(gitfile.trim().strip_prefix("gitdir: ")?);
-        let back = std::fs::read_to_string(admin.join("gitdir")).ok()?;
-        if Path::new(back.trim()).canonicalize().ok()? != dir.join(".git").canonicalize().ok()? {
+        let admin = record(dir)?;
+        let common = admin.parent()?.parent()?;
+        if admin.parent()?.file_name()? != "worktrees"
+            || common.starts_with(dir.parent()?.canonicalize().ok()?)
+        {
+            return None;
+        }
+        if linked_path(&admin, "gitdir").ok()? != dir.join(".git").canonicalize().ok()? {
             return None;
         }
         if std::fs::read_to_string(admin.join("HEAD")).ok()?.trim()
@@ -1247,15 +1717,10 @@ impl Git {
         }
         // Git also identifies a copy made from a primary checkout when a
         // local run record is unavailable (for example after moving it).
-        let common = std::fs::read_to_string(admin.join("commondir")).ok()?;
-        Some(crate::terminal::folder(
-            admin
-                .join(common.trim())
-                .canonicalize()
-                .ok()?
-                .parent()?
-                .to_owned(),
-        ))
+        if linked_path(&admin, "commondir").ok()? != common || common.file_name()? != ".git" {
+            return None;
+        }
+        Some(crate::terminal::folder(common.parent()?.to_owned()))
     }
 
     /// The one line a command printed, when it succeeded.
@@ -1277,6 +1742,14 @@ impl Git {
         let mut hooks = OsString::from("core.hooksPath=");
         hooks.push(folder(&self.root.join(".no-hooks")));
         command.arg("-c").arg(hooks);
+        if self.attr_source
+            && let Some(base) = &self.attrs
+        {
+            command.arg(format!("--attr-source={base}"));
+        }
+        for setting in &self.settings {
+            command.arg("-c").arg(setting);
+        }
         for setting in SETTINGS {
             command.arg("-c").arg(setting);
         }
@@ -1312,6 +1785,46 @@ impl Git {
         ran
     }
 
+    fn run_with_input(
+        &self,
+        dir: &Path,
+        args: &[impl AsRef<OsStr>],
+        limit: Duration,
+        env: &[(&str, &OsStr)],
+        input: &[u8],
+        keep: usize,
+    ) -> Result<Ran, String> {
+        let (inp, out, err) = (
+            self.temporary("in"),
+            self.temporary("out"),
+            self.temporary("err"),
+        );
+        let write = std::fs::write(&inp, input).map_err(|e| e.to_string());
+        let ran = write.and_then(|()| {
+            self.spawn_with_io(
+                dir,
+                args,
+                limit,
+                env,
+                SpawnIo {
+                    stdin: Some(&inp),
+                    out: &out,
+                    err: &err,
+                },
+            )
+        });
+        let ran = ran.map(|code| Ran {
+            code,
+            out: kept(&out, keep),
+            size: std::fs::metadata(&out).map_or(0, |m| m.len()),
+            err: String::from_utf8_lossy(&kept(&err, ERRORS)).into_owned(),
+        });
+        let _ = std::fs::remove_file(&inp);
+        let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_file(&err);
+        ran
+    }
+
     fn spawn(
         &self,
         dir: &Path,
@@ -1321,14 +1834,39 @@ impl Git {
         out: &Path,
         err: &Path,
     ) -> Result<Option<i32>, String> {
+        self.spawn_with_io(
+            dir,
+            args,
+            limit,
+            env,
+            SpawnIo {
+                stdin: None,
+                out,
+                err,
+            },
+        )
+    }
+
+    fn spawn_with_io(
+        &self,
+        dir: &Path,
+        args: &[impl AsRef<OsStr>],
+        limit: Duration,
+        env: &[(&str, &OsStr)],
+        io: SpawnIo<'_>,
+    ) -> Result<Option<i32>, String> {
         let file = |path: &Path| File::create(path).map_err(|e| e.to_string());
+        let input = match io.stdin {
+            Some(path) => Stdio::from(File::open(path).map_err(|e| e.to_string())?),
+            None => Stdio::null(),
+        };
         let mut child = self
             .command(dir)
             .args(args)
             .envs(env.iter().copied())
-            .stdin(Stdio::null())
-            .stdout(file(out)?)
-            .stderr(file(err)?)
+            .stdin(input)
+            .stdout(file(io.out)?)
+            .stderr(file(io.err)?)
             .spawn()
             .map_err(|e| format!("git could not run: {e}"))?;
         let pid = child.id();
@@ -1423,15 +1961,27 @@ impl Git {
     /// project folder's HEAD holds that commit too.
     fn stray(&self, name: &str) {
         let own = self.mine(name);
-        let common = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
-        let Ok(common) = self.line(&own.path, &common).map(PathBuf::from) else {
+        if inspection::inspect(&own.path).is_err() {
+            return;
+        }
+        let Some(admin) = record(&own.path) else {
             return;
         };
-        if let Ok(Some(tip)) = self.tip(&common, &own)
-            && self.contains(&common, "HEAD", &tip).unwrap_or(false)
+        if admin.starts_with(&self.root) {
+            return;
+        }
+        let Some(common) = admin
+            .parent()
+            .filter(|p| p.file_name() == Some(OsStr::new("worktrees")))
+            .and_then(Path::parent)
+        else {
+            return;
+        };
+        if let Ok(Some(tip)) = self.tip(common, &own)
+            && self.contains(common, "HEAD", &tip).unwrap_or(false)
             && self.free(&own, false).is_ok()
         {
-            let _ = self.spare(&common, &own, &tip);
+            let _ = self.at_base(&tip).spare(common, &own, &tip);
         }
     }
 }
@@ -1441,7 +1991,7 @@ impl Git {
 /// left out, never reading a commit as the one a replacement ref puts in
 /// its place, never looking for a repository above the worktrees' folder,
 /// and with how a person keeps git from their configuration where they did.
-fn environment(root: &Path) -> Vec<(String, OsString)> {
+pub(crate) fn environment(root: &Path) -> Vec<(String, OsString)> {
     let mut env = crate::terminal::environment_of_checks();
     for (key, value) in [
         ("GIT_TERMINAL_PROMPT", "0"),
@@ -1471,6 +2021,26 @@ fn inside<'a>(record: &'a Path, dir: &'a Path) -> [(&'static str, &'a OsStr); 2]
     ]
 }
 
+// Git path files contain unquoted filesystem bytes followed by a line ending.
+fn git_path(line: &[u8]) -> std::io::Result<PathBuf> {
+    let bytes = line
+        .strip_suffix(b"\r\n")
+        .or_else(|| line.strip_suffix(b"\n"))
+        .unwrap_or(line);
+    #[cfg(unix)]
+    return Ok(bytes_path(bytes));
+    #[cfg(not(unix))]
+    std::str::from_utf8(bytes)
+        .map(PathBuf::from)
+        .map_err(std::io::Error::other)
+}
+
+fn linked_path(admin: &Path, file: &str) -> std::io::Result<PathBuf> {
+    folder(admin)
+        .join(git_path(&std::fs::read(admin.join(file))?)?)
+        .canonicalize()
+}
+
 /// Git's record of the worktree at `path`: the folder its `.git` file names.
 pub(crate) fn record(path: &Path) -> Option<PathBuf> {
     checked_record(path).ok().flatten()
@@ -1480,17 +2050,17 @@ pub(crate) fn record(path: &Path) -> Option<PathBuf> {
 // whose Git pointer it temporarily cannot read (“The project's folder”).
 pub(crate) fn checked_record(path: &Path) -> std::io::Result<Option<PathBuf>> {
     let marker = path.join(".git");
-    match std::fs::metadata(&marker) {
-        Ok(m) if m.is_file() => (),
+    match std::fs::symlink_metadata(&marker) {
+        Ok(m) if m.is_file() && m.len() <= 32768 => (),
         Ok(_) => return Ok(None),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     }
-    let link = std::fs::read_to_string(marker)?;
-    let Some(dir) = link.strip_prefix("gitdir:") else {
+    let link = std::fs::read(marker)?;
+    let Some(dir) = link.strip_prefix(b"gitdir: ") else {
         return Ok(None);
     };
-    std::fs::canonicalize(folder(path).join(dir.trim())).map(Some)
+    std::fs::canonicalize(folder(path).join(git_path(dir)?)).map(Some)
 }
 
 /// What a git folder is in the middle of, if anything.
@@ -1552,6 +2122,233 @@ fn kept(path: &Path, keep: usize) -> Vec<u8> {
         let _ = file.take(keep as u64).read_to_end(&mut bytes);
     }
     bytes
+}
+
+impl Git {
+    fn collect_review_notices(
+        &self,
+        dir: &Path,
+        revs: &[&str],
+        env: &[(&str, &OsStr)],
+        out: &[u8],
+    ) -> Vec<(String, String)> {
+        let mut after_links: Option<Result<inspection::LinkMap, String>> = None;
+        let mut noticed_links: BTreeSet<Vec<u8>> = BTreeSet::new();
+        let mut notices = review_notices_with(
+            out,
+            self.sandbox,
+            &mut |oid| self.read_package_blob(dir, oid, env),
+            &mut |path_bytes| {
+                let loaded = after_links.get_or_insert_with(|| {
+                    if revs.first() == Some(&"--cached") {
+                        self.link_map_index(dir, env)
+                    } else if let Some(after) = revs.last() {
+                        self.link_map_tree(dir, after, env)
+                    } else {
+                        Err("Missing revision.".into())
+                    }
+                });
+                let refused = match loaded {
+                    Ok(map) => map.refusal(path_bytes).is_some(),
+                    Err(_) => true,
+                };
+                if refused {
+                    noticed_links.insert(path_bytes.to_vec());
+                }
+                refused
+            },
+        );
+        if let Some(Ok(after_map)) = &after_links {
+            let mut before_links: Option<Result<inspection::LinkMap, String>> = None;
+            let before_rev = if revs.first() == Some(&"--cached") {
+                revs.get(1).copied()
+            } else {
+                revs.first().copied()
+            };
+            for path in after_map.paths() {
+                if noticed_links.contains(path) || after_map.refusal(path).is_none() {
+                    continue;
+                }
+                let previously_bad = match before_rev {
+                    Some(rev) => {
+                        let loaded =
+                            before_links.get_or_insert_with(|| self.link_map_tree(dir, rev, env));
+                        match loaded {
+                            Ok(map) => map.refusal(path).is_some(),
+                            Err(_) => false,
+                        }
+                    }
+                    None => false,
+                };
+                if !previously_bad {
+                    notices.push((
+                        String::from_utf8_lossy(path).into_owned(),
+                        "External link refused".into(),
+                    ));
+                }
+            }
+        }
+        notices
+    }
+}
+
+const PACKAGE_RUN_KEYS: [&str; 7] = [
+    "scripts",
+    "husky",
+    "simple-git-hooks",
+    "gitHooks",
+    "lint-staged",
+    "pre-commit",
+    "bin",
+];
+
+fn extract_package_runs(
+    bytes: &[u8],
+) -> Option<std::collections::BTreeMap<&'static str, serde_json::Value>> {
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let object = value.as_object()?;
+    let mut out = std::collections::BTreeMap::new();
+    for &key in &PACKAGE_RUN_KEYS {
+        if let Some(entry) = object.get(key) {
+            let empty = match entry {
+                serde_json::Value::Null => true,
+                serde_json::Value::Object(map) => map.is_empty(),
+                serde_json::Value::Array(items) => items.is_empty(),
+                _ => false,
+            };
+            if !empty {
+                out.insert(key, entry.clone());
+            }
+        }
+    }
+    Some(out)
+}
+
+fn is_zero_oid(oid: Option<&[u8]>) -> bool {
+    oid.is_none_or(|b| b.is_empty() || b.iter().all(|&c| c == b'0'))
+}
+
+fn package_json_runs_changed(
+    before_mode: Option<&[u8]>,
+    before_oid: Option<&[u8]>,
+    after_mode: Option<&[u8]>,
+    after_oid: Option<&[u8]>,
+    read_blob: &mut impl FnMut(&str) -> Option<Vec<u8>>,
+) -> bool {
+    if after_mode == Some(b"120000") {
+        return true;
+    }
+    let mut load = |mode: Option<&[u8]>, oid: Option<&[u8]>| {
+        if mode == Some(b"000000") || is_zero_oid(oid) {
+            return Ok(std::collections::BTreeMap::new());
+        }
+        if mode == Some(b"120000") {
+            return Err(());
+        }
+        let oid = oid.and_then(|b| std::str::from_utf8(b).ok()).ok_or(())?;
+        let bytes = read_blob(oid).ok_or(())?;
+        extract_package_runs(&bytes).ok_or(())
+    };
+    let after = load(after_mode, after_oid);
+    let before = load(before_mode, before_oid);
+    match (before, after) {
+        (Ok(before), Ok(after)) => before != after,
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+fn review_notices(out: &[u8], sandbox: bool) -> Vec<(String, String)> {
+    review_notices_with(out, sandbox, &mut |_| None, &mut |_| false)
+}
+
+fn review_notices_with(
+    out: &[u8],
+    sandbox: bool,
+    read_package: &mut impl FnMut(&str) -> Option<Vec<u8>>,
+    link_refused: &mut impl FnMut(&[u8]) -> bool,
+) -> Vec<(String, String)> {
+    let mut notices = Vec::new();
+    let mut rows = out.split(|&b| b == 0);
+    while let Some(raw) = rows.next() {
+        if !raw.starts_with(b":") {
+            break;
+        }
+        let Some(path_bytes) = rows.next() else { break };
+        let path = String::from_utf8_lossy(path_bytes).into_owned();
+        let segments: Vec<String> = path.split('/').map(|s| s.to_ascii_lowercase()).collect();
+        let name = segments.last().map(String::as_str).unwrap_or("");
+        let parent = (segments.len() >= 2).then(|| segments[segments.len() - 2].as_str());
+        if matches!(name, ".gitattributes" | ".gitmodules" | ".lfsconfig")
+            || name.starts_with(".gitconfig")
+            || name == "gitconfig"
+            || path.to_ascii_lowercase().ends_with(".config/git/config")
+        {
+            notices.push((path.clone(), "Git settings changed".into()));
+        }
+        if segments
+            .iter()
+            .any(|s| matches!(s.as_str(), ".claude" | ".codex" | ".opencode"))
+            || matches!(name, ".mcp.json" | "opencode.json" | "opencode.jsonc")
+        {
+            notices.push((path.clone(), "Agent settings changed".into()));
+        }
+        if segments
+            .iter()
+            .any(|s| matches!(s.as_str(), ".githooks" | ".husky"))
+            || matches!(
+                name,
+                "lefthook.yml"
+                    | "lefthook.yaml"
+                    | ".lefthook.yml"
+                    | ".lefthook.yaml"
+                    | "lefthook-local.yml"
+                    | "lefthook-local.yaml"
+                    | ".pre-commit-config.yaml"
+                    | ".pre-commit-config.yml"
+                    | ".pnpmfile.cjs"
+                    | "pnpmfile.cjs"
+            )
+        {
+            notices.push((path.clone(), "Hooks changed".into()));
+        }
+        if matches!(name, ".envrc" | ".npmrc" | "makefile" | "gnumakefile")
+            || (parent == Some(".vscode") && matches!(name, "tasks.json" | "settings.json"))
+            || (parent == Some(".cargo") && matches!(name, "config.toml" | "config"))
+        {
+            notices.push((path.clone(), "Runs local commands".into()));
+        }
+        let mut fields = raw[1..].split(|&b| b == b' ');
+        let before = fields.next();
+        let after = fields.next();
+        let before_oid = fields.next();
+        let after_oid = fields.next();
+        if name == "package.json"
+            && package_json_runs_changed(before, before_oid, after, after_oid, read_package)
+        {
+            notices.push((path.clone(), "Package scripts changed".into()));
+        }
+        if sandbox && (before == Some(b"160000") || after == Some(b"160000")) {
+            notices.push((path.clone(), "Submodule change refused".into()));
+        }
+        if after == Some(b"120000") && link_refused(path_bytes) {
+            notices.push((path.clone(), "External link refused".into()));
+        }
+        let after_exec = after == Some(b"100755");
+        if (before == Some(b"100755")) != after_exec {
+            notices.push((
+                path,
+                if after_exec {
+                    "Made executable"
+                } else {
+                    "Executable bit removed"
+                }
+                .into(),
+            ));
+        }
+    }
+    notices
 }
 
 /// The files `git diff --raw --numstat -z` lists, by path.

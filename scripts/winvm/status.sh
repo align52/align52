@@ -2,6 +2,7 @@
 set -eu
 # shellcheck source=common.sh
 source "$(dirname "$0")/common.sh"
+win_host=${ALIGN52_WIN_HOST:?Set ALIGN52_WIN_HOST to the VM SSH alias}
 if running; then
   echo 'Running'
   "$vmrun" checkToolsState "$vmx"

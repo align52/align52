@@ -3,6 +3,7 @@
 // a line on its standard input, one JSON event a line on its output), and quit at the end with its core.
 // `fixture`: the core built with the fixture agent (host/binaries/fixtures), and a project that is a git repository.
 // Library: launch, awake, table.
+require('./fixture-environment.cjs').clearSession();
 const { temporaryFolder, onFixtureExit } = require('./test-folder.cjs');
 const { spawn, execFileSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -264,9 +265,8 @@ async function launch({ exe = RELEASE, fixture = false, isolated = false, fixtur
     // show “Starting…” before it accepts commands. Neither is part of typing a task.
     await event(e => e.event === 'page-ready');
     if (!(await until('workspace', 'window.__ws?.ui.ready', 'true'))) throw new Error('The workspace did not finish startup');
-    await rpc('put', { c: 'prefs', id: 'agent', patch: 'fixture' });
     await rpc('agents.detect', {});
-    if (!(await until('workspace', "__ws.records.prefs.get('agent')?.value === 'fixture' && __ws.records.agents.get('fixture')?.installed", 'true')))
+    if (!(await until('workspace', "__ws.records.agents.get('fixture')?.installed", 'true')))
       throw new Error('The fixture agent did not become available in the workspace');
     await ask('workspace', `(__ws.command('open-workspace'), 1)`);
     const folder = JSON.stringify(fs.realpathSync(project));

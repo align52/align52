@@ -1,0 +1,240 @@
+/* Stage-1 remote environments: Settings › Environments, New session environment picker,
+   first-connection rollout, sign-in prompts, sidebar/tab tags & states, and remote folder picker.
+   Every colour, type role, radius and spacing step comes from tokens.css. */
+
+/* ── Environment marks ──────────────────────────────────────────────────────────────────────────────────────────── */
+.env-mark{display:inline-flex;align-items:center;justify-content:center;flex:none;width:16px;height:16px;color:var(--fg2)}
+.env-mark>.i{width:100%;height:100%}
+.env-mark.env-docker{color:var(--env-docker)}
+.env-mark.env-ubuntu{color:var(--env-ubuntu)}
+.env-mark.env-debian{color:var(--env-debian)}
+
+/* ── Settings › Environments ────────────────────────────────────────────────────────────────────────────────────── */
+.env-pane{display:flex;flex-direction:column;min-width:0;padding:var(--sp2) 0 var(--sp4);container:env-pane/inline-size}
+.env-list{display:grid;grid-template-columns:minmax(max-content,1.9fr) minmax(max-content,1.08fr) minmax(max-content,1fr) minmax(max-content,1.77fr);column-gap:var(--sp3);padding-inline:var(--sp4);overflow-x:auto}
+.env-item,.env-row,.env-head{display:grid;grid-column:1/-1;grid-template-columns:subgrid;margin-inline:calc(-1 * var(--sp4));padding-inline:var(--sp4)}
+.env-item>:is(.settings-fold,.env-removal){contain:inline-size;grid-column:1/-1;min-width:0;margin-inline:calc(-1 * var(--sp4))}
+.env-row,.env-head{position:relative;align-items:center;height:var(--settings-row);white-space:nowrap;color:var(--fg2);font:var(--f-small);box-shadow:inset 0 calc(-1 * var(--hairline)) var(--line)}
+.env-head{height:var(--row-h);font:var(--f-section);box-shadow:none}
+.env-head>span:first-child{text-indent:-.5px}
+@container env-pane (min-width:860px){
+  .env-list{grid-template-columns:minmax(max-content,268px) minmax(max-content,152px) minmax(max-content,140px) minmax(max-content,1fr)}
+}
+.env-item:nth-of-type(odd)>.env-row{background:var(--field-fill)}
+.env-place,.env-installed{display:flex;align-items:center;gap:var(--sp2)}
+.env-place .env-mark{color:var(--fg2)}
+.env-place .env-mark>.i{translate:-1.5px 0}
+.env-place .env-name{font:var(--f-label);color:var(--fg)}
+.env-installed>span{display:flex}
+.env-projects{padding-right:var(--ctl-h)}
+.env-address{padding:var(--sp2) var(--sp4) var(--sp1);font:var(--f-num);color:var(--fg2);white-space:nowrap;overflow-x:auto}
+.env-details{position:absolute;inset:0;width:100%;height:100%;outline-offset:-2px}
+.env-details:is(:hover,[aria-expanded=true]){background:var(--hover)}
+.env-row > .env-rm{position:absolute;right:var(--sp3);top:50%;translate:0 -50%;width:var(--ctl-h);height:var(--ctl-h);color:var(--fg2);opacity:0;pointer-events:none}
+.env-row > .env-rm .i{width:12px;height:12px}
+.env-row:is(:hover,:focus-within) > .env-rm{opacity:.85;pointer-events:auto}
+.env-row > .env-rm:hover{opacity:1;background:var(--line2);color:var(--fg)}
+
+/* Inline removal confirmation band: flat hairlines top and bottom, no nested box. */
+.env-removal{display:flex;flex-direction:column;gap:var(--sp2);padding:var(--sp3) var(--sp4);border-block:var(--hairline) solid var(--line2);background:var(--raised)}
+.env-removal-main{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:var(--sp2) var(--sp3);min-width:0}
+.env-removal-id{display:inline-flex;overflow-x:auto;align-items:center;gap:var(--sp2);min-width:0}
+.env-removal-id .env-name{font:var(--f-label);color:var(--fg);white-space:nowrap}
+.env-removal-id .env-addr{font:var(--f-num);color:var(--fg2);white-space:nowrap}
+.env-removal-tail{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:var(--sp2) var(--sp3);margin-left:auto;min-width:0}
+.env-removal-note{overflow-x:auto;white-space:nowrap;font:var(--f-small);color:var(--fg2)}
+.env-removal-acts{display:flex;align-items:center;gap:var(--sp2);flex-wrap:wrap}
+@container env-pane (max-width:720px){
+  .env-removal-tail{width:100%;justify-content:space-between}
+  .env-removal-acts{margin-left:auto}
+}
+.env-removal-err{font:var(--f-small);color:var(--fail)}
+
+.env-add-group{display:flex;align-items:center;min-height:var(--settings-row);margin-top:var(--sp3);padding:var(--sp1) var(--sp4)}
+
+.env-discover{display:flex;flex-direction:column;min-width:0;margin-top:var(--sp1)}
+.env-discover-loading{padding:var(--sp2) var(--sp4)}
+.env-found-list{display:grid;min-width:0}
+.env-found{display:grid;grid-template-columns:18px minmax(72px,1fr) 168px minmax(96px,1.3fr) 14px;align-items:center;gap:var(--sp3);width:100%;height:var(--settings-row);padding:0 var(--sp4);border-top:var(--hairline) solid var(--line);font:var(--f-small);color:var(--fg);text-align:left;white-space:nowrap}
+.env-found:hover{background:var(--hover)}
+.env-found:active{background:var(--sel)}
+.env-found .env-name{min-width:0;overflow:hidden;text-overflow:ellipsis;font:var(--f-label);color:var(--fg)}
+.env-found .env-source{min-width:0;overflow:hidden;text-overflow:ellipsis;font:var(--f-small);color:var(--fg2)}
+.env-found .env-addr{min-width:0;overflow:hidden;text-overflow:ellipsis;font:var(--f-num);color:var(--fg2);font-variant-numeric:tabular-nums}
+.env-found > .i{width:12px;height:12px;color:var(--fg3);justify-self:end}
+.env-found-note{margin:0;padding:var(--sp2) var(--sp4);font:var(--f-small);color:var(--fg2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+.env-manual{border-top:var(--hairline) solid var(--line);margin-top:var(--sp1)}
+.env-manual-toggle{display:flex;align-items:center;gap:var(--sp2);width:100%;height:var(--settings-row);padding:0 var(--sp4);font:var(--f-small);color:var(--fg2);white-space:nowrap}
+.env-manual-toggle:hover{background:var(--hover);color:var(--fg)}
+.env-manual-toggle > .i{width:12px;height:12px;color:var(--fg3)}
+.env-manual-body{display:flex;flex-direction:column;gap:var(--sp2);padding:0 var(--sp4) var(--sp3)}
+.env-manual-inline{display:flex;align-items:center;gap:var(--sp2);min-width:0}
+.env-ssh-field{flex:1 1 200px;min-width:0}
+.env-manual-err{font:var(--f-small);color:var(--fail)}
+
+@container env-pane (max-width:520px){
+  .env-found{grid-template-columns:18px minmax(72px,1fr) minmax(96px,1.2fr) 14px;gap:var(--sp2)}
+  .env-found .env-source{display:none}
+}
+@container env-pane (max-width:360px){
+  .env-found{grid-template-columns:18px minmax(0,1fr) 14px}
+  .env-found .env-addr{display:none}
+}
+
+/* ── New session: environment picker (only rendered when > 1 environment exists) ────────────────────────────────── */
+.session-env-group{display:grid;border-top:var(--hairline) solid var(--line)}
+.session-env-group:not([data-open]){border-bottom:var(--hairline) solid var(--line)}
+.session-env-group > .kit-row-surface + .kit-row-surface{border-top:0}
+.session-menu .session-env-head{justify-content:flex-start}
+.session-menu .session-env-value{margin-left:auto;font:var(--f-num);color:var(--fg2);flex:none}
+.session-menu .session-env-head > .i{flex:none;width:12px;height:12px;color:var(--fg3);transition:transform var(--t-fast) var(--ease)}
+.session-menu .session-env-head[aria-expanded=true] > .i{transform:rotate(90deg)}
+.session-menu .session-env-option{padding-left:var(--sp5)}
+.session-menu .session-env-option.chosen{background:var(--sel);color:var(--fg)}
+.session-menu .session-env-check{margin-left:auto;display:inline-flex;color:var(--fg2);flex:none}
+.session-menu .session-env-check .i{width:14px;height:14px}
+
+/* ── Quiet environment tag on remote sidebar rows and remote tabs ───────────────────────────────────────────────── */
+.env-tag{display:inline-flex;align-items:center;flex:none;max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 var(--sp1);background:var(--fill);border:var(--hairline) solid var(--line);border-radius:var(--r1);font:var(--f-num);color:var(--fg2)}
+.row.s.told[data-remote-state]{padding-right:var(--sp2)}
+.srow:is(:hover,:focus-within)>.row.s .env-tag{visibility:hidden}
+.row.s.told .s-head{display:flex;align-items:baseline;justify-content:space-between;gap:var(--sp1);min-width:0}
+.row.s.told .s-head .task{flex:1 1 auto;min-width:0;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row.s.offline{opacity:.58}
+.row.s.offline > .st[data-s=asks] path{fill:var(--asks)!important}
+.srow[data-target] .row.s:is(.offline,.sel) .told-facts{color:var(--fg)}
+.env-offline-facts{display:flex;align-items:baseline;gap:var(--sp2);min-width:0;overflow:hidden;white-space:nowrap;font:var(--f-cap);color:var(--fg2)}
+.env-offline-facts > span{flex:none}
+.env-offline-facts > .env-last-seen{min-width:0;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto}
+.tab .env-tag{margin-left:var(--sp1)}
+
+/* ── In-pane remote views: first rollout, sign-in prompts, missing agent ────────────────────────────────────────── */
+.rt-pane{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:auto;background:var(--bg);color:var(--fg)}
+.rt-pane-head{display:flex;align-items:center;gap:var(--sp2);flex:none;height:var(--bar-h);padding:0 var(--sp4);border-bottom:var(--hairline) solid var(--line);white-space:nowrap}
+.rt-pane-name{font:var(--f-title);color:var(--fg);min-width:0;overflow:hidden;text-overflow:ellipsis}
+.rt-pane-addr{margin-left:auto;font:var(--f-num);color:var(--fg2);flex:none}
+
+.rt-stages{display:flex;flex-direction:column;min-width:0}
+.rt-stage{display:grid;grid-template-columns:24px minmax(96px,1fr) minmax(96px,1fr) 16px;align-items:center;gap:var(--sp3);height:var(--settings-row);margin:0 var(--sp4);border-bottom:var(--hairline) solid var(--line);white-space:nowrap}
+.rt-stage:last-child{border-bottom:0}
+.rt-num{font:var(--f-num);color:var(--fg3);font-variant-numeric:tabular-nums}
+.rt-stage-name{font:var(--f-label);color:var(--fg);min-width:0;overflow:hidden;text-overflow:ellipsis}
+.rt-stage-detail{font:var(--f-num);color:var(--fg2);min-width:0;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.rt-stage-mark{display:inline-grid;place-items:center;width:16px;height:16px;color:var(--fg2)}
+.rt-stage-mark .i{width:14px;height:14px}
+.rt-pane-foot{display:flex;align-items:center;gap:var(--sp2);padding:var(--sp3) var(--sp4)}
+/* A fill's stop: the key and what it means, in one row; the sentence gives way to an ellipsis, in full on hover. */
+.rt-fill-stop .key{flex:none}
+.rt-fill-means{min-width:0;font:var(--f-small);color:var(--fg2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rt-fail-body{display:flex;flex-direction:column;gap:var(--sp2);padding:var(--sp4)}
+
+.rt-prompt-body{display:flex;flex-direction:column;align-items:flex-start;padding:var(--sp4);max-width:520px;width:100%}
+.rt-prompt-label{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--f-label);color:var(--fg)}
+.rt-pane .rt-prompt-field{width:100%;margin-top:var(--sp2)}
+.rt-finger{margin-top:var(--sp2);max-width:100%;overflow-x:auto;font:var(--f-num);color:var(--fg2);white-space:nowrap;-webkit-user-select:text;user-select:text}
+.rt-meaning{margin-top:var(--sp2);font:var(--f-small);color:var(--fg2);text-wrap:pretty}
+.rt-prompt-err{margin-top:var(--sp2);font:var(--f-small);color:var(--fail)}
+.rt-actions{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp2);margin-top:var(--sp4)}
+
+
+.rt-missing{flex-direction:row;align-items:flex-start;gap:var(--sp3);padding:var(--sp5) var(--sp4)}
+.rt-missing-body{display:flex;flex-direction:column;min-width:0}
+.rt-missing-title{font:var(--f-title);color:var(--fg)}
+.rt-missing-sub{margin-top:var(--sp1);font:var(--f-small);color:var(--fg2)}
+/* Setting an agent up: its mark at the offer, the command behind “Show what will run”, and the strip under the
+   installer's terminal. */
+.rt-missing-mark{display:inline-grid;place-items:center;flex:none;width:24px;height:24px}
+.rt-missing-mark .amark{width:20px;height:20px}
+.rt-cmd{display:flex;align-items:center;gap:var(--sp2);max-width:min(100%,640px);margin-top:var(--sp3);padding:var(--sp3);background:var(--well);border-radius:var(--r2);box-shadow:inset 0 0 0 var(--hairline) var(--line);font:var(--f-code);color:var(--fg);white-space:pre;overflow-x:auto;-webkit-user-select:text;user-select:text}
+.rt-cmd-p{color:var(--fg2);-webkit-user-select:none;user-select:none}
+.rt-cmd+.rt-meaning{margin-top:var(--sp2)}
+.rt-setup .meta .loading-spinner{flex:none}
+.rt-connecting{display:flex;align-items:center;padding:var(--sp5) var(--sp4)}
+
+/* ── Remote folder picker sheet ─────────────────────────────────────────────────────────────────────────────────── */
+.rf-title{display:inline-flex;align-items:center;gap:var(--sp2);min-width:0}
+.rf-addr{font:var(--f-num);color:var(--fg2);white-space:nowrap}
+.rf-sheet{display:flex;flex-direction:column;min-width:0;border-top:var(--hairline) solid var(--line)}
+.rf-nav{display:flex;align-items:center;gap:var(--sp2);min-width:0;padding:var(--sp2) var(--sp4);border-bottom:var(--hairline) solid var(--line)}
+.rf-up{flex:none;gap:var(--sp1);padding:0 var(--sp2)}
+.rf-up-icon{display:inline-flex;transform:rotate(180deg)}
+.rf-up-icon .i{width:12px;height:12px}
+.rf-crumbs{display:flex;align-items:center;gap:var(--sp1);min-width:0;overflow-x:auto;white-space:nowrap}
+.rf-crumb-item{display:inline-flex;align-items:center;gap:var(--sp1);flex:none}
+.rf-sep{font:var(--f-num);color:var(--fg3)}
+.rf-crumb{height:var(--ctl-h);padding:0 var(--sp1);border-radius:var(--r1);font:var(--f-num);color:var(--fg2);white-space:nowrap}
+.rf-crumb:hover{background:var(--hover);color:var(--fg)}
+.rf-crumb.current{color:var(--fg)}
+.rf-filter-bar{display:flex;align-items:center;gap:var(--sp2);padding:var(--sp2) var(--sp4);border-bottom:var(--hairline) solid var(--line)}
+.rf-filter-field{flex:1 1 auto;min-width:0}
+.rf-body{display:flex;flex-direction:column;height:calc(5 * var(--settings-row));overflow:auto}
+.rf-sheet[data-naming] :is(.rf-list,.rf-empty){opacity:.42;pointer-events:none}
+.rf-sheet[data-naming] .rf-row:disabled{opacity:1}
+.sheet:has(.rf-sheet) :is(.sh-f,.sh-r){flex-wrap:nowrap;min-width:0}
+.sheet:has(.rf-sheet) .sh-r .key{flex-shrink:1}
+.sheet:has(.rf-sheet) .sh-r .key>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.sheet:has(.rf-sheet[data-naming]) .sh-r{width:100%;justify-content:space-between}
+.sheet:has(.rf-sheet[data-naming]) .sh-r kbd.keycap{display:inline-grid}
+.rf-body .rf-refusal{flex:none;order:1;margin-top:auto;padding-block:var(--sp2)}
+.rf-refusal>[role=alert],.rf-empty{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rf-loading,.rf-empty,.rf-error{padding:var(--sp4);font:var(--f-small);color:var(--fg2)}
+.rf-note{margin:0;padding:var(--sp2) var(--sp4);font:var(--f-small);color:var(--fg2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rf-list{display:grid;min-width:0;overflow:auto}
+.rf-row{display:grid;grid-template-columns:16px minmax(0,1fr) 14px;align-items:center;gap:var(--sp2);width:100%;height:var(--settings-row);padding:0 var(--sp4);font:var(--f-label);color:var(--fg);text-align:left;white-space:nowrap}
+.rf-row:hover{background:var(--hover)}
+.rf-row:active,.rf-row.sel{background:var(--sel)}
+.rf-row > .i:first-child{width:14px;height:14px;color:var(--fg2)}
+.rf-row > .i:last-child{width:12px;height:12px;color:var(--fg3);justify-self:end}
+.rf-name{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.rf-more{font:var(--f-small);color:var(--fg2)}
+
+.srow[data-target]>.row.s.told{padding-right:var(--sp2)}
+
+.session-sheet .session-environment{display:flex;align-items:center;gap:var(--sp2);padding-inline:var(--sp4);padding-bottom:var(--sp2)}
+.session-places:not([data-stacked]) .session-environment{flex:1;min-width:0;padding-block:0}
+.session-places:not([data-stacked]) .session-environment>.surface-chip:first-child{flex:0 1 auto;min-width:0}
+.session-sheet .session-environment>.surface-chip:first-child{flex:none}
+.session-sheet .session-environment .session-entry{display:flex;align-items:center;gap:var(--sp2)}
+.srow[data-target] .s-head{display:grid;grid-template-columns:minmax(0,max-content) minmax(0,1fr);justify-content:start}
+.srow[data-target] .s-head .env-tag{justify-self:end;max-width:100%;border:0;background:transparent;color:var(--fg3)}
+.env-agent{display:grid;grid-template-columns:minmax(108px,1fr) minmax(0,2fr);align-items:center;gap:var(--sp2);padding:var(--sp1) var(--sp4);border-top:var(--hairline) solid var(--line);white-space:nowrap}
+.env-missing{grid-column:1/-1;color:var(--fg2);font:var(--f-small)}
+.env-agent .agent-command{margin:0;min-width:0}
+.env-agent .ag-note[data-sign=failed]{grid-column:1/-1;min-width:0;margin:0 0 var(--sp1);color:var(--asks);font:var(--f-small);white-space:normal;overflow-wrap:anywhere;-webkit-user-select:text;user-select:text}
+.env-agent .agent-name{min-width:0;overflow:hidden;text-overflow:ellipsis}
+
+/* What runs on an environment (environments-pane.tsx, EnvironmentLife): one line each, nothing wraps. */
+.env-life>p{margin:0;padding:var(--sp1) var(--sp4);color:var(--fg2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.env-life>[data-sign=failed]{padding:var(--sp1) var(--sp4)}
+.env-session{display:grid;grid-template-columns:minmax(0,1fr) max-content max-content;align-items:center;gap:var(--sp2);padding:var(--sp1) var(--sp4);border-top:var(--hairline) solid var(--line);white-space:nowrap}
+.env-session-name{display:flex;align-items:center;gap:var(--sp2);min-width:0;overflow:hidden}
+.env-session-name b{min-width:0;overflow:hidden;text-overflow:ellipsis;font-weight:inherit}
+.env-session-state{color:var(--fg3)}
+.env-life-acts{display:flex;justify-content:flex-end;padding:var(--sp1) var(--sp4)}
+.env-life-ask{border-top:var(--hairline) solid var(--line);padding-block:var(--sp1)}
+.env-life-ask>p,.env-removed>p,.env-removed-list>p{margin:0;padding:var(--sp1) var(--sp4);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.env-life-ask>p:first-child{color:var(--fg)}
+.env-life-ask>.env-removal-acts,.env-removed>.env-removal-acts{display:flex;justify-content:flex-end;gap:var(--sp2);padding:var(--sp1) var(--sp4)}
+.env-removed{margin-top:var(--sp2);border:var(--hairline) solid var(--line);border-radius:var(--r2,6px)}
+.env-removed-toggle{display:flex;align-items:center;gap:var(--sp1);padding:var(--sp1) var(--sp4);color:var(--fg2);cursor:default}
+.env-removed-list>p{color:var(--fg3)}
+
+
+/* The host and computer outlines sit inside their 16 px view boxes. */
+.session-environment .kit-key > .env-mark:has([data-icon=computer]){--ink-before:-1.4px;--ink-after:-1.4px}
+.session-environment .kit-key > .env-mark:has([data-icon=host]){--ink-before:-1.65px;--ink-after:-1.65px}
+
+/* The host reports completed layers, never a reliable total. Each adds one cell.
+   Only a ready image fills the row. The count remains legible even in a short row. */
+.rt-stage-detail:has(.rt-transfer){position:relative;line-height:24px}
+.rt-transfer,.rt-stage-detail:has(.rt-transfer[data-fresh])::before{position:absolute;bottom:0;left:0;height:3px;max-width:100%;background:repeating-linear-gradient(90deg,var(--ice) 0 3px,transparent 3px 4px)}
+.rt-transfer[data-fresh]{animation:transfer-cells var(--t-settle-short) var(--ease)}
+.rt-stage-detail:has(.rt-transfer[data-fresh])::before{content:"";width:var(--counted)}
+@keyframes transfer-cells{from{opacity:0}to{opacity:1}}
+
+.machine-reason{display:flex;align-items:center;justify-content:space-between;gap:var(--sp3);padding:var(--sp2) var(--sp4);font:var(--f-small);white-space:normal;overflow-wrap:anywhere}
+.machine-reason .kit-key{flex:none}
+:is(.pm,.places-menu,.session-folders) .rt-prompt{white-space:normal;flex:none}
+:is(.places-menu,.session-folders) .machine-reason{flex-wrap:wrap}
+:is(.places-menu,.session-folders) .rt-actions{flex-wrap:wrap}

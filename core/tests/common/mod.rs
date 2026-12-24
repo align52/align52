@@ -7,12 +7,11 @@
 use align52_core::client::{self, Client};
 use align52_proto::call::{self, Call, Code, Error};
 use align52_proto::{
-    Answer, Ask, AskKey, Auth, CallId, Capture, Change, Collection, Control, Data, DeviceId, Empty,
-    Event as Said, FixtureClock, FixtureLog, Frame, Glance, Hello, Identity, OpenTerminal, Outcome,
-    Place, Project, ProjectId, Question, QuestionId, QuestionKind, Refuse, Register, Request,
-    ResultId, Retire, Role, Route, Secret, Session, SessionEvent, SessionId, Set, Source,
-    StartTerminal, Status, StreamId, Subscribe, Terminal, TerminalId, Thought, ThoughtId, Time,
-    TurnResult, VERSION, Versions, When,
+    Ask, Auth, CallId, Capture, Change, Collection, Control, Data, DeviceId, Empty, Event as Said,
+    FixtureClock, FixtureLog, Frame, Glance, Hello, Identity, OpenTerminal, Outcome, Place,
+    Project, ProjectId, Question, QuestionId, Refuse, Register, Request, ResultId, Retire, Role,
+    Route, Secret, Session, SessionEvent, SessionId, Set, Source, StartTerminal, Status, StreamId,
+    Subscribe, Terminal, TerminalId, Thought, ThoughtId, Time, TurnResult, VERSION, Versions, When,
 };
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
@@ -125,12 +124,16 @@ impl AsRef<Path> for Folder {
 pub struct Core {
     child: Child,
     pub data: PathBuf,
-    _watchdog: Watchdog,
+    watchdog: Watchdog,
     /// The last lines the core wrote after `ready`.
     pub said: client::Said,
 }
 
 impl Core {
+    pub fn progress(&self) {
+        self.watchdog.progress();
+    }
+
     /// A core whose idle delay is long enough never to matter.
     pub fn start(data: impl AsRef<Path>) -> Core {
         Self::start_with(data, &[])
@@ -155,7 +158,7 @@ impl Core {
         serve.args(["--idle-ms", "600000"]);
         let (child, said) = client::start_said(serve).unwrap();
         Core {
-            _watchdog: Watchdog::patient(&child, patience, said.clone()),
+            watchdog: Watchdog::patient(&child, patience, said.clone()),
             child,
             data: data.to_owned(),
             said,
@@ -221,7 +224,7 @@ impl Core {
         let (child, said) = client::start_said(serve).unwrap();
         note(&format!("core {} started", child.id()));
         Core {
-            _watchdog: Watchdog::patient(&child, patience, said.clone()),
+            watchdog: Watchdog::patient(&child, patience, said.clone()),
             child,
             data: data.to_owned(),
             said,
@@ -279,13 +282,7 @@ impl Core {
             .hello_with(Versions(VERSION, VERSION), Some(auth))
             .unwrap();
         assert_eq!(c.welcome.identity, Identity::Session);
-        Agent {
-            c,
-            events: 0,
-            asked: Vec::new(),
-            early: Vec::new(),
-            next: 1000,
-        }
+        Agent { c, events: 0 }
     }
 
     /// A device watching every collection.
@@ -670,11 +667,6 @@ pub struct Agent {
     pub c: Client,
     /// The id of the last event sent; unique in the test, as a hook's own ids are.
     events: usize,
-    /// Asks sent and not answered yet, by request key.
-    asked: Vec<(String, CallId)>,
-    /// Replies that came before they were looked for.
-    early: Vec<(CallId, Outcome)>,
-    next: u32,
 }
 
 impl Agent {
@@ -735,59 +727,19 @@ impl Agent {
         });
     }
 
-    /// `session.hook_prompt` for a confirm question, without waiting for the reply.
+    /// Reports a question in the agent's terminal.
     pub fn ask(&mut self, request: &str, prompt: &str) {
         self.ask_with(confirm(request, prompt));
     }
 
-    pub fn ask_with(&mut self, ask: Ask) {
-        let id = CallId(self.next);
-        self.next += 1;
-        self.asked.push((ask.request.clone(), id));
-        let payload = json!({"id":ask.request, "kind":"question","question":ask,"wait":true});
-        self.c
-            .send(&call::SessionHookPrompt::request(id, &payload.to_string()))
-            .unwrap();
-    }
-
-    /// The reply to the ask sent with this key: the answer, or why there is none.
-    pub fn reply(&mut self, request: &str) -> Result<Answer, Error> {
-        let at = (self.asked.iter())
-            .position(|(r, _)| r == request)
-            .expect("no such ask pending");
-        let (_, id) = self.asked.remove(at);
-        if let Some(i) = self.early.iter().position(|(c, _)| *c == id) {
-            return call::SessionHookPrompt::result(self.early.remove(i).1);
-        }
-        loop {
-            match self.c.recv().unwrap() {
-                Frame::Control(Control::Reply(reply)) if reply.id == id => {
-                    return call::SessionHookPrompt::result(reply.outcome);
-                }
-                Frame::Control(Control::Reply(reply)) => self.early.push((reply.id, reply.outcome)),
-                other => panic!("unexpected {other:?}"),
-            }
-        }
+    /// Reports a custom question in the agent's terminal.
+    pub fn ask_with(&mut self, question: Ask) {
+        self.say(Said::Question { question });
     }
 
     /// Everything this connection sent before has been handled.
     pub fn sync(&mut self) {
         self.c.call::<call::CoreStatus>(&Empty {}).unwrap().unwrap();
-    }
-
-    /// `session.hook_prompt` and its reply.
-    pub fn ask_now(&mut self, ask: Ask) -> Result<Answer, Error> {
-        let request = ask.request.clone();
-        self.ask_with(ask);
-        self.reply(&request)
-    }
-
-    pub fn received(&mut self, request: &str) -> Result<(), Error> {
-        let key = AskKey {
-            request: request.into(),
-            undelivered: false,
-        };
-        self.c.call::<call::SessionHookReceipt>(&key).unwrap()
     }
 
     /// A call by name with any arguments.
@@ -858,9 +810,7 @@ pub fn dropped(c: &mut Client) {
 pub fn confirm(request: &str, prompt: &str) -> Ask {
     Ask {
         request: request.into(),
-        kind: QuestionKind::Confirm,
         prompt: prompt.into(),
-        detail: None,
         source: None,
     }
 }
@@ -874,7 +824,6 @@ pub fn code(outcome: Outcome) -> Code {
 
 pub fn typed(id: ThoughtId, text: &str) -> Capture {
     Capture {
-        local_server: None,
         id,
         text: text.into(),
         strokes: Vec::new(),
@@ -885,6 +834,7 @@ pub fn typed(id: ThoughtId, text: &str) -> Capture {
         session_id: None,
         agent: None,
         model: None,
+        effort: None,
         current: None,
         view: None,
         auto: false,
@@ -978,6 +928,17 @@ pub fn path_with(first: &Path) -> String {
     let inherited = std::env::var_os("PATH").unwrap_or_default();
     let dirs = std::iter::once(first.to_owned()).chain(std::env::split_paths(&inherited));
     std::env::join_paths(dirs).unwrap().into_string().unwrap()
+}
+
+/// A folder as the core keeps it, and as the app therefore names it in a
+/// board's members: canonical, and on Windows without the `\\?\` a canonical
+/// path begins with there.
+pub fn known_folder(folder: &Path) -> PathBuf {
+    let path = folder.canonicalize().unwrap();
+    match path.to_str().and_then(|p| p.strip_prefix(r"\\?\")) {
+        Some(plain) if cfg!(windows) => plain.into(),
+        _ => path,
+    }
 }
 
 /// What a terminal shows, without escapes and line ends.
@@ -1284,12 +1245,17 @@ impl Scene {
 
     /// What the fixture launcher and host were asked so far.
     pub fn log(&mut self) -> FixtureLog {
+        self.log_as(None)
+    }
+
+    fn log_as(&mut self, agent: Option<&str>) -> FixtureLog {
         let script = align52_proto::FixtureScript {
             route: self.route.clone(),
             refuse: self.refuse.clone(),
             unrecordable: false,
             pause: self.pause,
             agent: self.agent.clone(),
+            record_as: agent.map(str::to_owned),
         };
         self.w.ok::<call::FixtureScript>(&script)
     }
@@ -1318,8 +1284,14 @@ impl Scene {
     /// A thought launched after its hold, with the stand-in agent of its
     /// session connected, ready and in its first turn.
     pub fn launch(&mut self, text: &str) -> (ThoughtId, SessionId, Agent) {
-        let t = self.capture(text);
+        self.launch_as(text, None)
+    }
 
+    pub fn launch_as(&mut self, text: &str, agent: Option<&str>) -> (ThoughtId, SessionId, Agent) {
+        if agent.is_some() {
+            self.log_as(agent);
+        }
+        let t = self.capture(text);
         assert_eq!(self.w.model.status(t), Status::Working);
         let s = self.w.model.thought(t).session_id.unwrap();
         let mut agent = self.agent(s);

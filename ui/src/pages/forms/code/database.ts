@@ -186,7 +186,7 @@ function dbmlRef(s: Syntax, start: number, end: number, relations: Relation[], i
 
 function readDbml(s: Syntax, relations: Relation[]): Table[] {
   const tables = [];
-  const aliases = new Map<string, string>();
+  const tableNames = new Map<string, string>();
   const end = s.tokens.length;
   for (let i = 0; i < end; i = s.next(i)) {
     const keyword = s.at(i).toLowerCase();
@@ -209,7 +209,7 @@ function readDbml(s: Syntax, relations: Relation[]): Table[] {
     const table = qualified(s, i + 1, end);
     let open = table.next;
     if (s.at(open).toLowerCase() === 'as') {
-      aliases.set(unquote(s.at(open + 1)), table.name);
+      tableNames.set(unquote(s.at(open + 1)), table.name);
       open += 2;
     }
     if (s.at(open) === '[') open = s.next(open);
@@ -252,8 +252,8 @@ function readDbml(s: Syntax, relations: Relation[]): Table[] {
     i = close;
   }
   for (const relation of relations) {
-    relation.from = aliases.get(relation.from) ?? relation.from;
-    relation.to = aliases.get(relation.to) ?? relation.to;
+    relation.from = tableNames.get(relation.from) ?? relation.from;
+    relation.to = tableNames.get(relation.to) ?? relation.to;
   }
   return tables;
 }

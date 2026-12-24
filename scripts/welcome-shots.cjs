@@ -3,7 +3,7 @@
 // records and a disposable browser, including for the folder picker.
 const fs = require('node:fs');
 const path = require('node:path');
-const { chromium } = require('playwright');
+const engine = require('./check-browser.cjs');
 const { serve, open } = require('./motion-pages.cjs');
 const { scene } = require('./instrument-fixtures.cjs');
 const { projects } = require('./projects-fixtures.cjs');
@@ -24,7 +24,7 @@ const settle = (page, ms = 700) => page.waitForTimeout(ms);
 
 async function main() {
   const server = await serve(path.resolve(__dirname, '../ui/dist'));
-  const browser = await chromium.launch({ headless: true });
+  const browser = await engine.launch({ headless: true });
   try {
     // ——— A first start: the welcome in the empty window ———
     let page = await open(browser, { label: 'workspace', records: speech(projects('first-agents')), url: server.url, dpr: 2 });
@@ -44,7 +44,7 @@ async function main() {
     s = await state(page);
     expect(s.title === 'Your agents' && s.marks === 1, 'Skip opens the agents step');
     await shot(page, '2-agents');
-    expect(await page.getByRole('radiogroup', { name: 'New tasks start with' }).count() === 0, 'the default task agent is set in Settings');
+    expect(await page.getByRole('radiogroup', { name: 'New tasks start with' }).count() === 0, 'Welcome has no default-agent setting');
     await page.locator('#wc-go').click();
     await settle(page, 400);
     s = await state(page);
@@ -58,8 +58,8 @@ async function main() {
     s = await state(page);
     expect(!s.welcome && s.empty && await page.locator('.empty-window .key').evaluate(b=>b===document.activeElement), 'Escape leaves Welcome with Open a folder focused');
     await shot(page,'6-empty-window');
-    await page.evaluate(()=>__ws.open({kind:'settings',at:'about'}));
-    await page.getByRole('button',{name:'Show again'}).click();
+    await page.evaluate(()=>__ws.open({kind:'settings',at:'general'}));
+    await page.getByRole('button',{name:'Show welcome again'}).click();
     await settle(page, 400);
     s = await state(page);
     expect(s.welcome && s.title !== '', `Settings reopens the welcome ("${s.title}")`);
@@ -102,17 +102,18 @@ async function main() {
     await ready(page);
     await page.evaluate(() => ((window.__ws.ui.sheet = { kind: 'settings', at: 'agents' }), window.__motion.redraw()));
     await settle(page, 900);
-    const lettered = await page.evaluate(() => [...document.querySelectorAll('.line.ag')].map((l) => [l.dataset.agent, l.querySelector('.amark text')?.textContent ?? null]).filter(([, t]) => t));
+    const lettered = await page.evaluate(() => [...document.querySelectorAll('.agent-entry')].map((l) => [l.dataset.agent, l.querySelector('.amark text')?.textContent ?? null]).filter(([, t]) => t));
     console.log(`     lettered still: ${JSON.stringify(lettered)}`);
     await page.locator('.sheet').screenshot({ path: path.join(out, '7-agents-marks.png') });
-    await page.evaluate(() => ((window.__ws.ui.sheet = { kind: 'settings', at: 'about' }), window.__motion.redraw()));
+    await page.evaluate(() => ((window.__ws.ui.sheet = { kind: 'settings', at: 'general' }), window.__motion.redraw()));
     await settle(page, 400);
+    await page.getByRole('button',{name:'Read licences'}).click();
     const about = await page.locator('.set-pane').innerText();
-    expect(/Welcome/.test(about) && /Show again/.test(about) && about.includes('Product names and marks belong to their makers.') && !about.includes('·'), 'Settings › About has "Welcome" with "Show again" and the line on product names and marks');
-    await page.locator('.set-pane .set:has(> .t:text-is("Welcome")) .btn').click();
+    expect(/Welcome/.test(about) && /Show welcome again/.test(about) && about.includes('Product names and marks belong to their makers.') && !about.includes('·'), 'Settings › General has "Welcome" with "Show welcome again" and the line on product names and marks');
+    await page.locator('.set-pane .set:has(> .t:text-is("Welcome")) .kit-key').click();
     await settle(page, 400);
     s = await state(page);
-    expect(s.welcome && !(await page.locator('.sheet').count()), '"Show again" shows the welcome');
+    expect(s.welcome && !(await page.locator('.sheet').count()), '"Show welcome again" shows the welcome');
     await page.context().close();
   } finally {
     await browser.close();

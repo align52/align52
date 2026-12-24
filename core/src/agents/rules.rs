@@ -217,7 +217,7 @@ impl Rules {
                 i += if takes { 2 } else { 1 };
                 continue;
             }
-            if arg.starts_with('-') && arg.len() >= 2 {
+            if arg.starts_with('-') && arg.as_bytes().get(1).is_some_and(u8::is_ascii) {
                 let short = &arg[..2];
                 if short == "-i" && arg.len() > 2 {
                     let val = arg[2..].strip_prefix('=').unwrap_or(&arg[2..]);
@@ -336,7 +336,7 @@ fn parse_args(args: &[String]) -> Vec<ParsedArg<'_>> {
                 });
                 i += 1;
             }
-        } else if arg.starts_with('-') && arg.len() >= 2 {
+        } else if arg.starts_with('-') && arg.as_bytes().get(1).is_some_and(u8::is_ascii) {
             let short = &arg[..2];
             if VALUE_OPTIONS.contains(&short) || short == "-r" {
                 if arg.len() > 2 {
@@ -633,6 +633,9 @@ mod tests {
         let agy = rules("agy");
         assert!(agy.interactive(&words(&[])));
         assert!(agy.interactive(&words(&["--mode", "plan"])));
+        assert!(!agy.interactive(&words(&["login", "--no-browser"])));
+        assert!(!agy.interactive(&words(&["login", "--status"])));
+        assert!(!agy.interactive(&words(&["logout"])));
         assert!(!agy.interactive(&words(&["usage"])));
         assert!(!agy.interactive(&words(&["usage", "--json"])));
         assert!(!agy.interactive(&words(&["conversations", "list"])));

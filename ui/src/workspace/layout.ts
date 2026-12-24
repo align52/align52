@@ -2,12 +2,18 @@
 // tree the page stores in the project's `layouts` record and reads back; the core never reads
 // it. Every function is pure: it returns a new layout and leaves its argument as it was.
 
+import type { TabPlace } from './places.ts';
+
 /** A surface: its tabs (terminal ids) and the one shown. */
 export type Pane = { id: string; tabs: string[]; active: string | null };
 /** Two parts side by side (`x`) or one above the other (`y`); `ratio` is the first's share in percent. */
 export type Split = { id: string; axis: 'x' | 'y'; ratio: number; first: Node; second: Node };
 export type Node = Pane | Split;
 export type Layout = {
+  /** A preference of this project, kept with the tabs across restarts. */
+  boardHidden?: boolean;
+  /** Tabs launched on another checkout must wait for that checkout's records at startup. */
+  places?: Record<string, TabPlace>;
   tree: Node | null;
   /** The pane the keyboard and the toolbar act on. */
   selected: string | null;
@@ -71,6 +77,7 @@ export function normalize(raw: unknown): Layout {
   const l = empty();
   if (!raw || typeof raw !== 'object') return l;
   const r = raw as Record<string, unknown>;
+  if (r.boardHidden === true) l.boardHidden = true;
   const seen = new Set<string>();
   const ids = new Set<string>();
   const id = (v: unknown) => {
@@ -128,6 +135,15 @@ export function normalize(raw: unknown): Layout {
   l.background = Array.isArray(r.background)
     ? [...new Set(r.background.filter((t): t is string => typeof t === 'string' && !seen.has(t)))]
     : [];
+  if (r.places && typeof r.places === 'object') {
+    for (const [tab, raw] of Object.entries(r.places)) {
+      if ((!seen.has(tab) && !l.background.includes(tab)) || !raw || typeof raw !== 'object') continue;
+      const { target, project_id, checkout } = raw as Partial<TabPlace>;
+      if (typeof target === 'string' && target && typeof project_id === 'string' && project_id && typeof checkout === 'string' && checkout) {
+        (l.places ??= {})[tab] = { target, project_id, checkout };
+      }
+    }
+  }
   if (r.sizes && typeof r.sizes === 'object')
     for (const [k, v] of Object.entries(r.sizes)) if (typeof v === 'number' && v >= 8 && v <= 40) l.sizes[k] = Math.round(v);
   return l;
@@ -243,12 +259,13 @@ export function move(l: Layout, tab: string, to: string, at: { before?: string; 
   return out;
 }
 
-/** Sets a split's ratio, kept between 10 and 90 percent. 50 balances it. */
+/** Sets a split's ratio, kept between 10 and 90 percent. 50 balances it. A thousandth of a percent is kept, so a
+ *  divider stands where the pointer let it go (a whole percent is up to 15 pixels of a wide window). */
 export function resize(l: Layout, split: string, ratio: number): Layout {
   const out = edit(l);
   const walk = (n: Node | null): void => {
     if (!n || isPane(n)) return;
-    if (n.id === split) n.ratio = Math.round(clamp(ratio, MIN_RATIO, MAX_RATIO));
+    if (n.id === split) n.ratio = Math.round(clamp(ratio, MIN_RATIO, MAX_RATIO) * 1000) / 1000;
     walk(n.first);
     walk(n.second);
   };
@@ -311,6 +328,7 @@ export function intoWindow(l: Layout, window: string, view: Layout): Layout {
   out = edit(out);
   out.background = view.background.filter((t) => !mine.has(t));
   out.sizes = { ...view.sizes };
+  if (view.places) out.places = { ...out.places, ...view.places };
   if (view.tree) out.windows[window] = { tree: structuredClone(view.tree), selected: view.selected, focus: view.focus };
   else delete out.windows[window];
   return forgetPlaces(out);
@@ -321,12 +339,19 @@ export function settle(l: Layout): Layout {
   const here = new Set([...tabs(l), ...l.background]);
   let out = l;
   for (const t of awayTabs(l)) if (here.has(t)) out = leaveWindow(out, t, true);
-  return out === l ? l : forgetPlaces(out);
+  return out === l && !out.places ? l : forgetPlaces(out);
 }
 
-/** Places of tabs no tab window holds any more. */
+/** Drop saved launch locations and window positions once their tabs are gone. */
 function forgetPlaces(l: Layout): Layout {
   const away = new Set(awayTabs(l));
+  if (l.places) {
+    const placed = new Set([...away, ...tabs(l), ...l.background]);
+    if (Object.keys(l.places).some(id => !placed.has(id))) {
+      const remaining = Object.entries(l.places).filter(([id]) => placed.has(id));
+      l = { ...l, places: remaining.length ? Object.fromEntries(remaining) : undefined };
+    }
+  }
   if (Object.keys(l.from).every((t) => away.has(t))) return l;
   return { ...l, from: Object.fromEntries(Object.entries(l.from).filter(([t]) => away.has(t))) };
 }
@@ -518,9 +543,62 @@ export function ratioAt(d: { axis: 'x' | 'y'; area: Rect }, at: { x: number; y: 
   return ((pos - gap / 2) / Math.max(1, across - gap)) * 100;
 }
 
-/** “The workspace”: project layouts each own one Project tab. Its name cannot collide
- * with a terminal or preview UUID. Restoring it never selects a different pane. */
+// A project's main window has at most one Project tab across all its panes.
 export const PROJECT = 'project';
+// New without a destination is the vacant project's local starting point.
+export const VACANT = 'new';
+export const isEmptyTab = (id: string) => id === VACANT || id.startsWith('new:');
+
+export function arrangeBoard(l: Layout, available: boolean): Layout {
+  const here = available && windowOf(l, PROJECT) === undefined;
+  let next = withProject(l, here && !l.boardHidden);
+  if (!next.tree && here && l.boardHidden) return open(next, VACANT);
+  if (paneOf(next, VACANT) && !next.places?.[VACANT] && tabs(next).length > 1) next = close(next, VACANT);
+  return next;
+}
+
+export function hideBoard(l: Layout): Layout {
+  return arrangeBoard({ ...l, boardHidden: true }, true);
+}
+
+export function showBoard(l: Layout): Layout {
+  if (windowOf(l, PROJECT)) return l;
+  return open(arrangeBoard({ ...l, boardHidden: undefined }, true), PROJECT);
+}
+
+/** Resolve the shortcut on the visible layout, before any competing window's edit is replayed. */
+export function boardShortcut(l: Layout): 'hide' | 'show' {
+  return selectedPane(l)?.active === PROJECT ? 'hide' : 'show';
+}
+
+export function toggleBoard(l: Layout, previous?: string, action = boardShortcut(l)): Layout {
+  if (action === 'show') return showBoard(l);
+  const hidden = hideBoard(l);
+  return previous && paneOf(hidden, previous) ? open(hidden, previous) : hidden;
+}
+
+/** A launch takes New's exact position, even between two other tabs. */
+export function launchTab(l: Layout, id: string, into?: string, replace?: string | null, place?: TabPlace): Layout {
+  // The draft can move, or the person can select another tab while the service starts.
+  const pane = (replace && paneOf(l,replace)) || findPane(l, into) || selectedPane(l);
+  const old = replace === undefined ? pane?.active : replace;
+  const next = open(l, id, pane?.id);
+  if (place) {
+    const { target, project_id, checkout } = place;
+    (next.places ??= {})[id] = { target, project_id, checkout };
+  }
+  if (old && isEmptyTab(old) && pane?.tabs.includes(old) && selectedPane(next)?.id === pane.id) {
+    if (next.places) delete next.places[old];
+    // The terminal can arrive in an earlier snapshot than the agent session.
+    const filled = paneOf(next, id)!;
+    filled.tabs = pane.tabs.filter(tab => tab !== id).map(tab => tab === old ? id : tab);
+    if (replace) {
+      if (pane.active !== old) filled.active = pane.active;
+      next.selected = l.selected;
+    }
+  }
+  return next;
+}
 export const PAGE_PREFIX = 'page:';
 export const pageTab = (address: string) => PAGE_PREFIX + address;
 export const isPageTab = (id: string) => id.startsWith(PAGE_PREFIX);

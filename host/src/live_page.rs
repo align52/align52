@@ -27,6 +27,7 @@ pub(crate) enum Action {
         visible: bool,
     },
     Server {
+        preview_id: Option<align52_proto::PreviewId>,
         address: String,
         bounds: Bounds,
         #[serde(default = "default_true")]
@@ -126,10 +127,57 @@ mod platform {
 
     pub(crate) fn apply(window: &WebviewWindow, run: String, action: Action) -> Result<(), String> {
         let label = window.label();
-        if let Action::Server { address, bounds, visible } = action {
+        if let Action::Server { address, bounds, visible, preview_id } = action {
+            use tauri::Manager;
+            let targets = &window.state::<crate::Host>().targets;
+            if let Some(id) = preview_id {
+                let proxy = targets.preview_surface(label, id, &address).ok_or("The environment preview closed.")?;
+                let origin = tauri::Url::parse(&address).map_err(|e| e.to_string())?;
+                let view =
+                    server_view(window, origin.clone(), bounds.rect()?, visible, true, proxy.as_ref(), Some(&run))?;
+                #[cfg(target_os = "macos")]
+                {
+                    use tauri::Emitter;
+                    use wry::WebViewExtMacOS;
+                    let rules = window
+                        .state::<crate::Host>()
+                        .core
+                        .get()
+                        .ok_or("The workspace is starting.")?
+                        .data
+                        .join("frames");
+                    std::fs::create_dir_all(&rules).map_err(|e| e.to_string())?;
+                    let rule_store = tempfile::tempdir_in(rules).map_err(|e| e.to_string())?;
+                    let rule_dir = rule_store.path().to_owned();
+                    let wk = view.webview();
+                    let handle = objc2::rc::Retained::as_ptr(&wk).cast_mut().cast();
+                    let owner = window.clone();
+                    let event = format!("page-preview-{run}");
+                    crate::native::confine(handle, &crate::frames::preview_rules(&origin), &rule_dir, move |ok| {
+                        let _store = &rule_store;
+                        if ok {
+                            use objc2_foundation::{NSString, NSURLRequest, NSURL};
+                            if let Some(url) = NSURL::URLWithString(&NSString::from_str(origin.as_str())) {
+                                unsafe {
+                                    wk.loadRequest(&NSURLRequest::requestWithURL(&url));
+                                }
+                            }
+                        } else {
+                            let _ = owner.emit(&event, serde_json::json!({"kind":"error","value":"WebKit could not isolate the environment preview."}));
+                        }
+                    });
+                }
+                #[cfg(windows)]
+                view.load_url(&address).map_err(|e| e.to_string())?;
+                OPEN.with_borrow_mut(|views| views.insert((label.into(), run), view));
+                return Ok(());
+            }
+            if targets.target(label).is_some() {
+                return Err("Choose a registered environment preview.".into());
+            }
             let address = align52_proto::dev_address(&address).ok_or("Enter a local preview address with a port.")?;
             let origin = tauri::Url::parse(&address).map_err(|e| e.to_string())?;
-            let view = server_view(window, origin, bounds.rect()?, visible)?;
+            let view = server_view(window, origin, bounds.rect()?, visible, false, None, None)?;
             view.load_url(&address).map_err(|e| e.to_string())?;
             OPEN.with_borrow_mut(|views| views.insert((label.into(), run), view));
             return Ok(());
@@ -166,26 +214,47 @@ mod platform {
         })
     }
 
-    fn server_view(window: &WebviewWindow, origin: tauri::Url, rect: Rect, visible: bool) -> Result<WebView, String> {
+    fn server_view(
+        window: &WebviewWindow,
+        origin: tauri::Url,
+        rect: Rect,
+        visible: bool,
+        remote: bool,
+        proxy: Option<&crate::targets::preview_proxy::PreviewProxy>,
+        run: Option<&str>,
+    ) -> Result<WebView, String> {
         #[cfg(target_os = "macos")]
         let builder = {
             use wry::{WebViewBuilderExtDarwin, WebViewBuilderExtMacos};
-            WebViewBuilder::new()
-                .with_allow_link_preview(false)
-                .with_webview_configuration(crate::native::live_page_configuration(true)?)
+            WebViewBuilder::new().with_allow_link_preview(false).with_webview_configuration(if remote {
+                crate::native::preview_configuration(&origin, proxy)?
+            } else {
+                crate::native::live_page_configuration(true)?
+            })
         };
         #[cfg(windows)]
-        let mut context = {
+        let (mut context, profile) = {
             use tauri::Manager;
-            wry::WebContext::new(Some(
-                window.app_handle().path().app_local_data_dir().map_err(|e| e.to_string())?.join("dev-server-view"),
-            ))
+            let data = window.app_handle().path().app_local_data_dir().map_err(|e| e.to_string())?;
+            let profile = if remote {
+                let root = data.join("preview-profiles");
+                std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+                Some(tempfile::tempdir_in(root).map_err(|e| e.to_string())?)
+            } else {
+                None
+            };
+            let folder = profile.as_ref().map_or_else(|| data.join("dev-server-view"), |p| p.path().to_owned());
+            (wry::WebContext::new(Some(folder)), profile)
         };
         #[cfg(windows)]
         let builder = {
             use wry::WebViewBuilderExtWindows;
             WebViewBuilder::new_with_web_context(&mut context)
-                .with_additional_browser_args("--disable-background-networking --disable-features=FileSystemAccessAPI")
+                .with_additional_browser_args(match proxy {
+                    Some(proxy) => format!("--proxy-server=http://127.0.0.1:{} --proxy-bypass-list=\"<-loopback>\" --disable-quic --force-webrtc-ip-handling-policy=disable_non_proxied_udp --disable-background-networking --dns-prefetch-disable --disable-features=FileSystemAccessAPI",proxy.port),
+                    None if remote => format!("--proxy-server=http://127.0.0.1:{} --proxy-bypass-list=\"<-loopback>;127.0.0.1:{}\" --disable-quic --force-webrtc-ip-handling-policy=disable_non_proxied_udp --disable-background-networking",origin.port().unwrap(),origin.port().unwrap()),
+                    None => "--disable-background-networking --disable-features=FileSystemAccessAPI".into(),
+                })
                 .with_browser_accelerator_keys(false)
                 .with_default_context_menus(false)
         };
@@ -201,13 +270,28 @@ mod platform {
             .with_download_started_handler(|_, _| false)
             .build_as_child(window)
             .map_err(|e| e.to_string())?;
+        let report = run.map(|run| {
+            use tauri::Emitter;
+            let event = format!("page-preview-{run}");
+            let owner = window.clone();
+            Box::new(move || {
+                let _ = owner.emit(&event, serde_json::json!({"kind":"error", "value":"The environment preview could not load its address or verify its certificate."}));
+            }) as Box<dyn Fn()>
+        });
         #[cfg(target_os = "macos")]
         {
             crate::native::close_live_file_panel(&view);
-            crate::native::dev_navigation(&view, origin);
+            let tls_name = proxy.filter(|_| origin.scheme() == "https").map(|p| p.tls_name.clone());
+            crate::native::dev_navigation(&view, origin, !remote, tls_name, report);
         }
         #[cfg(windows)]
-        crate::native::close_live_page_network(&view, Some(origin)).map_err(|e| e.to_string())?;
+        {
+            if let Some(profile) = profile {
+                crate::native::remove_preview_profile_on_exit(&view, profile).map_err(|e| e.to_string())?;
+            }
+            crate::native::close_live_page_network(&view, Some(origin), remote, proxy, report)
+                .map_err(|e| e.to_string())?;
+        }
         Ok(view)
     }
 
@@ -303,7 +387,7 @@ mod platform {
         #[cfg(target_os = "macos")]
         crate::native::close_live_file_panel(&view);
         #[cfg(windows)]
-        crate::native::close_live_page_network(&view, None).map_err(|e| e.to_string())?;
+        crate::native::close_live_page_network(&view, None, false, None, None).map_err(|e| e.to_string())?;
         Ok(view)
     }
 }

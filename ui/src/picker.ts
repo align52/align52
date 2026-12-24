@@ -1,20 +1,23 @@
-// “Twelve rules of craft”, Origin and Timing. A picker grows from its key,
+// “Twelve rules of craft”, Origin and Timing. A picker opens at its key,
 // stays on the chosen side while filtering, and scrolls within the free room.
 import { useLayoutEffect, useRef } from 'preact/hooks';
 import { nextFrame } from './frame.ts';
-import { motionAllowed, timing, token } from './motion/timing.ts';
+import { token } from './motion/timing.ts';
 
-export const topPicker = () => [...document.querySelectorAll<HTMLElement>('[data-picker]:popover-open:not([inert])')].at(-1);
+export const topPicker = () => [...document.querySelectorAll<HTMLElement>('[data-picker]:popover-open:not([inert], [inert] *)')].at(-1);
 
-export function cycleTab(e: KeyboardEvent, root: HTMLElement, allButtons = true) {
-  const controls = [...root.querySelectorAll<HTMLElement>('button,input,textarea,select,a[href],[tabindex],[contenteditable=true]')]
-    .filter(el => (el.tabIndex >= 0 || allButtons && el.matches('button')) && !el.matches(':disabled,[aria-disabled=true]') && !el.closest('[inert]') &&
+export function cycleTab(e: KeyboardEvent, root: HTMLElement | HTMLElement[], allButtons = true, mode: 'cycle' | 'step' = 'cycle') {
+  const roots = Array.isArray(root) ? root : [root];
+  const controls = roots.flatMap(el => [...el.querySelectorAll<HTMLElement>('button,input,textarea,select,a[href],[tabindex],[contenteditable=true]')])
+    .filter(el => (el.tabIndex >= 0 || allButtons && el.matches('button')) && !el.matches(':disabled,[aria-disabled=true]:not([data-tells])') && !el.closest('[inert]') &&
       el.getClientRects().length && getComputedStyle(el).visibility === 'visible');
   const i = controls.indexOf(document.activeElement as HTMLElement);
+  // Use step for views that share the window's tab order.
+  if (mode === 'step' && (i < 0 || (e.shiftKey ? i === 0 : i === controls.length - 1))) return;
   const next = e.shiftKey ? (i <= 0 ? controls.length - 1 : i - 1) : (i + 1) % controls.length;
   e.preventDefault();
   e.stopImmediatePropagation();
-  (controls[next] ?? root).focus({focusVisible:true});
+  (controls[next] ?? roots[0])?.focus({focusVisible:true});
 }
 
 // The inert copy keeps the last painted shortcuts when focus goes to the opener.
@@ -36,7 +39,7 @@ export function departingFace(live: HTMLElement) {
         el.style.setProperty(property,style.getPropertyValue(property));
     }
   }
-  // Each open popover has its own top-layer face during its fold.
+  // A dismissed sheet never keeps a floating menu.
   copy.querySelectorAll('[popover]').forEach(el => el.remove());
   // Scroll offsets become writable when the copy joins the document.
   if (scrolled.length) queueMicrotask(() => {
@@ -45,50 +48,60 @@ export function departingFace(live: HTMLElement) {
   copy.inert = true;
   copy.removeAttribute('role');
   copy.setAttribute('aria-hidden', 'true');
-  const style = getComputedStyle(live);
-  copy.style.transform = style.transform;
-  copy.style.opacity = style.opacity;
   return copy;
 }
 
-// Each key can interrupt its own fold without disturbing another pane's menu.
-const folds = new WeakMap<HTMLElement,HTMLElement>();
+// Measure the largest set of rows before the first paint, including fractional borders.
+// The viewport can still limit the box. Subsequent choices scroll inside it.
+export function sizeMenu(menu: HTMLElement) {
+  const box = menu.getBoundingClientRect();
+  menu.style.width = box.width + 'px';
+  menu.style.height = box.height + 'px';
+  return box;
+}
+
 // Only one floating picker stands open at a time: opening another (e.g. New session over the path menu) closes the earlier one.
 const openPickers = new Set<{ menu: HTMLElement; close: () => void }>();
-export function usePicker(trigger: (menu: HTMLElement) => HTMLElement | null, close: (cancel:boolean) => void, preferAbove = false) {
+export type PickerPlacement = (anchor: DOMRect, width: number, panel: HTMLElement) => {bottom:number; left:number; maxHeight:number; top?:number};
+export function usePicker(trigger: (menu: HTMLElement) => HTMLElement | null, close: (cancel:boolean) => void, preferAbove = false, preferRight = false, placement?: PickerPlacement, restoreOutside = false) {
   const panel = useRef<HTMLDivElement>(null);
   const handler = useRef(close);
   handler.current = close;
   useLayoutEffect(() => {
     const menu = panel.current, key = menu && trigger(menu);
     if (!menu || !key) return;
-    // Reopening interrupts the previous fold before it can cover the new menu.
-    const small = 'scale(.94)';
-    const previous = folds.get(key);
-    const style = previous?.isConnected && previous.className === menu.className ? getComputedStyle(previous) : null;
-    const start = {opacity:style?.opacity ?? '0',transform:style?.transform ?? small};
-    previous?.remove();
-    folds.delete(key);
     for (const other of [...openPickers]) if (!other.menu.contains(key)) other.close();
     const entry = { menu, close: () => handler.current(false) };
     openPickers.add(entry);
     menu.showPopover();
     const gap = parseFloat(token('--sp1'));
+    const initial = key.getBoundingClientRect();
+    menu.style.setProperty('--picker-key-width', initial.width + 'px');
+    menu.style.maxHeight = 'none';
+    const size = sizeMenu(menu);
     let above: boolean;
     const position = (resize = false) => {
       const at = key.getBoundingClientRect();
       if (!at.width) { handler.current(false); return; }
+      if (placement) {
+        const {bottom, left, maxHeight, top} = placement(at, size.width, menu);
+        menu.style.maxHeight = Math.max(0, maxHeight) + 'px';
+        menu.style.left = Math.max(gap, Math.min(left, innerWidth - Math.round(size.width) - gap)) + 'px';
+        menu.style.top = (top ?? bottom - Math.min(size.height, Math.max(0, maxHeight))) + 'px';
+        return;
+      }
       const upper = at.top - gap * 2;
       const lower = innerHeight - at.bottom - gap * 2;
       if (above === undefined || resize) {
-        const height = menu.scrollHeight + menu.offsetHeight - menu.clientHeight;
+        const height = size.height;
         above = preferAbove && upper >= height || lower < height && upper > lower;
       }
       menu.style.maxHeight = Math.max(0,above ? upper : lower) + 'px';
-      const left = Math.max(gap,Math.min(at.left,innerWidth - menu.offsetWidth - gap));
+      const width = size.width, height = Math.min(size.height, Math.max(0, above ? upper : lower));
+      const wantLeft = preferRight ? at.right - width : at.left;
+      const left = Math.max(gap,Math.min(wantLeft,innerWidth - width - gap));
       menu.style.left = left + 'px';
-      menu.style.top = (above ? at.top - gap - menu.offsetHeight : at.bottom + gap) + 'px';
-      menu.style.transformOrigin = Math.min(menu.offsetWidth,Math.max(0,at.left + at.width / 2 - left)) + 'px ' + (above ? 'bottom' : 'top');
+      menu.style.top = (above ? at.top - gap - height : at.bottom + gap) + 'px';
     };
     position();
     const resize = () => position(true);
@@ -104,46 +117,27 @@ export function usePicker(trigger: (menu: HTMLElement) => HTMLElement | null, cl
     };
     const outside = (e:PointerEvent) => {
       const node = e.target as Node;
-      if (topPicker() === menu && !menu.contains(node) && !key.contains(node)) handler.current(false);
+      if (topPicker() !== menu || menu.contains(node) || key.contains(node)) return;
+      // A press on bare workspace returns to the opener. Let an actual
+      // control (including the other head key) take focus normally.
+      const restore = restoreOutside && !(node instanceof Element && node.closest('button,input,textarea,select,a,[tabindex],[contenteditable]'));
+      if (restore) e.preventDefault();
+      handler.current(restore);
     };
     const placed = nextFrame(position), observer = new ResizeObserver(placed);
-    observer.observe(key); observer.observe(menu);    window.addEventListener('resize',resize);
+    observer.observe(key);
+    window.addEventListener('resize',resize);
     document.addEventListener('scroll',scroll,true);
     document.addEventListener('keydown',keys,true);
     document.addEventListener('pointerdown',outside,true);
-    const entrance = motionAllowed() ? menu.animate([start,{opacity:1,transform:'scale(1)'}],timing('--t-menu-in','--spring')) : null;
-    // The popup's own entrance can still be moving the key. Follow those frames only.
-    let follow = 0;
-    const track = () => {
-      position();
-      if (key.closest('.sheet')?.getAnimations().some(a => a.playState === 'running')) follow = requestAnimationFrame(track);
-    };
-    follow = requestAnimationFrame(track);
     return () => {
       openPickers.delete(entry);
       observer.disconnect();
       placed.cancel();
-      cancelAnimationFrame(follow);
       window.removeEventListener('resize',resize);
       document.removeEventListener('scroll',scroll,true);
       document.removeEventListener('keydown',keys,true);
       document.removeEventListener('pointerdown',outside,true);
-      if (motionAllowed() && menu.matches(':popover-open') && menu.parentElement) {
-        const copy = departingFace(menu);
-        copy.removeAttribute('data-picker');
-        copy.dataset.foldingPicker = '';
-        copy.style.pointerEvents = 'none';
-        menu.parentElement.append(copy);
-        copy.showPopover();
-        copy.scrollTop = menu.scrollTop;
-        const fold = copy.animate({opacity:[Number(copy.style.opacity),0],transform:[copy.style.transform,small]},timing('--t-menu-out','--ease-fold'));
-        folds.set(key,copy);
-        fold.onfinish = () => {
-          copy.remove();
-          if (folds.get(key) === copy) folds.delete(key);
-        };
-      }
-      entrance?.cancel();
       if (menu.matches(':popover-open')) menu.hidePopover();
     };
   },[]);

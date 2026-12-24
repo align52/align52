@@ -1,3 +1,4 @@
+import type { SessionPick } from '../../workspace/session-choice.ts';
 // Giving any selected tile, piece, sketch or note to an open session, a resumed creator session, a new session, or the clipboard.
 // Supported agents in 4.0: Claude Code, Antigravity (agy), Codex, OpenCode and Pi.
 import type { AgentHealth, PageMaker, Session, Terminal, Thought } from '../../../../core/proto/protocol.ts';
@@ -132,13 +133,23 @@ export function formatGiveText(name: string, sentence = ''): string {
 /** Copy exactly the line the session would receive. */
 export const formatCopyPrompt = formatGiveText;
 
+/** Format the short prompt asking a local session to review an ended sandbox via `align52 sandbox diff <name>`. */
+export function formatSandboxReviewPrompt(sandboxName: string, projectName: string, question = ''): string {
+  const cleanName = sanitizePaste(sandboxName);
+  const cleanProject = sanitizePaste(projectName);
+  const cleanQuestion = sanitizePaste(question);
+  const head = `Review ${cleanName} in ${cleanProject}.`;
+  const read = `Read the changes with \`align52 sandbox diff ${cleanName}\`.`;
+  return cleanQuestion ? `${head} ${cleanQuestion} ${read}` : `${head} ${read}`;
+}
+
 export interface SessionPromptBridge {
   /** Paste `text` into the live terminal prompt of `sessionId` and press Enter. */
   pasteIntoSession(sessionId: string, text: string): Promise<'pasted' | 'queued'>;
   /** Resume an ended session in `projectId` carrying `text`. */
   resumeSession(projectId: string, sessionId: string, text: string): Promise<'pasted' | 'queued'>;
   /** Start a new session for `agent` in `projectId` and paste `text` once the session reaches its first prompt. */
-  startSessionWithPaste(projectId: string, agent: SupportedAgentId, text: string): Promise<'pasted' | 'queued'>;
+  startSessionWithPaste(projectId: string, agent: SupportedAgentId, text: string, pick?: SessionPick): Promise<'pasted' | 'queued'>;
   /** Copy plain text to the system clipboard (host.clipboard or navigator.clipboard). */
   writeClipboard(text: string): Promise<void>;
 }
@@ -153,8 +164,9 @@ export async function copyPagePrompt(
   bridge: Pick<SessionPromptBridge, 'writeClipboard'>,
   name: string,
   sentence = '',
+  format: (name: string, sentence?: string) => string = formatCopyPrompt,
 ): Promise<string> {
-  const prompt = formatCopyPrompt(name, sentence);
+  const prompt = format(name, sentence);
   await bridge.writeClipboard(prompt);
   return prompt;
 }
@@ -164,8 +176,9 @@ export async function giveToSession(
   sessionId: string,
   name: string,
   sentence = '',
+  format: (name: string, sentence?: string) => string = formatGiveText,
 ): Promise<{ text: string; status: 'pasted' | 'queued' }> {
-  const text = formatGiveText(name, sentence);
+  const text = format(name, sentence);
   const status = await bridge.pasteIntoSession(sessionId, text);
   return { text, status };
 }
@@ -176,8 +189,9 @@ export async function giveToResumedSession(
   sessionId: string,
   name: string,
   sentence = '',
+  format: (name: string, sentence?: string) => string = formatGiveText,
 ): Promise<{ text: string; status: 'pasted' | 'queued' }> {
-  const text = formatGiveText(name, sentence);
+  const text = format(name, sentence);
   const status = await bridge.resumeSession(projectId, sessionId, text);
   return { text, status };
 }
@@ -188,9 +202,11 @@ export async function giveToNewSession(
   agent: SupportedAgentId,
   name: string,
   sentence = '',
+  pick?: SessionPick,
+  format: (name: string, sentence?: string) => string = formatGiveText,
 ): Promise<{ text: string; status: 'pasted' | 'queued' }> {
-  const text = formatGiveText(name, sentence);
-  const status = await bridge.startSessionWithPaste(projectId, agent, text);
+  const text = format(name, sentence);
+  const status = await bridge.startSessionWithPaste(projectId, agent, text, pick);
   return { text, status };
 }
 
@@ -203,7 +219,7 @@ export interface GiveDestination {
   action: string;
   creator?: boolean;
   resumes?: boolean;
-  send: (name: string, sentence?: string) => Promise<{ text: string; status: 'pasted' | 'queued' }>;
+  send: (name: string, sentence?: string, pick?: SessionPick) => Promise<{ text: string; status: 'pasted' | 'queued' }>;
 }
 
 /** Build the ordered destinations for Send to agent: the creator session first when eligible, then the remaining
@@ -213,6 +229,7 @@ export function giveDestinations(
   sessions: readonly GiveSession[],
   agents: readonly SupportedAgentId[],
   bridge: Pick<SessionPromptBridge, 'pasteIntoSession' | 'resumeSession' | 'startSessionWithPaste'>,
+  format: (name: string, sentence?: string) => string = formatGiveText,
 ): GiveDestination[] {
   const ordered = [...sessions].sort(
     (a, b) =>
@@ -233,8 +250,8 @@ export function giveDestinations(
       ...(s.resumes ? { resumes: true } : {}),
       send: (name, sentence = '') =>
         s.resumes
-          ? giveToResumedSession(bridge, project, s.id, name, sentence)
-          : giveToSession(bridge, s.id, name, sentence),
+          ? giveToResumedSession(bridge, project, s.id, name, sentence, format)
+          : giveToSession(bridge, s.id, name, sentence, format),
     })),
     ...SUPPORTED_AGENTS
       .filter((a) => agents.includes(a.id))
@@ -246,7 +263,7 @@ export function giveDestinations(
         group: 'New session',
         state: 'New session',
         action: `Start ${a.name} and send`,
-        send: (name, sentence = '') => giveToNewSession(bridge, project, a.id, name, sentence),
+        send: (name, sentence = '', pick) => giveToNewSession(bridge, project, a.id, name, sentence, pick, format),
       })),
   ];
 }

@@ -11,6 +11,11 @@
 //!                                      client commits to the store all along; `slow`, a second client
 //!                                      attached to the same terminal reads 16 bytes every 200 ms
 //!     measure pty <n>                  the same n keys through a bare pseudo-terminal, no core
+//!     measure wheel <data> <n> <program>...  n wheel reports to a program that repaints its screen for each
+//!                                      (scripts/fixtures/full-screen-agent.cjs), each timed from its write on the
+//!                                      stream to the last byte of the picture; prints for each the microseconds, the
+//!                                      frames the picture came in and its bytes
+//!     measure wheel-pty <n> <program>...  the same through a bare pseudo-terminal, no core; reads for frames
 //!     measure terminals <data> <n>     starts n terminals that each write 2.5 MB, so their history is
 //!                                      full, and then wait; prints `filled` and holds until killed
 //!     measure fixtures <data>          asks for `fixture.records` (writing nothing); prints `answered`, or
@@ -69,6 +74,8 @@ fn main() -> io::Result<()> {
         "stream" => stream(Path::new(arg(1)), number(2)? << 20, number(3)?),
         "keys" => keys(Path::new(arg(1)), number(2)?, arg(3)),
         "pty" => pty(number(1)?),
+        "wheel" => wheel(Path::new(arg(1)), number(2)?, &args[3..]),
+        "wheel-pty" => wheel_pty(number(1)?, &args[2..]),
         "terminals" => terminals(Path::new(arg(1)), number(2)?),
         "commits" => commits(Path::new(arg(1)), number(2)?, arg(3) == "1"),
         "fixtures" => fixtures(Path::new(arg(1))),
@@ -320,6 +327,113 @@ fn keys(data: &Path, n: u64, load: &str) -> io::Result<()> {
     }
     eprintln!("load: {done}");
     io::stdout().flush()
+}
+
+/// The size a full-screen program is measured at: a window's.
+const SCREEN: (u16, u16) = (146, 53);
+/// The end of a synchronized frame, which ends each picture.
+const PICTURE: &[u8] = b"\x1b[?2026l";
+const REPORT: &[u8] = b"\x1b[<65;20;10M";
+
+/// Reads until a picture has come whole; what it came in and its bytes.
+fn picture(mut next: impl FnMut(&mut Vec<u8>) -> io::Result<()>) -> io::Result<(u64, usize)> {
+    let (mut got, mut pieces) = (Vec::new(), 0);
+    while !got.windows(PICTURE.len()).any(|w| w == PICTURE) {
+        next(&mut got)?;
+        pieces += 1;
+    }
+    Ok((pieces, got.len()))
+}
+
+fn wheel(data: &Path, n: u64, program: &[String]) -> io::Result<()> {
+    let mut c = device(data)?;
+    let start = StartTerminal {
+        project: None,
+        argv: program.to_vec(),
+        title: None,
+        agent: None,
+    };
+    let open = OpenTerminal {
+        id: TerminalId::mint(),
+        start: Some(start),
+        cols: SCREEN.0,
+        rows: SCREEN.1,
+        from: None,
+        credit: MAX_CREDIT,
+    };
+    let s = c
+        .open::<call::TerminalOpen>(&open, MAX_CREDIT, true)?
+        .map_err(|e| io::Error::other(format!("terminal.open: {e:?}")))?;
+    let next = |c: &mut Client, got: &mut Vec<u8>| loop {
+        match c.recv()? {
+            Frame::Data(d) if d.s == s => {
+                got.extend_from_slice(&d.bytes);
+                return Ok(());
+            }
+            Frame::Control(Control::Close(close)) if close.s == s => {
+                return Err(io::Error::other("the terminal ended"));
+            }
+            _ => {}
+        }
+    };
+    picture(|got| next(&mut c, got))?;
+    for i in 0..WARM + n {
+        std::thread::sleep(Duration::from_millis(5));
+        let at = Instant::now();
+        c.write(s, REPORT)?;
+        let (frames, bytes) = picture(|got| next(&mut c, got))?;
+        if i >= WARM {
+            println!("{:.1} {frames} {bytes}", at.elapsed().as_secs_f64() * 1e6);
+        }
+    }
+    c.write(s, b"q")
+}
+
+#[cfg(windows)]
+fn wheel_pty(_: u64, _: &[String]) -> io::Result<()> {
+    Err(io::Error::other("this measure runs on Mac and Linux only"))
+}
+
+#[cfg(unix)]
+fn wheel_pty(n: u64, program: &[String]) -> io::Result<()> {
+    use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+    let pair = native_pty_system()
+        .openpty(PtySize {
+            rows: SCREEN.1,
+            cols: SCREEN.0,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .map_err(io::Error::other)?;
+    let command = CommandBuilder::from_argv(program.iter().map(Into::into).collect());
+    let mut child = pair
+        .slave
+        .spawn_command(command)
+        .map_err(io::Error::other)?;
+    let mut reader = pair.master.try_clone_reader().map_err(io::Error::other)?;
+    let mut writer = pair.master.take_writer().map_err(io::Error::other)?;
+    let mut buf = vec![0; 16 << 10];
+    let mut next = |got: &mut Vec<u8>| {
+        let n = reader.read(&mut buf)?;
+        got.extend_from_slice(&buf[..n]);
+        match n {
+            0 => Err(io::Error::other("the terminal ended")),
+            _ => Ok(()),
+        }
+    };
+    picture(&mut next)?;
+    for i in 0..WARM + n {
+        std::thread::sleep(Duration::from_millis(5));
+        let at = Instant::now();
+        writer.write_all(REPORT)?;
+        writer.flush()?;
+        let (reads, bytes) = picture(&mut next)?;
+        if i >= WARM {
+            println!("{:.1} {reads} {bytes}", at.elapsed().as_secs_f64() * 1e6);
+        }
+    }
+    let _ = child.kill();
+    Ok(())
 }
 
 /// The library the core's terminals use on Mac and Linux, measured by itself;

@@ -290,6 +290,65 @@ test('a divider drag draft stays live across a remote update and rebases cleanly
   assert.equal((stored.tree as L.Split).ratio, 30);
 });
 
+test('a held divider stays where it is dragged through stored edits made meanwhile, and its release writes that ratio', async () => {
+  const id = ids();
+  let start = L.open(L.empty(), 't1', undefined, id);
+  start = L.split(start, start.selected!, 'x', 't2', false, id);
+  const splitId = (start.tree as L.Split).id, other = start.selected!;
+  const core = makeCore({ proj: start });
+  const main = core.window('main');
+  const ratio = () => (main.store.get('proj').tree as L.Split).ratio;
+
+  main.store.edit('proj', (root) => L.resize(root, splitId, 61.25), false);
+  // What the terminals kept in step write on every record the core sends (model.ts reconcile): nothing changes.
+  main.store.edit('proj', (root) => root);
+  assert.equal(ratio(), 61.25);
+  assert.equal(core.pending.length, 0);
+  // A stored edit that does change the arrangement is written under the draft, at the committed ratio.
+  main.store.edit('proj', (root) => L.select(root, other));
+  main.store.edit('proj', (root) => L.open(root, 't3', undefined, id));
+  assert.equal(ratio(), 61.25);
+  await core.drain();
+  assert.equal(ratio(), 61.25);
+  assert.deepEqual(L.tabs(main.store.get('proj')), ['t1', 't2', 't3']);
+  assert.equal((L.normalize(core.row('proj')?.tree).tree as L.Split).ratio, 50);
+  // The drag goes on and is let go: the ratio it stands at is written, with the tab added meanwhile.
+  main.store.edit('proj', (root) => L.resize(root, splitId, 64.5), false);
+  main.store.edit('proj', (root) => root);
+  main.store.commitDraft('proj');
+  assert.equal(ratio(), 64.5);
+  await core.drain();
+  const stored = L.normalize(core.row('proj')?.tree);
+  assert.equal((stored.tree as L.Split).ratio, 64.5);
+  assert.deepEqual(L.tabs(stored), ['t1', 't2', 't3']);
+  // Written once: a later stored edit neither writes the drag again nor shows the ratio before it.
+  main.store.edit('proj', (root) => root);
+  main.store.commitDraft('proj');
+  assert.equal(core.pending.length, 0);
+  assert.equal(ratio(), 64.5);
+});
+
+test('a held divider stays where it is dragged when the core sends the committed layout meanwhile', async () => {
+  const id = ids();
+  let start = L.open(L.empty(), 't1', undefined, id);
+  start = L.split(start, start.selected!, 'x', 't2', false, id);
+  const splitId = (start.tree as L.Split).id;
+  const core = makeCore({ proj: start });
+  const main = core.window('main');
+  const w1 = core.window('w1');
+
+  main.store.edit('proj', (root) => L.resize(root, splitId, 37.75), false);
+  // Another window writes the same arrangement under a newer revision (the core's frame carries the old ratio).
+  w1.store.edit('proj', (root) => ({ ...root, focus: false, selected: root.selected }));
+  w1.store.edit('proj', (root) => L.open(root, 't3', undefined, id));
+  await core.drain();
+  assert.equal((main.store.get('proj').tree as L.Split).ratio, 37.75);
+  main.store.commitDraft('proj');
+  await core.drain();
+  assert.equal((L.normalize(core.row('proj')?.tree).tree as L.Split).ratio, 37.75);
+  assert.equal((w1.store.get('proj').tree as L.Split).ratio, 37.75);
+});
+
 test('deleting a layout row mid-flight resets baseRev to 0 so the conflicting edit retries cleanly', async () => {
   const id = ids();
   const start = L.open(L.empty(), 't1', undefined, id);
@@ -302,4 +361,45 @@ test('deleting a layout row mid-flight resets baseRev to 0 so the conflicting ed
 
   const stored = L.normalize(core.row('proj')?.tree);
   assert.deepEqual(L.tabs(stored), ['t2']);
+});
+
+test('an offline tab choice stays shown and rebases onto the returning service revision', async () => {
+  const saved = L.open(L.empty(), 'one');
+  const sent: [string[], number][] = [];
+  let online = false;
+  const store = new LayoutStore({
+    canWrite: () => online, isConflict: () => false,
+    put: async (_, tree, rev) => { sent.push([L.tabs(tree), rev]); return {rev:rev + 1}; },
+  });
+  store.observe('p', 1, saved);
+  store.edit('p', root => L.open(root, 'offline'));
+  await Promise.resolve();
+  assert.equal(L.selectedPane(store.get('p'))?.active, 'offline');
+  assert.deepEqual(sent, []);
+  const next = new LayoutStore({
+    canWrite: () => online, isConflict: () => false,
+    put: async (_, tree, rev) => { sent.push([L.tabs(tree), rev]); return {rev:rev + 1}; },
+  });
+  next.observe('p', 7, L.open(saved, 'other'));
+  for (const op of store.pendingEdits().get('p')!) next.edit('p', op);
+  online = true;
+  next.resume();
+  assert.deepEqual(sent, [[['one', 'other', 'offline'], 7]]);
+});
+
+test('pinning the visible draft saves its address silently but later remote changes still notify', async () => {
+  const saved: L.Layout[] = [], changes: L.Layout[] = [];
+  const store = new LayoutStore({
+    isConflict: () => false,
+    put: async (_, tree) => { saved.push(tree); return {rev: 1}; },
+    onChange: (_, tree) => changes.push(tree),
+  });
+  const place = {target:'local', project_id:'p', checkout:'/p'};
+  store.edit('p', l => ({...l, places:{[L.VACANT]:place}}), true, false);
+  await Promise.resolve();
+  assert.deepEqual(saved[0]?.places?.[L.VACANT], place);
+  assert.deepEqual(store.get('p').places?.[L.VACANT], place);
+  assert.equal(changes.length, 0);
+  store.observe('p', 2, L.open(store.get('p'), 'terminal'));
+  assert.equal(changes.length, 1);
 });

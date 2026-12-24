@@ -1,0 +1,102 @@
+/* Reserve the dock before the first close or notice key. Below its minimum only the keys
+   inside the tab scroll. The tab itself still fits beside New terminal. */
+.tabw[data-surface=terminal],.tabw[data-surface=preview]{min-width:min(120px,calc(100cqi - min(30px,50cqi)))}
+@container tab-bar (width < 150px){
+  .tab-strip .tab{padding-inline:var(--sp1);gap:var(--sp1)}
+  .tab-strip .tabw .x{left:0;width:min(100%,var(--ctl-h))}
+  .tabw:has(>.ending-tab){overflow-x:auto}
+  .tabw>.ending-row.ending-tab{min-width:calc(120px - var(--hairline))}
+}
+.tabw:has(>.ending-tab)>.tab>*{visibility:hidden}
+.tabw:has(>.ending-tab)>.x{display:none}
+.tabw>.ending-row.ending-tab{position:absolute;inset:0;display:flex;align-items:center;gap:var(--sp1);height:auto;min-height:0;
+  padding:0 var(--sp1);border:0;pointer-events:none;white-space:nowrap;font:var(--f-small)}
+.ending-tab .ending-what,.ending-tab [data-sign=failed]{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ending-tab button{height:var(--ctl-h);flex:none;pointer-events:auto;border-radius:var(--r1);color:var(--fg2)}
+.ending-tab button:hover{background:var(--hover);color:var(--fg)}
+.ending-tab .end-now{width:var(--ctl-h);display:grid;place-items:center}
+.ending-tab .end-now .i{width:12px;height:12px}
+.undo-tab,.undo-ink{display:flex;align-items:center;justify-content:center;gap:var(--sp1);width:54px;font:var(--f-small);font-variant-numeric:tabular-nums}
+.ending-tab .undo-tab:has([role=timer]){color:var(--asks)}
+.undo-tab [role=timer],.undo-ink>span:last-child{min-width:2ch;text-align:right}
+.tabw>.undo-ink,.split-echo,.find-beat{position:absolute;inset:0;pointer-events:none;animation:terminal-receipt var(--t-settle-short) var(--ease)}
+.tabw>.undo-ink{left:auto;right:var(--sp1);background:var(--tab-bar)}
+.tabw:has(>.undo-ink)>.tab .lbl{animation:terminal-return var(--t-settle-short) var(--ease)}
+@keyframes terminal-receipt{to{opacity:0}}
+@keyframes terminal-return{from{opacity:0}}
+/* The final title and the echo share the same baseline. The tint left by the
+   drop is confined to the destination header. */
+.tab .lbl:has(>.split-echo){position:relative}
+.tab .lbl>.split-echo{display:block;overflow:hidden;text-overflow:ellipsis;color:var(--lit-ice)}
+.tab:has(.split-echo)::before{content:"";position:absolute;inset:0;pointer-events:none;
+  background:color-mix(in srgb,var(--accent) 12%,transparent);animation:terminal-receipt var(--t-settle-short) var(--ease)}
+.find-row b{position:relative}
+.find-beat{background:color-mix(in srgb,var(--lit-ice) 40%,transparent)}
+
+/* Tab-anchored notice dock (tab-notices.tsx): sits over the tab's normal-flow button so the tab's width never changes
+   when a key arrives, changes, or leaves. At most one pressable key per tab; details open on demand in the popup kit. */
+.tabw:has(>.tab-dock)>.tab>*{visibility:hidden}
+.tabw>.x{z-index:var(--layer-row)}
+.tabw:is(:hover,:has(:focus-visible)):not(:has(.tab-key:is(:hover,:focus-visible,[aria-expanded=true]))) .tab-dock .st{visibility:hidden}
+.tabw:has(.tab-key:is(:hover,:focus-visible,[aria-expanded=true]))>.x{opacity:0;pointer-events:none}
+.tabw>.tab-dock{position:absolute;inset:0;container:tab-dock/inline-size;pointer-events:none}
+.tab-dock-in{box-sizing:border-box;display:flex;align-items:center;gap:var(--sp2);width:100%;height:100%;padding:0 var(--sp2) 0 var(--sp3);font:var(--f-small);color:var(--fg2);white-space:nowrap}
+.pane.focus .tabw.on>.tab-dock>.tab-dock-in{color:var(--fg)}
+.tab-dock-in>.lbl{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.tab-dock-in>.tab-state{flex:none;font:var(--f-section);color:var(--asks)}
+.tab-dock-in>.env-tag{flex:none}
+.tab-key{position:relative;z-index:calc(var(--layer-row) + 1);margin-left:auto;flex:none;display:inline-flex;align-items:center;justify-content:center;
+  height:var(--ctl-h);padding:0 var(--compact-gap);border:var(--edge-w) solid transparent;border-radius:var(--r-key);
+  background:linear-gradient(var(--key-face),var(--key-face)) padding-box,var(--action-edge) border-box;
+  box-shadow:var(--key-shadow);font:var(--f-small);color:var(--fg);white-space:nowrap;pointer-events:auto}
+.tab-key:hover,.tab-key[aria-expanded=true]{background:linear-gradient(var(--key-face-hover),var(--key-face-hover)) padding-box,var(--key-edge-hover) border-box}
+.tab-key:active{background:linear-gradient(var(--key-face-down),var(--key-face-down)) padding-box,var(--key-edge-down) border-box;box-shadow:var(--depth-key-down)}
+.tab-key[data-tone=asks]{color:var(--asks)}
+.tab-key[data-tone=failed]{color:var(--fail)}
+.tab-key[data-tone=done]{color:var(--lit-ice)}
+.tab-key[data-tone=tag]{color:var(--fg2)}
+.tab-key[data-tone=tag]:is(:hover,[aria-expanded=true]){color:var(--fg)}
+
+@container tab-dock (width < 188px){
+  .tab-dock-in>.tab-state{display:none}
+}
+@container tab-dock (width < 168px){
+  .tab-dock-in{padding:0 var(--sp1) 0 var(--sp2);gap:var(--sp1)}
+  .tab-dock-in>.lbl{display:none}
+}
+@container tab-dock (width < 136px){
+  .tab-dock[data-wide-key] .tab-dock-in{padding:0 var(--tight-gap);justify-content:flex-end}
+  .tab-dock[data-wide-key] .tab-dock-in>.st{display:none}
+}
+
+/* Detail popover anchored to a tab key (popup kit .surface-menu, flat layout with hairlines, no nested boxes). */
+.surface-menu.tab-notice-menu{box-sizing:border-box;width:min(420px,calc(100vw - 2 * var(--sp2)));max-width:calc(100vw - 2 * var(--sp2));
+  max-height:min(480px,65vh);padding:0;overflow:auto;pointer-events:auto;white-space:normal;animation:arrive var(--t-settle-short) var(--ease)}
+.tab-notice-item{padding:var(--sp3) var(--sp4);display:flex;flex-direction:column;gap:var(--sp1)}
+.tab-notice-item+.tab-notice-item{border-top:var(--hairline) solid var(--line)}
+.tab-notice-item>div:not(.tn-actions){display:flex;flex-direction:column;gap:var(--sp1);min-width:0}
+.tn-head{display:flex;align-items:center;gap:var(--sp2);min-width:0;flex-wrap:wrap}
+.tn-head>b,.tn-title{font:var(--f-label);color:var(--fg);margin:0;text-wrap:pretty;overflow-wrap:anywhere}
+.tn-meta{display:flex;align-items:center;gap:var(--sp2);font:var(--f-cap);color:var(--fg3);white-space:nowrap}
+.tn-meta b{font:var(--f-label);color:var(--fg)}
+.tn-meta time{font:var(--f-num);color:var(--fg3)}
+.tn-meta .end{display:flex;align-items:center;gap:var(--sp2);margin-left:auto;min-width:0}
+.tn-summary{margin:var(--sp1) 0 0;font:var(--f-text);color:var(--fg);text-wrap:pretty;overflow-wrap:anywhere;-webkit-user-select:text;user-select:text}
+.tn-sub,.tn-note{margin:0;font:var(--f-small);color:var(--fg2);text-wrap:pretty;overflow-wrap:anywhere;-webkit-user-select:text;user-select:text}
+.tn-facts{display:flex;flex-wrap:wrap;gap:var(--sp1) var(--sp3);margin:0;font:var(--f-small);color:var(--fg2)}
+.tn-facts b{font:var(--f-num);color:var(--fg)}
+.tn-kv{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:var(--sp1) var(--sp3);margin:var(--sp1) 0 0;font:var(--f-small)}
+.tn-kv>div{display:contents}
+.tn-kv dt{color:var(--fg3);white-space:nowrap}
+.tn-kv dd{margin:0;color:var(--fg);min-width:0;overflow-wrap:anywhere}
+.tn-kv dd.mono{font:var(--f-code);color:var(--fg)}
+.tn-actions{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp2);margin-top:var(--sp2)}
+.tn-pending-list,.tn-servers{display:flex;flex-direction:column;gap:var(--sp3)}
+.tn-pending-item,.tn-server-item{display:flex;flex-direction:column;gap:var(--sp1)}
+.tn-pending-item+.tn-pending-item,.tn-server-item+.tn-server-item{padding-top:var(--sp3);border-top:var(--hairline) solid var(--line)}
+.tn-head .diff{margin-left:auto}
+.tab-notice-item .told{margin:var(--sp1) 0 0}
+
+:root:is([data-effects=still],[data-effects=off]) .tab-key,
+:root:is([data-effects=still],[data-effects=off]) .tab-notice-menu{transition:none;animation:none}
+@media (prefers-reduced-motion:reduce){.tab-key,.tab-notice-menu{transition:none;animation:none}}

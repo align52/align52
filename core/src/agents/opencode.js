@@ -5,10 +5,8 @@
 // It tells Align52 what the session on screen does: each event that counts is
 // given to `align52 hook opencode` on standard input, as OpenCode's server
 // sent it, with what the event leaves out (the tool's name, the last text
-// said). For an approval or a question that program waits for the
-// person's answer in Align52 and prints it, and the answer is given to
-// OpenCode here, as its own dialog would; answered in the dialog first, it
-// prints nothing.
+// said). Align52 only notices approvals and questions; the person answers in
+// OpenCode's own dialog.
 import { spawn } from "node:child_process";
 
 const ALIGN52 = "@ALIGN52@";
@@ -27,21 +25,18 @@ const HEARD = new Set([
   "form.replied",
   "form.cancelled",
 ]);
-const ASKS = new Set(["permission.asked", "form.created"]);
 
-// Runs the hook with one payload; resolves with what it printed.
+// Runs the hook with one payload and waits for it to finish.
 function hook(payload) {
   return new Promise((resolve) => {
-    let printed = "";
     try {
-      const child = spawn(ALIGN52, ["hook", "opencode"], { stdio: ["pipe", "pipe", "ignore"] });
-      child.stdout.on("data", (chunk) => (printed += chunk));
-      child.on("error", () => resolve(""));
-      child.on("close", () => resolve(printed));
+      const child = spawn(ALIGN52, ["hook", "opencode"], { stdio: ["pipe", "ignore", "ignore"] });
+      child.on("error", () => resolve());
+      child.on("close", () => resolve());
       child.stdin.on("error", () => {});
       child.stdin.end(JSON.stringify(payload));
     } catch {
-      resolve("");
+      resolve();
     }
   });
 }
@@ -59,32 +54,11 @@ export default {
       if (route?.type !== "session") return undefined;
       return context.data.session.root(route.sessionID) ?? route.sessionID;
     };
-    // What the hook printed, given to OpenCode as the person's answer.
-    const answer = (session, data, location, printed) => {
-      let reply;
-      try {
-        reply = JSON.parse(printed);
-      } catch {
-        return;
-      }
-      const settled = () => {};
-      if (reply?.decision) {
-        const request = { sessionID: session, requestID: data.id, ...reply };
-        context.data.session.permission.reply(request).catch(settled);
-      } else if (reply?.answer) {
-        const form = { sessionID: session, formID: data.form.id, answer: reply.answer };
-        context.data.session.form.reply(form, location).catch(settled);
-      } else if (reply?.cancel) {
-        const form = { sessionID: session, formID: data.form.id };
-        context.data.session.form.cancel(form, location).catch(settled);
-      }
-    };
-    // One hook after the other, so that the events arrive in their order; one
-    // that waits for the person does not hold up the next.
+    // One hook after the other, so that the events arrive in their order.
     let last = hook({ type: "ready" });
     return context.data.listen(({ details }) => {
       try {
-        const { id, type, data, location } = details ?? {};
+        const { id, type, data } = details ?? {};
         const session = data?.sessionID ?? data?.form?.sessionID;
         if (!type || !session || session !== shown()) return;
         if (type === "session.tool.input.started") tools.set(data.id, data.name);
@@ -99,11 +73,7 @@ export default {
           tools.delete(data.id);
         }
         if (type === "session.execution.succeeded") payload.text = texts.get(session);
-        last = last.then(() => {
-          const printed = hook(payload);
-          if (!ASKS.has(type)) return printed;
-          printed.then((said) => answer(session, data, data.form?.location ?? location, said));
-        });
+        last = last.then(() => hook(payload));
       } catch {}
     });
   },

@@ -163,6 +163,19 @@ impl Document {
         Ok(())
     }
 
+    pub fn replay(&mut self, addition: &Addition) -> Result<()> {
+        if addition.path.is_empty() {
+            return Err("empty addition path".into());
+        }
+        let keys: Vec<&str> = addition.path.iter().map(String::as_str).collect();
+        let mut recorded = Vec::new();
+        self.insert(&keys, addition.value.clone(), addition.item, &mut recorded)?;
+        if recorded.len() != 1 {
+            return Err("receipt addition did not apply as a single change".into());
+        }
+        Ok(())
+    }
+
     pub fn remove(&mut self, change: &Addition) -> Result<()> {
         let source = self.clean()?;
         let mut raw: &RawValue = decode(&source)?;

@@ -5,7 +5,7 @@ mod common;
 mod project;
 
 use align52_proto::*;
-use common::{answer, decoded, encoded, id, question, result, rev, samples, thought, time};
+use common::{decoded, encoded, id, question, result, rev, samples, thought, time};
 use serde_json::json;
 use std::fmt::Debug;
 use std::path::Path;
@@ -207,7 +207,6 @@ fn every_call_round_trips() {
         seen,
     );
     let capture = Capture {
-        local_server: None,
         id: id(1),
         text: "Note to self".into(),
         strokes: vec![vec![[1.5, 2.25]]],
@@ -218,12 +217,13 @@ fn every_call_round_trips() {
         session_id: Some(id(3)),
         agent: None,
         model: Some("sonnet".into()),
+        effort: Some("high".into()),
         current: Some(id(4)),
         view: None,
         auto: false,
         taken: None,
     };
-    round_trip::<call::ThoughtCapture>(capture, (), seen);
+    round_trip::<call::ThoughtCapture>(capture.clone(), (), seen);
     round_trip::<call::ThoughtStart>(
         Start {
             id: id(1),
@@ -267,32 +267,6 @@ fn every_call_round_trips() {
         };
         round_trip::<call::ThoughtChanges>(read, diff.clone(), seen);
     }
-    round_trip::<call::SessionHookPrompt>("{}".to_owned(), answer(), seen);
-    for response in [
-        Response::Affirm,
-        Response::Deny,
-        Response::Choice { choice: 0 },
-        Response::Text {
-            text: "Use a header".into(),
-        },
-    ] {
-        round_trip::<call::QuestionAnswer>(
-            AnswerQuestion {
-                id: id(5),
-                response,
-            },
-            (),
-            seen,
-        );
-    }
-    round_trip::<call::SessionHookReceipt>(
-        AskKey {
-            request: "r".into(),
-            undelivered: false,
-        },
-        (),
-        seen,
-    );
     round_trip::<call::QuestionFocus>(Ref { id: id(5) }, (), seen);
     for event in [
         Event::Ready,
@@ -302,10 +276,7 @@ fn every_call_round_trips() {
         Event::Activity {
             text: "Editing src/login.ts".into(),
         },
-        Event::Continued { request: None },
-        Event::Continued {
-            request: Some("PermissionRequest:1:2".into()),
-        },
+        Event::Continued,
         Event::TurnFinished { answer: None },
         Event::TurnFailed {
             error: Some("rate limited".into()),
@@ -315,10 +286,8 @@ fn every_call_round_trips() {
         Event::Question {
             question: Ask {
                 request: "call-7".into(),
-                kind: QuestionKind::Confirm,
                 prompt: "Allow rm?".into(),
-                detail: None,
-                source: None,
+                source: Some(QuestionSource::Permission),
             },
         },
     ] {
@@ -336,12 +305,100 @@ fn every_call_round_trips() {
     }
     let adopt = Adopt {
         project_command_on_path: None,
+        board_via_hook: None,
         agent: "claude".into(),
         cwd: "/Users/someone/align52".into(),
     };
-    round_trip::<call::SessionFullPermissions>(Empty {}, false, seen);
+    round_trip::<call::SessionFullPermissions>(FullPermissions::default(), false, seen);
+    assert_eq!(
+        call::SessionFullPermissions::args(json!({})).unwrap(),
+        FullPermissions::default()
+    );
+    assert_eq!(
+        call::SessionFullPermissions::args(json!({
+            "board_via_hook": true,
+            "plugin_loaded": true
+        }))
+        .unwrap(),
+        FullPermissions {
+            board_via_hook: Some(true),
+            plugin_loaded: Some(true),
+        }
+    );
     round_trip::<call::SessionWriteHint>(Empty {}, true, seen);
     round_trip::<call::SessionAdopt>(adopt, id(3), seen);
+    // An agent outside a sandbox asks for one; without a network the project's setting is used.
+    round_trip::<call::SessionSandbox>(
+        AskSandbox {
+            network: Some(SandboxNetwork::None),
+        },
+        SandboxAsked {
+            project: "web-shop".into(),
+            network: SandboxNetwork::None,
+        },
+        seen,
+    );
+    assert_eq!(
+        call::SessionSandbox::args(json!({})).unwrap(),
+        AskSandbox { network: None }
+    );
+    assert_eq!(
+        call::SessionSandbox::args(json!({"network": "everything"}))
+            .unwrap_err()
+            .code,
+        Code::Invalid
+    );
+    let review_item = SandboxReviewItem {
+        name: "sandbox-a31c52".into(),
+        image: "node:22-bookworm".into(),
+        network: SandboxNetwork::Providers,
+        files: 1,
+        insertions: 1,
+        deletions: 1,
+    };
+    round_trip::<call::SessionSandboxDiff>(
+        ReadSandboxDiff {
+            name: Some("sandbox-a31c52".into()),
+            credit: 64 << 10,
+        },
+        SandboxDiffReply::Diff {
+            sandbox: review_item.clone(),
+            oversized: None,
+            notices: vec![SandboxReviewNotice {
+                path: "src/laps.ts".into(),
+                label: "Made executable".into(),
+            }],
+            files: vec![ChangedFile {
+                path: "src/laps.ts".into(),
+                change: FileChange::Modified,
+                insertions: Some(1),
+                deletions: Some(1),
+            }],
+            more: 0,
+            stream: Opened {
+                s: StreamId(1),
+                credit: 0,
+                from: None,
+            },
+            size: 120,
+            cut: false,
+        },
+        seen,
+    );
+    assert_eq!(
+        call::SessionSandboxDiff::args(json!({})).unwrap(),
+        ReadSandboxDiff {
+            name: None,
+            credit: 0,
+        }
+    );
+    round_trip::<call::SessionSandboxDiff>(
+        ReadSandboxDiff::default(),
+        SandboxDiffReply::List {
+            sandboxes: vec![review_item],
+        },
+        seen,
+    );
     round_trip::<call::SessionResume>(Ref { id: id(3) }, id(4), seen);
     let hint = Hint {
         text: "fix the header in folio".into(),
@@ -412,8 +469,35 @@ fn every_call_round_trips() {
         limited: Some(time(3_600_042)),
         events: true,
         resume: true,
-        permissions: Some(ReplyVia::Core),
-        questions: Some(ReplyVia::Terminal),
+        choices: Some(AgentChoices {
+            models: vec![
+                ModelChoice {
+                    id: "gpt-6.2-sol".into(),
+                    label: "GPT-6.2-Sol".into(),
+                    efforts: vec!["low".into(), "medium".into(), "high".into()],
+                    more: false,
+                },
+                ModelChoice {
+                    id: "gpt-5.6-luna".into(),
+                    label: "GPT-5.6-Luna".into(),
+                    efforts: vec!["low".into(), "medium".into()],
+                    more: true,
+                },
+            ],
+            efforts: Vec::new(),
+            default_model: Some("gpt-6.2-sol".into()),
+            default_effort: Some("high".into()),
+            read: time(42),
+        }),
+        update: Some(AgentUpdate {
+            command: "codex update".into(),
+            keeps_sessions: false,
+            run: Some(UpdateRun {
+                state: UpdateState::Failed,
+                from: Some("0.169.0".into()),
+                why: Some("npm error code EACCES".into()),
+            }),
+        }),
     };
     let detect = DetectAgents {
         agents: Some(vec!["codex".into()]),
@@ -423,25 +507,45 @@ fn every_call_round_trips() {
         agents: vec![health],
     };
     round_trip::<call::AgentsDetect>(detect, agents, seen);
-    let address = "https://auth.openai.com/api/accounts/authorize?client_id=x".to_owned();
-    round_trip::<call::ChatgptSignIn>(Empty {}, address, seen);
-    round_trip::<call::ChatgptSignOut>(Empty {}, (), seen);
-    let set = SetOwnModel {
-        address: "http://127.0.0.1:11434/v1".into(),
-        model: "llama3.1:8b".into(),
-        key: Some("sk-not-a-key".into()),
+    let update = UpdateAgent {
+        agent: "codex".into(),
     };
-    // Printing the arguments never shows the key.
-    assert!(!format!("{set:?}").contains("sk-not-a-key"));
-    round_trip::<call::OwnModelSet>(set, (), seen);
-    round_trip::<call::OwnModelRemove>(Empty {}, (), seen);
-    let list = ListModels {
-        address: "http://127.0.0.1:11434/v1".into(),
-    };
-    let models = Models {
-        models: vec!["llama3.1:8b".into()],
-    };
-    round_trip::<call::OwnModelList>(list, models, seen);
+    round_trip::<call::AgentsUpdate>(update, (), seen);
+    {
+        use align52_proto::setup::{BringPlan, Brought, Plan, PlanPage, PlanPart, Step, Write};
+        let plan = Plan {
+            files: vec![Write {
+                path: "CLAUDE.md".into(),
+                text: "Use plain words.\n".into(),
+            }],
+            settings: [("model".to_owned(), serde_json::Value::from("opus"))]
+                .into_iter()
+                .collect(),
+            steps: vec![Step::Plugin {
+                id: "review-checklist@team-tools".into(),
+            }],
+            needs_key: vec!["poc-http".into()],
+            left: vec![
+                "The marketplace local-dev is on this computer only, so it is not brought.".into(),
+            ],
+        };
+        let page = PlanPage {
+            plan: plan.clone(),
+            part: 0,
+            parts: 1,
+        };
+        round_trip::<call::SetupPlan>(PlanPart { part: 0 }, page, seen);
+        let brought = Brought {
+            files: vec!["CLAUDE.md".into()],
+            kept: vec!["keybindings.json".into()],
+            ..Brought::default()
+        };
+        let bring = BringPlan {
+            plan,
+            shared: false,
+        };
+        round_trip::<call::SetupBring>(bring, brought, seen);
+    }
     for (start, from) in [
         (None, None),
         (
@@ -537,6 +641,269 @@ fn every_call_round_trips() {
         }],
     };
     round_trip::<call::ProjectsFind>(find, found, seen);
+    round_trip::<call::FsList>(
+        remote::ListFolders::default(),
+        remote::FolderPage {
+            path: "/home".into(),
+            entries: vec![],
+            next: None,
+        },
+        seen,
+    );
+    round_trip::<call::FsMkdir>(
+        remote::CreateFolder {
+            path: "/home".into(),
+            name: "Sam's $(work)".into(),
+        },
+        remote::FolderEntry {
+            name: "Sam's $(work)".into(),
+            path: "/home/Sam's $(work)".into(),
+        },
+        seen,
+    );
+    let link = Uuid::new_v4();
+    let args = remote::KeyStream {
+        link,
+        input: "operation".into(),
+        credit: 128,
+    };
+    let stream = Opened {
+        s: StreamId(1),
+        credit: 128,
+        from: None,
+    };
+    use align52_proto::board::*;
+    let board = ProjectBoard {
+        project: link,
+        owner: link,
+        epoch: 1,
+        members: vec![Member {
+            target: link,
+            project_id: id(2),
+            checkout: "/project".into(),
+        }],
+    };
+    let forward = BoardForward {
+        approval: None,
+        project: link,
+        epoch: 1,
+        request: link,
+        member_project_id: id(2),
+        actor: BoardActor::Device,
+        samples: vec![],
+        checkout: None,
+        upload_group: None,
+        name: "pages.list".into(),
+        args: json!({}),
+    };
+    let value = BoardResult {
+        result: json!(null),
+    };
+    let settings = FolderSettings {
+        isolate: Isolate::Always,
+        dev_command: Some("npm run dev".into()),
+        preview_address: None,
+    };
+    round_trip::<call::SettingsFolder>(
+        FolderOptions {
+            project_id: id(2),
+            set: Some(settings.clone()),
+        },
+        FolderInfo {
+            settings,
+            branch: Some("main".into()),
+            ahead: Some(0),
+            behind: Some(3),
+        },
+        seen,
+    );
+    round_trip::<call::SettingsShared>(
+        SharedOptions {
+            project_id: id(2),
+            set: None,
+        },
+        SharedSettings::default(),
+        seen,
+    );
+    round_trip::<call::RemotePlaceSandbox>(
+        PlaceSandbox {
+            start: None,
+            manage: None,
+        },
+        PlaceRuntime {
+            runtime: Some("docker".into()),
+            running: Some(false),
+            container: None,
+            result: serde_json::Value::Null,
+        },
+        seen,
+    );
+    round_trip::<call::RemoteProjectUnbind>(
+        ProjectUnbind {
+            project: link,
+            epoch: 1,
+            folders: vec![id(2)],
+            check_only: false,
+        },
+        (),
+        seen,
+    );
+    round_trip::<call::RemoteProjectBind>(
+        ProjectBind {
+            discard_waiting: vec![],
+            project_id: id(2),
+            owner_project_id: id(2),
+            member_target: link,
+            board,
+        },
+        (),
+        seen,
+    );
+    round_trip::<call::RemoteBoardApply>(
+        BoardApply {
+            validation: None,
+            origin_target: link,
+            forward: forward.clone(),
+        },
+        value.clone(),
+        seen,
+    );
+    round_trip::<call::RemoteBoardAnchor>(
+        AnchorCheck {
+            project: link,
+            project_id: id(2),
+            epoch: 1,
+            checkout: "/project".into(),
+            anchors: vec![],
+        },
+        vec![],
+        seen,
+    );
+    round_trip::<call::RemoteBoardTransfer>(
+        BoardTransfer {
+            movement: BoardMove {
+                project: link,
+                transfer: link,
+                from: link,
+                to: Uuid::nil(),
+                epoch: 1,
+            },
+            step: MoveStep::Freeze,
+        },
+        value,
+        seen,
+    );
+    round_trip::<call::RemoteBoardPending>(
+        BoardPending {
+            settle: false,
+            project_id: id(2),
+            project: link,
+            epoch: 1,
+            discard: None,
+        },
+        vec![],
+        seen,
+    );
+    round_trip::<call::RemoteBoardGive>(
+        BoardGive {
+            project: link,
+            epoch: 1,
+            give: GivePage {
+                target: Some(link.to_string()),
+                project_id: id(2),
+                session_id: id(3),
+                page: Some("plan".into()),
+                version: Some("1".into()),
+                text: "plan".into(),
+                bracketed: false,
+            },
+        },
+        (),
+        seen,
+    );
+    round_trip::<call::HostBoardForward>(forward, BoardReceipt::Queued { request: link }, seen);
+    let commands = vec![remote::LaunchCommand {
+        agent: "claude".into(),
+        command: "claude".into(),
+        omitted: true,
+    }];
+    round_trip::<call::RemoteAgentCapture>(
+        remote::RemoteCapture {
+            capture: capture.clone(),
+            commands: commands.clone(),
+        },
+        (),
+        seen,
+    );
+    round_trip::<call::RemoteCapture>(
+        remote::RemoteCapture {
+            capture,
+            commands: commands.clone(),
+        },
+        (),
+        seen,
+    );
+    round_trip::<call::RemoteTerminal>(
+        remote::RemoteTerminal {
+            terminal: OpenTerminal {
+                id: id(4),
+                start: None,
+                cols: 80,
+                rows: 24,
+                from: None,
+                credit: 1024,
+            },
+            commands,
+        },
+        stream,
+        seen,
+    );
+    round_trip::<call::RemoteBind>(remote::Bind { link }, (), seen);
+    round_trip::<call::RemoteKeyGrant>(
+        remote::Grant {
+            link,
+            grant: Uuid::new_v4(),
+            usage: mux::KeyUse::SpeechTranscription,
+        },
+        (),
+        seen,
+    );
+    round_trip::<call::RemoteKeyInput>(args.clone(), stream, seen);
+    round_trip::<call::RemoteKeyOutput>(args, stream, seen);
+    round_trip::<call::RemoteRemove>(
+        remote::Remove {
+            apply: true,
+            expected_terminal_set: Some("set".into()),
+        },
+        remote::Removal {
+            applied: true,
+            terminals: 2,
+            terminal_set: Some("set".into()),
+            remove: vec!["/home/dev/.local/share/align52/bin".into()],
+            keep: vec!["/home/dev/.local/share/align52/worktrees/0123456789ab".into()],
+            left: vec![],
+            projects: vec![remote::ProjectLeft {
+                folder: "/home/dev/project".into(),
+                kinds: vec!["guide".into(), "hooks".into()],
+            }],
+            projects_unlisted: false,
+        },
+        seen,
+    );
+    round_trip::<call::RemoteOpen>(
+        remote::OpenFolder {
+            path: "/project".into(),
+        },
+        (),
+        seen,
+    );
+    let page = remote::OpenPage {
+        address: "https://example.com/login/device?code=made-up".into(),
+        program: Some("gh".into()),
+    };
+    // The address carries one-time values: `Debug` never prints it.
+    assert!(!format!("{page:?}").contains("example.com"));
+    round_trip::<call::RemotePage>(page, (), seen);
     for (unless, stream) in [
         (None, Some(diff.stream)),
         (Some("18a9c2f0-4d2".to_owned()), None),
@@ -567,18 +934,7 @@ fn every_call_round_trips() {
         };
         round_trip::<call::PreviewOpen>(open, id(9), seen);
     }
-    for action in [Action::Affirm, Action::Deny] {
-        round_trip::<call::Input>(
-            Input {
-                action,
-                question: id(5),
-            },
-            (),
-            seen,
-        );
-    }
     let spoken = Capture {
-        local_server: None,
         id: id(1),
         text: String::new(),
         strokes: vec![],
@@ -589,6 +945,7 @@ fn every_call_round_trips() {
         session_id: None,
         agent: None,
         model: None,
+        effort: None,
         current: None,
         view: None,
         auto: false,
@@ -756,6 +1113,7 @@ fn every_call_round_trips() {
             unrecordable: true,
             pause: true,
             agent: Some("fixture".into()),
+            record_as: None,
         };
         round_trip::<call::FixtureScript>(script, log, seen);
     }
@@ -805,7 +1163,7 @@ fn every_call_round_trips() {
 
     seen.dedup();
     assert_eq!(seen.as_slice(), Name::ALL, "every call in table order");
-    assert_eq!(Name::ALL.len(), 82);
+    assert_eq!(Name::ALL.len(), 106);
 }
 
 #[test]
@@ -828,7 +1186,7 @@ fn access_follows_the_authorization_table() {
     };
     // With no shared version both bootstrap calls are anyone's (the core's
     // calls.rs); with one, retiring the core is a device's.
-    assert_eq!(by(Access::Anyone), ["core.status"]);
+    assert_eq!(by(Access::Anyone), ["remote.open", "core.status"]);
     assert_eq!(
         by(Access::Device),
         [
@@ -843,7 +1201,6 @@ fn access_follows_the_authorization_table() {
             "thought.settle",
             "thought.read",
             "thought.changes",
-            "question.answer",
             "question.focus",
             "session.resume",
             "route.hint",
@@ -853,11 +1210,9 @@ fn access_follows_the_authorization_table() {
             "placings.count",
             "placings.clear",
             "agents.detect",
-            "chatgpt.sign_in",
-            "chatgpt.sign_out",
-            "own_model.set",
-            "own_model.remove",
-            "own_model.list",
+            "agents.update",
+            "setup.plan",
+            "setup.bring",
             "terminal.open",
             "terminal.resize",
             "terminal.stop",
@@ -866,21 +1221,45 @@ fn access_follows_the_authorization_table() {
             "project.scan",
             "project.close",
             "pages.give",
+            "pages.answer_read",
+            "pages.answer",
+            "pages.answer_sketch",
+            "device.publication",
+            "device.page_run",
             "pages.cell",
             "pages.record",
-            "settings.models",
-            "models.agents",
             "settings.project",
             "pages.take_back",
             "agents.usage",
             "usage.read",
+            "usage.export",
+            "usage.keep",
             "project.startup",
             "look.add",
             "projects.offer",
             "projects.look",
             "projects.find",
+            "fs.list",
+            "fs.mkdir",
+            "settings.folder",
+            "settings.shared",
+            "remote.place_sandbox",
+            "remote.project_unbind",
+            "remote.project_bind",
+            "remote.board_apply",
+            "remote.board_anchor",
+            "remote.board_transfer",
+            "remote.board_pending",
+            "remote.board_give",
+            "remote.agent_capture",
+            "remote.capture",
+            "remote.terminal",
+            "remote.bind",
+            "remote.key_grant",
+            "remote.key_input",
+            "remote.key_output",
+            "remote.remove",
             "file.read",
-            "input",
             "dictation.start",
             "dictation.report",
             "dictation.finish",
@@ -901,15 +1280,16 @@ fn access_follows_the_authorization_table() {
     assert_eq!(
         by(Access::Session),
         [
-            "session.hook_prompt",
-            "session.hook_receipt",
             "session.event",
             "session.full_permissions",
             "session.write_hint",
             "session.adopt",
+            "session.sandbox",
+            "session.sandbox_diff",
             "session.page_hook",
             "session.usage",
-            "session.turn_usage"
+            "session.turn_usage",
+            "remote.page",
         ]
     );
     assert_eq!(
@@ -923,7 +1303,10 @@ fn access_follows_the_authorization_table() {
             "preview.open"
         ]
     );
-    assert_eq!(by(Access::Ability), ["shim.hold", "host.notify"]);
+    assert_eq!(
+        by(Access::Ability),
+        ["host.board_forward", "shim.hold", "host.notify"]
+    );
     for (access, allowed) in [
         (Access::Anyone, [true, true, true]),
         (Access::Device, [true, false, false]),
@@ -1249,6 +1632,15 @@ fn the_keys_the_history_and_the_text_preferences_put_as_the_wire_says() {
             PrefPatch::SessionRows(SessionRows::OneLine),
             PrefKey::SessionRows,
         ),
+        (
+            json!({"c": "prefs", "id": "session_defaults", "patch": [{"agent": "codex", "effort": "high"}]}),
+            PrefPatch::SessionDefaults(vec![SessionDefault {
+                agent: "codex".into(),
+                model: None,
+                effort: Some("high".into()),
+            }]),
+            PrefKey::SessionDefaults,
+        ),
     ];
     for (wire, patch, key) in cases {
         let target: PutTarget = serde_json::from_value(wire.clone()).unwrap();
@@ -1265,6 +1657,7 @@ fn the_keys_the_history_and_the_text_preferences_put_as_the_wire_says() {
         (PrefKey::TerminalContrast, json!(true)),
         (PrefKey::TextSize, json!("default")),
         (PrefKey::SessionRows, json!("two_lines")),
+        (PrefKey::SessionDefaults, json!([])),
     ] {
         assert_eq!(
             serde_json::to_value(key.default()).unwrap()["value"],
@@ -1284,6 +1677,7 @@ fn the_keys_the_history_and_the_text_preferences_put_as_the_wire_says() {
         json!({"c": "prefs", "id": "terminal_bold_bright", "patch": 1}),
         json!({"c": "prefs", "id": "text_size", "patch": "huge"}),
         json!({"c": "prefs", "id": "session_rows", "patch": "compact"}),
+        json!({"c": "prefs", "id": "session_defaults", "patch": [{"agent": "codex", "speed": "fast"}]}),
     ] {
         assert!(
             serde_json::from_value::<PutTarget>(bad.clone()).is_err(),
@@ -1464,6 +1858,12 @@ fn retired_preferences_have_no_key_default_or_write() {
         ("route_by", json!(null)),
         ("show_target", json!(false)),
         ("return_sends", json!(true)),
+        ("agent", json!("claude")),
+        ("yes_key", json!(null)),
+        ("no_key", json!(null)),
+        ("chatgpt", json!(null)),
+        ("own_model", json!(null)),
+        ("model_choices", json!(null)),
     ] {
         assert!(serde_json::from_value::<PrefKey>(json!(id)).is_err());
         assert!(
@@ -1566,11 +1966,7 @@ fn the_answer_keys_are_each_systems_own_and_no_two_of_align52s_keys_are_one() {
         code: code.into(),
     };
     // Control-Option on a Mac, as in 1.2; Alt-Shift elsewhere, never Control-Alt, which is AltGr there.
-    for (which, code) in [
-        (AnswerKey::Question, "KeyJ"),
-        (AnswerKey::Yes, "KeyY"),
-        (AnswerKey::No, "KeyN"),
-    ] {
+    for (which, code) in [(AnswerKey::Question, "KeyJ")] {
         assert_eq!(Shortcut::answer(true, which), key(true, true, false, code));
         assert_eq!(Shortcut::answer(false, which), key(false, true, true, code));
         for mac in [true, false] {
@@ -1600,7 +1996,7 @@ fn the_answer_keys_are_each_systems_own_and_no_two_of_align52s_keys_are_one() {
     let talk = key(true, false, true, "KeyT");
     for mac in [true, false] {
         let stored = |id: PrefKey| match id {
-            PrefKey::YesKey => Some(mine.clone()),
+            PrefKey::QuestionKey => Some(mine.clone()),
             PrefKey::TalkKey => Some(talk.clone()),
             _ => None,
         };
@@ -1609,17 +2005,11 @@ fn the_answer_keys_are_each_systems_own_and_no_two_of_align52s_keys_are_one() {
             used,
             vec![
                 (PrefKey::CaptureKey, Shortcut::capture(mac)),
-                (
-                    PrefKey::QuestionKey,
-                    Shortcut::answer(mac, AnswerKey::Question)
-                ),
-                (PrefKey::YesKey, mine.clone()),
-                (PrefKey::NoKey, Shortcut::answer(mac, AnswerKey::No)),
+                (PrefKey::QuestionKey, mine.clone()),
                 (PrefKey::TalkKey, talk.clone()),
             ]
         );
         // No two of the five are one, whichever is recorded, and the sentence names the key that has it already.
-        let no = Shortcut::answer(mac, AnswerKey::No);
         let says = |id: PrefKey| Shortcut::taken(id);
         for id in KEY_PREFS {
             for (other, k) in &used {
@@ -1631,39 +2021,6 @@ fn the_answer_keys_are_each_systems_own_and_no_two_of_align52s_keys_are_one() {
                 }
             }
         }
-        assert_eq!(
-            clash(PrefKey::CaptureKey, &no, &used),
-            Some("Align52 already uses that combination to answer No")
-        );
-        assert_eq!(
-            clash(PrefKey::TalkKey, &no, &used),
-            Some("Align52 already uses that combination to answer No")
-        );
-        assert_eq!(
-            clash(PrefKey::NoKey, &talk, &used),
-            Some("Align52 already uses that combination as the key to hold while you talk")
-        );
-        assert_eq!(
-            clash(PrefKey::TalkKey, &Shortcut::capture(mac), &used),
-            Some("Align52 already uses that combination to start a task")
-        );
-        assert_eq!(
-            clash(
-                PrefKey::YesKey,
-                &Shortcut::answer(mac, AnswerKey::Question),
-                &used
-            ),
-            Some("Align52 already uses that combination to go to an agent’s question")
-        );
-        // The old answer key, given up by a change, is free for another; a key no one has is free.
-        assert_eq!(
-            clash(
-                PrefKey::NoKey,
-                &Shortcut::answer(mac, AnswerKey::Yes),
-                &used
-            ),
-            None
-        );
         assert_eq!(
             clash(PrefKey::TalkKey, &key(true, true, true, "F7"), &used),
             None
@@ -1734,12 +2091,7 @@ fn no_recorded_key_is_a_key_of_align52s_own_window_nor_one_every_app_has() {
         } else {
             "Other apps use Ctrl with a single key: hold Alt or Shift as well"
         };
-        for id in [
-            PrefKey::CaptureKey,
-            PrefKey::QuestionKey,
-            PrefKey::YesKey,
-            PrefKey::NoKey,
-        ] {
+        for id in [PrefKey::CaptureKey, PrefKey::QuestionKey] {
             assert_eq!(every_app(id, &alone, mac), Some(other_apps), "{id:?}");
             assert_eq!(
                 every_app(id, &k(!mac, true, false, mac, "KeyB"), mac),
@@ -1786,17 +2138,17 @@ fn no_recorded_key_is_a_key_of_align52s_own_window_nor_one_every_app_has() {
     assert_eq!(tasks, k(false, false, false, true, "Digit1"));
     assert_eq!(
         own_key(PrefKey::CaptureKey, &tasks, true).as_deref(),
-        Some("Align52 uses ⌘1 for Tasks in Settings")
+        Some("Align52 uses ⌘1 for General in Settings")
     );
     assert_eq!(
         keys::shortcut("⌘1", false).unwrap(),
         k(true, false, false, false, "Digit1")
     );
-    // Retired with the Composer: ⌘J and ⌘K are no keys of Align52's window.
-    for gone in ["⌘J", "⌘K"] {
-        let key = keys::shortcut(gone, true).unwrap();
-        assert_eq!(own_key(PrefKey::CaptureKey, &key, true), None, "{gone}");
-    }
+    // J now steps between machines. K stays free after the Composer retired.
+    let key = keys::shortcut("⌘K", true).unwrap();
+    assert_eq!(own_key(PrefKey::CaptureKey, &key, true), None);
+    assert_eq!(keys::spell("⌘J", false), "Ctrl+Shift+J");
+    assert_eq!(keys::spell("⇧⌘J", false), "Ctrl+Shift+H");
 }
 
 /// A page of this build is connected to a core of 2.0.0 while the terminals it keeps run on (an update). What that
@@ -1819,4 +2171,135 @@ fn what_a_core_of_2_0_0_answers_is_read_without_the_fields_that_came_after_it() 
     });
     let read: RouteTerms = serde_json::from_value(terms).unwrap();
     assert_eq!((read.cuts.as_str(), read.terms), ("", 3));
+}
+
+#[test]
+fn model_choice_more_flag_omits_when_false_and_round_trips_when_true() {
+    let main = ModelChoice {
+        id: "claude-opus-5-5".into(),
+        label: "Opus 5.5".into(),
+        efforts: vec!["low".into(), "high".into()],
+        more: false,
+    };
+    let main_val = serde_json::to_value(&main).unwrap();
+    assert!(main_val.get("more").is_none(), "{main_val}");
+    assert_eq!(
+        serde_json::from_value::<ModelChoice>(main_val).unwrap(),
+        main
+    );
+
+    let overflow = ModelChoice {
+        id: "claude-mythos-5-2".into(),
+        label: "Mythos 5.2".into(),
+        efforts: vec!["medium".into(), "high".into()],
+        more: true,
+    };
+    let overflow_val = serde_json::to_value(&overflow).unwrap();
+    assert_eq!(overflow_val.get("more"), Some(&json!(true)));
+    assert_eq!(
+        serde_json::from_value::<ModelChoice>(overflow_val).unwrap(),
+        overflow
+    );
+}
+
+#[test]
+fn optional_usage_additions_omit_when_none_and_read_when_absent() {
+    let day = UsageDay {
+        day: "2026-12-09".into(),
+        agent: "claude".into(),
+        model: Some("unknown".into()),
+        project: None,
+        tokens: Tokens::default(),
+        sub_agents: Tokens::default(),
+        known: Known::Measured,
+        value_usd: None,
+    };
+    let day_json = serde_json::to_value(&day).unwrap();
+    assert!(day_json.get("value_usd").is_none());
+    assert_eq!(serde_json::from_value::<UsageDay>(day_json).unwrap(), day);
+
+    let limit = UsageLimit {
+        kind: LimitKind::Weekly,
+        name: "seven_day".into(),
+        state: LimitState::Used {
+            percent: 20.0,
+            resets: None,
+        },
+        read: time(10),
+        source: LimitSource::GetUsage,
+        elsewhere: None,
+    };
+    let limit_json = serde_json::to_value(&limit).unwrap();
+    assert!(limit_json.get("elsewhere").is_none());
+    assert_eq!(
+        serde_json::from_value::<UsageLimit>(limit_json).unwrap(),
+        limit
+    );
+}
+
+#[test]
+fn each_board_entry_point_has_a_route_and_an_access_decision() {
+    use align52_proto::board::BoardRoute::*;
+    let expected = [
+        ("pages.list", Read, Access::Either),
+        ("pages.content", Read, Access::Either),
+        ("pages.anchor_notes", Read, Access::Either),
+        ("pages.record", Journal, Access::Device),
+        ("pages.upload", Upload, Access::Either),
+        ("pages.edit", Edit, Access::Either),
+        ("pages.take_back", Journal, Access::Device),
+        ("pages.cell", Cell, Access::Device),
+        ("pages.give", Give, Access::Device),
+        ("pages.answer_read", Read, Access::Device),
+        ("pages.answer", Edit, Access::Device),
+        ("pages.answer_sketch", Read, Access::Device),
+        ("session.page_hook", Hook, Access::Session),
+        ("settings.project", Settings, Access::Device),
+    ];
+    for &name in Name::ALL {
+        let wire = name.as_str();
+        let wanted = expected.iter().find(|row| row.0 == wire);
+        assert_eq!(
+            wanted.is_some(),
+            wire.starts_with("pages.") || matches!(wire, "session.page_hook" | "settings.project")
+        );
+        assert_eq!(
+            align52_proto::board::BoardRoute::for_name(name),
+            wanted.map(|row| row.1)
+        );
+        if let Some(row) = wanted {
+            assert_eq!(name.access(), row.2);
+        }
+    }
+}
+
+#[test]
+fn page_state_chosen_wire_word_and_edit_round_trip() {
+    let words: Vec<_> = PageState::ALL
+        .iter()
+        .map(|s| serde_json::to_value(s).unwrap())
+        .collect();
+    assert_eq!(
+        json!(words),
+        json!(["draft", "chosen", "truth", "idea_bin"])
+    );
+    assert_eq!(
+        serde_json::from_value::<PageState>(json!("chosen")).unwrap(),
+        PageState::Chosen
+    );
+
+    let edit = PageEdit::Chosen {
+        name: "app/board".into(),
+        text: "Buckets by state".into(),
+    };
+    let wire = serde_json::to_value(&edit).unwrap();
+    assert_eq!(
+        wire,
+        json!({
+            "kind": "chosen",
+            "name": "app/board",
+            "text": "Buckets by state"
+        })
+    );
+    assert_eq!(serde_json::from_value::<PageEdit>(wire).unwrap(), edit);
 }

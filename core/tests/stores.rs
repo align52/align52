@@ -20,9 +20,8 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use align52_proto::{
-    AddProject, AnswerQuestion, Capture, PrefPatch, ProjectId, Put, PutTarget, QuestionId, Ref,
-    Response, SessionState, StartTerminal, Status, TerminalId, TerminalKind, TerminalState,
-    ThoughtId, call,
+    AddProject, Capture, PrefPatch, ProjectId, Put, PutTarget, QuestionId, QuestionState, Ref,
+    SessionState, StartTerminal, Status, TerminalId, TerminalKind, TerminalState, ThoughtId, call,
 };
 use common::*;
 
@@ -194,7 +193,13 @@ while IFS= read -r line; do
   case "$line" in
   hook:*)
     eval "$hook" < '{fixtures}/{name}/'"${{line#hook:}}.json"
-    echo " hooked:${{line#hook:}}:$?" ;;
+    echo " hooked:${{line#hook:}}:$?"
+    if [ "$line" = hook:session-start ]; then
+      case {name} in
+        claude) printf '\033[2J\033[H❯ ' ;;
+        codex) printf '\033[2J\033[H› \033[2;1H? for shortcuts\033[1;3H' ;;
+      esac
+    fi ;;
   quit) exit 0 ;;
   esac
 done
@@ -267,20 +272,11 @@ fn hook(screen: &mut Screen, name: &str) {
     screen.until(&format!("hooked:{name}:0"));
 }
 
-/// The same for a hook that waits on the person: the question it opens.
+/// The same for a permission request hook: returns at once and opens a question.
 fn asked(w: &mut Watch, screen: &mut Screen, name: &str) -> QuestionId {
-    screen.line(&format!("hook:{name}"));
+    hook(screen, name);
     w.until("a question opens", |m| m.glance().question.is_some());
     w.model.glance().question.unwrap()
-}
-
-fn answer(w: &mut Watch, screen: &mut Screen, id: QuestionId, response: Response, name: &str) {
-    w.ok::<call::QuestionAnswer>(&AnswerQuestion { id, response });
-    screen.until(&format!("hooked:{name}:0"));
-    w.until("the answer arrived", |m| {
-        let answer = m.question(id).answer.as_ref();
-        answer.is_some_and(|a| a.delivered.is_some())
-    });
 }
 
 #[test]
@@ -318,13 +314,16 @@ fn only_the_project_record_and_core_data_change_in_the_persons_home() {
 
     // Claude Code: launched, a whole turn with a question answered, and
     // its own exit.
-    let mut run = launch(&core, &mut w, project, "claude", "fake-claude --settings");
+    let mut run = launch(&core, &mut w, project, "claude", "fake-claude --plugin-dir");
     hook(&mut run.screen, "session-start");
     hook(&mut run.screen, "user-prompt-submit");
-    let q = asked(&mut w, &mut run.screen, "permission-request-bash");
     let name = "permission-request-bash";
-    answer(&mut w, &mut run.screen, q, Response::Affirm, name);
-    assert!(run.screen.text().contains(r#""behavior":"allow""#));
+    let q = asked(&mut w, &mut run.screen, name);
+    assert!(!run.screen.text().contains(r#""behavior""#));
+    hook(&mut run.screen, "post-tool-use-bash");
+    w.until("answered in its terminal", |m| {
+        m.question(q).state == QuestionState::Answered
+    });
     hook(&mut run.screen, "stop");
     w.until("the turn is done", |m| {
         m.status(run.thought) == Status::Done
@@ -332,7 +331,7 @@ fn only_the_project_record_and_core_data_change_in_the_persons_home() {
     run.screen.line("quit");
     run.ended(&mut w);
 
-    // Codex: its hooks checked first, launched, a question refused, and
+    // Codex: its hooks checked first, launched, a permission noticed, and
     // stopped while it works.
     // Its hooks are trusted by a setting on its command line.
     let mut run = launch(
@@ -345,7 +344,7 @@ fn only_the_project_record_and_core_data_change_in_the_persons_home() {
     hook(&mut run.screen, "session-start");
     hook(&mut run.screen, "user-prompt-submit");
     let q = asked(&mut w, &mut run.screen, name);
-    answer(&mut w, &mut run.screen, q, Response::Deny, name);
+    assert_eq!(w.model.question(q).state, QuestionState::Open);
     w.ok::<call::ThoughtStop>(&Ref { id: run.thought });
     run.screen.ended();
     let session = w.model.thought(run.thought).session_id.unwrap();
@@ -442,19 +441,10 @@ fn only_the_project_record_and_core_data_change_in_the_persons_home() {
             matches!(
                 p.to_str(),
                 Some(
-                    "" | "AGENTS.md"
-                        | "CLAUDE.md"
-                        | ".align52"
+                    "" | ".align52"
                         | ".align52/.gitignore"
                         | ".align52/guide.md"
                         | ".align52/kit.css"
-                        | ".gitignore"
-                        | ".claude"
-                        | ".claude/settings.local.json"
-                        | ".codex"
-                        | ".codex/hooks.json"
-                        | ".codex/rules"
-                        | ".codex/rules/align52-board.rules"
                 )
             ) || p.starts_with(".align52/guide")
         });

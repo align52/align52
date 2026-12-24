@@ -7,9 +7,8 @@ use crate::ids::{
     TerminalId, ThoughtId, Time,
 };
 use crate::records::{
-    Collection, Isolate, Mode, MotionAmbient, PrefKey, PrefValue, Question, QuestionKind,
-    QuestionSource, Response, SessionRows, Set, Shortcut, Source, Stroke, TextSize, Thought,
-    TurnResult,
+    Collection, Isolate, Mode, MotionAmbient, PrefKey, PrefValue, Question, QuestionSource,
+    SessionRows, Set, Shortcut, Source, Stroke, TextSize, Thought, TurnResult,
 };
 use crate::{MAX_LINE, MAX_TEXT};
 use serde::{Deserialize, Serialize};
@@ -90,7 +89,6 @@ pub enum PutTarget {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub enum PrefPatch {
     Hold(u32),
-    Agent(#[serde(deserialize_with = "crate::within::<MAX_LINE, _, _>")] Option<String>),
     MotionAmbient(MotionAmbient),
     TerminalFont(#[serde(deserialize_with = "crate::within::<MAX_FONT, _, _>")] String),
     TerminalSize(#[serde(deserialize_with = "ranged::<8, 32, _, _>")] u8),
@@ -101,13 +99,16 @@ pub enum PrefPatch {
     CaptureKey(Option<Shortcut>),
     TalkKey(Option<Shortcut>),
     QuestionKey(Option<Shortcut>),
-    YesKey(Option<Shortcut>),
-    NoKey(Option<Shortcut>),
     KeepDays(#[serde(deserialize_with = "kept")] u16),
     TerminalBoldBright(bool),
     TerminalContrast(bool),
+    Theme(crate::WindowTheme),
     TextSize(TextSize),
     SessionRows(SessionRows),
+    SessionDefaults(
+        #[serde(deserialize_with = "crate::within::<MAX_LINE, _, _>")]
+        Vec<crate::records::SessionDefault>,
+    ),
     /// Deprecated. A and C remove the Before ending a running session preference.
     AgentFullPermissions(bool),
     AgentBoardPermissions(bool),
@@ -163,7 +164,6 @@ impl From<PrefPatch> for PrefValue {
     fn from(patch: PrefPatch) -> Self {
         match patch {
             PrefPatch::Hold(seconds) => PrefValue::Hold(seconds),
-            PrefPatch::Agent(agent) => PrefValue::Agent(agent),
             PrefPatch::MotionAmbient(v) => PrefValue::MotionAmbient(v),
             PrefPatch::TerminalFont(v) => PrefValue::TerminalFont(v),
             PrefPatch::TerminalSize(v) => PrefValue::TerminalSize(v),
@@ -173,12 +173,12 @@ impl From<PrefPatch> for PrefValue {
             PrefPatch::CaptureKey(v) => PrefValue::CaptureKey(v),
             PrefPatch::TalkKey(v) => PrefValue::TalkKey(v),
             PrefPatch::QuestionKey(v) => PrefValue::QuestionKey(v),
-            PrefPatch::YesKey(v) => PrefValue::YesKey(v),
-            PrefPatch::NoKey(v) => PrefValue::NoKey(v),
             PrefPatch::KeepDays(v) => PrefValue::KeepDays(v),
             PrefPatch::TerminalBoldBright(v) => PrefValue::TerminalBoldBright(v),
             PrefPatch::TerminalContrast(v) => PrefValue::TerminalContrast(v),
+            PrefPatch::Theme(v) => PrefValue::Theme(v),
             PrefPatch::TextSize(v) => PrefValue::TextSize(v),
+            PrefPatch::SessionDefaults(v) => PrefValue::SessionDefaults(v),
             PrefPatch::SessionRows(v) => PrefValue::SessionRows(v),
             PrefPatch::AgentFullPermissions(v) => PrefValue::AgentFullPermissions(v),
             PrefPatch::AgentBoardPermissions(v) => PrefValue::AgentBoardPermissions(v),
@@ -208,9 +208,11 @@ pub struct ProjectPatch {
     pub name: Option<String>,
     #[serde(default, deserialize_with = "crate::within::<MAX_LINE, _, _>")]
     pub color: Option<String>,
-    #[serde(default, deserialize_with = "crate::within::<MAX_LINE, _, _>")]
-    pub aliases: Option<Vec<String>>,
     pub isolate: Option<Isolate>,
+    #[serde(default, deserialize_with = "crate::within::<MAX_LINE, _, _>")]
+    pub sandbox_images: Option<Vec<String>>,
+    #[serde(default)]
+    pub sandbox_network: Option<crate::SandboxNetwork>,
 }
 
 /// What the person corrects of a card; a missing field is left as it is.
@@ -363,7 +365,7 @@ pub struct Capture {
     pub card_id: Option<CardId>,
     pub session_id: Option<SessionId>,
     /// The agent a new run of the thought uses, by the id `agents.detect`
-    /// lists; without one, the `agent` preference, else the first agent
+    /// lists; without one, the last session’s agent, else the first agent
     /// this core has. The agent named runs the thought or nobody does: one
     /// its row of the `agents` collection says is not installed, or not
     /// signed in, is refused as `failed` with that for a message, and one
@@ -371,12 +373,17 @@ pub struct Capture {
     /// whatever is named here.
     #[serde(default, deserialize_with = "crate::within::<MAX_LINE, _, _>")]
     pub agent: Option<String>,
-    /// “Agents on a local model”: the selected server for this run. Absent on ordinary runs.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub local_server: Option<String>,
     /// The model a new run asks its agent for; without one, the agent's own default.
     #[serde(default, deserialize_with = "crate::within::<MAX_LINE, _, _>")]
     pub model: Option<String>,
+    /// The reasoning effort a new run asks its agent for; without one, the
+    /// agent's own default.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::within::<MAX_LINE, _, _>"
+    )]
+    pub effort: Option<String>,
     /// The session the person was in when they captured, which the router
     /// sends the thought on to unless its text names another project. Not
     /// a pick: unlike `session_id`, the router still decides (design §8).
@@ -477,22 +484,17 @@ pub struct Settle {
     pub attempt: AttemptId,
 }
 
-/// `session.hook_prompt`: the reply is the answer, once there is one.
+/// A permission request or question an agent asks in its terminal.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable))]
 pub struct Ask {
-    /// The asker's key, kept per session: asking again with it reaches the
-    /// same question, and the same key from another session is another one.
+    /// The asker's key, kept per session and turn: reporting again with it
+    /// reaches the same question.
     pub request: String,
-    #[serde(flatten, deserialize_with = "crate::asked")]
-    pub kind: QuestionKind,
     #[serde(deserialize_with = "crate::within::<MAX_LINE, _, _>")]
     pub prompt: String,
-    #[serde(default, deserialize_with = "crate::within::<MAX_TEXT, _, _>")]
-    pub detail: Option<String>,
-    /// What asks: `permission` for a permission request a hook waits on;
-    /// without it, `agent`, a question of the agent's own. A session never
-    /// asks as the `router`: that is `invalid`.
+    /// What asks: `permission` for a permission request; without it, `agent`,
+    /// a question of the agent's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<QuestionSource>,
 }
@@ -514,6 +516,33 @@ pub struct Adopt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub project_command_on_path: Option<bool>,
+    /// The person passed their own start option on the board channel (or a
+    /// platform launcher constraint kept the shim from passing it), so the core
+    /// records the static board sentence for the session's start hook during
+    /// adoption.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub board_via_hook: Option<bool>,
+}
+
+/// `session.full_permissions`: asks whether full permissions are enabled for
+/// adopted agents, and communicates the adopting shim's final per-run board
+/// channel choice (after probe and command-budget checks) in the same request.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct FullPermissions {
+    /// Final board-channel choice from the adopting shim: `Some(true)` means
+    /// the shim omitted the board CLI/env option and relies on the session
+    /// hook; `Some(false)` means the shim attached the board option on CLI/env;
+    /// `None` preserves what `session.adopt` recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub board_via_hook: Option<bool>,
+    /// For Claude Code when `board_via_hook == Some(true)`: whether the shim
+    /// passed `--plugin-dir`, so the hook names the skill rather than CLI help.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub plugin_loaded: Option<bool>,
 }
 
 /// `agents.detect`: whether each agent this core can run is installed on the
@@ -603,10 +632,100 @@ pub struct AgentHealth {
     pub events: bool,
     /// A new run can continue an ended session's conversation.
     pub resume: bool,
-    /// Where its permission requests are answered; none: none are heard.
-    pub permissions: Option<crate::records::ReplyVia>,
-    /// Where the questions it asks the person are answered; none: none are heard.
-    pub questions: Option<crate::records::ReplyVia>,
+    /// Models and effort levels read live from the installed agent; none when
+    /// nothing could be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub choices: Option<AgentChoices>,
+    /// How it is updated here; none where Align52 does not update it: its
+    /// maker has no command for it that Align52 knows, the person starts it
+    /// with a command of their own, or this is a sandbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub update: Option<AgentUpdate>,
+}
+
+/// How an agent is updated where it runs, and the update last asked for
+/// there (`agents.update`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct AgentUpdate {
+    /// Its maker's own command, as a person types it: `claude update`.
+    pub command: String,
+    /// Its running sessions are known to keep their program through an
+    /// update. Where they are not, it is not updated while one runs.
+    pub keeps_sessions: bool,
+    /// The update that runs, or what became of the last one while the agent
+    /// is still the version it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub run: Option<UpdateRun>,
+}
+
+/// An update of an agent that was asked for and has not made it another
+/// version.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct UpdateRun {
+    pub state: UpdateState,
+    /// The version it is and was before: with another one nothing is left to
+    /// say of the update.
+    pub from: Option<String>,
+    /// The line of the command that says why, as it printed it.
+    pub why: Option<String>,
+}
+
+words! {
+    pub enum UpdateState {
+        /// The command runs.
+        Running,
+        /// It asked something and was ended: only a terminal can answer.
+        Asks,
+        Failed,
+        /// It ended well, and the agent is the version it was.
+        Unchanged,
+    }
+}
+
+/// `agents.update`: runs the maker's own update command of one agent where
+/// this core runs, and answers at once. What becomes of it is in the agent's
+/// row (`AgentHealth.update`), whose version, models and efforts are read
+/// again as the command ends. Asked while it runs, it changes nothing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct UpdateAgent {
+    #[serde(deserialize_with = "crate::within::<MAX_LINE, _, _>")]
+    pub agent: String,
+}
+
+/// Models and reasoning effort levels read live from an installed agent.
+/// A model's own `efforts` win over the agent-wide `efforts`; when both are
+/// empty, no effort is offered.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct AgentChoices {
+    pub models: Vec<ModelChoice>,
+    #[serde(default)]
+    pub efforts: Vec<String>,
+    pub default_model: Option<String>,
+    pub default_effort: Option<String>,
+    pub read: crate::ids::Time,
+}
+
+/// One model offered by an agent, with its own effort levels when they vary
+/// by model.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ModelChoice {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub efforts: Vec<String>,
+    /// True when the agent places this model under a secondary "More models"
+    /// section (such as Claude Code's `overflow` catalog section).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub more: bool,
 }
 
 /// Something an agent does only when the person lets it: a switch in its
@@ -663,29 +782,6 @@ pub struct HostNotify {
     pub waiting: Option<Vec<ThoughtId>>,
 }
 
-/// `session.hook_receipt`: the asker names its question
-/// by its own key, the only name it holds while it waits. The key reaches
-/// only its own session's questions.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct AskKey {
-    pub request: String,
-    /// `session.hook_receipt` only: the answer came, but could not be given
-    /// to the agent (its form takes nothing of that kind), so nothing was.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
-    pub undelivered: bool,
-}
-
-/// `question.answer`. Settles only the question it names.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct AnswerQuestion {
-    pub id: QuestionId,
-    #[serde(flatten, deserialize_with = "crate::answered")]
-    pub response: Response,
-}
-
 /// `session.event`: what the session's agent reports, in the core's one vocabulary.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable))]
@@ -726,19 +822,8 @@ pub enum Event {
     Activity {
         text: String,
     },
-    /// The agent went on after a question answered in its terminal. With
-    /// `request`, the key of a question its hook asked through the core
-    /// (`session.hook_prompt`) and still waits on: the person answered it in the
-    /// terminal instead, so it is settled as answered there, and the hook
-    /// that waits gets that answer.
-    Continued {
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "crate::within::<MAX_LINE, _, _>"
-        )]
-        request: Option<String>,
-    },
+    /// The agent went on after a permission request or question in its terminal.
+    Continued,
     TurnFinished {
         answer: Option<String>,
     },
@@ -759,23 +844,6 @@ pub enum Event {
     Exited {
         code: Option<u32>,
     },
-}
-
-/// `input`: a key press from any device, bound to the question it was shown for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct Input {
-    pub action: Action,
-    pub question: QuestionId,
-}
-
-words! {
-    pub enum Action {
-        #[serde(rename = "answer.affirm")]
-        Affirm,
-        #[serde(rename = "answer.deny")]
-        Deny,
-    }
 }
 
 /// `fixture.stream`: a stream of known bytes with no terminal behind it, for
@@ -842,6 +910,13 @@ pub struct FixtureScript {
     /// only records what it is asked, as `refuse` and `unrecordable` say.
     #[serde(default, deserialize_with = "crate::within::<MAX_LINE, _, _>")]
     pub agent: Option<String>,
+    /// An agent whose historical events a stand-in launcher is replaying.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::within::<MAX_LINE, _, _>"
+    )]
+    pub record_as: Option<String>,
 }
 
 /// `route.terms`: what placing by a model sends and to whom (design §8),
@@ -1286,47 +1361,6 @@ impl std::fmt::Debug for SetKey {
             .field("server", &self.server)
             .finish_non_exhaustive()
     }
-}
-
-/// `own_model.set`: the model at `address` that places tasks, with the key
-/// it takes where it takes one. An empty `key` leaves the one stored for
-/// that address as it is; a new address has none until one is given. No call
-/// returns a key.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable))]
-pub struct SetOwnModel {
-    #[serde(deserialize_with = "crate::within::<MAX_LINE, _, _>")]
-    pub address: String,
-    #[serde(deserialize_with = "crate::within::<MAX_LINE, _, _>")]
-    pub model: String,
-    #[serde(default, deserialize_with = "crate::within::<MAX_LINE, _, _>")]
-    pub key: Option<String>,
-}
-
-impl std::fmt::Debug for SetOwnModel {
-    /// Without the key, so that printing the arguments never shows it.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SetOwnModel")
-            .field("address", &self.address)
-            .field("model", &self.model)
-            .finish_non_exhaustive()
-    }
-}
-
-/// `own_model.list`: the models the server at `address` lists. No key is
-/// sent with it, ever: the address may be half typed.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct ListModels {
-    #[serde(deserialize_with = "crate::within::<MAX_LINE, _, _>")]
-    pub address: String,
-}
-
-/// The names of the models a server lists, as it names them.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct Models {
-    pub models: Vec<String>,
 }
 
 /// `key.remove`: the server whose key goes.

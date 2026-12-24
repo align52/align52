@@ -2,12 +2,14 @@
 // A page first shown already in `idea_bin` is never placed on the board; only a page that transitions from
 // `draft` or `truth` to `idea_bin` stays on the board long enough to play the kit's dissolve once.
 import type { BoardPage } from '../../../../core/proto/protocol.ts';
-import { pageAddress } from './model.ts';
+import { pageAddress, type BoardState } from './model.ts';
+/** A state a card can leave from. */
+export type ShownState = Exclude<BoardState, 'idea_bin'>;
 
 export interface LeavingTile {
   page: BoardPage;
   /** The tile's state before leaving, so a leaving draft keeps its loosened edge during the dissolve. */
-  priorState: 'draft' | 'truth';
+  priorState: ShownState;
 }
 
 export interface LeavingUpdate {
@@ -19,19 +21,18 @@ export interface LeavingUpdate {
 }
 
 /** Snapshot of currently visible board pages keyed by qualified address. */
-export function visibleStateMap(pages: readonly BoardPage[]): Map<string, 'draft' | 'truth'> {
-  const map = new Map<string, 'draft' | 'truth'>();
+export function visibleStateMap(pages: readonly BoardPage[]): Map<string, ShownState> {
+  const map = new Map<string, ShownState>();
   for (const page of pages) {
-    if (page.state === 'draft' || page.state === 'truth') {
-      map.set(pageAddress(page), page.state);
-    }
+    const state = page.state as BoardState;
+    if (state !== 'idea_bin') map.set(pageAddress(page), state);
   }
   return map;
 }
 
 /** Reconcile leaving tiles when a new `pages.list` snapshot arrives. */
 export function reconcileLeaving(
-  prevVisible: ReadonlyMap<string, 'draft' | 'truth'>,
+  prevVisible: ReadonlyMap<string, ShownState>,
   nextPages: readonly BoardPage[],
   current: ReadonlyMap<string, LeavingTile>,
 ): LeavingUpdate {

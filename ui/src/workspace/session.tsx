@@ -1,3 +1,5 @@
+import { connectionTarget } from '../page.ts';
+import { Key as ActionKey } from '../kit/key.tsx';
 import { RowSurface } from '../kit/rows.tsx';
 import { dragWords } from './board-drag.ts';
 import { Failed } from '../signs/index.tsx';
@@ -13,18 +15,20 @@ import { plain as unmarked } from './markdown.ts';
 import { Glyph, I, Mark, madeAt, plural, when } from '../ui.tsx';
 import { plain, shownPath } from '../system.ts';
 import { briefOf } from '../way.ts';
-import { type Cue, agentName, closeTerminal, cue, dismiss, focusSession, label, offersResume, open, projectOf, records, resumeSession, sessionOf, thoughtOf, ui, why } from './model.ts';
+import { type TargetId } from '../client.ts';
+import { terminalTabId } from './environments-live.ts';
+import { pageLive } from './target-pages.ts';
+import { groupOf } from './project-members.ts';
+import { type Cue, agentName, closeTerminal, cue, dismiss, focusSession, label, offersResume, open, projectOf, records, resumeSession, rowAction, sandboxProjectId, sessionOf, thoughtOf, ui, why } from './model.ts';
+import { envStore } from './environments.ts';
 import { older, past } from './past.ts';
 import { type Act, Frame } from './sheets.tsx';
 
-/** How a question was answered, in words. */
+/** How a question ended, in words. */
 function answered(q: Question): string {
-  const a = q.answer;
-  if (!a) return q.state === 'open' ? 'Waiting for your answer' : 'Withdrawn before it was answered';
-  if (a.kind === 'choice') return (q.kind === 'choice' && q.choices[a.choice]) || `Choice ${a.choice + 1}`;
-  if (a.kind === 'text') return a.text;
-  if (a.kind === 'terminal') return 'Answered in its terminal';
-  return a.kind === 'affirm' ? 'Yes' : 'No';
+  if (q.state === 'open') return 'Waiting in its terminal';
+  if (q.state === 'answered') return 'Answered in its terminal';
+  return 'Withdrawn before it was answered';
 }
 
 /** One turn: the thought, then what was asked and what came back, in their order. One set of columns for every line:
@@ -42,7 +46,7 @@ function Turn({ t, s, questions, results }: { t: Thought; s: Session; questions:
         <>
           <time>{when(e.at)}</time><Mark s={e.q.state === 'open' ? 'asks' : 'ended'} label="" />
           <p class="tn-q">{e.q.prompt}</p>
-          <p class="way-w">{e.q.answer && <span>Answered {when(e.q.answer.created)}</span>}{answered(e.q)}</p>
+          <p class="way-w">{e.q.answered && <span>Answered {when(e.q.answered)}</span>}{answered(e.q)}</p>
         </>
       ) : (
         <>
@@ -56,55 +60,67 @@ function Turn({ t, s, questions, results }: { t: Thought; s: Session; questions:
   );
 }
 
-export function SessionSheet({ id }: { id: string }) {
-  const s = records.sessions.get(id);
+export function SessionSheet({ id, target = connectionTarget() }: { id: string; target?: TargetId }) {
+  const slice = records.forTarget(target);
+  const s = slice.sessions.get(id);
   const seen = new Set<string>();
-  const sessionThoughts = [...records.thoughts.values(), ...past.thoughts]
+  const isLocalSlice = target === connectionTarget();
+  const sessionThoughts = [...slice.thoughts.values(), ...(isLocalSlice ? past.thoughts : [])]
     .filter((t) => t.session_id === id && !seen.has(t.id) && (seen.add(t.id), true)).sort((a, b) => b.created - a.created);
   const turns = sessionThoughts.filter((t) => t.text.trim() || t.strokes.length);
   // Turns the page does not hold are further back in the core's history: read on until they are found or it ends.
   const pages = useRef(0);
-  const missing = !!s && turns.length < s.turn && past.more;
+  const missing = isLocalSlice && !!s && turns.length < s.turn && past.more;
   useEffect(() => {
     if (missing && !past.loading && !past.error && pages.current < 12) (pages.current++, void older());
   });
   if (!s) return <Frame title="This session is gone" acts={[{ k: 'esc', label: 'Close', do: dismiss }]} />;
   const term = s.terminal_id ?? '';
-  const terminalRow = term ? records.terminals.get(term) : undefined;
-  const hasTerm = !!terminalRow;
-  const live = terminalRow?.state === 'running' && !ui.stopping.has(term);
-  const resumable = offersResume(s);
+  const terminalRow = term ? slice.terminals.get(term) : undefined;
+  const tab = terminalTabId(target, term);
+  const linked = groupOf({target, project_id: s.project_id, checkout: ''});
+  const hasTerm = !!terminalRow && pageLive(target);
+  const live = hasTerm && terminalRow.state === 'running' && !ui.stopping.has(tab);
+  const act = (action: 'open' | 'stop') => {
+    dismiss();
+    if (linked) return rowAction(target, s.project_id, term, action);
+    if (action === 'open') return void focusSession(tab);
+    return closeTerminal(projectOf(tab), tab, 'stop');
+  };
+  const resumable = isLocalSlice && offersResume(s, target);
   const c: Cue = s.state === 'ended' && (!hasTerm || live)
     ? { s: 'ended', words: s.lost ? 'Not running' : s.exit === null ? 'Stopped' : s.exit === 0 ? 'Exited' : `Exited (${s.exit})` }
-    : cue(term);
-  const project = records.projects.get(s.project_id);
+    : cue(term, target);
+  const isSandbox = envStore.isSandboxTarget(target);
+  const realProjectId = isSandbox ? sandboxProjectId(target) : undefined;
+  const project = realProjectId ? records.projects.get(realProjectId) : slice.projects.get(s.project_id);
   const home = (path: string) => shownPath(path);
   // The copy it works in is its thoughts': the newest that has one says what became of the changes.
   const copy = sessionThoughts.find((t) => t.workdir), w = copy?.workdir;
   const place = project?.name ?? 'the project folder';
-  const folder = w ? `A copy of ${place}` : place;
-  const branch = w ? `${w.branch}${w.destination ? ` → ${w.destination}` : ''}` : home(s.cwd || project?.folder || '');
-  const changes = sessionThoughts.find((t) => pending(t));
-  const all = (t: Thought) => [...records.questions.values(), ...past.questions.values()].filter((q, i, a) => q.thought_id === t.id && a.findIndex((x) => x.id === q.id) === i);
+  const folder = isSandbox ? `Sandbox of ${place}` : w ? `A copy of ${place}` : place;
+  const branch = isSandbox ? home(project?.folder || '') : w ? `${w.branch}${w.destination ? ` → ${w.destination}` : ''}` : home(s.cwd || project?.folder || '');
+  const changes = isLocalSlice ? sessionThoughts.find((t) => pending(t)) : undefined;
+  const all = (t: Thought) => [...slice.questions.values(), ...(isLocalSlice ? past.questions.values() : [])].filter((q, i, a) => q.thought_id === t.id && a.findIndex((x) => x.id === q.id) === i);
   const acts: Act[] = [
     ...(resumable
       ? [{ k: '↩', label: 'Resume session', kind: 'primary' as const, do: () => (dismiss(), void resumeSession(id)) }]
       : hasTerm
-        ? [{ k: '↩', label: 'Open terminal', kind: 'primary' as const, do: () => (dismiss(), void focusSession(id)) }]
+        ? [{ k: '↩', label: 'Open terminal', kind: 'primary' as const, do: () => act('open') }]
         : []),
     ...(changes ? [{ k: 'R', label: 'Review changes', do: () => open({ kind: 'review', thought: changes.id }) }] : []),
-    ...(live && s.state !== 'ended' ? [{ k: '⌘⌫', label: 'Stop session', kind: 'danger' as const, do: () => (dismiss(), closeTerminal(projectOf(term), term, 'stop')) }] : []),
+    ...(live && s.state !== 'ended' ? [{ k: '⌘⌫', label: 'Stop session', kind: 'danger' as const, do: () => act('stop') }] : []),
   ];
-  const heading = hasTerm && sessionOf(term)?.id === s.id
-    ? label(term)
-    : s.name || thoughtOf(s)?.text.trim().split('\n', 1)[0] || agentName(s.agent);
+  const heading = hasTerm && sessionOf(term, target)?.id === s.id
+    ? label(term, target)
+    : s.name || thoughtOf(s, target)?.text.trim().split('\n', 1)[0] || agentName(s.agent, target);
   return (
     <Frame size="md" title={heading} acts={acts}>
       <div class="sx">
         <div class="list">
         <RowSurface class="line">
           <Glyph agent={s.agent} />
-          <span class="t">{agentName(s.agent)}</span>
+          <span class="t">{agentName(s.agent, target)}</span>
           <span class="x"><span class="sx-s" title={c.words}><Mark s={c.s} label="" />{c.words}</span>{c.activity && c.s === 'working' && <span class="sx-m">{c.activity}</span>}</span>
           <span class="x sx-turns">{plural(s.turn, 'turn', 'turns')}</span>
         </RowSurface>
@@ -123,10 +139,10 @@ export function SessionSheet({ id }: { id: string }) {
         </RowSurface>
         </div>
         {changes && <Told t={changes} />}
-        {turns.map((t) => <Turn key={t.id} t={t} s={s} questions={all(t)} results={[...records.results.values()].filter((r) => r.thought_id === t.id)} />)}
-        {missing && past.error && <Failed>{past.error} <button class="btn" onClick={() => void older()}>Read earlier turns again</button></Failed>}
+        {turns.map((t) => <Turn key={t.id} t={t} s={s} questions={all(t)} results={[...slice.results.values()].filter((r) => r.thought_id === t.id)} />)}
+        {missing && past.error && <Failed>{past.error} <ActionKey class="btn" onClick={() => void older()}>Read earlier turns again</ActionKey></Failed>}
         {missing && !past.error && (past.loading || pages.current < 12 ? <p class="sx-n" role="status">Reading its earlier turns…</p>
-          : <button type="button" class="more" onClick={() => ((pages.current = 0), void older())}>Read further back<I n="chev" /></button>)}
+          : <ActionKey rank="quiet" type="button" class="more" onClick={() => ((pages.current = 0), void older())}>Read further back<I n="chev" /></ActionKey>)}
       </div>
     </Frame>
   );

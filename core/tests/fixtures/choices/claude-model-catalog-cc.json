@@ -1,0 +1,143 @@
+{
+  "version": 2,
+  "fetchedAt": 1796834220075,
+  "staleAt": 1796837820075,
+  "catalog": {
+    "surface": "cc",
+    "config": {
+      "id": "cc",
+      "models": [
+        {
+          "id": "claude-opus-5-5",
+          "name": "Opus 5.5",
+          "short_name": "Opus",
+          "description": "Most capable for complex work",
+          "section": "main",
+          "thinking": {
+            "type": "effort",
+            "effort_options": [
+              { "id": "low", "name": "Low" },
+              { "id": "medium", "name": "Medium", "badge": { "message": "Recommended", "variant": "neutral" } },
+              { "id": "high", "name": "High" },
+              { "id": "xhigh", "name": "Extra" },
+              { "id": "max", "name": "Max" }
+            ]
+          }
+        },
+        {
+          "id": "claude-fable-5-2",
+          "name": "Fable 5.2",
+          "short_name": "Fable",
+          "description": "Deep reasoning and long context",
+          "section": "main",
+          "thinking": {
+            "type": "effort",
+            "effort_options": [
+              { "id": "low", "name": "Low" },
+              { "id": "medium", "name": "Medium", "badge": { "message": "Recommended", "variant": "neutral" } },
+              { "id": "high", "name": "High" },
+              { "id": "xhigh", "name": "Extra" },
+              { "id": "max", "name": "Max" }
+            ]
+          }
+        },
+        {
+          "id": "claude-sonnet-5-5",
+          "name": "Sonnet 5.5",
+          "short_name": "Sonnet",
+          "description": "Balanced for everyday work",
+          "section": "main",
+          "thinking": {
+            "type": "effort",
+            "effort_options": [
+              { "id": "low", "name": "Low" },
+              { "id": "medium", "name": "Medium", "badge": { "message": "Recommended", "variant": "neutral" } },
+              { "id": "high", "name": "High" },
+              { "id": "xhigh", "name": "Extra" },
+              { "id": "max", "name": "Max" }
+            ]
+          }
+        },
+        {
+          "id": "claude-haiku-5-5",
+          "name": "Haiku 5.5",
+          "short_name": "Haiku",
+          "description": "Fastest for quick answers",
+          "section": "main",
+          "thinking": {
+            "type": "effort",
+            "effort_options": [
+              { "id": "low", "name": "Low" },
+              { "id": "medium", "name": "Medium", "badge": { "message": "Recommended", "variant": "neutral" } },
+              { "id": "high", "name": "High" },
+              { "id": "xhigh", "name": "Extra" },
+              { "id": "max", "name": "Max" }
+            ]
+          }
+        },
+        {
+          "id": "claude-haiku-4-5-20251001",
+          "name": "Haiku 4.5",
+          "short_name": "Haiku",
+          "section": "overflow",
+          "thinking": { "type": "none" }
+        },
+        {
+          "id": "claude-opus-4-6",
+          "name": "Opus 4.6",
+          "short_name": "Opus",
+          "section": "overflow",
+          "thinking": {
+            "type": "effort",
+            "effort_options": [
+              { "id": "low", "name": "Low" },
+              { "id": "medium", "name": "Medium" },
+              { "id": "high", "name": "High" },
+              { "id": "max", "name": "Max" }
+            ]
+          }
+        },
+        {
+          "id": "claude-mythos-5-2",
+          "name": "Mythos 5.2",
+          "short_name": "Mythos",
+          "section": "overflow",
+          "thinking": {
+            "type": "effort",
+            "effort_options": [
+              { "id": "low", "name": "Low" },
+              { "id": "medium", "name": "Medium" },
+              { "id": "high", "name": "High" },
+              { "id": "xhigh", "name": "Extra" },
+              { "id": "max", "name": "Max" }
+            ]
+          }
+        }
+      ],
+      "provider_alias_targets": {
+        "opus": { "default": "claude-opus-5-5" },
+        "sonnet": { "default": "claude-sonnet-5-5" },
+        "haiku": { "default": "claude-haiku-5-5" }
+      }
+    },
+    "state": {
+      "id": "cc",
+      "model": "claude-mythos-5-2",
+      "selection_source": "user_setting",
+      "thinking": {
+        "type": "effort",
+        "effort": "medium"
+      },
+      "thinking_by_model": [
+        {
+          "id": "claude-opus-5-5",
+          "thinking": { "type": "effort", "effort": "xhigh" }
+        },
+        {
+          "id": "claude-mythos-5-2",
+          "thinking": { "type": "effort", "effort": "high" }
+        }
+      ]
+    }
+  }
+}

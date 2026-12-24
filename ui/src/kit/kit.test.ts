@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BAND, CELL, FRONTS, GHOST, GHOST_END, GONE, LIGHT, cellsImage, cellsPath, grain, level, stands, threshold, weave } from './dither.ts';
+import { BAND, CELL, FIELD_CELL_WIDTHS, FIELD_DARK_GRAIN, FIELD_LIGHT_GRAIN, FRONTS, GHOST, GHOST_END, GONE, LIGHT, cellsImage, cellsPath, fieldCellsImage, grain, level, quantizeFieldWidth, stands, threshold, weave } from './dither.ts';
 import { FIBRES, at, course, fibrePath } from './thread.ts';
 
 const COLS = 66, ROWS = 60;   // a tile: 264 by 240 pixels
@@ -90,4 +90,41 @@ test('the fibres of a strand start side by side and gather into its end', () => 
   assert.ok(Math.max(...starts) - Math.min(...starts) <= 10);
   assert.equal(FIBRES.filter((f) => f.light === 1).length, 1);
   assert.deepEqual(at(c, 0), { x: c.a.x, y: c.a.y, nx: -0, ny: -1 });
+});
+
+test('the typing-field cell ramp stays on whole 4 px cells with a dense far edge', () => {
+  assert.equal(quantizeFieldWidth(0), 16);
+  assert.equal(quantizeFieldWidth(19), 16);
+  assert.equal(quantizeFieldWidth(20), 20);
+  assert.equal(quantizeFieldWidth(500), 216);
+  for (const w of FIELD_CELL_WIDTHS) {
+    assert.equal(w % CELL, 0);
+    for (const paper of [false, true]) {
+      const image = fieldCellsImage(w, paper);
+      assert.equal(fieldCellsImage(w, paper), image, 'cached per width and mode');
+      assert.ok(/^url\("data:image\/svg\+xml,%3Csvg /.test(image));
+      assert.ok(!/#|rgb|hsl/.test(image), 'a mask names no colour');
+      const decoded = decodeURIComponent(image);
+      const expectedHeight = paper ? 32 : 24;
+      assert.ok(decoded.includes(`width='${w}' height='${expectedHeight}' shape-rendering='crispEdges'`));
+      let cells = 0, maxX = -1;
+      for (const [, x, y, cw, ch] of decoded.matchAll(/M(\d+) (\d+)h(\d+)v(\d+)h-\d+Z/g)) {
+        const nx = Number(x), ny = Number(y);
+        assert.equal(nx % CELL, 0);
+        assert.equal(ny % CELL, 0);
+        assert.equal(Number(cw), CELL);
+        assert.equal(Number(ch), CELL);
+        if (nx > maxX) maxX = nx;
+        cells++;
+      }
+      assert.ok(cells > 0, `cells present at width ${w}`);
+      assert.equal(maxX, w - CELL, `far-right column populated at width ${w}`);
+    }
+  }
+  for (const grainMask of [FIELD_LIGHT_GRAIN, FIELD_DARK_GRAIN]) {
+    assert.ok(/^url\("data:image\/svg\+xml,%3Csvg /.test(grainMask));
+    assert.ok(!/#|rgb|hsl/.test(grainMask), 'fine grain mask names no colour');
+    const decoded = decodeURIComponent(grainMask);
+    assert.ok(decoded.includes("width='64' height='32' shape-rendering='crispEdges'"));
+  }
 });

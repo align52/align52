@@ -54,9 +54,11 @@ pub fn detect(agent: &dyn Agent) -> AgentHealth {
     };
     // A command it has not got is not run: the program alone would start it.
     let checks = agent.detect();
+    // With the sign-in its sessions run with: their folder, token and key.
+    let sign_in = super::sign_in_words(agent.id());
     let asked = |args: &'static [&'static str]| match args.is_empty() {
         true => Err(String::new()),
-        false => output(&start, args),
+        false => output_in(&start, args, LIMIT, &sign_in),
     };
     // A version only where it looks like one, with a number in it; through
     // the person's command, only where that ended well.
@@ -64,31 +66,65 @@ pub fn detect(agent: &dyn Agent) -> AgentHealth {
     let version = printed
         .as_ref()
         .ok()
-        .filter(|(code, _)| !start.theirs || *code == Some(0))
+        .filter(|(code, _)| *code == Some(0))
         .and_then(|(_, streams)| {
             streams
                 .iter()
                 .filter_map(|s| (checks.version_of)(s))
                 .find(|v| v.contains(|c: char| c.is_ascii_digit()))
         });
-    health.version = version.as_deref().map(|v| fit(v, 200));
+    health.version = version.as_deref().map(|v| {
+        if !crate::secrets::remote() {
+            return fit(v, 200);
+        }
+        v.chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+            .take(200)
+            .collect()
+    });
+    if !start.theirs && !checks.version.is_empty() && version.is_none() {
+        health.command_fails = Some(version_failure(
+            agent.name(),
+            agent.program(),
+            checks.version,
+            &printed,
+            &sign_in,
+        ));
+        health.supported = false;
+        return health;
+    }
+    if crate::secrets::remote()
+        && agent.id() == "codex"
+        && let Some(version) = &health.version
+    {
+        let cwd = crate::terminal::home();
+        if let Ok(exe) = crate::roles::program()
+            && let Some(mut check) = agent.probe(&exe, &cwd, None)
+        {
+            check.argv.splice(..1, start.asks());
+            if let Err(why) = probe(check, &cwd, start.theirs) {
+                health.supported = false;
+                health.command_fails = Some(if why.starts_with("Codex listed ") {
+                    format!(
+                        "Update Codex on this machine because version {version} is too old for Align52."
+                    )
+                } else {
+                    format!("Codex {version} could not confirm the hooks Align52 needs.")
+                });
+                return health;
+            }
+        }
+    }
     // Their command did not start the agent: it says so, and nothing of a
     // sign-in, which its program would have answered in the agent's place.
     if start.theirs && !checks.version.is_empty() && version.is_none() {
         let said = match &printed {
-            Ok((_, streams)) => streams
-                .iter()
-                .flat_map(|s| s.lines())
-                .map(str::trim)
-                .find(|l| !l.is_empty()),
-            Err(why) => Some(why.as_str()),
+            Ok((_, streams)) => diagnostic(&streams[1], &sign_in),
+            Err(why) => diagnostic(why, &sign_in),
         };
         let name = agent.name();
         health.command_fails = Some(match said {
-            Some(reason) => format!(
-                "The command of {name} did not start {name}: {}",
-                super::line(reason, 200)
-            ),
+            Some(reason) => format!("The command of {name} did not start {name}: {}", reason),
             None => format!("The start command for {name} produced no output."),
         });
         return health;
@@ -96,7 +132,8 @@ pub fn detect(agent: &dyn Agent) -> AgentHealth {
     if let Ok((code, streams)) = asked(checks.account)
         && let Some((signed_in, identity)) = streams
             .iter()
-            .filter(|s| !s.trim().is_empty())
+            // Antigravity's login --status can report by exit code alone.
+            .filter(|s| !s.trim().is_empty() || agent.id() == "agy")
             .map(|s| (checks.account_of)(code, s))
             .find(|(signed, _)| signed.is_some())
     {
@@ -104,6 +141,64 @@ pub fn detect(agent: &dyn Agent) -> AgentHealth {
         health.identity = identity.map(|i| fit(&i, 200));
     }
     health
+}
+
+/// A line a program printed without its terminal escapes and control
+/// characters.
+pub(super) fn plain(line: &str) -> std::borrow::Cow<'_, str> {
+    static ESCAPES: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\].*?(?:\x07|\x1b\\|$))|[[:cntrl:]]")
+            .unwrap()
+    });
+    ESCAPES.replace_all(line, "")
+}
+
+// Diagnostics can quote credentials. Strip terminal escapes before looking
+// for secrets. The reader already bounds the stream. Keep the whole first
+// meaningful line so Settings can show the end of the diagnostic.
+fn diagnostic(stderr: &str, sign_in: &[(String, String)]) -> Option<String> {
+    let first = stderr
+        .lines()
+        .map(|line| plain(line.trim()))
+        .find(|line| !line.trim().is_empty())?;
+    let mut plain = first.into_owned();
+    for (_, value) in sign_in {
+        if !value.is_empty() {
+            plain = plain.replace(value, crate::secrets::LEFT_OUT);
+        }
+    }
+    let safe = crate::secrets::redact(&plain);
+    (!safe.trim().is_empty()).then(|| safe.trim().to_owned())
+}
+
+fn version_failure(
+    name: &str,
+    program: &str,
+    args: &[&str],
+    printed: &Result<(Option<i32>, [String; 2]), String>,
+    sign_in: &[(String, String)],
+) -> String {
+    let outcome = match printed {
+        Err(why) if why.contains("did not answer within") => {
+            format!("did not answer within {} seconds", LIMIT.as_secs())
+        }
+        Err(why) => why.clone(),
+        Ok((code, streams)) => {
+            let mut outcome = match code {
+                Some(0) => "returned no recognizable version".into(),
+                Some(code) => format!("exited with status {code}"),
+                None => "stopped without an exit status".into(),
+            };
+            if let Some(line) = diagnostic(&streams[1], sign_in) {
+                outcome.push_str(&format!(" ({})", line.trim_end_matches('.')));
+            }
+            outcome
+        }
+    };
+    format!(
+        "For {name} on this computer, {program} {} {outcome}.",
+        args.join(" ")
+    )
 }
 
 /// What is known of `agent` with no command of its own run: its name, what
@@ -146,22 +241,28 @@ pub fn found(agent: &dyn Agent) -> AgentHealth {
         limited: None,
         events: caps.events,
         resume: caps.resume,
-        permissions: caps.permissions,
-        questions: caps.questions,
+        choices: None,
+        update: None,
     };
     let start = super::started(agent);
     health.installed = start.is_ok();
+    health.update = (start.as_ref().ok()).and_then(|start| super::update::way(agent, start));
     // Their command, refused as it is stored, or one that cannot start.
     let theirs = !super::command(agent).is_empty();
     let fails = start.err().filter(|_| theirs);
-    health.command_fails = super::command_refused(agent).or(fails);
+    health.command_fails = crate::terminal::login::snapshot()
+        .err()
+        .map(|e| e.to_string())
+        .or_else(|| super::command_refused(agent))
+        .or(fails);
     health
 }
 
 /// What an agent's commands said when a core last ran them, kept in the
 /// data folder so that the next core knows it without running them: whether
 /// it is signed in, and when that was said, and until when its tool said
-/// the person's plan or key is out of quota. Whom it is signed in as is not kept.
+/// the person's plan or key is out of quota. Whom it is signed in as is not
+/// kept here; the usage store keeps whose limits it last read, per folder.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Said {
     pub id: String,
@@ -238,11 +339,31 @@ pub fn keep_said(data: &Path, said: &[Said]) -> std::io::Result<()> {
 pub(crate) fn whole(file: &Path, content: &[u8]) -> std::io::Result<()> {
     static WRITES: AtomicU64 = AtomicU64::new(0);
     let new = temporary(file, WRITES.fetch_add(1, Ordering::Relaxed));
-    let written = std::fs::write(&new, content).and_then(|()| std::fs::rename(&new, file));
+    let written = std::fs::write(&new, content).and_then(|()| in_place(&new, file));
     if written.is_err() {
         let _ = std::fs::remove_file(&new);
     }
     written
+}
+
+/// Puts `new` in place of `file`. Windows refuses that for a moment while another write puts its
+/// own file in the same place, as two runs launched at once do. That write is done within
+/// milliseconds, so a refusal there is asked again for a tenth of a second before it counts.
+fn in_place(new: &Path, file: &Path) -> std::io::Result<()> {
+    let mut asked = 0;
+    loop {
+        match std::fs::rename(new, file) {
+            Err(why)
+                if cfg!(windows)
+                    && why.kind() == std::io::ErrorKind::PermissionDenied
+                    && asked < 50 =>
+            {
+                asked += 1;
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            done => return done,
+        }
+    }
 }
 
 /// Where write `n` of this process puts `file` before it is in place.
@@ -292,7 +413,18 @@ pub fn keep(home: &Path, files: &[(&'static str, String)]) -> Result<(), String>
 
 /// Runs a probe in `cwd` and returns the arguments it adds to the run;
 /// `theirs` as [`super::Start`] has it.
-pub fn probe(mut probe: Probe, cwd: &Path, theirs: bool) -> Result<Vec<String>, String> {
+pub fn probe(probe: Probe, cwd: &Path, theirs: bool) -> Result<Vec<String>, String> {
+    probe_in(probe, cwd, theirs, &[])
+}
+
+/// [`probe`] with `env` beside the checks' environment: the sign-in words
+/// the agent's sessions run with ([`super::sign_in_words`]).
+pub fn probe_in(
+    mut probe: Probe,
+    cwd: &Path,
+    theirs: bool,
+    env: &[(String, String)],
+) -> Result<Vec<String>, String> {
     let Some((name, args)) = probe.argv.split_first() else {
         return Err("the check names no program".into());
     };
@@ -303,7 +435,7 @@ pub fn probe(mut probe: Probe, cwd: &Path, theirs: bool) -> Result<Vec<String>, 
     };
     let program = program.ok_or_else(|| format!("Align52 could not find {name} on PATH."))?;
     let spawned = crate::sys::Tree::spawn(
-        command(&program, args, theirs)
+        command(&program, args, theirs, env)
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -353,14 +485,20 @@ pub fn probe(mut probe: Probe, cwd: &Path, theirs: bool) -> Result<Vec<String>, 
 /// `program` with `args` in the checks' environment. One that is the
 /// person's command (`theirs`) leads a process group of its own on Mac and
 /// Linux, which [`end`] ends whole: the agent its program started with it.
-fn command(program: &Path, args: &[impl AsRef<std::ffi::OsStr>], theirs: bool) -> Command {
+fn command(
+    program: &Path,
+    args: &[impl AsRef<std::ffi::OsStr>],
+    theirs: bool,
+    env: &[(String, String)],
+) -> Command {
     let mut command = Command::new(program);
     command
         .args(args)
         .env_clear()
-        .envs(crate::terminal::environment_of_checks());
+        .envs(crate::terminal::environment_of_checks())
+        .envs(env.iter().map(|(k, v)| (k, v)));
     #[cfg(unix)]
-    if theirs {
+    if theirs || crate::secrets::remote() {
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
     }
     #[cfg(windows)]
@@ -369,20 +507,39 @@ fn command(program: &Path, args: &[impl AsRef<std::ffi::OsStr>], theirs: bool) -
 }
 
 /// Runs what starts the agent with `args`, and returns its exit code and
-/// what it printed on either output, within [`LIMIT`].
-fn output(start: &super::Start, args: &[&str]) -> Result<(Option<i32>, [String; 2]), String> {
+/// what it printed on either output, within `limit`.
+pub(crate) fn output_with_limit(
+    start: &super::Start,
+    args: &[&str],
+    limit: Duration,
+) -> Result<(Option<i32>, [String; 2]), String> {
+    output_in(start, args, limit, &[])
+}
+
+/// [`output_with_limit`] with `env` beside the checks' environment, as
+/// [`probe_in`] has it.
+pub(crate) fn output_in(
+    start: &super::Start,
+    args: &[&str],
+    limit: Duration,
+    env: &[(String, String)],
+) -> Result<(Option<i32>, [String; 2]), String> {
     let args = start
         .head
         .iter()
         .map(String::as_str)
         .chain(args.iter().copied());
     let spawned = crate::sys::Tree::spawn(
-        command(&start.program, &args.collect::<Vec<_>>(), start.theirs)
+        command(&start.program, &args.collect::<Vec<_>>(), start.theirs, env)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped()),
     );
-    let (mut child, tree) = spawned.map_err(|e| e.to_string())?;
+    let (mut child, tree) = spawned.map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => "was not found".to_owned(),
+        std::io::ErrorKind::PermissionDenied => "was denied permission to run".to_owned(),
+        _ => format!("could not start ({e})"),
+    })?;
     let (done, ended) = mpsc::channel();
     for (index, out) in [
         child
@@ -406,7 +563,7 @@ fn output(start: &super::Start, args: &[&str]) -> Result<(Option<i32>, [String; 
         });
     }
     drop(done);
-    let deadline = Instant::now() + LIMIT;
+    let deadline = Instant::now() + limit;
     let mut streams = [String::new(), String::new()];
     for _ in 0..2 {
         match ended.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
@@ -414,7 +571,7 @@ fn output(start: &super::Start, args: &[&str]) -> Result<(Option<i32>, [String; 
             Err(RecvTimeoutError::Disconnected) => break,
             Err(RecvTimeoutError::Timeout) => {
                 end(&mut child, &tree, start.theirs);
-                return Err(format!("it did not answer within {} s", LIMIT.as_secs()));
+                return Err(format!("it did not answer within {} s", limit.as_secs()));
             }
         }
     }
@@ -422,9 +579,13 @@ fn output(start: &super::Start, args: &[&str]) -> Result<(Option<i32>, [String; 
         match child.try_wait() {
             Ok(Some(status)) => break status.code(),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-            _ => {
+            Ok(None) => {
                 end(&mut child, &tree, start.theirs);
-                break None;
+                return Err(format!("it did not answer within {} s", limit.as_secs()));
+            }
+            Err(error) => {
+                end(&mut child, &tree, start.theirs);
+                return Err(error.to_string());
             }
         }
     };
@@ -437,7 +598,7 @@ fn output(start: &super::Start, args: &[&str]) -> Result<(Option<i32>, [String; 
 fn end(child: &mut Child, tree: &crate::sys::Tree, theirs: bool) {
     tree.kill();
     #[cfg(unix)]
-    if theirs {
+    if theirs || crate::secrets::remote() {
         crate::sys::signal_group(child.id(), true);
     }
     #[cfg(windows)]
@@ -449,6 +610,43 @@ fn end(child: &mut Child, tree: &crate::sys::Tree, theirs: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_errors_name_the_check_and_only_quote_clean_stderr() {
+        let explain = |printed| {
+            version_failure(
+                "Antigravity",
+                "agy",
+                &["--version"],
+                &printed,
+                &[("LOGIN".into(), "private-value".into())],
+            )
+        };
+        let output = [
+            "stdout".into(),
+            "\n\x1b[31mdenied\x1b[0m private-value token=hunter2\nsecond line".into(),
+        ];
+        let reason = explain(Ok((Some(2), output)));
+        assert!(
+            reason.starts_with(
+                "For Antigravity on this computer, agy --version exited with status 2 (denied "
+            ),
+            "{reason}"
+        );
+        for hidden in ["stdout", "private-value", "hunter2", "second line", "\x1b"] {
+            assert!(!reason.contains(hidden), "{reason}");
+        }
+        let long = format!("{}missing feature", "compiled with ".repeat(20));
+        let stderr = format!("\x1b[0m\n\n{long}\nsecond line");
+        assert_eq!(diagnostic(&stderr, &[]), Some(long));
+        assert!(explain(Err("was not found".into())).ends_with("agy --version was not found."));
+        assert!(
+            explain(Err("it did not answer within 4 s".into()))
+                .ends_with("did not answer within 4 seconds.")
+        );
+        assert!(explain(Ok((Some(0), Default::default()))).contains("no recognizable version"));
+        assert!(explain(Ok((None, Default::default()))).contains("without an exit status"));
+    }
 
     #[test]
     fn a_refused_config_and_a_missing_start_command_name_the_failed_target() {
@@ -478,9 +676,10 @@ mod tests {
             head: vec![],
             theirs: false,
         };
-        let (code, [status, warning]) = output(
+        let (code, [status, warning]) = output_with_limit(
             &start,
             &["-c", r#"printf warning >&2; printf '{"loggedIn":true}'"#],
+            LIMIT,
         )
         .unwrap();
         assert_eq!(warning, "warning");

@@ -1,0 +1,124 @@
+.sheet.lg:has(.settings) { --w:1056px; height:min(660px, calc(100dvh - 2 * var(--sp4))); }
+.settings .set-pane {
+  grid-template-columns:minmax(0, 34%) minmax(0, 1fr);
+  padding-block:var(--sp1) var(--sp3);
+}
+.settings .set-pane .set {
+  align-items:center;
+  min-height:33px;
+  padding:var(--sp1) var(--sp4);
+  border-bottom:var(--hairline) solid var(--line);
+}
+.settings .set-pane h3 {
+  margin:0;
+  padding:var(--sp3) var(--sp4) var(--sp1);
+  font:var(--f-section);
+  color:var(--fg2);
+}
+.settings .set .v, .settings .set .t {
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+
+
+.settings .set-nav kbd { visibility:visible; opacity:1; }
+.settings .set-nav button[aria-selected=true] { background:var(--sel); color:var(--fg); }
+.settings .set-nav button:focus { outline:0; border-radius:0; box-shadow:none; }
+.settings:not([data-pointer]) .set-nav button:focus-visible { box-shadow:inset 0 0 0 1.5px var(--accent); }
+.settings .agent-columns {
+  display:grid;
+  align-items:center;
+  gap:var(--sp2);
+  width:100%;
+  min-width:0;
+  padding-inline:var(--sp4);
+  text-align:left;
+  white-space:nowrap;
+}
+.agent-columns { grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) minmax(0,.8fr) minmax(0,1.2fr) minmax(0,.85fr) 18px; }
+.settings .column-head { min-height:26px; font:var(--f-section); color:var(--fg2); }
+.settings .agent-columns>:is(span,b), .agent-name b, .usage-window>span {
+  min-width:0;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+.settings .agent-columns .surface-chip { max-width:100%; vertical-align:middle; }
+.agent-entry,.agent-fold { border-block:var(--hairline) solid var(--line); border-bottom:0; }
+.agent-entry .agent-columns { min-height:33px; font:var(--f-small); color:var(--fg2); }
+.settings { --agent-mark-width:18px; }
+.settings .agent-name > .amark { width:var(--agent-mark-width); height:var(--agent-mark-width); }
+.agent-name { display:flex; align-items:center; gap:var(--sp2); }
+.agent-name b { font:var(--f-label); color:var(--fg); }
+.agent-state[data-out] { color:var(--asks); }
+.agent-sign-in { grid-column:3/6; }
+.settings .agent-columns .fold-detail { width:18px; grid-column:6; background:transparent; }
+.fold-detail .i,.agent-fold>.i { width:12px; height:12px; color:var(--fg2); }
+
+.agent-command { position:relative; margin:0 var(--sp4) var(--sp1) calc(var(--sp4) + var(--mark-inset)); }
+.agent-plan .plan-meter {
+  flex:0 1 34px; min-width:14px; height:5px;
+  background:linear-gradient(to right,var(--fg2) var(--used),var(--line2) var(--used));
+  mask:repeating-linear-gradient(to right,black 0 2px,transparent 2px 3px);
+}
+#set-pane input.ag-cmd[data-assignments], .agent-command input.ag-cmd[data-assignments] {
+  background-image:linear-gradient(to right,var(--lit-ice) var(--assignment-end),var(--fg) var(--assignment-end));
+  background-origin:content-box;
+  -webkit-background-clip:text;
+  background-clip:text;
+  color:transparent;
+  caret-color:var(--field-caret);
+}
+.settings .agent-entry > .ag-note { display:block; margin-inline:calc(var(--sp4) + var(--agent-mark-width) + var(--sp2)) var(--sp4); font:var(--f-small); color:var(--asks); }
+.settings .agent-details {
+  display:grid; grid-template-columns:minmax(80px,22%) minmax(0,1fr);
+  padding:var(--sp1) var(--sp4) var(--sp2) calc(var(--sp4) + var(--mark-inset));
+}
+.settings .agent-details .set { grid-column:1/-1; padding:0; border:0; min-height:24px; }
+.usage-detail { display:grid; width:100%; font:var(--f-small); color:var(--fg2); }
+.usage-window { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,2fr); gap:var(--sp2); white-space:nowrap; }
+.agent-fold { display:flex; gap:var(--sp2); align-items:center; padding:var(--sp2) var(--sp4); font:var(--f-small); }
+.agent-fold span { margin-left:auto; }
+.agent-fold:hover { background:var(--hover); }
+@media (max-width:740px) {
+  .sheet .settings { grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr); }
+  .settings .set-nav { flex-direction:row; overflow-x:auto; padding:0 var(--sp2); border:0; border-bottom:1px solid var(--line); }
+  .settings .set-nav button { flex:none; height:var(--ctl-l); padding-inline:var(--sp2); }
+}
+@container settings-sheet (max-width:480px) {
+  .settings .set-pane { grid-template-columns:minmax(0,1fr); }
+  .settings .agent-columns { gap:var(--sp1); padding-inline:var(--sp2); }
+  .settings .agent-entry > .ag-note { margin-inline-start:calc(var(--agent-mark-width) + 2 * var(--sp2)); }
+}
+
+.settings .set-pane { grid-auto-rows:max-content; }
+.settings .set-pane .set { background:transparent; border-top:0; }
+.settings .set-pane[aria-labelledby=set-tab-general] { grid-template-columns:minmax(0,39%) minmax(0,1fr); }
+.settings .set-pane .set .instr { flex:1 0 100%; max-height:12rem; overflow:auto; }
+
+.settings .speech-status { display:flex; flex:1 0 100%; align-items:center; gap:var(--sp2); min-width:0; flex-wrap:wrap; }
+
+/* The body occupies exactly the part being revealed. Keep the two columns
+   through the clip where the children are settings rows in the pane's grid. */
+.settings .set-pane { overflow-anchor:none; }
+.settings-fold { display:grid; grid-template-rows:0fr; transition:grid-template-rows var(--t-settle-short) var(--ease); }
+.settings-fold[data-open] { grid-template-rows:1fr; }
+.settings-fold > div { min-height:0; min-width:0; overflow:clip; display:flow-root; }
+.set-pane > .settings-fold,
+.set-pane > .settings-fold > div { display:grid; grid-template-columns:subgrid; }
+.set-pane > .settings-fold > div,
+.set-pane > .settings-fold > div > * { grid-column:1/-1; min-width:0; }
+.set-pane > .settings-fold > div { grid-auto-rows:max-content; }
+.set-pane > .settings-fold > div > .note { margin:var(--sp3) var(--pad) var(--sp4); font:var(--f-small); color:var(--fg2); }
+/* Include the flex row gap in the reveal, even at the first pixel. */
+.settings .set .c:has(> .settings-fold) { row-gap:0; }
+.settings .set .c > .disc { margin-top:var(--sp2); }
+.settings .set .c > .settings-fold { min-width:0; flex:1 0 100%; }
+.settings .set .settings-fold .instr { margin-top:calc(2 * var(--sp2)); margin-right:0; }
+.settings button[aria-expanded]:not([aria-haspopup]) > .i:not([data-icon=plus]) { transition:transform var(--t-settle-short) var(--ease); }
+.settings button[aria-expanded=true]:not([aria-haspopup]) > .i:not([data-icon=plus]) { transform:rotate(90deg); }
+
+/* A wash from the invoking key, on the face only. Both the text and the
+   control targets are already at their final coordinates on frame zero. */
+.settings-light { position:absolute; inset:0; pointer-events:none; opacity:0; border-radius:inherit;
+  background:radial-gradient(ellipse farthest-corner at var(--from-key, 0 100%),rgb(var(--light-rgb)/.18),transparent); }

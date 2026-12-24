@@ -101,17 +101,56 @@ pre code { background: none; border: 0; padding: 0; color: inherit; }
   -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 16%, transparent 72%);
   mask-image: linear-gradient(90deg, #000 0%, #000 16%, transparent 72%);
 }
-button {
-  font: 500 12.5px/1.3 var(--ui);
-  color: var(--fg);
-  background: var(--fill);
-  border: 1px solid var(--line2);
-  border-radius: var(--r-in);
-  padding: 6px var(--sp3);
-  cursor: pointer;
+:root {
+  --pane:var(--surface); --ink:#0d0d0e; --fail:#f2706c;
+  /* radius system */
+  --r-key:7px;--action-h:28px;--pad-tight:5px;
+  --r-panel:calc(var(--r-key) + var(--pad-tight));
+  --r-sheet:var(--r-panel);
+  --r-card:var(--r-panel);--inset-card:6px;--r-card-picture:calc(var(--r-card) - var(--inset-card));
+  --r-menu:var(--r-panel);--pad-menu:var(--pad-tight);--r-menu-item:calc(var(--r-menu) - var(--pad-menu));
+  --r-tray:var(--r-panel);--pad-tray:var(--pad-tight);--r-tool:calc(var(--r-tray) - var(--pad-tray));
+  --r-segment:var(--r-key);--pad-track:2px;--r-track:calc(var(--r-segment) + var(--pad-track));
+  --cap-h:18px;--r-cap:calc(var(--r-key) - (var(--action-h) - var(--cap-h)) / 2);
+  --switch-h:20px;--pad-switch:2px;--r-switch:calc(var(--switch-h) / 2);--r-knob:calc(var(--r-switch) - var(--pad-switch));
+  --r-tile:8px;--r-hint:var(--r-key);--r-stage:16px;
+  /* key padding and glyph rule: one for every key, measured ink to edge and ink to ink */
+  --key-font:500 13px/18px var(--ui);--commit-font:600 13px/18px var(--ui);--cap-font:500 12px/18px var(--ui);
+  --key-ink-pad:10px;--key-gap:6px;
+  /* the words' own side bearings (SF at 13 px) come out of the padding and the gaps, so the space is ink to ink */
+  --bearing-in:.9px;--bearing-out:.7px;
+  /* the line box sits .42 px low against the cap height: the words are lifted by it; glyphs sit on the x-height centre */
+  --text-lift:.84px;--glyph-drop:1.6px;
+  --glyph-stroke:1.5px;--glyph-tone:.7;
+  /* faces, mixed from the pane */
+  --key-face:color-mix(in srgb,var(--pane),#fff 8%);--key-face-hover:color-mix(in srgb,var(--pane),#fff 12%);
+  --key-face-down:color-mix(in srgb,var(--pane),#fff 5%);--key-off:color-mix(in srgb,var(--pane),#fff 3%);
+  --key-disabled-ink:color-mix(in srgb,var(--fg2) 60%,var(--pane));
+  /* one edge: a border whose colour runs from the top light down the sides to the lower edge */
+  --edge-w:1px;--edge-box:1px;
+  --action-edge:linear-gradient(180deg,rgb(255 255 255/.17),rgb(255 255 255/.085) 42%,rgb(255 255 255/.06) 64%,rgb(0 0 0/.24));
+  --key-edge-hover:linear-gradient(180deg,rgb(255 255 255/.25),rgb(255 255 255/.13) 42%,rgb(255 255 255/.09) 64%,rgb(0 0 0/.24));
+  --key-edge-down:linear-gradient(180deg,rgb(0 0 0/.38),rgb(255 255 255/.04) 55%,rgb(255 255 255/.07));
+  --key-edge-off:linear-gradient(rgb(255 255 255/.035),rgb(255 255 255/.035));
+  --key-shadow:0 1px 1px rgb(0 0 0/.4),0 1px 2px -1px rgb(0 0 0/.4);
+  --commit-face:linear-gradient(180deg,#f2f4f6,#e9ebef 45%,#dcdfe4);--commit-face-hover:linear-gradient(180deg,#f7f8f9,#eff1f3 45%,#e3e6ea);
+  --commit-face-down:linear-gradient(180deg,#d9dce1,#e2e5e9);
+  --commit-edge:linear-gradient(180deg,#ffffff,#e6e8ec 40%,#c4c7cd);
+  --commit-edge-down:linear-gradient(180deg,#b9bcc2,#dcdfe4 50%,#e4e6ea);
+  --commit-shadow:0 1px 1px rgb(0 0 0/.55),0 2px 5px -2px rgb(0 0 0/.5);--commit-glow:0 0 12px -1px rgb(223 228 236/.22);
+  --quiet-hover:rgb(255 255 255/.065);--quiet-down:rgb(255 255 255/.1);--track:rgb(255 255 255/.04);
+  --action-surface-edge:linear-gradient(180deg,rgb(255 255 255/.15),rgb(255 255 255/.075) 24%,rgb(255 255 255/.06));
+  --surface-edge-hover:linear-gradient(180deg,rgb(255 255 255/.24),rgb(255 255 255/.12) 24%,rgb(255 255 255/.1));
+  --surface-shadow:0 1px 2px rgb(0 0 0/.5),0 10px 20px -12px rgb(0 0 0/.85);
+  --sheet-shadow:0 0 0 1px rgb(0 0 0/.55),0 24px 48px -16px rgb(0 0 0/.8);
+  --ice:#9cc4f8;--selection-edge:linear-gradient(rgb(156 196 248/.92),rgb(156 196 248/.92));
+  --selection-glow:0 0 0 3px rgb(156 196 248/.18),0 0 36px -6px rgb(156 196 248/.4);--focus:#dfe4ec;
 }
-button:hover { background: var(--fill-hover); }
-
+@media (min-resolution:2dppx){:root, [data-theme]{--edge-w:.5px;
+  --action-edge:linear-gradient(180deg,rgb(255 255 255/.24),rgb(255 255 255/.13) 42%,rgb(255 255 255/.1) 64%,rgb(0 0 0/.45));
+  --key-edge-hover:linear-gradient(180deg,rgb(255 255 255/.32),rgb(255 255 255/.19) 42%,rgb(255 255 255/.14) 64%,rgb(0 0 0/.45));
+  --action-surface-edge:linear-gradient(180deg,rgb(255 255 255/.22),rgb(255 255 255/.12) 24%,rgb(255 255 255/.1));
+  --surface-edge-hover:linear-gradient(180deg,rgb(255 255 255/.32),rgb(255 255 255/.18) 24%,rgb(255 255 255/.15))}}
 /* Option cards */
 .opts {
   display: grid;

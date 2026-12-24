@@ -80,7 +80,7 @@ export function renderVegaLite(input: PageInput) {
     const mark = { color: palette.ice };
     const userConfig = isRecord(spec.config) ? spec.config : {};
     const configOf = (key: string) => isRecord(userConfig[key]) ? userConfig[key] : {};
-    const muted = { labelColor: palette.fg2, titleColor: palette.fg, labelFont: font, titleFont: font };
+    const muted = { labelColor: 'var(--fg2)', titleColor: 'var(--fg)', labelFont: font, titleFont: font };
     const { spec: compiled } = compile({
       ...spec,
       background: 'transparent',
@@ -88,10 +88,10 @@ export function renderVegaLite(input: PageInput) {
         ...userConfig,
         view: { continuousWidth: 320, ...configOf('view'), stroke: null },
         font,
-        axis: { ...configOf('axis'), ...muted, domainColor: palette.drawTie, tickColor: palette.drawTie, gridColor: palette.line2 },
+        axis: { ...configOf('axis'), ...muted, domainColor: 'var(--draw-tie)', tickColor: 'var(--draw-tie)', gridColor: 'var(--line2)' },
         legend: { ...configOf('legend'), ...muted },
         header: { ...configOf('header'), ...muted },
-        title: { ...configOf('title'), color: palette.fg, subtitleColor: palette.fg2, font, subtitleFont: font },
+        title: { ...configOf('title'), color: 'var(--fg)', subtitleColor: 'var(--fg2)', font, subtitleFont: font },
         range: { ...configOf('range'), category: [...palette.series], ramp: [...palette.ramp], heatmap: [...palette.ramp] },
         mark: { ...configOf('mark'), ...mark },
       },

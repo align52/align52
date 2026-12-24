@@ -1612,7 +1612,6 @@ fn the_start_sweep_removes_what_a_stopped_launch_left_and_keeps_anything_else() 
 /// written straight into the store as a damaged or forged record would be.
 fn forge(s: &mut Scene, workdir: Workdir) -> ThoughtId {
     let t = Thought {
-        local_server: None,
         card_id: None,
         id: ThoughtId::mint(),
         rev: Rev::ZERO,
@@ -1631,6 +1630,7 @@ fn forge(s: &mut Scene, workdir: Workdir) -> ThoughtId {
         placed: None,
         agent: Some(SILENT.into()),
         model: None,
+        effort: None,
         workdir: Some(workdir),
         hold_until: None,
         read: false,

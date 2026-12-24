@@ -20,9 +20,8 @@ use std::time::{Duration, Instant};
 
 use align52_proto::call;
 use align52_proto::{
-    AnswerQuestion, Capture, Control, Frame, Mode, OpenTerminal, PrefPatch, Put, PutTarget,
-    QuestionId, QuestionKind, QuestionState, Ref, ReplyVia, Response, SessionId, SessionState,
-    Status, TerminalId, ThoughtId,
+    Capture, Control, Frame, Mode, OpenTerminal, PrefPatch, Put, PutTarget, QuestionId,
+    QuestionState, Ref, SessionId, SessionState, Status, TerminalId, ThoughtId,
 };
 use common::*;
 
@@ -379,37 +378,23 @@ fn shown(argv: &[String]) -> String {
 #[ignore = "runs Claude Code for three turns on this computer's subscription"]
 fn claude_runs_asks_follows_up_and_resumes() {
     let mut s = Live::new("live-claude");
-    // A new run; its question is answered from the core (the trial).
+    // A new run; its question is noticed and answered in its terminal.
     let t = s.ask(
         "claude",
         "Use the AskUserQuestion tool to ask me which of two colors I prefer, Red or Blue. \
          Then reply with only the color I picked.",
     );
     let (session, tty) = s.started(t);
+    tty.when("Enter to select", b"\r");
     let q = s.question(&tty);
     let asked = s.w.model.question(q).clone();
     say(&format!(
-        "question: {:?} {:?} via {:?}",
-        asked.prompt, asked.kind, asked.reply_via
+        "question: {:?}; answering it in the terminal",
+        asked.prompt
     ));
-    assert_eq!(asked.reply_via, ReplyVia::Core);
-    let QuestionKind::Choice { choices } = &asked.kind else {
-        panic!("a choice: {asked:?}")
-    };
-    let blue = choices
-        .iter()
-        .position(|c| c == "Blue")
-        .expect("Blue is a choice") as u32;
-    let answer = AnswerQuestion {
-        id: q,
-        response: Response::Choice { choice: blue },
-    };
-    s.w.ok::<call::QuestionAnswer>(&answer);
-    say("answered Blue from the core");
     let result = s.done(t, &tty);
-    assert!(result.contains("Blue"), "{result}");
-    let receipt = s.w.model.question(q).answer.clone().unwrap();
-    assert!(receipt.delivered.is_some(), "the hook confirmed the answer");
+    assert!(result.contains("Red"), "{result}");
+    assert_ne!(s.w.model.question(q).state, QuestionState::Open);
     let handle = s.w.model.session(session).resume.clone();
     say(&format!("resume handle: {handle:?}"));
     assert_eq!(handle, Some(session.uuid().to_string()), "the id is ours");
@@ -426,8 +411,8 @@ fn claude_runs_asks_follows_up_and_resumes() {
     let q2 = s.question(&tty);
     let asked = s.w.model.question(q2).clone();
     say(&format!(
-        "question: {:?} via {:?}; answering it in the terminal",
-        asked.prompt, asked.reply_via
+        "question: {:?}; answering it in the terminal",
+        asked.prompt
     ));
     let result = s.done(f, &tty);
     let q2 = s.w.model.question(q2).clone();
@@ -525,10 +510,9 @@ fn antigravity_runs_asks_follows_up_and_resumes() {
     let q = s.question(&tty);
     let asked = s.w.model.question(q).clone();
     say(&format!(
-        "question: {:?} {:?} via {:?}; answering it in the terminal",
-        asked.prompt, asked.kind, asked.reply_via
+        "question: {:?}; answering it in the terminal",
+        asked.prompt
     ));
-    assert_eq!(asked.reply_via, ReplyVia::Terminal);
     let result = s.done(t, &tty);
     let q = s.w.model.question(q).clone();
     say(&format!("the question ended {:?}", q.state));
@@ -619,11 +603,10 @@ fn pi_runs_asks_follows_up_and_resumes() {
     let q = s.question(&tty);
     let asked = s.w.model.question(q).clone();
     say(&format!(
-        "question: {:?} {:?} via {:?}; answering it in the terminal",
-        asked.prompt, asked.kind, asked.reply_via
+        "question: {:?}; answering it in the terminal",
+        asked.prompt
     ));
     assert_eq!(asked.prompt, "Tea or coffee?");
-    assert_eq!(asked.reply_via, ReplyVia::Terminal);
     let result = s.done(t, &tty);
     let q = s.w.model.question(q).clone();
     say(&format!("the question ended {:?}", q.state));
@@ -664,51 +647,37 @@ fn pi_runs_asks_follows_up_and_resumes() {
 }
 
 /// OpenCode, with the plugin of Align52's in its terminal interface: its
-/// question and its approval are answered from the core, and an approval in
-/// its terminal settles the one the core shows. The run's own server must
-/// ask before a shell command, which `live-agents.sh` tells it for these
-/// runs alone (`OPENCODE_CONFIG_CONTENT`), with a model that costs nothing.
+/// question and its approval are noticed and answered in its terminal. The
+/// run's own server must ask before a shell command, which `live-agents.sh`
+/// tells it for these runs alone (`OPENCODE_CONFIG_CONTENT`), with a model
+/// that costs nothing.
 #[test]
 #[ignore = "runs OpenCode for three turns on this computer's account"]
 fn opencode_runs_asks_follows_up_and_resumes() {
     let mut s = Live::new("live-opencode");
-    // A new run; its question is answered from the core.
+    // A new run; its question is answered in its terminal.
     let t = s.ask(
         "opencode",
         "Align52 test: use your question tool to ask me which of two colors I prefer, \
          Red or Blue. Then reply with only the color I picked.",
     );
     let (session, tty) = s.started(t);
+    tty.when("enter confirm", b"\r");
     let q = s.question(&tty);
     let asked = s.w.model.question(q).clone();
     say(&format!(
-        "question: {:?} {:?} via {:?}",
-        asked.prompt, asked.kind, asked.reply_via
+        "question: {:?}; answering in terminal",
+        asked.prompt
     ));
-    assert_eq!(asked.reply_via, ReplyVia::Core);
-    let QuestionKind::Choice { choices } = &asked.kind else {
-        panic!("a choice: {asked:?}")
-    };
-    let blue = choices
-        .iter()
-        .position(|c| c == "Blue")
-        .expect("Blue is a choice") as u32;
-    let answer = AnswerQuestion {
-        id: q,
-        response: Response::Choice { choice: blue },
-    };
-    s.w.ok::<call::QuestionAnswer>(&answer);
-    say("answered Blue from the core");
     let result = s.done(t, &tty);
-    assert!(result.contains("Blue"), "{result}");
-    let receipt = s.w.model.question(q).answer.clone().unwrap();
-    assert!(receipt.delivered.is_some(), "the hook confirmed the answer");
+    assert!(result.contains("Red"), "{result}");
+    assert_ne!(s.w.model.question(q).state, QuestionState::Open);
     let handle = s.w.model.session(session).resume.clone();
     say(&format!("resume handle (the session id): {handle:?}"));
     assert!(handle.as_deref().is_some_and(|h| h.starts_with("ses_")));
 
-    // A follow-up typed into the live session; its approval is given from
-    // the core.
+    // A follow-up typed into the live session; its approval is given in the terminal.
+    tty.when("enter confirm", b"\r");
     let f = s.nudge(
         session,
         "Align52 test: run the shell command `echo followed` and reply with only its output.",
@@ -716,18 +685,10 @@ fn opencode_runs_asks_follows_up_and_resumes() {
     let q2 = s.question(&tty);
     let asked = s.w.model.question(q2).clone();
     say(&format!(
-        "approval: {:?} {:?} via {:?}",
-        asked.prompt, asked.kind, asked.reply_via
+        "approval: {:?}; answering in terminal",
+        asked.prompt
     ));
     assert_eq!(asked.prompt, "OpenCode asks to run echo followed");
-    assert_eq!(asked.reply_via, ReplyVia::Core);
-    assert_eq!(asked.kind, QuestionKind::Confirm);
-    let answer = AnswerQuestion {
-        id: q2,
-        response: Response::Affirm,
-    };
-    s.w.ok::<call::QuestionAnswer>(&answer);
-    say("approved from the core");
     let result = s.done(f, &tty);
     assert!(result.contains("followed"), "{result}");
 
@@ -784,12 +745,8 @@ fn claude_in_a_new_folder_asks_to_be_trusted_there() {
         s.w.model
             .question(s.w.model.glance().question.unwrap())
             .clone();
-    say(&format!(
-        "question: {:?}, reply via {:?}",
-        q.prompt, q.reply_via
-    ));
+    say(&format!("question: {:?}", q.prompt));
     assert!(q.prompt.contains("trust"), "{q:?}");
-    assert_eq!(q.reply_via, ReplyVia::Terminal);
     assert_eq!(s.w.model.status(t), Status::NeedsYou);
     let session = s.w.model.thought(t).session_id.unwrap();
     assert_eq!(s.w.model.session(session).state, SessionState::Starting);
@@ -838,16 +795,15 @@ fn codex_runs_with_no_window() {
 /// The loop check (design §13, `tests/loop.rs`) with Claude Code as its
 /// agent: a device captures a thought, the fixture router sends it on, the
 /// hold passes, Claude Code runs in the terminal the real launcher started,
-/// asks through its hook, gets the device's answer from the core and
+/// asks through its hook, gets the person's answer in the terminal and
 /// finishes; then the core crashes and starts again, every record is still
 /// there and nothing runs again.
 ///
 /// What a real agent leaves open: whether it asks at all, and how (Claude
-/// Code asks with `AskUserQuestion`, a choice, where the fixture asks a
-/// confirm question), and the words of its answer. The test answers the
-/// choice that says yes and checks the answer contains the words asked for;
-/// the statuses, the result tied to the thought, the delivered receipt and
-/// the restart are asserted as in the loop.
+/// Code asks with `AskUserQuestion`), and the words of its answer. The test
+/// chooses Yes in the terminal and checks the answer contains the words asked
+/// for; the statuses, the result tied to the thought and the restart are
+/// asserted as in the loop.
 #[test]
 #[ignore = "runs Claude Code for one turn on this computer's subscription"]
 fn the_loop_on_claude() {
@@ -881,6 +837,7 @@ fn the_loop_on_claude() {
     );
     let terminal = s.w.model.session(session).terminal_id.unwrap();
     let tty = Tty::attach(&s.core, terminal);
+    tty.when("Enter to select", b"\r");
     until(
         &s.core,
         &mut s.w,
@@ -895,29 +852,11 @@ fn the_loop_on_claude() {
             .question
             .expect("glance names the question");
     let asked = s.w.model.question(q).clone();
-    assert_eq!(
-        (asked.thought_id, asked.reply_via),
-        (Some(t), ReplyVia::Core)
-    );
-    let response = match &asked.kind {
-        QuestionKind::Choice { choices } => {
-            let yes = choices
-                .iter()
-                .position(|c| c.to_lowercase().starts_with("yes"));
-            Response::Choice {
-                choice: yes.expect("a choice says yes") as u32,
-            }
-        }
-        _ => Response::Affirm,
-    };
+    assert_eq!(asked.thought_id, Some(t));
     say(&format!(
-        "question {:?} {:?}: answering {response:?}",
-        asked.prompt, asked.kind
+        "question {:?}: answering in terminal",
+        asked.prompt
     ));
-    s.w.ok::<call::QuestionAnswer>(&AnswerQuestion {
-        id: q,
-        response: response.clone(),
-    });
     until(
         &s.core,
         &mut s.w,
@@ -941,12 +880,9 @@ fn the_loop_on_claude() {
         results[0]
     );
     say(&format!("result: {:?}", results[0].summary));
-    let receipt = m.question(q).answer.clone().expect("the answer is stored");
-    assert_eq!(receipt.response, response);
-    assert!(
-        receipt.delivered.is_some(),
-        "the receipt is marked delivered"
-    );
+    let asked = m.question(q);
+    assert_eq!(asked.state, QuestionState::Answered);
+    assert!(asked.answered.is_some());
     let g = m.glance();
     assert_eq!(
         (g.working, g.needs_you, g.done, g.question),
@@ -985,114 +921,4 @@ fn the_loop_on_claude() {
     assert_eq!(status.terminals, 0, "no terminal runs");
     say("restarted: every record kept, nothing ran again");
     s.core.stop();
-}
-
-/// “Agents on a local model”: the same capture the Composer sends, through the
-/// real launcher, terminal and completion hook. All CLI state belongs to this test.
-#[test]
-#[ignore = "requires the selected installed CLI and a loopback Ollama model"]
-fn picker_local_agent_finishes_in_its_own_temporary_home() {
-    let agent = std::env::var("ALIGN52_TEST_AGENT").unwrap();
-    assert!(matches!(agent.as_str(), "codex" | "claude" | "pi"));
-    let address = std::env::var("ALIGN52_TEST_OLLAMA").unwrap();
-    let model = std::env::var("ALIGN52_TEST_MODEL").unwrap();
-    let data = Folder::new("picker-local");
-    let project = repository(data.0.join("clock"));
-    let plan = project.join(".align52/project");
-    std::fs::create_dir_all(&plan).unwrap();
-    std::fs::write(
-        plan.join("purpose.md"),
-        "# Purpose\n\nGrow MARIGOLD flowers.\n",
-    )
-    .unwrap();
-    std::fs::write(
-        plan.join("decided.md"),
-        "# Decided\n\n## Colour\nKey: decided/colour\n\nUse INDIGO.\n",
-    )
-    .unwrap();
-    let private = data.0.join("home");
-    std::fs::create_dir_all(&private).unwrap();
-    let cwd = project.to_string_lossy();
-    let claude = private.join(".claude");
-    std::fs::create_dir_all(&claude).unwrap();
-    let setup = serde_json::json!({"hasCompletedOnboarding":true,"numStartups":3,"theme":"dark","projects":{cwd.as_ref():{"hasTrustDialogAccepted":true,"hasCompletedProjectOnboarding":true}}});
-    std::fs::write(private.join(".claude.json"), setup.to_string()).unwrap();
-    std::fs::write(claude.join(".claude.json"), setup.to_string()).unwrap();
-    let codex = private.join(".codex");
-    std::fs::create_dir_all(&codex).unwrap();
-    let config = private.join("config");
-    let cache = private.join("cache");
-    let files = private.join("data");
-    let env = [
-        ("CODEX_HOME", codex.to_str().unwrap()),
-        ("CLAUDE_CONFIG_DIR", claude.to_str().unwrap()),
-        ("XDG_CONFIG_HOME", config.to_str().unwrap()),
-        ("XDG_CACHE_HOME", cache.to_str().unwrap()),
-        ("XDG_DATA_HOME", files.to_str().unwrap()),
-        ("DISABLE_AUTOUPDATER", "1"),
-        ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"),
-        ("OPENAI_API_KEY", ""),
-        ("ANTHROPIC_API_KEY", ""),
-        ("CLAUDE_CODE_OAUTH_TOKEN", ""),
-    ];
-    let core = Core::start_patient(&data.0, &[], &env, Duration::from_secs(240));
-    let mut s = Live::on(core, data, project);
-    s.w.ok::<call::OwnModelSet>(&align52_proto::SetOwnModel {
-        address: address.clone(),
-        model: model.clone(),
-        key: None,
-    });
-    assert!(
-        s.w.ok::<call::LocalAgents>(&align52_proto::Empty {})
-            .contains(&agent)
-    );
-    let mut capture = if let Ok(path) = std::env::var("ALIGN52_TEST_PICKER_SAMPLE") {
-        let samples: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        serde_json::from_value::<Capture>(samples[&agent].clone()).unwrap()
-    } else {
-        Capture {
-            agent: Some(agent.clone()),
-            local_server: Some(address.clone()),
-            model: Some(model.clone()),
-            ..typed(
-                ThoughtId::mint(),
-                "What does this project make, and which colour is decided? Reply with only the flower and the colour from your brief. Do not use tools.",
-            )
-        }
-    };
-    assert_eq!(capture.agent.as_ref(), Some(&agent));
-    assert_eq!(capture.local_server.as_ref(), Some(&address));
-    assert_eq!(capture.model.as_ref(), Some(&model));
-    // The browser fixture's folder is replaced by this test's real disposable repository.
-    capture.project_id = Some(s.project);
-    let id = capture.id;
-    s.w.ok::<call::ThoughtCapture>(&capture);
-    let (session, tty) = s.started(id);
-    assert_eq!(
-        s.w.model.session(session).local_server.as_ref(),
-        Some(&address)
-    );
-    assert_eq!(s.w.model.session(session).model.as_ref(), Some(&model));
-    let terminal_id = s.w.model.session(session).terminal_id.unwrap();
-    let args = &s.w.model.terminals[&terminal_id].argv;
-    if agent == "codex" {
-        assert!(
-            args.windows(2)
-                .any(|p| p == ["--ask-for-approval", "on-request"])
-        );
-        assert!(!args.iter().any(|a| a == "--approve-for-me"));
-    }
-    if agent == "claude" {
-        assert!(
-            args.windows(2)
-                .any(|p| p == ["--permission-mode", "default"])
-        );
-    }
-    let result = s.done(id, &tty);
-    let reply = result.to_uppercase();
-    assert!(
-        reply.contains("MARIGOLD") && reply.contains("INDIGO"),
-        "{result}"
-    );
 }

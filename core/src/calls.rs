@@ -15,8 +15,8 @@ use crate::{questions, records, terminal};
 use align52_proto::call::{self, Call, Code, Error, Name};
 use align52_proto::{
     AddProject, Agents, CallId, Control, CoreStatus, DetectAgents, DeviceId, Empty, Identity,
-    Isolate, MAX_LINE, NO_SHARED_VERSION, Outcome, PrefKey, PrefValue, Project, ProjectId,
-    ProjectKind, Ref, Reply, Request, Retire, Rev, TerminalId, When, json_len,
+    Isolate, MAX_LINE, NO_SHARED_VERSION, Outcome, PrefValue, Project, ProjectId, ProjectKind, Ref,
+    Reply, Request, Retire, Rev, TerminalId, When, json_len,
 };
 use serde_json::Value;
 use std::path::PathBuf;
@@ -59,8 +59,104 @@ pub type Handler = fn(&mut Cx, Value) -> Option<Control>;
 /// The calls this build answers.
 fn handler(name: Name) -> Option<Handler> {
     let handler: Handler = match name {
+        Name::SettingsFolder => {
+            |cx, args| later::<call::SettingsFolder>(cx, args, crate::plan::places::folder)
+        }
+        Name::SettingsShared => {
+            |cx, args| now::<call::SettingsShared>(cx, args, crate::plan::places::shared)
+        }
+        Name::RemotePlaceSandbox => {
+            |cx, args| later::<call::RemotePlaceSandbox>(cx, args, crate::sandbox::place::call)
+        }
+        Name::RemoteProjectUnbind => {
+            |cx, args| now::<call::RemoteProjectUnbind>(cx, args, crate::plan::board::unbind)
+        }
+        Name::RemoteProjectBind => {
+            |cx, args| now::<call::RemoteProjectBind>(cx, args, crate::plan::board::bind)
+        }
+        Name::RemoteBoardApply => {
+            |cx, args| later::<call::RemoteBoardApply>(cx, args, crate::plan::board::apply)
+        }
+        Name::RemoteBoardAnchor => {
+            |cx, args| now::<call::RemoteBoardAnchor>(cx, args, crate::plan::board::check_anchor)
+        }
+        Name::RemoteBoardTransfer => {
+            |cx, args| now::<call::RemoteBoardTransfer>(cx, args, crate::plan::board::transfer)
+        }
+        Name::RemoteBoardPending => {
+            |cx, args| later::<call::RemoteBoardPending>(cx, args, crate::plan::board::pending)
+        }
+        Name::RemoteBoardGive => {
+            |cx, args| later::<call::RemoteBoardGive>(cx, args, crate::plan::board::give)
+        }
+        Name::HostBoardForward => return None,
+        Name::SetupPlan => {
+            |cx, args| later::<call::SetupPlan>(cx, args, crate::agents::setup::plan_call)
+        }
+        Name::SetupBring => {
+            |cx, args| later::<call::SetupBring>(cx, args, crate::agents::setup::bring_call)
+        }
+        Name::FsList => |cx, args| {
+            later::<call::FsList>(cx, args, |cx, args| {
+                off_thread::<call::FsList, _>(
+                    cx,
+                    move || crate::folders::list(args),
+                    |_, result| result,
+                )
+            })
+        },
+        Name::FsMkdir => |cx, args| {
+            later::<call::FsMkdir>(cx, args, |cx, args| {
+                off_thread::<call::FsMkdir, _>(
+                    cx,
+                    move || crate::folders::create(args),
+                    |_, result| result,
+                )
+            })
+        },
+        #[cfg(unix)]
+        Name::RemoteBind => |cx, args| later::<call::RemoteBind>(cx, args, crate::remote::bind),
+        #[cfg(unix)]
+        Name::RemoteKeyGrant => {
+            |cx, args| now::<call::RemoteKeyGrant>(cx, args, crate::remote::grant)
+        }
+        #[cfg(unix)]
+        Name::RemoteKeyInput => {
+            |cx, args| now::<call::RemoteKeyInput>(cx, args, crate::remote::input)
+        }
+        #[cfg(unix)]
+        Name::RemoteKeyOutput => {
+            |cx, args| now::<call::RemoteKeyOutput>(cx, args, crate::remote::output)
+        }
+        Name::RemoteRemove => |cx, args| later::<call::RemoteRemove>(cx, args, crate::remove::call),
+        #[cfg(unix)]
+        Name::RemoteOpen => |cx, args| later::<call::RemoteOpen>(cx, args, crate::remote::open),
+        #[cfg(unix)]
+        Name::RemotePage => |cx, args| later::<call::RemotePage>(cx, args, crate::remote::page),
+        #[cfg(not(unix))]
+        Name::RemoteBind
+        | Name::RemoteKeyGrant
+        | Name::RemoteKeyInput
+        | Name::RemoteKeyOutput
+        | Name::RemoteOpen
+        | Name::RemotePage => return None,
         Name::Sub => |cx, args| now::<call::Sub>(cx, args, records::sub),
-        Name::Put => |cx, args| now::<call::Put>(cx, args, records::put),
+        Name::Put => |cx, args| {
+            let network = args
+                .get("sandbox_network")
+                .cloned()
+                .map(serde_json::from_value::<align52_proto::SandboxNetwork>)
+                .transpose();
+            now::<call::Put>(cx, args, |cx, put| {
+                records::put(
+                    cx,
+                    put,
+                    network.map_err(|_| {
+                        Error::new(Code::Invalid, "Choose a valid sandbox network.")
+                    })?,
+                )
+            })
+        },
         Name::Delete => |cx, args| now::<call::Delete>(cx, args, records::delete),
         Name::History => |cx, args| now::<call::History>(cx, args, records::history),
         Name::CoreStatus => |cx, args| now::<call::CoreStatus>(cx, args, status),
@@ -69,6 +165,62 @@ fn handler(name: Name) -> Option<Handler> {
         Name::ThoughtCapture => {
             |cx, args| now::<call::ThoughtCapture>(cx, args, |cx, c| capture(cx.core, c))
         }
+        Name::RemoteAgentCapture => |cx, args| {
+            now::<call::RemoteAgentCapture>(cx, args, |cx, start| {
+                let [command] = start.commands.as_slice() else {
+                    return Err(Error::new(
+                        Code::Invalid,
+                        "Choose one agent for the environment command.",
+                    ));
+                };
+                if !crate::secrets::remote()
+                    || !crate::agents::omits_environment()
+                    || start.capture.session_id.is_some()
+                    || start.capture.mode == Some(align52_proto::Mode::Note)
+                    || start.capture.agent.as_ref() != Some(&command.agent)
+                    || command.omitted
+                {
+                    return Err(Error::new(
+                        Code::Invalid,
+                        "Choose a new agent session on this environment.",
+                    ));
+                }
+                let agent = crate::agents::find(&command.agent)
+                    .ok_or_else(|| Error::new(Code::Invalid, "Choose an installed agent."))?;
+                crate::agents::judge(agent, &command.command).map_err(|_| {
+                    Error::new(Code::Invalid, "The environment start command is invalid.")
+                })?;
+                let id = start.capture.id;
+                // Repeating a receipt cannot replace the first command, even during isolation.
+                if effects::read(cx.core, |tx| tx.thought(id))?.is_some() {
+                    return capture(cx.core, start.capture);
+                }
+                cx.core.environment_starts.insert(id, command.clone());
+                let result = capture(cx.core, start.capture);
+                if result.is_err() {
+                    cx.core.environment_starts.remove(&id);
+                }
+                result
+            })
+        },
+        Name::RemoteCapture => |cx, args| {
+            now::<call::RemoteCapture>(cx, args, |cx, start| {
+                validate_launch_commands(&start.commands, start.capture.agent.as_deref())?;
+                capture_with(cx.core, start.capture, start.commands)
+            })
+        },
+        Name::RemoteTerminal => |cx, args| {
+            now::<call::RemoteTerminal>(cx, args, |cx, start| {
+                let selected = start.terminal.start.as_ref().ok_or_else(|| {
+                    Error::new(
+                        Code::Invalid,
+                        "The new terminal is missing its start settings.",
+                    )
+                })?;
+                validate_launch_commands(&start.commands, selected.agent.as_deref())?;
+                terminal::open(cx, start.terminal, &start.commands)
+            })
+        },
         Name::ThoughtStart => return None,
         Name::ThoughtStop => {
             |cx, args| event::<call::ThoughtStop>(cx, args, |r| Event::Stop { thought: r.id })
@@ -88,12 +240,16 @@ fn handler(name: Name) -> Option<Handler> {
             |cx, args| now::<call::SessionEvent>(cx, args, effects::session_event)
         }
         Name::SessionFullPermissions => |cx, args| {
-            now::<call::SessionFullPermissions>(cx, args, |cx, _| {
-                crate::shim::full_permissions(cx.core)
-            })
+            now::<call::SessionFullPermissions>(cx, args, crate::shim::full_permissions_call)
         },
         Name::SessionWriteHint => return None,
-        Name::SessionAdopt => |cx, args| now::<call::SessionAdopt>(cx, args, crate::shim::adopt),
+        Name::SessionAdopt => |cx, args| later::<call::SessionAdopt>(cx, args, crate::shim::adopt),
+        Name::SessionSandbox => {
+            |cx, args| now::<call::SessionSandbox>(cx, args, crate::sandbox::ask::ask)
+        }
+        Name::SessionSandboxDiff => {
+            |cx, args| later::<call::SessionSandboxDiff>(cx, args, crate::sandbox::review::diff)
+        }
         Name::SessionResume => {
             |cx, args| now::<call::SessionResume>(cx, args, terminal::resume_session)
         }
@@ -104,26 +260,10 @@ fn handler(name: Name) -> Option<Handler> {
         | Name::PlacingsCount
         | Name::PlacingsClear => return None,
         Name::AgentsDetect => |cx, args| later::<call::AgentsDetect>(cx, args, detect),
-        Name::ChatgptSignIn => {
-            |cx, args| now::<call::ChatgptSignIn>(cx, args, crate::chatgpt::sign_in)
-        }
-        Name::ChatgptSignOut => {
-            |cx, args| later::<call::ChatgptSignOut>(cx, args, crate::chatgpt::sign_out)
-        }
-        Name::OwnModelSet => |cx, args| later::<call::OwnModelSet>(cx, args, crate::own::save),
-        Name::OwnModelRemove => {
-            |cx, args| later::<call::OwnModelRemove>(cx, args, crate::own::remove)
-        }
-        Name::OwnModelList => |cx, args| later::<call::OwnModelList>(cx, args, crate::own::list),
+        Name::AgentsUpdate => |cx, args| later::<call::AgentsUpdate>(cx, args, update),
         // The core makes this call; it never answers it.
         Name::ShimHold | Name::HostNotify => return None,
-        Name::SessionHookPrompt => questions::hook_prompt,
-        Name::QuestionAnswer => |cx, args| now::<call::QuestionAnswer>(cx, args, questions::answer),
-        Name::SessionHookReceipt => {
-            |cx, args| now::<call::SessionHookReceipt>(cx, args, questions::received)
-        }
         Name::QuestionFocus => return None,
-        Name::Input => |cx, args| now::<call::Input>(cx, args, questions::input),
         Name::DictationStart => {
             |cx, args| now::<call::DictationStart>(cx, args, crate::speech::start)
         }
@@ -149,11 +289,19 @@ fn handler(name: Name) -> Option<Handler> {
         }
         Name::AgentsUsage => |cx, args| now::<call::AgentsUsage>(cx, args, crate::usage::usage),
         Name::UsageRead => |cx, args| now::<call::UsageRead>(cx, args, crate::usage::view),
+        Name::UsageExport => |cx, args| now::<call::UsageExport>(cx, args, crate::usage::export),
+        Name::UsageKeep => |cx, args| now::<call::UsageKeep>(cx, args, crate::usage::keep),
         Name::ProjectStartup => |cx, args| now::<call::ProjectStartup>(cx, args, startup_project),
         Name::PagesList => {
             |cx, args| later::<call::PagesList>(cx, args, crate::plan::pages::service::list)
         }
         Name::PagesGive => |cx, args| later::<call::PagesGive>(cx, args, crate::shim::give_page),
+        Name::PagePublication => {
+            |cx, args| later::<call::PagePublication>(cx, args, crate::plan::pages::publish::apply)
+        }
+        Name::PagesRunReceipt => |cx, args| {
+            now::<call::PagesRunReceipt>(cx, args, crate::plan::pages::service::run_receipt)
+        },
         Name::PagesCell => {
             |cx, args| later::<call::PagesCell>(cx, args, crate::plan::pages::run::cell)
         }
@@ -161,7 +309,7 @@ fn handler(name: Name) -> Option<Handler> {
             now::<call::PagesAnchorNotes>(cx, args, crate::plan::pages::service::anchor_notes)
         },
         Name::PagesContent => {
-            |cx, args| now::<call::PagesContent>(cx, args, crate::plan::pages::service::content)
+            |cx, args| later::<call::PagesContent>(cx, args, crate::plan::pages::service::content)
         }
         Name::PagesEdit => {
             |cx, args| now::<call::PagesEdit>(cx, args, crate::plan::pages::service::edit)
@@ -169,6 +317,15 @@ fn handler(name: Name) -> Option<Handler> {
         Name::PagesUpload => {
             |cx, args| now::<call::PagesUpload>(cx, args, crate::plan::pages::service::upload)
         }
+        Name::PagesAnswerRead => |cx, args| {
+            later::<call::PagesAnswerRead>(cx, args, crate::plan::pages::answers::read_call)
+        },
+        Name::PagesAnswer => {
+            |cx, args| now::<call::PagesAnswer>(cx, args, crate::plan::pages::answers::edit_call)
+        }
+        Name::PagesAnswerSketch => |cx, args| {
+            later::<call::PagesAnswerSketch>(cx, args, crate::plan::pages::answers::sketch_call)
+        },
         Name::PagesRecord => {
             |cx, args| later::<call::PagesRecord>(cx, args, crate::plan::record::read)
         }
@@ -179,19 +336,15 @@ fn handler(name: Name) -> Option<Handler> {
         Name::SessionTurnUsage => {
             |cx, args| now::<call::SessionTurnUsage>(cx, args, crate::usage::turn)
         }
-        Name::SettingsModels => {
-            |cx, args| now::<call::SettingsModels>(cx, args, crate::helper::settings)
-        }
-        Name::LocalAgents => {
-            |cx, args| later::<call::LocalAgents>(cx, args, crate::local_model::available)
-        }
         Name::SettingsProject => {
             |cx, args| now::<call::SettingsProject>(cx, args, crate::plan::settings)
         }
         Name::LookAdd | Name::ProjectsOffer | Name::ProjectsLook | Name::ProjectsFind => {
             return None;
         }
-        Name::TerminalOpen => |cx, args| now::<call::TerminalOpen>(cx, args, terminal::open),
+        Name::TerminalOpen => {
+            |cx, args| now::<call::TerminalOpen>(cx, args, |cx, open| terminal::open(cx, open, &[]))
+        }
         Name::TerminalResize => |cx, args| now::<call::TerminalResize>(cx, args, terminal::resize),
         Name::TerminalStop => |cx, args| now::<call::TerminalStop>(cx, args, terminal::stop_call),
         Name::TerminalRuns => |cx, args| now::<call::TerminalRuns>(cx, args, terminal::runs_call),
@@ -221,6 +374,24 @@ fn handler(name: Name) -> Option<Handler> {
 const BOOTSTRAP: [Name; 2] = [Name::CoreStatus, Name::CoreRetire];
 
 fn offered(name: Name, v: u32) -> bool {
+    if matches!(
+        name,
+        Name::RemoteProjectBind
+            | Name::RemoteProjectUnbind
+            | Name::RemoteBoardPending
+            | Name::RemoteBoardApply
+            | Name::RemoteBoardGive
+            | Name::RemoteBoardTransfer
+            | Name::RemoteBoardAnchor
+    ) {
+        return v != NO_SHARED_VERSION;
+    }
+    if matches!(name, Name::FsList | Name::FsMkdir) && !crate::secrets::remote_service() {
+        return false;
+    }
+    if name.as_str().starts_with("remote.") && !crate::secrets::remote() {
+        return false;
+    }
     v != NO_SHARED_VERSION || BOOTSTRAP.contains(&name)
 }
 
@@ -251,6 +422,11 @@ pub fn call(core: &mut Core, link: &Rc<Link>, peer: Peer, request: Request) {
             Code::Denied,
             format!("{name} is not for this caller"),
         )),
+        Some(Name::KeySet | Name::KeyRemove) if crate::secrets::remote() => Some(refuse(
+            id,
+            Code::Denied,
+            "Manage credentials on the connected laptop.".into(),
+        )),
         Some(n) => match handler(n) {
             None => Some(refuse(
                 id,
@@ -259,14 +435,16 @@ pub fn call(core: &mut Core, link: &Rc<Link>, peer: Peer, request: Request) {
             )),
             Some(handler) => {
                 let who = peer.who;
-                handler(
+                crate::plan::board::route(
                     &mut Cx {
                         core,
                         link,
                         who,
                         id,
                     },
+                    n,
                     args,
+                    handler,
                 )
             }
         },
@@ -285,7 +463,7 @@ fn refuse(id: CallId, code: Code, message: String) -> Control {
 fn now<C: Call>(
     cx: &mut Cx,
     args: Value,
-    handler: fn(&mut Cx, C::Args) -> Result<C::Result, Error>,
+    handler: impl FnOnce(&mut Cx, C::Args) -> Result<C::Result, Error>,
 ) -> Option<Control> {
     let result = C::args(args).and_then(|args| handler(cx, args));
     Some(C::reply(cx.id, result))
@@ -369,53 +547,87 @@ pub fn aside<T: Send + 'static>(
     });
 }
 
+/// The host attaches launch settings only to device calls starting work. Discard
+/// them before decoding the public call or hashing a persisted attempt.
+fn validate_launch_commands(
+    commands: &[crate::store::LaunchCommand],
+    selected: Option<&str>,
+) -> Result<(), Error> {
+    let invalid = || Error::new(Code::Invalid, "The laptop start command is invalid.");
+    if commands.len() > crate::agents::all().len() {
+        return Err(invalid());
+    }
+    for (i, c) in commands.iter().enumerate() {
+        let adapter = crate::agents::find(&c.agent).ok_or_else(invalid)?;
+        let words = crate::agents::judge(adapter, &c.command).map_err(|_| invalid())?;
+        if commands[..i].iter().any(|a| a.agent == c.agent)
+            || selected.is_some_and(|id| id != c.agent)
+            || (!crate::agents::command_parts(&words).0.is_empty()
+                && (crate::agents::omits_environment()
+                    || selected.is_none() && commands.len() != 1))
+        {
+            return Err(invalid());
+        }
+        crate::agents::check_sandbox_command(
+            &words,
+            std::env::var("ALIGN52_SANDBOX_NETWORK").ok().as_deref(),
+        )
+        .map_err(|why| Error::new(Code::Invalid, why))?;
+    }
+    Ok(())
+}
+
 /// `thought.capture`, naming the agent a new run of the thought would use:
 /// the one the capture names, else the one `fixture.script` names in a
-/// fixtures build, else the `agent` preference, else the registry's first.
-/// A preference naming an agent this build lacks is passed over. A
+/// fixtures build, else the last session’s agent, else the registry's first.
+/// An earlier session naming an agent this build lacks is passed over. A
 /// dictation's transcript is captured here too (design §8).
 pub fn capture(core: &mut Core, capture: align52_proto::Capture) -> Result<(), Error> {
-    check(core, &capture)?;
-    if let Some(address) = &capture.local_server {
-        let agent = capture.agent.as_deref().unwrap_or("");
-        let selected = effects::read(core, |tx| {
-            Ok((crate::own::connection(tx)?, crate::helper::choices(tx)?))
-        })?;
-        let Some(to) = selected
-            .0
-            .filter(|c| c.address == *address && crate::local_model::local(address))
-        else {
-            return Err(Error::new(
-                Code::Invalid,
-                "The selected local server is no longer configured.",
-            ));
-        };
-        let model = selected.1.agents_model.unwrap_or(to.model);
-        if !crate::local_model::AGENTS.contains(&agent)
-            || selected.1.disabled_agents.iter().any(|id| id == agent)
-            || capture.model.as_ref() != Some(&model)
-        {
-            return Err(Error::new(
-                Code::Invalid,
-                "The selected local agent or model is unavailable.",
-            ));
-        }
+    capture_with(core, capture, vec![])
+}
+
+fn capture_with(
+    core: &mut Core,
+    capture: align52_proto::Capture,
+    commands: Vec<crate::store::LaunchCommand>,
+) -> Result<(), Error> {
+    check_capture(core, &capture, &commands)?;
+    // The destination owns its Scratch folder. It may have been cleared since
+    // the store was seeded, including while a remote service stayed running.
+    if let Some(id) = capture.project_id
+        && let Some(p) = effects::read(core, |tx| tx.project(id))?
+        && p.kind == ProjectKind::Scratch
+    {
+        std::fs::create_dir_all(p.folder)
+            .map_err(|e| Error::new(Code::Failed, format!("Cannot open Scratch: {e}")))?;
     }
-    let pref = effects::read(core, |tx| tx.pref(PrefKey::Agent))
-        .ok()
-        .flatten();
-    let preferred = match pref.map(|p| p.value) {
-        Some(PrefValue::Agent(Some(name))) if crate::agents::live(&name).is_some() => Some(name),
-        _ => None,
-    };
+    let preferred = effects::read(core, |tx| tx.last_agent())?
+        .filter(|name| crate::agents::live(name).is_some());
     let agent = (capture.agent.clone())
         .or_else(|| core.seams.agent())
         .or(preferred)
         .unwrap_or_else(|| crate::agents::all()[0].id().into());
-    if capture.local_server.is_none() {
-        look(core, &agent);
+    if capture.session_id.is_none()
+        && let Some(effort) = capture.effort.as_deref()
+        && let Some(adapter) = crate::agents::find(&agent)
+    {
+        let choices = core.detected(&agent).and_then(|h| h.choices.as_ref());
+        crate::agents::choices::validate_effort(adapter, choices, capture.model.as_deref(), effort)
+            .map_err(|why| Error::new(Code::Invalid, why))?;
     }
-    effects::call(core, "thought.capture", Event::Capture { capture, agent })
+    look(core, &agent);
+    let id = capture.id;
+    effects::call_with(
+        core,
+        "thought.capture",
+        Event::Capture { capture, agent },
+        |tx| {
+            if !commands.is_empty() && tx.thought(id)?.is_none() {
+                tx.save_launch_commands("thought", id.uuid(), &commands)?;
+            }
+            Ok(())
+        },
+    )
 }
 
 /// Whether a capture names an agent this core has, which is neither
@@ -423,6 +635,14 @@ pub fn capture(core: &mut Core, capture: align52_proto::Capture) -> Result<(), E
 /// can be given. The agent a capture names is the one that runs it or
 /// nobody: it is refused here rather than run by another.
 pub fn check(core: &Core, capture: &align52_proto::Capture) -> Result<(), Error> {
+    check_capture(core, capture, &[])
+}
+
+fn check_capture(
+    core: &Core,
+    capture: &align52_proto::Capture,
+    commands: &[crate::store::LaunchCommand],
+) -> Result<(), Error> {
     let invalid = |why: String| Error::new(Code::Invalid, why);
     if capture.card_id.is_some() {
         return Err(invalid("Choose an open project.".into()));
@@ -431,9 +651,13 @@ pub fn check(core: &Core, capture: &align52_proto::Capture) -> Result<(), Error>
         let agent = crate::agents::find(name)
             .ok_or_else(|| invalid(format!("Align52 has no agent {name}")))?;
         // A follow-up keeps its session's agent, whatever the capture names.
-        if capture.session_id.is_none() && capture.local_server.is_none() {
-            crate::agents::usable(agent, core.detected(name))
-                .map_err(|why| Error::new(Code::Failed, why))?;
+        if capture.session_id.is_none() {
+            crate::agents::usable(
+                agent,
+                core.detected(name)
+                    .filter(|_| !commands.iter().any(|c| &c.agent == name)),
+            )
+            .map_err(|why| Error::new(Code::Failed, why))?;
         }
     }
     if let Some(model) = &capture.model {
@@ -442,6 +666,14 @@ pub fn check(core: &Core, capture: &align52_proto::Capture) -> Result<(), Error>
         if !fits || model.chars().any(char::is_control) {
             return Err(invalid(
                 "a model is 1 to 250 characters, none a control, not starting with -".into(),
+            ));
+        }
+    }
+    if let Some(effort) = &capture.effort {
+        let fits = !effort.is_empty() && effort.len() <= 64 && !effort.starts_with('-');
+        if !fits || effort.chars().any(char::is_control) {
+            return Err(invalid(
+                "an effort is 1 to 64 characters, none a control, not starting with -".into(),
             ));
         }
     }
@@ -597,8 +829,7 @@ fn add_found(
         if let Some(p) = tx.project_by_folder(&folder).map_err(stored)? {
             return reopen(tx, p);
         }
-        // Where its agent works, as the person chose it for the folder in
-        // Settings › Projects before it was opened.
+        // Carry over the working folder choice from the discovered card.
         let card = tx.card_by_folder(&folder).map_err(stored)?;
         let project = Project {
             id: args.id,
@@ -607,9 +838,10 @@ fn add_found(
             folder,
             kind: ProjectKind::Folder,
             color: String::new(),
-            aliases: Vec::new(),
             git,
             isolate: card.map_or(Isolate::Busy, |c| c.isolate),
+            sandbox_images: Vec::new(),
+            sandbox_network: None,
             open: true,
             available: true,
         };
@@ -627,9 +859,9 @@ fn reopen(tx: &mut crate::store::Tx, mut p: Project) -> Result<ProjectId, Error>
     Ok(p.id)
 }
 
-/// Diffs held by open `thought.changes` streams at once, each at most
-/// `MAX_DIFF` bytes: what they may hold together is bounded.
-const DIFFS: usize = 4;
+/// Diffs held by open `thought.changes` and `session.sandbox_diff` streams at
+/// once, each at most `MAX_DIFF` bytes: what they may hold together is bounded.
+pub(crate) const DIFFS: usize = 4;
 
 /// `thought.changes`: the changes of a thought's worktree not settled yet,
 /// read off the core's thread as a folder check is: the files in the reply,
@@ -870,20 +1102,140 @@ fn detect(cx: &mut Cx, args: DetectAgents) -> Option<Control> {
     let mut asked = named.clone();
     asked.retain(|a| !(args.unchecked && looked.contains(&a.id())));
     looked.extend(asked.iter().map(|a| a.id()));
+    let refresh_named = named.clone();
+    let before: Vec<_> = (named.iter())
+        .filter(|a| !asked.iter().any(|b| b.id() == a.id()))
+        .copied()
+        .collect();
+    replaced(cx.core, before);
     let rows = move |core: &Core| -> Vec<_> {
         let named = |id: &str| named.iter().any(|a| a.id() == id);
         let rows = all.iter().filter_map(|a| core.detected(a.id()));
         rows.filter(|row| named(&row.id)).cloned().collect()
     };
     if asked.is_empty() {
+        crate::agents::choices::refresh(cx.core, &refresh_named, false);
         let agents = rows(cx.core);
         return Some(call::AgentsDetect::reply(cx.id, Ok(Agents { agents })));
     }
-    let look = move || crate::agents::checks::detect_all(&asked);
-    off_thread::<call::AgentsDetect, _>(cx, look, move |core, found| {
+    let force_choices = !args.unchecked;
+    let look = move || (prints(&asked), crate::agents::checks::detect_all(&asked));
+    off_thread::<call::AgentsDetect, _>(cx, look, move |core, (prints, found)| {
+        core.prints.extend(prints);
         core.set_agents(found).map_err(effects::stored)?;
+        crate::agents::choices::refresh(core, &refresh_named, force_choices);
         Ok(Agents { agents: rows(core) })
     })
+}
+
+/// The file the program of each of `agents` is now.
+fn prints(
+    agents: &[&'static dyn crate::agents::Agent],
+) -> Vec<(&'static str, crate::agents::update::Print)> {
+    let print =
+        |a: &&'static dyn crate::agents::Agent| Some((a.id(), crate::agents::update::print(*a)?));
+    agents.iter().filter_map(print).collect()
+}
+
+/// Runs the commands of those of `agents` once more whose program is another
+/// file than when they last ran: agents update themselves too, and what a
+/// core said of one for weeks would not be its version any more. It only
+/// looks at the files, off this thread, and says what it finds in the rows.
+fn replaced(core: &mut Core, agents: Vec<&'static dyn crate::agents::Agent>) {
+    let known: Vec<_> = (agents.into_iter())
+        .filter_map(|a| Some((a, core.prints.get(a.id())?.clone())))
+        .collect();
+    if known.is_empty() {
+        return;
+    }
+    let look = move || {
+        let moved = |(agent, was): &(&'static dyn crate::agents::Agent, _)| {
+            crate::agents::update::print(*agent)
+                .is_some_and(|now| now != *was)
+                .then_some(*agent)
+        };
+        let moved: Vec<_> = known.iter().filter_map(moved).collect();
+        let found = (prints(&moved), crate::agents::checks::detect_all(&moved));
+        (moved, found)
+    };
+    aside(core, look, |core, found| {
+        let Some((moved, (prints, found))) = found.filter(|(moved, _)| !moved.is_empty()) else {
+            return;
+        };
+        core.prints.extend(prints);
+        let _ = core.set_agents(found);
+        crate::agents::choices::refresh(core, &moved, true);
+    });
+}
+
+/// `agents.update`: the maker's own update command of one agent, run off
+/// this thread (`agents::update`). It answers as soon as the command runs;
+/// the agent's row says the rest, for every window and for one that comes
+/// back after the connection was lost.
+fn update(cx: &mut Cx, args: align52_proto::UpdateAgent) -> Option<Control> {
+    let started = start_update(cx.core, &args.agent);
+    Some(call::AgentsUpdate::reply(cx.id, started))
+}
+
+fn start_update(core: &mut Core, agent: &str) -> Result<(), Error> {
+    let Some(agent) = crate::agents::live(agent) else {
+        let why = "agents.update names an agent Align52 does not have";
+        return Err(Error::new(Code::Invalid, why));
+    };
+    let (id, name) = (agent.id(), agent.name());
+    let Some(row) = core.detected(id).cloned() else {
+        let why = format!("Align52 has not looked at {name} on this computer yet");
+        return Err(Error::new(Code::Conflict, why));
+    };
+    let Some(way) = &row.update else {
+        let why = format!("Align52 knows no command that updates {name} on this computer");
+        return Err(Error::new(Code::Invalid, why));
+    };
+    let running = |run: &align52_proto::UpdateRun| run.state == align52_proto::UpdateState::Running;
+    if way.run.as_ref().is_some_and(running) {
+        return Ok(());
+    }
+    let sessions = effects::read(core, |tx| tx.running_sessions_of(id))?;
+    if sessions > 0 && !way.keeps_sessions {
+        let why = match sessions {
+            1 => format!("One {name} session runs. End it before the update."),
+            n => format!("{n} {name} sessions run. End them before the update."),
+        };
+        return Err(Error::new(Code::Conflict, why));
+    }
+    core.agent_updates(id).map_err(effects::stored)?;
+    let work = move || {
+        let ended = crate::agents::update::run(agent);
+        (
+            prints(&[agent]),
+            crate::agents::checks::detect(agent),
+            ended,
+        )
+    };
+    aside(core, work, move |core, done| {
+        let before = row.version.as_deref();
+        let run = match &done {
+            Some((_, found, ended)) => crate::agents::update::settled(ended.clone(), before, found),
+            None => Some(align52_proto::UpdateRun {
+                state: align52_proto::UpdateState::Failed,
+                from: row.version.clone(),
+                why: Some("The update ended without an answer".into()),
+            }),
+        };
+        core.agent_updated(id, run);
+        let found = match done {
+            Some((prints, found, _)) => {
+                core.prints.extend(prints);
+                found
+            }
+            None => row,
+        };
+        let _ = core.set_agents(vec![found]);
+        crate::agents::choices::refresh(core, &[agent], true);
+        // Nothing may hold the core any more.
+        core.events.notify_one();
+    });
+    Ok(())
 }
 
 /// Looks at an agent by its own commands the first time in this core's life
@@ -896,9 +1248,12 @@ fn look(core: &mut Core, agent: &str) {
         return;
     };
     core.looked.push(agent.id());
-    let look = move || crate::agents::checks::detect(agent);
-    aside(core, look, |core, found| {
-        let _ = core.set_agents(found.into_iter().collect());
+    let look = move || (prints(&[agent]), crate::agents::checks::detect(agent));
+    aside(core, look, move |core, found| {
+        let Some((prints, found)) = found else { return };
+        core.prints.extend(prints);
+        let _ = core.set_agents(vec![found]);
+        crate::agents::choices::refresh(core, &[agent], false);
     });
 }
 
@@ -933,18 +1288,14 @@ pub fn own_agents(core: &mut Core) {
 /// agents whose command changed: by their own commands where this core may
 /// run them by itself, else only whether their program is there. As the
 /// core starts, its first look sees them.
-pub fn agent_commands(core: &mut Core, changed: bool) {
-    let kept = effects::read(core, |tx| tx.pref(align52_proto::PrefKey::AgentCommands));
-    let list = match kept.ok().flatten().map(|pref| pref.value) {
-        Some(PrefValue::AgentCommands(list)) => list,
-        _ => Vec::new(),
-    };
+pub fn agent_commands(core: &mut Core, changed: bool) -> Result<(), Error> {
+    let list = effects::read(core, |tx| tx.start_commands())?;
     let agents = crate::agents::set_commands(&list);
-    crate::roles::shim::save_commands(core.terminals.data());
     if !changed || agents.is_empty() {
-        return;
+        return Ok(());
     }
     let (looks, asked) = (core.looks, crate::agents::at_start());
+    let refresh_agents = agents.clone();
     let look = move || {
         let detect = |a: &dyn crate::agents::Agent| looks && asked.iter().any(|b| b.id() == a.id());
         (agents.into_iter())
@@ -954,9 +1305,11 @@ pub fn agent_commands(core: &mut Core, changed: bool) {
             })
             .collect::<Vec<_>>()
     };
-    aside(core, look, |core, found| {
+    aside(core, look, move |core, found| {
         let _ = core.set_agents(found.unwrap_or_default());
+        crate::agents::choices::refresh(core, &refresh_agents, true);
     });
+    Ok(())
 }
 
 /// Lists the agents once as the core starts, off its thread, so the
@@ -985,5 +1338,7 @@ pub fn agents_at_start(core: &Core) {
     // Memory only: a revision not taken leaves the collection as it was.
     aside(core, look, |core, found| {
         let _ = core.put_agents(found.unwrap_or_default(), false);
+        let at_start = crate::agents::at_start();
+        crate::agents::choices::refresh(core, &at_start, false);
     });
 }

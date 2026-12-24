@@ -1,9 +1,11 @@
-import type { ComponentChildren } from 'preact';
+import type { BoardNote } from '../../../../core/proto/protocol.ts';
+import type { PagesCaller } from '../person/store.ts';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { Mark } from '../../kit/index.ts';
+import { FieldSurface, measureLineWidth, measureMultilineWidth } from '../../kit/field.tsx';
+import type { Tool } from '../../kit/index.ts';
 import {
-  breakLine, joinBackward, joinForward, lineAt, noteLines, restCap, toggleCheck,
-  type NoteEdit, type NoteLineKind, type NoteTie,
+  breakLine, joinBackward, joinForward, lineAt, noteLines, noteText, toggleCheck,
+  type NoteEdit, type NoteLineKind,
 } from './note-text.ts';
 
 const TICK = 'M3.6 7.3l2.2 2.2 4.6-4.9';
@@ -131,25 +133,34 @@ function place(root: HTMLElement, text: string, caret: number) {
   selection.addRange(range);
 }
 
-function pointIn(root: HTMLElement, x: number, y: number) {
-  const doc = root.ownerDocument as Document & {caretPositionFromPoint?: (x: number, y: number) => {offsetNode: Node; offset: number} | null};
-  const at = doc.caretPositionFromPoint?.(x, y);
-  let range: Range | null = null;
-  if (at) { range = document.createRange(); range.setStart(at.offsetNode, at.offset); }
-  else range = doc.caretRangeFromPoint?.(x, y) ?? null;
-  if (!range || !root.contains(range.startContainer)) return false;
-  range.collapse(true);
-  const selection = getSelection()!;
-  selection.removeAllRanges();
-  selection.addRange(range);
-  return true;
+function measureNote(content: HTMLElement, font: string, innerWidth: number) {
+  if (content.hasAttribute('data-empty')) {
+    return { empty: true, width: measureLineWidth('Title', font) };
+  }
+  const rows = [...content.children] as HTMLElement[];
+  if (!rows.length) return { empty: true, width: measureLineWidth('Title', font) };
+  let widest = 0;
+  const boldFont = rows.length > 1
+    ? (/\b\d{3}\b/.test(font) ? font.replace(/\b\d{3}\b/, '600') : `600 ${font}`)
+    : font;
+  for (const row of rows) {
+    const kind = row.dataset.kind;
+    const indent = kind === 'item' || kind === 'check' || kind === 'done' ? 22 : 0;
+    const text = row.textContent ?? '';
+    const lineFont = kind === 'title' && rows.length > 1 ? boldFont : font;
+    const w = indent + measureMultilineWidth(text, lineFont, Math.max(0, innerWidth - indent));
+    if (w > widest) widest = w;
+    if (widest >= innerWidth) return { empty: false, width: innerWidth };
+  }
+  return { empty: false, width: widest };
 }
 
 /** The note in place while it is written: the same lines, an editable text that grows line by line. */
-export function NoteWriter({text, point, change, end}: {
-  text: string; point?: {x: number; y: number}; change: (text: string) => void; end: (how: 'escape' | 'away') => void;
+function NoteWriter({text, change, end}: {
+  text: string; change: (text: string) => void; end: (how: 'escape' | 'away') => void;
 }) {
   const root = useRef<HTMLDivElement>(null);
+  const syncRef = useRef<(() => void) | null>(null);
   const state = useRef({text, before:{text, caret:0}, last:0, undo:[] as NoteEdit[], redo:[] as NoteEdit[], composing:false});
   const apply = (edit: NoteEdit, history = true) => {
     const s = state.current, el = root.current!;
@@ -157,13 +168,15 @@ export function NoteWriter({text, point, change, end}: {
     s.text = edit.text;
     paint(el, edit.text);
     place(el, edit.text, edit.caret);
+    syncRef.current?.();
     change(edit.text);
   };
   useLayoutEffect(() => {
     const el = root.current!;
     paint(el, text);
     el.focus({preventScroll:true});
-    if (!point || !pointIn(el, point.x, point.y)) place(el, text, text ? text.length : 0);
+    place(el, text, text.length);
+    syncRef.current?.();
   }, []);
   const step = (from: NoteEdit[], to: NoteEdit[]) => {
     const edit = from.pop();
@@ -171,7 +184,9 @@ export function NoteWriter({text, point, change, end}: {
     to.push({text:state.current.text, caret:read(root.current!).start});
     apply(edit, false);
   };
-  return <div ref={root} class="pb-note-text" contentEditable role="textbox" aria-label="Note" aria-multiline="true"
+  return <FieldSurface lines paper="leaf" value={text} hint="Title" class="pb-note" dataAttrs={{'data-writing': true}}
+    measure={measureNote} syncRef={syncRef} onClick={e => e.stopPropagation()} onDblClick={e => e.stopPropagation()}>
+    <div ref={root} class="pb-note-text" contentEditable role="textbox" aria-label="Note" aria-multiline="true"
     spellcheck={false}
     // A box is pressed, never focused: the keyboard stays in the text.
     onMouseDown={e => { if ((e.target as Element).closest('.pb-note-box')) e.preventDefault(); }}
@@ -199,7 +214,7 @@ export function NoteWriter({text, point, change, end}: {
       }
     }}
     onCompositionStart={() => { state.current.composing = true; }}
-    onCompositionEnd={() => { state.current.composing = false; }}
+    onCompositionEnd={() => { state.current.composing = false; syncRef.current?.(); }}
     onBeforeInput={e => {
       const s = state.current, el = root.current!;
       if (s.composing || e.isComposing) return;
@@ -229,57 +244,119 @@ export function NoteWriter({text, point, change, end}: {
       const {text, start} = read(el);
       if (!painted(el, text)) { paint(el, text); place(el, text, start); }
       el.toggleAttribute('data-empty', !text);
+      syncRef.current?.();
       if (text === s.text) return;
       const now = Date.now();
       if (now - s.last > 800) { s.undo.push(s.before); s.redo = []; }
       s.last = now;
       s.text = text;
       change(text);
-    }}
-    onFocusOut={e => {
-      const next = e.relatedTarget as Node | null;
-      if (next && !root.current!.contains(next)) end('away');
-    }}/>;
+    }}/>
+  </FieldSurface>;
 }
 
-/** Height of the first REST_LINES lines, measured in the note's own units. */
-function measureCap(el: HTMLElement) {
-  const scale = el.getBoundingClientRect().height / (el.offsetHeight || 1) || 1;
-  const top = el.getBoundingClientRect().top;
-  const boxes: {top: number; bottom: number}[] = [];
-  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-  const range = document.createRange();
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    range.selectNodeContents(node);
-    for (const r of range.getClientRects()) boxes.push({top:(r.top - top) / scale, bottom:(r.bottom - top) / scale});
-  }
-  for (const br of el.querySelectorAll('br')) {
-    const r = br.parentElement!.getBoundingClientRect();
-    boxes.push({top:(r.top - top) / scale, bottom:(r.bottom - top) / scale});
-  }
-  return restCap(boxes);
-}
+type Draft = {on?: string; note?: BoardNote; text: string};
 
-/** One note on the board. Its maker's mark sits in the top corner when an agent wrote it. */
-export function BoardNoteCard({id, text, maker, at, selected, writing, dragging, tie, tick}: {
-  id: string; text: string; maker: string; at: {x: number; y: number}; selected: boolean; writing?: ComponentChildren;
-  dragging?: boolean; tie?: NoteTie; tick?: (line: number) => void;
-}) {
-  const body = useRef<HTMLDivElement>(null);
-  const [cap, setCap] = useState<number>();
-  const open = selected || !!writing;
+/** Both holders use the same writer. Save against the version present when editing began. */
+export function useNoteEditor(project: string, notes: BoardNote[], caller: PagesCaller | undefined, tool: Tool, select: (id:string) => void,
+  finish: () => void, bin: (note:BoardNote) => void, report: (message:string) => void) {
+  const [draft, setDraft] = useState<Draft>();
+  // The pane stays open across the interval between a first save and its list snapshot.
+  const [saving, setSaving] = useState<string>();
   useLayoutEffect(() => {
-    if (open || !body.current) { setCap(undefined); return; }
-    setCap(measureCap(body.current));
-  }, [text, open]);
-  const agent = maker !== 'you';
-  return <div class="pb-note" data-fits data-note-id={id} data-maker={maker} data-selected={selected || undefined}
-    data-writing={writing ? '' : undefined} data-dragging={dragging || undefined} data-capped={cap !== undefined || undefined}
-    style={{left:at.x + 'px', top:at.y + 'px', '--cap':cap === undefined ? undefined : cap + 'px'}}>
-    {tie && <i class="pb-note-tie" aria-hidden="true" style={{left:tie.x - at.x + 'px', top:tie.y - at.y + 'px', width:tie.length + 'px',
-      transform:`rotate(${tie.angle}rad)`}}>{tie.end && <b/>}</i>}
-    {agent && <span class="pb-note-mark"><Mark maker={maker} size={16}/></span>}
-    {writing ?? <div ref={body} class="pb-note-text">
-      <NoteLines text={text} tick={tick}/></div>}
-  </div>;
+    if (saving && notes.some(n => n.id === saving)) setSaving(undefined);
+  }, [notes, saving]);
+  const current = useRef<Draft | undefined>(undefined);
+  const outside = useRef<Event | undefined>(undefined);
+  const start = (on?: string, note?: BoardNote) => {
+    if (!caller) return;
+    select('');
+    current.current = {on, note, text:note?.text ?? ''};
+    setDraft(current.current);
+  };
+  const save = async (how: 'escape' | 'away') => {
+    const d = current.current;
+    if (!d || !caller) return;
+    current.current = undefined;
+    setDraft(undefined);
+    finish();
+    const text = noteText(d.text), note = d.note;
+    if (!text) { if (note) bin(note); return; }
+    if (how === 'escape' && note) select(note.id);
+    if (note && text === noteText(note.text)) return;
+    const creating = !note && !d.on;
+    if (creating) setSaving('');
+    try {
+      const id = await caller.edit({project_id:project, edit:{kind:'save_note', id:note?.id ?? null,
+        version:note?.version ?? null, text, place:null, on:note ? null : d.on ?? null}});
+      if (creating) setSaving(id);
+    } catch (reason) {
+      if (creating) setSaving(undefined);
+      report(String(reason));
+    }
+  };
+  useLayoutEffect(() => {
+    if (!draft) return;
+    const away = (e: PointerEvent) => {
+      if ((e.target as Element).closest('.pb-entry[data-writing]')) return;
+      outside.current = e;
+      void save('away');
+    };
+    document.addEventListener('pointerdown', away, true);
+    return () => document.removeEventListener('pointerdown', away, true);
+  }, [draft]);
+  const tick = (note: BoardNote, line: number) => {
+    caller?.edit({project_id:project, edit:{kind:'save_note', id:note.id, version:note.version,
+      text:toggleCheck(note.text, line), place:null, on:null}}).catch(reason => report(String(reason)));
+  };
+  const hand = useRef<{pointer:number; x:number; y:number; moved:boolean} | undefined>(undefined);
+  const [target, setTarget] = useState<string>();
+  const cardAt = (e:PointerEvent) => {
+    const tile = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('.pb-tile[data-board-key]:not([data-read-only])');
+    if (tile && (e.currentTarget as Element).closest('.pb-workspace')?.contains(tile) && !tile.querySelector('[data-state=bin]'))
+      return tile.dataset.boardKey;
+  };
+  const row = (note:BoardNote, on?:string) => ({
+    'data-note-id':note.id,
+    onPointerDown(e:PointerEvent) {
+      if (e.button || hand.current || tool !== 'select' || (e.target as Element).closest('.pb-notes-key,.pb-note-box')) return;
+      e.stopPropagation();
+      const element = e.currentTarget as Element;
+      element.setPointerCapture(e.pointerId);
+      hand.current = {pointer:e.pointerId, x:e.clientX, y:e.clientY, moved:false};
+    },
+    onPointerMove(e:PointerEvent) {
+      const h = hand.current;
+      if (!caller || !h || h.pointer !== e.pointerId || (!h.moved && Math.hypot(e.clientX-h.x,e.clientY-h.y) < 4)) return;
+      h.moved = true;
+      const to = cardAt(e);
+      setTarget(to !== on ? to : undefined);
+    },
+    onLostPointerCapture() { hand.current = undefined; setTarget(undefined); },
+    onPointerUp(e:PointerEvent) {
+      const h = hand.current;
+      if (!h || h.pointer !== e.pointerId) return;
+      hand.current = undefined;
+      setTarget(undefined);
+      if (!h.moved) { select(note.id); return; }
+      const to = cardAt(e);
+      if (!to || to === on || !caller) return;
+      select('');
+      // The wire still requires a place. A card assignment ignores it.
+      caller.edit({project_id:project, edit:{kind:'place_note', id:note.id, on:to, place:{x:0,y:0}}})
+        .catch(reason => report(String(reason)));
+    },
+    onClick(e:MouseEvent) {
+      e.stopPropagation();
+      if (!e.detail && tool === 'select') select(note.id);
+    },
+    onDblClick(e:MouseEvent) { e.stopPropagation(); },
+  });
+  const leave = (e:FocusEvent) => {
+    const next = e.relatedTarget as Node | null;
+    if (next && !(e.currentTarget as HTMLElement).contains(next)) void save('away');
+  };
+  const writer = draft && <NoteWriter text={draft.text} change={text => { draft.text = text; }} end={how => void save(how)}/>;
+  return {draft, writer, start, commit:() => void save('escape'), leave, outside, row, target, tick:caller && tick, saving:saving !== undefined};
 }
+export type NoteEditor = ReturnType<typeof useNoteEditor>;

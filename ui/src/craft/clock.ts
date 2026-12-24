@@ -90,7 +90,9 @@ function install() {
     const host = target.closest(HOSTS);
     if (host && away) away.observe(host);
     for (const a of target.getAnimations({ subtree: true })) {
-      if (a instanceof CSSAnimation && NAMES.has(a.animationName) && a.startTime !== 0) a.startTime = 0;
+      // A finite signal starts with its event. Only repeating work shares the global phase.
+      if (a instanceof CSSAnimation && NAMES.has(a.animationName) && a.startTime !== 0 &&
+          a.effect?.getTiming().iterations === Infinity) a.startTime = 0;
     }
   }, true);
 }

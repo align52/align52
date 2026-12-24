@@ -36,11 +36,14 @@ where
 pub fn calls(seen: &mut Vec<Name>) {
     example::<call::PagesList>(
         ListPages {
+            canvas: None,
             cursor: None,
             project_id: Some(id(2)),
             since: None,
         },
         PageIndex {
+            project: None,
+            epoch: None,
             preview: None,
             areas: vec![],
             next: None,
@@ -48,11 +51,13 @@ pub fn calls(seen: &mut Vec<Name>) {
             pages: vec![],
             notes: vec![],
             bin_disk: None,
+            tidy: None,
         },
         seen,
     );
     example::<call::PagesUpload>(
         UploadPage {
+            project_id: None,
             name: "card.md".into(),
             offset: Offset::ZERO,
             bytes: b"# Card".to_vec(),
@@ -102,12 +107,91 @@ pub fn calls(seen: &mut Vec<Name>) {
     );
     example::<call::PagesGive>(
         GivePage {
+            target: None,
+            page: None,
+            version: None,
             project_id: id(2),
             session_id: id(3),
             text: "interface/poolside-timer".into(),
             bracketed: true,
         },
         (),
+        seen,
+    );
+    example::<call::PagesAnswerRead>(
+        ReadPageAnswer {
+            project_id: Some(id(2)),
+            name: "mail/weekly-digest".into(),
+            version: Some("first".into()),
+            since: None,
+        },
+        PageAnswer {
+            name: "mail/weekly-digest".into(),
+            page_version: "first".into(),
+            version: "empty".into(),
+            marks: std::collections::BTreeMap::new(),
+            remarks: std::collections::BTreeMap::new(),
+            page_remark: None,
+            sketches: std::collections::BTreeMap::new(),
+            page_sketch: None,
+            prompt: String::new(),
+        },
+        seen,
+    );
+    example::<call::PagesAnswer>(
+        EditPageAnswer {
+            project_id: Some(id(2)),
+            name: "mail/weekly-digest".into(),
+            version: "first".into(),
+            edit: AnswerEdit::Mark {
+                piece: "delivery".into(),
+                mark: Some("Want".into()),
+            },
+        },
+        PageAnswer {
+            name: "mail/weekly-digest".into(),
+            page_version: "first".into(),
+            version: "marked".into(),
+            marks: std::collections::BTreeMap::from([("delivery".into(), "Want".into())]),
+            remarks: std::collections::BTreeMap::new(),
+            page_remark: None,
+            sketches: std::collections::BTreeMap::new(),
+            page_sketch: None,
+            prompt: "Revise mail/weekly-digest and show me the next draft.\nKeep Delivery.".into(),
+        },
+        seen,
+    );
+    example::<call::PagesAnswerSketch>(
+        FetchAnswerSketch {
+            project_id: Some(id(2)),
+            name: "mail/weekly-digest".into(),
+            version: "first".into(),
+            piece: Some("activity".into()),
+            offset: Offset::ZERO,
+        },
+        AnswerSketchContent {
+            file: "activity.svg".into(),
+            path: ".align52/project/pages/answers/mail/weekly-digest/activity.svg".into(),
+            digest: "0000000000000000000000000000000000000000000000000000000000000000".into(),
+            bytes: b"<svg/>".to_vec(),
+            next: None,
+        },
+        seen,
+    );
+    example::<call::PagePublication>(
+        PagePublication {
+            project_id: id(2),
+            action: PublicationAction::Folder { set: None },
+        },
+        "docs/align52/".into(),
+        seen,
+    );
+    example::<call::PagesRunReceipt>(
+        PageRunReceipt {
+            generation: "019bad06-74e3-741b-8c96-6291ce45dfb9".into(),
+            record: true,
+        },
+        true,
         seen,
     );
     example::<call::PagesCell>(
@@ -131,6 +215,7 @@ pub fn calls(seen: &mut Vec<Name>) {
         },
         RecordPage {
             lines: vec![ProjectRecord {
+                target: None,
                 blocks: None,
                 id: "example".into(),
                 when: time(10),
@@ -172,30 +257,12 @@ pub fn calls(seen: &mut Vec<Name>) {
                 state: LimitState::Absent,
                 read: time(300),
                 source: LimitSource::StatusLine,
+                elsewhere: None,
             }],
         },
         (),
         seen,
     );
-    let models = ModelChoices {
-        agents_model: Some("qwen3-coder".into()),
-        disabled_agents: vec![],
-    };
-    example::<call::SettingsModels>(
-        SettingsValues {
-            set: Some(models.clone()),
-        },
-        ModelSettings {
-            chatgpt: None,
-            local: Some(OwnModel {
-                address: "http://127.0.0.1:11434/v1".into(),
-                model: "qwen3-coder".into(),
-            }),
-            choices: models,
-        },
-        seen,
-    );
-    example::<call::LocalAgents>(Empty {}, vec!["codex".into()], seen);
     example::<call::SettingsProject>(
         ProjectOptions {
             project_id: project,
@@ -253,6 +320,7 @@ pub fn calls(seen: &mut Vec<Name>) {
         },
         UsageView {
             instrument: None,
+            more_sessions: None,
             read: Some(time(400)),
             reading: false,
             sources: vec![UsageSource {
@@ -265,6 +333,11 @@ pub fn calls(seen: &mut Vec<Name>) {
                 short: false,
             }],
             limits: vec![AgentLimits {
+                account: Some(UsageAccount {
+                    key: "5e1b0c8a2f7d4936".into(),
+                    name: "someone@example.com".into(),
+                }),
+                current: true,
                 agent: "claude".into(),
                 plan: Some("max".into()),
                 limited: Some(true),
@@ -277,6 +350,7 @@ pub fn calls(seen: &mut Vec<Name>) {
                     },
                     read: time(350),
                     source: LimitSource::GetUsage,
+                    elsewhere: Some(4.5),
                 }],
                 reading: false,
                 provider: Some(ProviderReading {
@@ -326,6 +400,7 @@ pub fn calls(seen: &mut Vec<Name>) {
                 tokens: tokens.clone(),
                 sub_agents: Tokens::default(),
                 known: Known::Measured,
+                value_usd: Some(0.025),
             }],
             sessions: vec![UsageSession {
                 agent: "claude".into(),
@@ -339,6 +414,7 @@ pub fn calls(seen: &mut Vec<Name>) {
                 tokens: tokens.clone(),
                 sub_agents: Tokens::default(),
                 agent_cost_usd: Some(0.5),
+                value_usd: Some(0.025),
                 known: Known::Measured,
                 note: None,
                 unread: 0,
@@ -376,8 +452,18 @@ pub fn calls(seen: &mut Vec<Name>) {
                 state: NowState::Working,
 
                 since: Some(time(270)),
-                tokens: Some(954),
+                tokens: tokens.clone(),
                 tokens_at: Some(time(300)),
+                spans: vec![
+                    UsageSpan {
+                        start: time(100),
+                        end: Some(time(250)),
+                    },
+                    UsageSpan {
+                        start: time(270),
+                        end: None,
+                    },
+                ],
                 worker: false,
             }],
             projects: vec![UsageShare {
@@ -442,6 +528,84 @@ pub fn calls(seen: &mut Vec<Name>) {
                 registry: true,
             }),
         },
+        seen,
+    );
+    // What a sandbox's core gives up of its usage before its container goes, and what this computer's core keeps of it
+    // under the sandbox's real project: figures only, the folder, terminal and project left out.
+    let kept = UsageKept {
+        session: UsageSession {
+            agent: "claude".into(),
+            session: "7f3a".into(),
+            terminal: None,
+            folder: None,
+            project: None,
+            models: vec!["claude-opus".into()],
+            first: time(500),
+            last: time(600),
+            tokens: Tokens {
+                input: Some(30),
+                output: Some(12),
+                cache_read: Some(400),
+                cache_write: None,
+                reasoning: None,
+                total: 442,
+            },
+            sub_agents: Tokens::default(),
+            agent_cost_usd: Some(0.2),
+            value_usd: None,
+            known: Known::Measured,
+            note: None,
+            unread: 0,
+            read: time(610),
+            turns: vec![],
+            more_turns: 0,
+            waits: vec![],
+            worker: false,
+        },
+        turns: vec![UsageKeptTurn {
+            turn: "msg_01".into(),
+            usage: UsageTurn {
+                time: time(500),
+                end: time(600),
+                model: Some("claude-opus".into()),
+                sub_agent: false,
+                tokens: Tokens {
+                    input: Some(30),
+                    output: Some(12),
+                    cache_read: Some(400),
+                    cache_write: None,
+                    reasoning: None,
+                    total: 442,
+                },
+                writes: vec![],
+            },
+        }],
+    };
+    example::<call::UsageExport>(
+        Empty {},
+        UsageExport {
+            sessions: vec![kept.clone()],
+        },
+        seen,
+    );
+    // A sandbox with no usage gives up none.
+    round_trip::<call::UsageExport>(Empty {}, UsageExport::default(), seen);
+    example::<call::UsageKeep>(
+        KeepUsage {
+            project,
+            source: "019a8b6c-7d10-7000-8000-00000000a52a".into(),
+            sessions: vec![kept],
+        },
+        (),
+        seen,
+    );
+    round_trip::<call::UsageKeep>(
+        KeepUsage {
+            project,
+            source: "019a8b6c-7d10-7000-8000-00000000a52b".into(),
+            sessions: vec![],
+        },
+        (),
         seen,
     );
     example::<call::ProjectStartup>(

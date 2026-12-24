@@ -6,7 +6,7 @@
 # part of the automated suite: the tests in core/tests/live.rs are ignored
 # by default and run only from here.
 #
-#   claude  a new run whose question is answered from the core, a follow-up
+#   claude  a new run whose question is answered in the terminal, a follow-up
 #           whose question is answered in the terminal, a resume (3 turns)
 #   codex   a new run, a follow-up, a resume (3 turns)
 #   agy     Antigravity: a new run whose question is answered in the terminal,
@@ -16,8 +16,8 @@
 #           resume (3 turns). Pi runs on whichever provider it is signed in
 #           with, so this one is told: ALIGN52_LIVE_PI_MODEL=provider/model,
 #           with that provider's key in the environment; skipped without
-#   opencode  a new run whose question is answered from the core, a follow-up
-#           whose approval is given from the core, a resume whose approval is
+#   opencode  a new run whose question is answered in the terminal, a follow-up
+#           whose approval is given in the terminal, a resume whose approval is
 #           given in the terminal (3 turns, on a model that costs nothing)
 #   alone   a Codex run with no client attached to its terminal (1 turn)
 #   trust   Claude Code in a folder it has not seen asks, through the core, to be

@@ -61,7 +61,11 @@ function detector() {
         };
         // The microtasks of a redraw queue their own; three turns cover a layout effect that redraws once more.
         queueMicrotask(() => queueMicrotask(() => queueMicrotask(settled)));
-        return callback.call(this, entries, this);
+        // A check can also watch writes that leave the same final size.
+        // Keep the original callback (and its source in failure reports).
+        const finish = window.__resizeGuardInspect?.(entries);
+        try { return callback.call(this, entries, this); }
+        finally { finish?.(); }
       });
     }
     observe(target, options) { if (delivering && !this.targets.has(target)) added.add(target); this.targets.add(target); watching.add(this); return this.native.observe(target, options); }
@@ -109,7 +113,7 @@ if (!global.__resizeGuard) {
   }
   process.on('exit', () => {
     if (!found.length) return;
-    console.error(`${found.length} size observer writes resized an observed element; see ui/src/frame.ts and docs/build/ci-green5.md.`);
+    console.error(`${found.length} size observer writes resized an observed element; see ui/src/frame.ts.`);
     process.exitCode = 1;
   });
 }

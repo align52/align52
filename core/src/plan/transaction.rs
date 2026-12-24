@@ -28,6 +28,16 @@ fn file(root: &Path, name: &str) -> Result<PathBuf, Error> {
     files::path(root, &format!("{DIR}/{name}"))
 }
 
+pub(super) fn require_settled(root: &Path) -> Result<(), Error> {
+    // Whether it is there, not its stamp: a system without file stamps
+    // (Windows) has an unfinished edit all the same.
+    match file(root, JOURNAL)?.symlink_metadata() {
+        Ok(_) => Err(Error::new(Code::Busy, "A board edit is unfinished.")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(files::read_err(e)),
+    }
+}
+
 pub(super) fn recover(project: &Path, root: &Path) -> Result<(), Error> {
     let journal = file(root, JOURNAL)?;
     let Some(raw) = files::optional(&journal)? else {
@@ -128,6 +138,24 @@ pub(super) fn recover(project: &Path, root: &Path) -> Result<(), Error> {
 }
 
 pub(super) fn commit(plan: &Plan, edits: &[files::Replacement]) -> Result<(), Error> {
+    let disk = pages::compat::replacements(plan, edits)?;
+    let edits = disk.as_deref().unwrap_or(edits);
+    let mut extended;
+    let edits = if let Some(receipt) = plan.remote_receipt()? {
+        extended = edits.to_vec();
+        extended.insert(extended.len().saturating_sub(1), receipt);
+        &extended[..]
+    } else {
+        edits
+    };
+    let mut metered;
+    let edits = if let Some(charge) = plan.quota_edit(edits)? {
+        metered = edits.to_vec();
+        metered.insert(metered.len().saturating_sub(1), charge);
+        &metered[..]
+    } else {
+        edits
+    };
     let Some(last) = edits.last() else {
         return Ok(());
     };

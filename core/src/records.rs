@@ -15,8 +15,8 @@ use crate::serve::Core;
 use crate::store::{self, Tx};
 use align52_proto::call::{Code, Error};
 use align52_proto::{
-    AgentHealth, Change, Collection, Control, Delete, Dictation, DictationId, Glance, History,
-    HistoryPage, Layout, NotePatch, PrefKey, PrefValue, ProjectPatch, Put, PutTarget, Rev,
+    AgentChoices, AgentHealth, Change, Collection, Control, Delete, Dictation, DictationId, Glance,
+    History, HistoryPage, Layout, NotePatch, PrefKey, PrefValue, ProjectPatch, Put, PutTarget, Rev,
     Revision, Rows, SessionId, Set, Shortcut, Subscribe, Thought, ThoughtId, encode_control,
     json_len,
 };
@@ -117,6 +117,7 @@ pub struct Memory {
     /// The dictations under way or failed, as last published (design §8).
     dictations: Vec<Dictation>,
     activity: HashMap<SessionId, Vec<String>>,
+    waiting: HashMap<SessionId, usize>,
 }
 
 impl Default for Memory {
@@ -135,6 +136,7 @@ impl Default for Memory {
             agents: Vec::new(),
             dictations: Vec::new(),
             activity: HashMap::new(),
+            waiting: HashMap::new(),
         }
     }
 }
@@ -147,6 +149,9 @@ impl Memory {
             if let Set::Sessions(rows) = set {
                 for s in &mut rows.put {
                     s.activity = self.activity.get(&s.id).cloned().unwrap_or_default();
+                    if self.waiting.contains_key(&s.id) {
+                        s.activity.push("Prompt waiting".into());
+                    }
                 }
                 for id in &rows.del {
                     self.activity.remove(id);
@@ -183,6 +188,31 @@ impl Core {
             lines.remove(0);
         }
         lines.push(text.chars().take(ACTIVITY_LINE).collect());
+        self.publish_session_activity(session)
+    }
+
+    pub(crate) fn prompt_waiting(
+        &mut self,
+        session: SessionId,
+        waiting: bool,
+    ) -> store::Result<()> {
+        let count = self.memory.waiting.entry(session).or_default();
+        if waiting {
+            *count += 1;
+            if *count > 1 {
+                return Ok(());
+            }
+        } else {
+            *count = count.saturating_sub(1);
+            if *count != 0 {
+                return Ok(());
+            }
+            self.memory.waiting.remove(&session);
+        }
+        self.publish_session_activity(session)
+    }
+
+    fn publish_session_activity(&mut self, session: SessionId) -> store::Result<()> {
         let tx = self.store.begin()?;
         let Some(row) = tx.session(session)? else {
             return Ok(());
@@ -203,9 +233,141 @@ impl Core {
         Ok(())
     }
 
+    /// Says once, on a session's row, that its agent asked for a sandbox
+    /// (`session.sandbox`): the row goes out at the next revision with the
+    /// request on it. Nothing is stored and nothing is kept here, so the
+    /// row's next change is without it and a page that subscribes later
+    /// never sees it. False, with nothing sent, when no page of a device is
+    /// there to hear it or the session has gone.
+    pub(crate) fn say_sandbox_ask(
+        &mut self,
+        session: SessionId,
+        ask: align52_proto::SandboxAsk,
+    ) -> store::Result<bool> {
+        let hears = |link: &Rc<Link>| {
+            link.subs.get().has(Collection::Sessions)
+                && link.peer().is_some_and(|peer| {
+                    peer.role == align52_proto::Role::Page
+                        && matches!(peer.who, crate::calls::Caller::Device(_))
+                })
+        };
+        if !self.links.iter().any(hears) {
+            return Ok(false);
+        }
+        let tx = self.store.begin()?;
+        let Some(row) = tx.session(session)? else {
+            return Ok(false);
+        };
+        drop(tx);
+        let rev = self.store.take_rev()?;
+        let put = vec![align52_proto::Session {
+            sandbox_ask: Some(ask),
+            ..row
+        }];
+        let sets = vec![Set::Sessions(Rows {
+            put,
+            del: Vec::new(),
+        })];
+        self.publish(Some(Change {
+            rev,
+            snap: false,
+            more: false,
+            sets,
+        }));
+        Ok(true)
+    }
+
     /// The agent as last detected: its row of the `agents` collection.
     pub fn detected(&self, agent: &str) -> Option<&AgentHealth> {
         self.memory.agents.iter().find(|a| a.id == agent)
+    }
+
+    /// Ids of every agent currently in the in-memory `agents` collection.
+    pub(crate) fn listed_agent_ids(&self) -> Vec<String> {
+        self.memory.agents.iter().map(|a| a.id.clone()).collect()
+    }
+
+    /// Updates `choices` on the `agents` row for `agent_id` and publishes a
+    /// `Change` when the choices value actually changed.
+    pub fn set_agent_choices(
+        &mut self,
+        agent_id: &str,
+        choices: Option<AgentChoices>,
+    ) -> store::Result<bool> {
+        let Some(row) = self.memory.agents.iter_mut().find(|a| a.id == agent_id) else {
+            return Ok(false);
+        };
+        let choices = if row.installed && row.supported {
+            choices
+        } else {
+            None
+        };
+        if row.choices == choices {
+            return Ok(false);
+        }
+        let rev = self.store.take_rev()?;
+        row.choices = choices;
+        row.rev = rev;
+        let put = vec![row.clone()];
+        self.publish(Some(Change {
+            rev,
+            snap: false,
+            more: false,
+            sets: vec![Set::Agents(Rows {
+                put,
+                del: Vec::new(),
+            })],
+        }));
+        Ok(true)
+    }
+
+    /// An agent's own update command runs: ended with the core, it could
+    /// leave the agent half replaced.
+    pub(crate) fn updating(&self) -> bool {
+        let runs =
+            |run: &align52_proto::UpdateRun| run.state == align52_proto::UpdateState::Running;
+        (self.memory.agents.iter())
+            .filter_map(|a| a.update.as_ref()?.run.as_ref())
+            .any(runs)
+    }
+
+    /// Says on the row of `agent` that its update runs, and publishes it.
+    pub fn agent_updates(&mut self, agent: &str) -> store::Result<()> {
+        let Some(at) = self.memory.agents.iter().position(|a| a.id == agent) else {
+            return Ok(());
+        };
+        let rev = self.store.take_rev()?;
+        let row = &mut self.memory.agents[at];
+        let from = row.version.clone();
+        if let Some(update) = &mut row.update {
+            update.run = Some(align52_proto::UpdateRun {
+                state: align52_proto::UpdateState::Running,
+                from,
+                why: None,
+            });
+        }
+        row.rev = rev;
+        let put = vec![row.clone()];
+        self.publish(Some(Change {
+            rev,
+            snap: false,
+            more: false,
+            sets: vec![Set::Agents(Rows {
+                put,
+                del: Vec::new(),
+            })],
+        }));
+        Ok(())
+    }
+
+    /// The update of `agent` has ended and left `run` to say. The new look
+    /// at the agent that follows publishes it with the version it found, so
+    /// that no one sees the one without the other.
+    pub fn agent_updated(&mut self, agent: &str, run: Option<align52_proto::UpdateRun>) {
+        let row = self.memory.agents.iter_mut().find(|a| a.id == agent);
+        if let Some(update) = row.and_then(|row| row.update.as_mut()) {
+            update.run = run;
+        }
     }
 
     /// Puts the agents just detected in the `agents` collection, each
@@ -578,7 +740,11 @@ impl Chunk {
 }
 
 /// `put`: writes plain data and names the revision of the change.
-pub fn put(cx: &mut Cx, args: Put) -> Result<Revision, Error> {
+pub fn put(
+    cx: &mut Cx,
+    args: Put,
+    network: Option<align52_proto::SandboxNetwork>,
+) -> Result<Revision, Error> {
     let Put { target, if_rev } = args;
     // A row that does not exist yet is at revision 0.
     let check = |rev: Option<Rev>| match if_rev {
@@ -619,12 +785,21 @@ pub fn put(cx: &mut Cx, args: Put) -> Result<Revision, Error> {
                 // A command kept as it was stands: only its own agent's row
                 // says why this build refuses it.
                 PrefValue::AgentCommands(list) => {
-                    let was = tx.pref(PrefKey::AgentCommands).ok().flatten();
-                    let was = match was.map(|pref| pref.value) {
-                        Some(PrefValue::AgentCommands(was)) => was,
-                        _ => Vec::new(),
-                    };
-                    crate::agents::check_commands(list, &was)
+                    let previous = tx.start_commands().map_err(fail)?;
+                    let mut restored = list.clone();
+                    for entry in &mut restored {
+                        let old = previous.iter().find(|c| c.agent == entry.agent);
+                        entry.command = crate::agents::restore_command(
+                            &entry.command,
+                            old.map(|c| c.command.as_str()),
+                        );
+                    }
+                    let enforced = std::env::var("ALIGN52_SANDBOX_NETWORK").ok();
+                    crate::agents::check_commands_for(
+                        &restored,
+                        &previous,
+                        enforced.as_deref().or(network.map(|n| n.as_str())),
+                    )
                 }
                 _ => Ok(()),
             }
@@ -649,13 +824,25 @@ pub fn put(cx: &mut Cx, args: Put) -> Result<Revision, Error> {
             let ProjectPatch {
                 name,
                 color,
-                aliases,
                 isolate,
+                sandbox_images,
+                sandbox_network,
             } = patch;
             p.name = name.unwrap_or(p.name);
             p.color = color.unwrap_or(p.color);
-            p.aliases = aliases.unwrap_or(p.aliases);
             p.isolate = isolate.unwrap_or(p.isolate);
+            if let Some(raw_images) = sandbox_images {
+                p.sandbox_images = align52_proto::normalize_sandbox_images(raw_images)
+                    .map_err(|why| invalid(why.to_owned()))?;
+            }
+            if let Some(network) = sandbox_network {
+                if core.boards.runner(id) {
+                    return Err(invalid(
+                        "Change “Sandboxes can reach” in Machines on the board owner.".into(),
+                    ));
+                }
+                p.sandbox_network = Some(network);
+            }
             tx.update_project(&p)
         }
         PutTarget::Thoughts { id, patch } => {
@@ -685,7 +872,8 @@ pub fn put(cx: &mut Cx, args: Put) -> Result<Revision, Error> {
         crate::calls::own_agents(core);
     }
     if commands {
-        crate::calls::agent_commands(core, true);
+        crate::calls::agent_commands(core, true)?;
+        core.store.collect_start_values().map_err(fail)?;
     }
     Ok(revision)
 }
@@ -700,18 +888,6 @@ pub fn delete(cx: &mut Cx, args: Delete) -> Result<Revision, Error> {
         // The servers a key is stored for change with the keys alone.
         Delete::Prefs { id: PrefKey::Keys } => {
             return Err(invalid("key.set and key.remove change keys".into()));
-        }
-        Delete::Prefs {
-            id: PrefKey::Chatgpt,
-        } => {
-            let why = "chatgpt.sign_in and chatgpt.sign_out change the sign-in with ChatGPT";
-            return Err(invalid(why.into()));
-        }
-        Delete::Prefs {
-            id: PrefKey::OwnModel,
-        } => {
-            let why = "own_model.set and own_model.remove change the own model";
-            return Err(invalid(why.into()));
         }
         Delete::Prefs { id } => tx.delete_pref(id),
         Delete::Layouts { id } => tx.delete_layout(id),
@@ -771,7 +947,8 @@ pub fn delete(cx: &mut Cx, args: Delete) -> Result<Revision, Error> {
             id: PrefKey::AgentCommands
         }
     ) {
-        crate::calls::agent_commands(core, true);
+        crate::calls::agent_commands(core, true)?;
+        core.store.collect_start_values().map_err(fail)?;
     }
     Ok(revision)
 }
@@ -854,9 +1031,6 @@ pub fn fixture(cx: &mut Cx, args: align52_proto::FixtureRecords) -> Result<Revis
                 for q in rows.put {
                     let key = format!("fixture {}", q.id.uuid());
                     tx.insert_question(&q, &key).map_err(fail)?;
-                    if let Some(answer) = &q.answer {
-                        tx.insert_answer(q.id, answer).map_err(fail)?;
-                    }
                 }
             }
             Set::Results(rows) => {

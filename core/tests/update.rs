@@ -141,6 +141,10 @@ fn recovered(table: &str, before: &Row, after: &Row) {
             assert_eq!(after["boot"], before["boot"].as_i64().unwrap() + 1);
             (&["boot", "rev"], &[])
         }
+        "projects" if data.get("aliases").is_some() => {
+            assert!(after["data"].get("aliases").is_none());
+            (&["rev", "data.aliases"], &[])
+        }
         "terminals" if data["state"] == "running" => (
             &["rev", "boot", "state", "data.state"],
             &[("state", json!("lost"))],
@@ -259,6 +263,7 @@ fn a_person_who_updates_from_2_0_0_keeps_every_record_and_what_they_chose() {
                     | "motion_hue"
                     | "motion_lumen"
                     | "return_sends"
+                    | "agent"
             )
         )
     });
@@ -349,6 +354,20 @@ fn a_person_who_updates_from_2_0_0_keeps_every_record_and_what_they_chose() {
                 .get(key)
                 .unwrap_or_else(|| panic!("{table} {key} is shown"));
             for (field, stored) in row["data"].as_object().unwrap() {
+                if table == "questions"
+                    && matches!(
+                        field.as_str(),
+                        "choices"
+                            | "detail"
+                            | "kind"
+                            | "notes"
+                            | "places"
+                            | "reply_via"
+                            | "response"
+                    )
+                {
+                    continue;
+                }
                 let shown = &record[field];
                 assert!(
                     holds(shown, stored),

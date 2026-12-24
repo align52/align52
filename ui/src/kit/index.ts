@@ -11,7 +11,7 @@ export { ChangedSign, STATE_WORDS, StateSign, type PageState } from './state.tsx
 export { Name, PlainName } from './name.tsx';
 export { Key, type KeyRank } from './key.tsx';
 export { RowSurface, ListRow, Row, RowList, type GiveSession, type RowProps } from './rows.tsx';
-export { DitherField, Field } from './field.tsx';
+export { DitherField, Field, FieldSurface, type FieldProps, type FieldSize, type FieldSurfaceProps } from './field.tsx';
 export { Cells, Dither, fillOf, useDissolve, useRaster, type Fill } from './fill.tsx';
 export { PageFrame, PageHeader, PageTabFrame, PageTabHead, Thumb, type PageFacts, type PageSection, type PageTabFacts } from './page.tsx';
 export { NotePaper } from './note-paper.tsx';
@@ -21,5 +21,4 @@ export { BinCount, TOOLS, ToolRail, type Tool } from './rail.tsx';
 export { renderCodeOutput } from './code-output.ts';
 export { CodeOutput } from './code-output-view.tsx';
 export { DrawingSurface } from './drawing-surface.tsx';
-export { PieceOutline } from './piece-outline.tsx';
 export { PreviewPane, PreviewSplit } from './preview.tsx';

@@ -5,13 +5,11 @@
 
 mod common;
 
-use align52_core::client::Client;
-use align52_proto::call::{self, Call, Code, Error};
+use align52_proto::call::{self, Code, Error};
 use align52_proto::{
-    Action, AddProject, AnswerQuestion, Ask, AttemptId, CallId, Capture, Changes, Control,
-    Event as Said, Frame, History, Input, Limit, Mode, Outcome, Phase, PrefPatch, ProjectId, Put,
-    PutTarget, QuestionId, QuestionKind, QuestionSource, QuestionState, Reason, Ref, ReplyVia,
-    Response, ResultKind, Retire, Rev, Route, Secret, SessionState, Settle, Source, Status,
+    AddProject, Ask, AttemptId, Capture, Changes, Event as Said, History, Limit, Mode, Outcome,
+    Phase, PrefPatch, ProjectId, Put, PutTarget, QuestionId, QuestionSource, QuestionState, Reason,
+    Ref, ResultKind, Retire, Rev, Route, Secret, SessionState, Settle, Source, Status,
     TerminalState, Thought, ThoughtId, When, Workdir,
 };
 use common::*;
@@ -23,14 +21,6 @@ fn code<T: Debug>(result: Result<T, Error>) -> Code {
         Ok(v) => panic!("expected a refusal, got {v:?}"),
         Err(e) => e.code,
     }
-}
-
-fn answer(s: &mut Scene, id: QuestionId, response: Response) -> Result<(), Error> {
-    s.w.call::<call::QuestionAnswer>(&AnswerQuestion { id, response })
-}
-
-fn input(s: &mut Scene, question: QuestionId, action: Action) -> Result<(), Error> {
-    s.w.call::<call::Input>(&Input { action, question })
 }
 
 fn set_hold(s: &mut Scene, seconds: u32) {
@@ -46,15 +36,6 @@ fn asked(s: &Scene, prompt: &str) -> QuestionId {
     let mut found = s.w.model.questions.values().filter(|q| q.prompt == prompt);
     let q = found.next().expect("no question with that prompt");
     q.id
-}
-
-fn choice(request: &str, prompt: &str, choices: &[&str]) -> Ask {
-    Ask {
-        kind: QuestionKind::Choice {
-            choices: choices.iter().map(|c| c.to_string()).collect(),
-        },
-        ..confirm(request, prompt)
-    }
 }
 
 // Thoughts, routing and the hold.
@@ -228,7 +209,6 @@ fn follow_ups_are_bound_in_the_order_they_were_delivered_whatever_their_ids() {
 fn settling_keeps_or_discards_pending_changes_through_the_launcher() {
     let mut s = Scene::new("qe");
     let pending = |s: &Scene, text: &str| Thought {
-        local_server: None,
         card_id: None,
         id: ThoughtId::mint(),
         rev: Rev::ZERO,
@@ -247,6 +227,7 @@ fn settling_keeps_or_discards_pending_changes_through_the_launcher() {
         placed: None,
         agent: Some("claude".into()),
         model: None,
+        effort: None,
         workdir: Some(Workdir {
             conflict_files: None,
             path: "/worktrees/one".into(),
@@ -521,8 +502,12 @@ fn a_token_whose_terminal_runs_no_session_reaches_nothing() {
     let core = Core::start_with(&data.0, &["--fixture-token", hex.as_str().unwrap()]);
     let mut agent = core.agent(&token);
     assert_eq!(code(agent.try_say(Said::Ready)), Code::Gone);
-    assert_eq!(code(agent.ask_now(confirm("k", "Go?"))), Code::Gone);
-    assert_eq!(code(agent.received("k")), Code::Gone);
+    assert_eq!(
+        code(agent.try_say(Said::Question {
+            question: confirm("k", "Go?"),
+        })),
+        Code::Gone
+    );
 }
 
 // Questions (design §6).
@@ -548,84 +533,6 @@ fn a_question_says_whether_it_is_the_agents_own_or_a_permission_and_never_the_ro
 }
 
 #[test]
-fn a_waited_question_needs_you_until_answered_and_its_waiter_gets_the_stored_answer() {
-    let mut s = Scene::new("qq");
-    let (t, session, mut agent) = s.launch("deploy");
-    let ask = Ask {
-        detail: Some("to staging".into()),
-        ..confirm("deploy", "Deploy?")
-    };
-    agent.ask_with(ask);
-    let q = s.shown();
-    let row = s.w.model.question(q).clone();
-    assert_eq!(
-        (row.source, row.reply_via, row.state),
-        (QuestionSource::Agent, ReplyVia::Core, QuestionState::Open)
-    );
-    assert_eq!(
-        (row.thought_id, row.session_id, row.turn),
-        (Some(t), Some(session), Some(1))
-    );
-    assert_eq!(row.detail.as_deref(), Some("to staging"));
-    assert_eq!(s.w.model.status(t), Status::NeedsYou);
-    assert_eq!(s.w.model.session(session).state, SessionState::Working);
-    let g = s.w.model.glance();
-    assert_eq!((g.working, g.needs_you), (0, 1));
-
-    answer(&mut s, q, Response::Affirm).unwrap();
-    // Stored before it is sent: the receipt is there, not delivered yet.
-    let stored = s.w.model.question(q).answer.clone().unwrap();
-    assert_eq!(stored.response, Response::Affirm);
-    assert!(stored.device_id.is_some() && stored.delivered.is_none());
-    assert_eq!(s.w.model.status(t), Status::Working);
-    let got = agent.reply("deploy").unwrap();
-    assert_eq!(got, stored);
-
-    agent.received("deploy").unwrap();
-    s.w.until("the receipt", |m| {
-        m.question(q).answer.as_ref().unwrap().delivered.is_some()
-    });
-    let receipt = s.w.model.question(q).answer.clone();
-    // Acknowledging again changes nothing.
-    agent.received("deploy").unwrap();
-    s.w.sync();
-    assert_eq!(s.w.model.question(q).answer, receipt);
-    let g = s.w.model.glance();
-    assert_eq!((g.working, g.needs_you, g.question), (1, 0, None));
-}
-
-#[test]
-fn the_same_key_reaches_the_same_question_and_other_content_is_a_conflict() {
-    let mut s = Scene::new("qk");
-    let (_, session, mut agent) = s.launch("go");
-    agent.ask("k", "Go?");
-    let q = s.shown();
-    // A second waiter with the same key waits on the same question.
-    let mut second = s.agent(session);
-    second.ask("k", "Go?");
-    second.sync();
-    s.w.sync();
-    let of = |s: &Scene| {
-        (s.w.model.questions.values())
-            .filter(|q| q.session_id == Some(session))
-            .count()
-    };
-    assert_eq!(of(&s), 1);
-    // Other content under the same key is a conflict.
-    let mut third = s.agent(session);
-    let other = third.ask_now(confirm("k", "Delete everything?"));
-    assert_eq!(code(other), Code::Conflict);
-
-    answer(&mut s, q, Response::Affirm).unwrap();
-    assert_eq!(agent.reply("k").unwrap().response, Response::Affirm);
-    assert_eq!(second.reply("k").unwrap().response, Response::Affirm);
-    // Asking again returns the stored answer at once.
-    let again = third.ask_now(confirm("k", "Go?")).unwrap();
-    assert_eq!(again.response, Response::Affirm);
-    assert_eq!(of(&s), 1);
-}
-
-#[test]
 fn several_open_questions_keep_needs_you_and_glance_shows_the_oldest_one() {
     let mut s = Scene::new("qo");
     let (t, _, mut agent) = s.launch("migrate");
@@ -634,165 +541,20 @@ fn several_open_questions_keep_needs_you_and_glance_shows_the_oldest_one() {
     }
     agent.sync();
     s.w.sync();
-    let [a, b, c] = ["A?", "B?", "C?"].map(|p| asked(&s, p));
+    let [a, _, _] = ["A?", "B?", "C?"].map(|p| asked(&s, p));
     let g = s.w.model.glance();
     assert_eq!((g.needs_you, g.question), (1, Some(a)), "the oldest");
+    assert_eq!(s.w.model.status(t), Status::NeedsYou);
 
-    answer(&mut s, a, Response::Affirm).unwrap();
-    assert_eq!(s.w.model.status(t), Status::NeedsYou, "two still open");
-    s.w.sync();
-    assert_eq!(s.w.model.glance().question, Some(b));
-    // Answering a newer open question leaves the oldest open one shown.
-    input(&mut s, c, Action::Deny).unwrap();
-    s.w.sync();
-    assert_eq!(s.w.model.glance().question, Some(b));
-    input(&mut s, b, Action::Affirm).unwrap();
+    agent.say(Said::Continued);
     s.w.sync();
     assert_eq!(s.w.model.status(t), Status::Working);
     let g = s.w.model.glance();
     assert_eq!((g.needs_you, g.question), (0, None));
-    for (key, response) in [
-        ("a", Response::Affirm),
-        ("b", Response::Affirm),
-        ("c", Response::Deny),
-    ] {
-        assert_eq!(agent.reply(key).unwrap().response, response);
-    }
 }
 
 #[test]
-fn affirm_and_deny_act_through_input_and_answers_must_fit() {
-    let mut s = Scene::new("qi");
-    let (_, _, mut agent) = s.launch("choose");
-    agent.ask("yes", "Proceed?");
-    agent.ask("no", "Delete?");
-    agent.ask_with(choice("pick", "Which?", &["red", "blue"]));
-    agent.ask_with(Ask {
-        kind: QuestionKind::Text,
-        ..confirm("name", "Name it?")
-    });
-    agent.sync();
-    s.w.sync();
-    let [yes, no, pick, name] = ["Proceed?", "Delete?", "Which?", "Name it?"].map(|p| asked(&s, p));
-
-    input(&mut s, yes, Action::Affirm).unwrap();
-    input(&mut s, no, Action::Deny).unwrap();
-    // Affirm fits a confirm only; a choice must be one of the question's.
-    assert_eq!(code(input(&mut s, pick, Action::Affirm)), Code::Invalid);
-    let out_of_range = Response::Choice { choice: 2 };
-    assert_eq!(code(answer(&mut s, pick, out_of_range)), Code::Invalid);
-    assert_eq!(
-        code(answer(&mut s, pick, Response::Terminal)),
-        Code::Invalid
-    );
-    answer(&mut s, pick, Response::Choice { choice: 1 }).unwrap();
-    let text = Response::Text {
-        text: "Blue".into(),
-    };
-    answer(&mut s, name, text.clone()).unwrap();
-    let unknown = QuestionId::mint();
-    assert_eq!(code(input(&mut s, unknown, Action::Affirm)), Code::Gone);
-
-    for (key, response) in [
-        ("yes", Response::Affirm),
-        ("no", Response::Deny),
-        ("pick", Response::Choice { choice: 1 }),
-        ("name", text),
-    ] {
-        assert_eq!(agent.reply(key).unwrap().response, response);
-    }
-}
-
-#[test]
-fn a_waiter_that_disconnects_withdraws_its_question_and_reopens_it_on_return() {
-    let mut s = Scene::new("qx");
-    let (t, session, mut agent) = s.launch("go");
-    agent.ask("k", "Go?");
-    let q = s.shown();
-    drop(agent);
-    s.w.until("the question is withdrawn", |m| {
-        m.question(q).state == QuestionState::Withdrawn
-    });
-    s.w.sync();
-    assert_eq!(s.w.model.status(t), Status::Working);
-    assert_eq!(s.w.model.glance().needs_you, 0);
-    let e = answer(&mut s, q, Response::Affirm).unwrap_err();
-    assert_eq!(
-        (e.code, e.message.as_str()),
-        (Code::Gone, "the question was withdrawn")
-    );
-
-    // Back with the same key while the turn is alive: the same question reopens.
-    let mut back = s.agent(session);
-    back.ask("k", "Go?");
-    s.w.until("it reopens", |m| m.question(q).state == QuestionState::Open);
-    assert_eq!(s.w.model.questions.len(), 1);
-    assert_eq!(s.w.model.status(t), Status::NeedsYou);
-    answer(&mut s, q, Response::Deny).unwrap();
-    assert_eq!(back.reply("k").unwrap().response, Response::Deny);
-}
-
-#[test]
-fn an_answer_stored_while_its_waiter_was_away_is_returned_again() {
-    let mut s = Scene::new("qy");
-    let (_, session, mut agent) = s.launch("go");
-    agent.ask("k", "Go?");
-    let q = s.shown();
-    answer(&mut s, q, Response::Affirm).unwrap();
-    // The waiter goes before it reads the answer.
-    drop(agent);
-    let mut back = s.agent(session);
-    back.sync();
-    s.w.sync();
-    let row = s.w.model.question(q).clone();
-    assert_eq!(row.state, QuestionState::Answered);
-    assert_eq!(row.answer.as_ref().unwrap().delivered, None);
-    let again = back.ask_now(confirm("k", "Go?")).unwrap();
-    assert_eq!(again.response, Response::Affirm);
-    back.received("k").unwrap();
-    s.w.until("the receipt", |m| {
-        m.question(q).answer.as_ref().unwrap().delivered.is_some()
-    });
-}
-
-#[test]
-fn of_two_devices_answering_at_once_exactly_one_wins() {
-    let mut s = Scene::new("q2");
-    let (_, _, mut agent) = s.launch("go");
-    agent.ask("k", "Go?");
-    let q = s.shown();
-    let (mut one, mut two) = (s.core.device(), s.core.device());
-    let send = |c: &mut Client, response| {
-        let args = AnswerQuestion { id: q, response };
-        c.send(&call::QuestionAnswer::request(CallId(1), &args))
-            .unwrap();
-    };
-    send(&mut one, Response::Affirm);
-    send(&mut two, Response::Deny);
-    let reply = |c: &mut Client| loop {
-        if let Frame::Control(Control::Reply(r)) = c.recv().unwrap() {
-            return call::QuestionAnswer::result(r.outcome);
-        }
-    };
-    let (first, second) = (reply(&mut one), reply(&mut two));
-    let lost = match (&first, &second) {
-        (Ok(()), Err(e)) | (Err(e), Ok(())) => e.clone(),
-        _ => panic!("{first:?} and {second:?}"),
-    };
-    assert_eq!(
-        (lost.code, lost.message.as_str()),
-        (Code::Gone, "the question was answered already")
-    );
-    let won = if first.is_ok() {
-        Response::Affirm
-    } else {
-        Response::Deny
-    };
-    assert_eq!(agent.reply("k").unwrap().response, won);
-}
-
-#[test]
-fn a_question_asked_in_the_terminal_closes_on_continue_turn_end_or_session_end() {
+fn a_question_asked_in_the_terminal_closes_on_continue_activity_turn_end_or_session_end() {
     let mut s = Scene::new("qh");
     let (t, session, mut agent) = s.launch("clean up");
     let asked_in_terminal = |request: &str, prompt: &str| Said::Question {
@@ -811,10 +573,7 @@ fn a_question_asked_in_the_terminal_closes_on_continue_turn_end_or_session_end()
         QuestionState::Open,
         "still open after the hook left"
     );
-    assert_eq!(
-        (row.reply_via, row.turn, row.thought_id),
-        (ReplyVia::Terminal, Some(1), Some(t))
-    );
+    assert_eq!((row.turn, row.thought_id), (Some(1), Some(t)));
     assert_eq!(s.w.model.status(t), Status::NeedsYou);
     // The same call reported again is the same question; other content is a conflict.
     agent.say(asked_in_terminal("call-1", "Allow rm -rf build?"));
@@ -822,15 +581,24 @@ fn a_question_asked_in_the_terminal_closes_on_continue_turn_end_or_session_end()
     assert_eq!(code(other), Code::Conflict);
     s.w.sync();
     assert_eq!(s.w.model.questions.len(), 1);
-    // It is answered in the terminal, not from a device.
-    assert_eq!(code(answer(&mut s, q, Response::Affirm)), Code::Invalid);
-    assert_eq!(code(input(&mut s, q, Action::Deny)), Code::Invalid);
     // The agent goes on: it was answered in the terminal.
-    agent.say(Said::Continued { request: None });
+    agent.say(Said::Continued);
     s.w.sync();
     let row = s.w.model.question(q);
     assert_eq!(row.state, QuestionState::Answered);
-    assert_eq!(row.answer.as_ref().unwrap().response, Response::Terminal);
+    assert!(row.answered.is_some());
+    assert_eq!(s.w.model.status(t), Status::Working);
+
+    // Any next activity also closes an open question when there is no dedicated event.
+    agent.say(asked_in_terminal("call-act", "Allow next tool?"));
+    let q_act = s.shown();
+    agent.say(Said::Activity {
+        text: "Running ls".into(),
+    });
+    s.w.sync();
+    let row = s.w.model.question(q_act);
+    assert_eq!(row.state, QuestionState::Answered);
+    assert!(row.answered.is_some());
     assert_eq!(s.w.model.status(t), Status::Working);
 
     // Turn end withdraws one still open.
@@ -858,35 +626,6 @@ fn a_question_asked_in_the_terminal_closes_on_continue_turn_end_or_session_end()
 }
 
 #[test]
-fn a_waited_question_the_agent_goes_on_from_was_answered_in_the_terminal() {
-    // Claude Code shows its own dialog while its hook waits on the core:
-    // the person may answer either, and the agent goes on.
-    let mut s = Scene::new("qc");
-    let (t, _, mut agent) = s.launch("go");
-    agent.ask("tool-1", "Allow rm -rf build?");
-    let q = s.shown();
-    assert_eq!(s.w.model.status(t), Status::NeedsYou);
-    // Going on from another question changes nothing here.
-    agent.say(Said::Continued {
-        request: Some("tool-2".into()),
-    });
-    s.w.sync();
-    assert_eq!(s.w.model.question(q).state, QuestionState::Open);
-    agent.say(Said::Continued {
-        request: Some("tool-1".into()),
-    });
-    let got = agent.reply("tool-1").unwrap();
-    assert_eq!(got.response, Response::Terminal);
-    s.w.sync();
-    let row = s.w.model.question(q);
-    assert_eq!(row.state, QuestionState::Answered);
-    assert_eq!(row.answer.as_ref().unwrap().response, Response::Terminal);
-    assert_eq!(s.w.model.status(t), Status::Working);
-    // A device's answer comes too late.
-    assert_eq!(code(answer(&mut s, q, Response::Affirm)), Code::Gone);
-}
-
-#[test]
 fn open_questions_are_bounded_per_session_and_in_all() {
     use align52_proto::{MAX_OPEN_QUESTIONS, MAX_SESSION_QUESTIONS};
     let mut s = Scene::new("qm");
@@ -897,18 +636,16 @@ fn open_questions_are_bounded_per_session_and_in_all() {
     for n in 0..MAX_SESSION_QUESTIONS {
         agent.say(hook(n));
     }
-    // One more, asked in the terminal or waited on, is refused; a repeat is not.
+    // One more is refused; a repeat is not.
     assert_eq!(code(agent.try_say(hook(99))), Code::Conflict);
-    assert_eq!(code(agent.ask_now(confirm("wait", "Go?"))), Code::Conflict);
     agent.say(hook(0));
     // Once they close there is room again.
-    agent.say(Said::Continued { request: None });
-    agent.ask("wait", "Go?");
+    agent.say(Said::Continued);
+    agent.ask("more", "Go?");
     agent.sync();
     s.w.sync();
     assert_eq!(s.w.model.status(t), Status::NeedsYou);
     agent.finish("Done.");
-    assert_eq!(code(agent.reply("wait")), Code::Gone);
 
     // All sessions together hold no more than the total.
     for _ in 0..MAX_OPEN_QUESTIONS / MAX_SESSION_QUESTIONS {
@@ -926,46 +663,22 @@ fn open_questions_are_bounded_per_session_and_in_all() {
 }
 
 #[test]
-fn an_answer_never_acknowledged_stays_undelivered_and_turn_end_withdraws_the_rest() {
-    let mut s = Scene::new("qg");
-    let (t, _, mut agent) = s.launch("go");
-    agent.ask("a", "A?");
-    agent.ask("b", "B?");
-    agent.sync();
-    s.w.sync();
-    let [a, b] = ["A?", "B?"].map(|p| asked(&s, p));
-    answer(&mut s, a, Response::Affirm).unwrap();
-    // The agent prints the answer and never sends the receipt.
-    assert_eq!(agent.reply("a").unwrap().response, Response::Affirm);
-    agent.finish("Done.");
-    s.w.sync();
-    let row = s.w.model.question(a);
-    assert_eq!(row.state, QuestionState::Answered);
-    assert_eq!(row.answer.as_ref().unwrap().delivered, None);
-    assert_eq!(s.w.model.question(b).state, QuestionState::Withdrawn);
-    assert_eq!(code(agent.reply("b")), Code::Gone, "nothing waits forever");
-    assert_eq!(s.w.model.status(t), Status::Done);
-}
-
-#[test]
-fn an_ask_outside_a_turn_is_refused_and_an_old_key_does_not_come_back() {
+fn an_ask_outside_a_turn_is_ignored_and_a_finished_turn_withdraws_its_question() {
     let mut s = Scene::new("qb");
     let t = s.capture("go");
     s.tick(HOLD_MS);
     let session = s.w.model.thought(t).session_id.unwrap();
     let mut agent = s.agent(session);
     agent.ready();
-    assert_eq!(code(agent.ask_now(confirm("k", "Go?"))), Code::Conflict);
+    agent.say(Said::Question {
+        question: confirm("k", "Go?"),
+    });
+    s.w.sync();
+    assert!(s.w.model.questions.is_empty());
     agent.begin();
     agent.ask("k", "Go?");
     let q = s.shown();
     agent.finish("Done.");
-    assert_eq!(code(agent.reply("k")), Code::Gone);
-    agent.say(Said::TurnStarted {
-        prompt: Some("one more".into()),
-    });
-    // Its turn has ended: the key cannot bring it back.
-    assert_eq!(code(agent.ask_now(confirm("k", "Go?"))), Code::Gone);
     s.w.sync();
     assert_eq!(s.w.model.question(q).state, QuestionState::Withdrawn);
 }
@@ -978,13 +691,8 @@ fn each_caller_reaches_only_its_own_calls_and_its_own_session() {
     a.ask("k", "From A?");
     let qa = s.shown();
 
-    // A session token answers nothing and acts on no thought.
-    let calls: [(&str, Value); 4] = [
-        ("question.answer", json!({ "id": qa, "kind": "affirm" })),
-        (
-            "input",
-            json!({ "action": "answer.affirm", "question": qa }),
-        ),
+    // A session token acts on no thought.
+    let calls: [(&str, Value); 2] = [
         ("thought.capture", json!(typed(ThoughtId::mint(), "x"))),
         ("thought.stop", json!({ "id": ta })),
     ];
@@ -995,33 +703,36 @@ fn each_caller_reaches_only_its_own_calls_and_its_own_session() {
         "question.ask",
         "question.withdraw",
         "question.received",
+        "question.answer",
+        "input",
+        "session.hook_prompt",
+        "session.hook_receipt",
         "session.write_hint",
     ] {
-        assert_eq!(code_of(b.raw(retired, json!({}))), Code::Unknown);
+        assert_eq!(
+            code_of(b.raw(retired, json!({}))),
+            Code::Unknown,
+            "{retired}"
+        );
     }
     for retired in [
         "route.hint",
         "thought.start",
         "question.focus",
+        "question.answer",
+        "input",
         "project.scan",
     ] {
-        assert_eq!(code_of(s.w.raw(retired, json!({}))), Code::Unknown);
+        assert_eq!(
+            code_of(s.w.raw(retired, json!({}))),
+            Code::Unknown,
+            "{retired}"
+        );
     }
-    assert_eq!(
-        code_of(b.raw("session.hook_prompt", json!(r#"{"prompt":"Which?"}"#))),
-        Code::Invalid
-    );
-    // A device cannot ask, report or acknowledge as a session.
-    for name in [
-        "session.hook_prompt",
-        "session.event",
-        "session.hook_receipt",
-    ] {
-        assert_eq!(code_of(s.w.raw(name, json!({}))), Code::Denied, "{name}");
-    }
+    // A device cannot report as a session.
+    assert_eq!(code_of(s.w.raw("session.event", json!({}))), Code::Denied);
 
     // One token never reaches another session's question: the key is its own.
-    assert_eq!(code(b.received("k")), Code::Gone);
     b.ask("k", "From B?");
     b.sync();
     s.w.sync();
@@ -1035,7 +746,6 @@ fn each_caller_reaches_only_its_own_calls_and_its_own_session() {
     assert_eq!(s.w.model.status(ta), Status::NeedsYou);
     assert_eq!(s.w.model.question(qa).state, QuestionState::Open);
     assert_eq!(s.w.model.question(qb).state, QuestionState::Withdrawn);
-    assert_eq!(code(b.reply("k")), Code::Gone);
 }
 
 fn code_of(outcome: Outcome) -> Code {

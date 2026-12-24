@@ -1,36 +1,24 @@
-// Context menus are the system's own, drawn by the host (Tauri's menu API), never by the page.
-import { LogicalPosition } from '@tauri-apps/api/dpi';
-import { Menu, MenuItem, PredefinedMenuItem, Submenu } from '@tauri-apps/api/menu';
-import { accelerator } from '../keys.ts';
+import {openCommandMenu} from './menu-popup.tsx';
 
 /** An item, a group of items under one name, or a line between items. `key`: the item's key, written as the Mac
  *  has it (keys.ts); the menu shows this system's key for it. */
-export type Item = { text: string; do: () => void; key?: string; off?: boolean } | { text: string; items: Item[] } | '-';
+export type Item = { text: string; do: () => void; key?: string; mark?: string; off?: boolean } | { text: string; items: Item[] } | '-';
 
 /** For the checks, which never open a system menu (`dry`): the last menu asked for, by its items' words. */
 export const shown: { items: Item[]; dry: boolean } = { items: [], dry: false };
 
-const build = async (i: Item): Promise<MenuItem | PredefinedMenuItem | Submenu> =>
-  i === '-' ? PredefinedMenuItem.new({ item: 'Separator' })
-    : 'items' in i ? Submenu.new({ text: i.text, items: await Promise.all(i.items.map(build)) })
-      : MenuItem.new({ text: i.text, enabled: !i.off, accelerator: i.key && accelerator(i.key), action: () => i.do() });
-
-/** Shows a system menu at the pointer, or under `under`: the control a key or a click opened it from. */
-export async function popup(e: Event, items: Item[], under?: Element) {
+/** Point at the pointer, or at the key that opened the menu from the keyboard. */
+export function popup(e: Event, items: Item[], under?: Element, kind?: 'quick-start' | 'hide-board') {
   e.preventDefault();
   e.stopPropagation();
   shown.items = items;
   if (shown.dry) return;
-  document.documentElement.classList.add('system-menu-open');
-  try {
-    const menu = await Menu.new({ items: await Promise.all(items.map(build)) });
-    const r = under?.getBoundingClientRect();
-    await menu.popup(r && new LogicalPosition(r.left, r.bottom + 2));
-  } catch {
-    // No host to draw it (the pages rendered without one): nothing to show.
-  } finally {
-    document.documentElement.classList.remove('system-menu-open');
-  }
+  const anchor = under ?? (e.currentTarget instanceof Element ? e.currentTarget : document.activeElement);
+  const rect = anchor?.getBoundingClientRect();
+  const pointed = !under && e instanceof MouseEvent && (e.clientX || e.clientY);
+  const x = (rect?.left ?? 0) + (kind === 'hide-board' ? 16 : 0);
+  const y = (rect?.bottom ?? 0) + (kind === 'hide-board' ? 4 : kind === 'quick-start' ? 0 : 2);
+  openCommandMenu(items, pointed ? e.clientX : x, pointed ? e.clientY : y, kind, e instanceof MouseEvent);
 }
 
 /** Every item that does something, the groups' own among them. */

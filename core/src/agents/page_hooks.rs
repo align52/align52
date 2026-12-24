@@ -10,23 +10,23 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 
 const DIR: &str = "page-hook-owners";
-const AGENTS: &[&str] = &["claude", "codex", "agy", "opencode", "pi"];
+pub(crate) const AGENTS: &[&str] = &["claude", "codex", "agy", "opencode", "pi"];
 
 #[derive(Serialize, Deserialize)]
-struct Receipt {
-    root: PathBuf,
-    agent: String,
-    created: bool,
-    additions: Vec<Addition>,
-    plugin: Option<String>,
+pub(crate) struct Receipt {
+    pub(crate) root: PathBuf,
+    pub(crate) agent: String,
+    pub(crate) created: bool,
+    pub(crate) additions: Vec<Addition>,
+    pub(crate) plugin: Option<String>,
     #[serde(default)]
-    shell_events: Vec<Addition>,
+    pub(crate) shell_events: Vec<Addition>,
 }
 
 fn invalid(e: impl std::fmt::Display) -> Error {
     Error::new(Code::Failed, format!("Could not update page hooks: {e}"))
 }
-fn location(agent: &str) -> Option<&'static str> {
+pub(crate) fn location(agent: &str) -> Option<&'static str> {
     Some(match agent {
         "claude" => ".claude/settings.local.json",
         "codex" => ".codex/hooks.json",
@@ -42,8 +42,123 @@ fn ledger(data: &Path, root: &Path, agent: &str) -> PathBuf {
     data.join(DIR).join(format!("{digest}-{agent}.json"))
 }
 
-fn command(agent: &str) -> String {
-    if cfg!(windows) {
+/// Read and validate Align52's page-hooks receipt for `agent` in the worktree at
+/// `raw_root` (whose physical path is `real_root`). Fails closed on symlinks, corrupt
+/// JSON, mismatched roots, or empty receipts.
+pub(crate) fn read_receipt(
+    data: &Path,
+    raw_root: &Path,
+    real_root: &Path,
+    agent: &str,
+) -> Result<Option<Receipt>, ()> {
+    let dir = data.join(DIR);
+    match dir.symlink_metadata() {
+        Ok(m) if m.is_dir() => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        _ => return Err(()),
+    }
+    let mut candidate = ledger(data, real_root, agent);
+    if matches!(
+        candidate.symlink_metadata(),
+        Err(ref e) if e.kind() == std::io::ErrorKind::NotFound
+    ) && raw_root != real_root
+    {
+        candidate = ledger(data, raw_root, agent);
+    }
+    match candidate.symlink_metadata() {
+        Ok(m) if m.is_file() => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        _ => return Err(()),
+    }
+    let bytes = std::fs::read(&candidate).map_err(|_| ())?;
+    let receipt: Receipt = serde_json::from_slice(&bytes).map_err(|_| ())?;
+    if receipt.agent != agent {
+        return Err(());
+    }
+    let same_root = receipt.root == real_root
+        || receipt.root == raw_root
+        || std::fs::canonicalize(&receipt.root)
+            .ok()
+            .map(crate::terminal::folder)
+            .as_deref()
+            == Some(real_root);
+    if !same_root {
+        return Err(());
+    }
+    let valid_shape = if matches!(agent, "opencode" | "pi") {
+        receipt.plugin.as_ref().is_some_and(|p| !p.is_empty())
+            && receipt.additions.is_empty()
+            && receipt.shell_events.is_empty()
+    } else {
+        (!receipt.additions.is_empty() || !receipt.shell_events.is_empty())
+            && receipt.plugin.is_none()
+    };
+    if !valid_shape {
+        return Err(());
+    }
+    Ok(Some(receipt))
+}
+
+/// Codex identifies project handlers by file, event, group index and handler index.
+pub(super) fn codex_keys(data: &Path, root: &Path) -> std::collections::BTreeSet<String> {
+    let mut keys = std::collections::BTreeSet::new();
+    let Ok(bytes) = std::fs::read(ledger(data, root, "codex")) else {
+        return keys;
+    };
+    let Ok(owner) = serde_json::from_slice::<Receipt>(&bytes) else {
+        return keys;
+    };
+    if owner.root != root || owner.agent != "codex" {
+        return keys;
+    }
+    let Ok(path) = files::path(root, ".codex/hooks.json") else {
+        return keys;
+    };
+    let Some(doc) = std::fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+    else {
+        return keys;
+    };
+    for (event, wire) in [
+        ("PreToolUse", "pre_tool_use"),
+        ("PostToolUse", "post_tool_use"),
+        ("UserPromptSubmit", "user_prompt_submit"),
+        ("Stop", "stop"),
+    ] {
+        let handler = json!({"command":command("codex"), "type":"command"});
+        let group = if event == "PreToolUse" {
+            json!({"matcher":"exec_command","hooks":[handler]})
+        } else {
+            json!({"hooks":[handler]})
+        };
+        if !owner
+            .additions
+            .iter()
+            .chain(&owner.shell_events)
+            .any(|a| a.list_item(&["hooks", event]) == Some(&group))
+        {
+            continue;
+        }
+        if let Some(groups) = doc["hooks"][event].as_array() {
+            let mut matching = groups.iter().enumerate().filter(|(_, g)| *g == &group);
+            if let Some((index, _)) = matching.next()
+                && matching.next().is_none()
+            {
+                keys.insert(format!("{}:{wire}:{index}:0", path.display()));
+            }
+        }
+    }
+    keys
+}
+
+pub(super) fn command(agent: &str) -> String {
+    command_on(agent, cfg!(windows))
+}
+
+/// [`command`] as a core on Windows (`windows`) or on another system writes it.
+fn command_on(agent: &str, windows: bool) -> String {
+    if windows {
         format!(
             r#"if defined ALIGN52_TOKEN if defined ALIGN52_PAGES_EXE "%ALIGN52_PAGES_EXE%" hook {agent} pages"#
         )
@@ -54,37 +169,14 @@ fn command(agent: &str) -> String {
     }
 }
 
-// Run-scoped hooks also deliver page context when a client skips project hooks.
-// Removing the checkout registration disables both entry points.
-pub(crate) fn registered(cwd: &Path, agent: &str) -> bool {
-    let Some(file) = location(agent) else {
-        return false;
-    };
-    let expected = command(agent);
-    for dir in cwd.ancestors() {
-        let path = dir.join(file);
-        if let Ok(raw) = std::fs::read(path)
-            && let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&raw)
-            && doc
-                .pointer("/hooks/Stop")
-                .and_then(|v| v.as_array())
-                .into_iter()
-                .flatten()
-                .flat_map(|group| group["hooks"].as_array().into_iter().flatten())
-                .any(|handler| handler["command"].as_str() == Some(&expected))
-        {
-            return true;
-        }
-        if dir.join(".git").exists() {
-            break;
-        }
-    }
-    false
-}
-
-fn configure(agent: &str, doc: &mut Document, additions: &mut Vec<Addition>) -> Result<(), Error> {
+fn configure(
+    agent: &str,
+    doc: &mut Document,
+    additions: &mut Vec<Addition>,
+    windows: bool,
+) -> Result<(), Error> {
     if agent == "agy" {
-        let command = if cfg!(windows) {
+        let command = if windows {
             r#"if defined ALIGN52_TOKEN if defined ALIGN52_AGY_HOOK "%ALIGN52_AGY_HOOK%" hook agy startup"#
         } else {
             r#"if [ -n "${ALIGN52_TOKEN:-}" ] && [ -n "${ALIGN52_AGY_HOOK:-}" ]; then "$ALIGN52_AGY_HOOK" hook agy startup; fi"#
@@ -97,7 +189,7 @@ fn configure(agent: &str, doc: &mut Document, additions: &mut Vec<Addition>) -> 
         )
         .map_err(invalid)?;
     }
-    let command = command(agent);
+    let command = command_on(agent, windows);
     let begin = if agent == "agy" {
         "PreInvocation"
     } else {
@@ -155,11 +247,18 @@ fn edit_plugin(current: &str, installed: &str, replacement: Option<&str>) -> Opt
     Some(result)
 }
 
-pub(crate) fn update(
+fn update(data: &Path, root: &Path, agent: &str, level: BoardLevel) -> Result<bool, Error> {
+    update_on(data, root, agent, level, cfg!(windows))
+}
+
+/// [`update`] as a core on Windows (`windows`) or on another system makes it.
+#[cfg_attr(not(test), allow(dead_code))]
+fn update_on(
     data: &Path,
     root: &Path,
     agent: &str,
     level: BoardLevel,
+    windows: bool,
 ) -> Result<bool, Error> {
     let on = level != BoardLevel::Off;
     let Some(rel) = location(agent) else {
@@ -219,8 +318,8 @@ pub(crate) fn update(
     } else {
         let mut doc = Document::new(before.as_deref(), false);
         if on {
-            configure(agent, &mut doc, &mut owner.additions)?;
-            let handler = json!({"type":"command","command":command(agent)});
+            configure(agent, &mut doc, &mut owner.additions, windows)?;
+            let handler = json!({"type":"command","command":command_on(agent, windows)});
             let (group, entry) = if agent == "agy" {
                 (
                     "align52-pages",
@@ -289,9 +388,74 @@ pub(crate) fn finish_worker(data: &Path, root: &Path) -> Result<bool, Error> {
     })
 }
 
+// Its one caller, a removal test, runs on Mac and Linux.
+#[cfg(all(unix, test))]
+pub(crate) fn install_for_test(
+    data: &Path,
+    root: &Path,
+    agent: &str,
+    level: BoardLevel,
+    windows: bool,
+) -> Result<bool, Error> {
+    update_on(data, root, agent, level, windows)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_receipted_canonical_codex_handler_has_a_trust_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("checkout");
+        let data = dir.path().join("data");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&data).unwrap();
+        update(&data, &root, "codex", BoardLevel::Off).unwrap();
+        update(&data, &root, "codex", BoardLevel::Mention).unwrap();
+        let keys = codex_keys(&data, &root);
+        assert_eq!(keys.len(), 4);
+        let path = root.join(".codex/hooks.json");
+        let probe_flags = || {
+            use crate::agents::Agent;
+            let exe = Path::new("/fixture/align52");
+            let mut probe = crate::agents::codex::Codex
+                .probe(exe, &root, Some(&data))
+                .unwrap();
+            assert!(!probe.argv.iter().any(|a| a.starts_with("projects=")));
+            let mut recorded: serde_json::Value = serde_json::from_str(include_str!(
+                "../../tests/fixtures/agents/codex/hooks-list.json"
+            ))
+            .unwrap();
+            let hooks = recorded["result"]["data"][0]["hooks"]
+                .as_array_mut()
+                .unwrap();
+            for hook in hooks.iter_mut() {
+                hook["command"] = json!(format!("{} hook codex", crate::agents::quoted(exe)));
+            }
+            for (provider, wire, matcher) in [
+                ("preToolUse", "pre_tool_use", Some("exec_command")),
+                ("postToolUse", "post_tool_use", None),
+                ("userPromptSubmit", "user_prompt_submit", None),
+                ("stop", "stop", None),
+            ] {
+                hooks.push(json!({"key":format!("{}:{wire}:0:0",path.display()),
+                    "currentHash":format!("board-{wire}"),"source":"project","sourcePath":path,
+                    "eventName":provider,"matcher":matcher,"handlerType":"command",
+                    "command": command("codex"), "trustStatus":"untrusted"}));
+            }
+            (probe.read)(&recorded.to_string()).unwrap().unwrap()[1].clone()
+        };
+        assert_eq!(probe_flags().matches("board-").count(), 4);
+        let mut doc: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        doc["hooks"]["Stop"][0]["hooks"][0]["timeout"] = json!(123);
+        std::fs::write(&path, doc.to_string()).unwrap();
+        assert_eq!(probe_flags().matches("board-").count(), 3);
+        assert_eq!(codex_keys(&data, &root).len(), 3);
+        std::fs::remove_file(ledger(&data, &root, "codex")).unwrap();
+        assert!(codex_keys(&data, &root).is_empty());
+        assert!(!probe_flags().contains("board-"));
+    }
     #[test]
     fn edited_plugin_keeps_personal_crlf_lines_and_the_checkouts_line_endings() {
         let installed = "flag=true\nrun()\n";

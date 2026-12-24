@@ -9,24 +9,18 @@ async function main() {
     await wait('!!window.__ws && __ws.ui.ready');
     await app.prepare();
     await ask("(document.querySelector('.bar .newt').focus(), document.querySelector('.bar .newt').click(), true)");
-    await wait("!!document.activeElement.closest('#session-menu')");
-    async function cycle(root) {
-      const keys = await ask(`(()=>{const rows=[...document.querySelector('${root}').querySelectorAll('button:enabled,input,textarea')].filter(el=>el.offsetWidth && getComputedStyle(el).visibility==='visible');rows.forEach((el,i)=>el.dataset.testStop=i);return rows.length;})()`);
-      assert(keys > 0);
-      for (const direction of [1,-1]) for (let i=0;i<keys;i++) {
-        const at=Number(await ask('document.activeElement.dataset.testStop'));
-        const next=(at+direction+keys)%keys;
-        app.send('tabkey workspace'+(direction===-1?' back':''));
-        await wait(`document.activeElement.dataset.testStop==='${next}' && !!document.activeElement.closest('${root}')`);
-      }
-    }
-    await cycle('#session-menu');
-    await ask("document.querySelector('.session-project').click()");
-    await wait("document.querySelector('#session-menu').getAttribute('aria-label')==='Choose project'");
-    await cycle('#session-menu');
+    await wait("!!document.activeElement.matches('.new-composer textarea')");
+    app.send('tabkey workspace');
+    await wait("!!document.activeElement.closest('.new-composer footer')");
+    app.send('tabkey workspace back');
+    await wait("document.activeElement.matches('.new-composer textarea')");
+    await ask("document.querySelector('.draft-head [aria-label=Project]').click()");
+    await wait("!!document.querySelector('.surface-menu[aria-label=Project]')");
     app.send('key workspace Escape');
-    await wait("!document.querySelector('#session-menu:popover-open') && document.activeElement.matches('.bar .newt')");
-    console.log('Native Tab and Shift Tab reached every session and project choice, and Escape restored the key.');
+    await wait("!document.querySelector('.surface-menu[aria-label=Project]') && document.activeElement.matches('.draft-head [aria-label=Project]')");
+    app.send('key workspace Escape');
+    await wait("!document.querySelector('.new-composer') && document.activeElement.matches('.bar .newt')");
+    console.log('Native Tab reaches Start, Shift Tab returns to the prompt and Escape backs out of the list and the draft.');
   } finally {await app.quit();}
 }
 main().catch(error=>{console.error(error);process.exitCode=1;});

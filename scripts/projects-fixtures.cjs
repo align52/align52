@@ -1,4 +1,4 @@
-// Fixture records for first start and Settings › Projects (ui/src/workspace/projects.tsx), built on
+// Fixture records for first start and the Environments pool, built on
 // instrument-fixtures.cjs `scene`. Invented names only, in folders under /Users/someone.
 const { scene } = require('./instrument-fixtures.cjs');
 

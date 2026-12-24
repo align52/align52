@@ -1,5 +1,6 @@
 import type { RefObject } from 'preact';
 import { useLayoutEffect, useRef } from 'preact/hooks';
+import { Field } from './field.tsx';
 
 /** Editing and reading use the same inset and measure. Fade only text that extends below the paper. */
 export function NotePaper({value, onInput, inputRef, readOnly}: {
@@ -15,7 +16,21 @@ export function NotePaper({value, onInput, inputRef, readOnly}: {
     observer.observe(el);
     return () => observer.disconnect();
   }, [value, !!onInput]);
-  if (onInput) return <textarea class="kit-note-paper" aria-label="Note" ref={inputRef} readOnly={readOnly}
-    placeholder="Write a note" value={value} onInput={e => onInput(e.currentTarget.value)}/>;
+  if (onInput) {
+    return (
+      <Field
+        lines
+        paper="leaf"
+        hint="Note"
+        placeholder="Write a note"
+        value={value}
+        onInput={onInput}
+        inputRef={inputRef}
+        readOnly={readOnly}
+        class="kit-note-paper-box"
+        inputClass="kit-note-paper"
+      />
+    );
+  }
   return <div ref={page} class="kit-note-paper">{value}</div>;
 }

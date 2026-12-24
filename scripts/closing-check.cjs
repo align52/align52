@@ -349,7 +349,9 @@ async function main() {
     await page.evaluate(() => window.__ws.choose('Close project'));
     const projectEnding = page.locator('[data-ending="'+ids.cuegrid+'"]');
     await projectEnding.waitFor();
-    expect(await projectEnding.count() === 1 && (await projectEnding.innerText()).includes('npm run dev'),at+': project countdown names running programs');
+    const endingText = await projectEnding.innerText();
+    const endingLabel = (await projectEnding.getAttribute('aria-label')) || '';
+    expect(await projectEnding.count() === 1 && /\d+ terminals?/.test(endingText) && endingLabel.includes('npm run dev'), at+': project countdown names terminal count and running programs');
     expect((await calls('terminal.runs')) > runsBefore, at+': queried running processes');
     await projectEnding.getByText('Undo').click();
     await settle();

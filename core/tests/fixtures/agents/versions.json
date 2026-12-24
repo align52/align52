@@ -1,0 +1,29 @@
+{
+  "about": "Two versions an agent named, and how the first stands to the second: -1 older, 0 the same, 1 newer, null where one of them cannot be read. Read by core/src/agents/update.rs and ui/src/workspace/agent-updates.test.ts, so that both compare alike.",
+  "cases": [
+    ["2.1.80", "2.1.201", -1],
+    ["2.1.201", "2.1.80", 1],
+    ["2.1.9", "2.1.10", -1],
+    ["0.179.0", "0.179.0", 0],
+    ["0.99.0", "0.179.0", -1],
+    ["2.1.80 (Claude Code)", "2.1.80", 0],
+    ["codex-cli 0.179.0", "0.180.0", -1],
+    ["opencode v2.5.0", "2.5.0", 0],
+    ["2.5", "2.5.0", 0],
+    ["2.5", "2.5.1", -1],
+    ["10.0.0", "9.99.99", 1],
+    ["0.180.0-alpha.3", "0.180.0", -1],
+    ["0.180.0-alpha.3", "0.180.0-alpha.12", -1],
+    ["0.180.0-alpha.3", "0.179.0", 1],
+    ["0.180.0-alpha", "0.180.0-alpha.1", -1],
+    ["0.180.0-beta", "0.180.0-alpha.9", 1],
+    ["0.180.0-2", "0.180.0-alpha", -1],
+    ["1.6.3+build.9", "1.6.3", 0],
+    ["2.1.99999999999999999999999", "2.1.100000000000000000000000", -1],
+    ["", "2.1.80", null],
+    ["2.1.80", "", null],
+    ["nightly", "2.1.80", null],
+    ["7", "2.1.80", null],
+    ["2.1.80", "unknown version", null]
+  ]
+}

@@ -4,8 +4,9 @@ import assert from 'node:assert/strict';
 import { register } from 'node:module';
 const moduleUrl = code => 'data:text/javascript,' + encodeURIComponent(code);
 const mocks = {
-  '../../workspace/model.ts': moduleUrl('export const { records, ui, focusSession, focusTerminal, attach, runs, show, call, fail, awaitAgentTab, shownElsewhere, sendTo } = globalThis.fixture;'),
+  '../../workspace/model.ts': moduleUrl('export const { records, ui, redraw, focusSession, focusTerminal, attach, runs, show, call, fail, awaitAgentTab, shownElsewhere, sendTo, openSandboxSession } = globalThis.fixture;'),
   '../../workspace/terminal.ts': moduleUrl('export const engines = globalThis.fixture.engines;'),
+  '../../workspace/target-pages.ts': moduleUrl('export const { pageClient, pageLive } = globalThis.fixture;'),
   '../../page.ts': moduleUrl('export async function takeWindowRequest(key) { const raw = localStorage.getItem(key); localStorage.removeItem(key); return JSON.parse(raw); }'),
 };
 register(moduleUrl(`const mocks = ${JSON.stringify(mocks)};
@@ -14,9 +15,17 @@ export async function resolve(specifier, context, next) {
   return next(specifier, context);
 }`));
 const data = new Map(), writes = [], launches = [], routes = [], attachments = [], failures = [];
+const slices = new Map();
+const sandboxWrites = [];
+const sandboxFocuses = [];
+const liveTargets = new Set();
 const records = {
   sessions: new Map(), thoughts: new Map(), terminals: new Map(), agents: new Map([['pi', { resume: true, installed: true, supported: true }], ['claude', { resume: false, installed: true, supported: true }]]),
-  projects: new Map([['p', { open: true }]]),
+  projects: new Map([['p', { open: true }]]), questions: new Map(),
+  forTarget(target) {
+    if (target === this.projects.get('p').target) return this;
+    return slices.get(target) ?? { sessions: new Map(), terminals: new Map(), thoughts: new Map() };
+  },
 };
 const ui = { out: new Set(), stopping: new Set(), openErrors: new Map(), full: new Map() };
 /** Terminals another of the project's windows shows, by that tab window's id (model.ts placeOf). */
@@ -25,8 +34,13 @@ const windows = [];
 const engines = new Map();
 Object.assign(globalThis, {
   localStorage: { setItem: (k, v) => data.set(k, v), getItem: k => data.get(k), removeItem: k => data.delete(k) },
-  fixture: { records, ui, engines, attach: id => { attachments.push(id); }, focusSession() {}, focusTerminal() {},
+  fixture: { records, ui, engines, redraw() {}, attach: id => { attachments.push(id); }, focusSession() {}, focusTerminal() {},
     fail: e => failures.push(e.message), runs: Boolean, show() {}, awaitAgentTab: () => () => {},
+    openSandboxSession: (project, target, terminal) => { sandboxFocuses.push([project, target, terminal]); },
+    pageLive: target => liveTargets.has(target),
+    pageClient: target => liveTargets.has(target)
+      ? { async call(name, args) { if (name === 'pages.give') sandboxWrites.push([target, args]); else throw Error('Unexpected target call ' + name); } }
+      : undefined,
     shownElsewhere: (project, tab) => ui.out.has(project) || shownIn.has(tab),
     sendTo: (project, tab, at) => globalThis.fixture.call('host.window', { do: 'front', project, at, ...(shownIn.has(tab) ? { window: shownIn.get(tab) } : {}) }),
     async call(name, args) {
@@ -36,7 +50,10 @@ Object.assign(globalThis, {
       else throw Error('Unexpected call ' + name);
     } },
 });
-const { createWorkspacePromptBridge, flushPendingGives, receivePersonGive } = await import('./workspace-bridge.ts');
+const { createWorkspacePromptBridge, flushPendingGives, readWorkspaceSessions, receivePersonGive } = await import('./workspace-bridge.ts');
+const { recordKey } = await import('../../client.ts');
+const { envStore } = await import('../../workspace/environments.ts');
+const { sandboxStore } = await import('../../workspace/sandbox.ts');
 const bridge = createWorkspacePromptBridge('p');
 function openSession(id, state = 'idle') {
   records.sessions.set(id, { id, agent: 'pi', project_id: 'p', state, terminal_id: id });
@@ -55,10 +72,11 @@ test('a pasted draft survives attachment and is delivered exactly once to its or
 
 test('a new session starts with empty task text and receives its draft only after the linked session starts', async () => {
   const size = writes.length;
-  assert.equal(await bridge.startSessionWithPaste('p', 'pi', 'poolside: Show the lap'), 'queued');
+  assert.equal(await bridge.startSessionWithPaste('p', 'pi', 'poolside: Show the lap', {model:'fast', effort:'high'}), 'queued');
   const launch = launches.at(-1);
   assert.equal(launch.text, '');
   assert.equal(launch.agent, 'pi');
+  assert.deepEqual([launch.model, launch.effort], ['fast', 'high']);
   openSession('unrelated');
   attached('unrelated');
   await flushPendingGives();
@@ -66,14 +84,14 @@ test('a new session starts with empty task text and receives its draft only afte
   openSession('requested', 'starting');
   attached('requested');
   await flushPendingGives();
-  assert.equal(writes.length, size);
+  assert.equal(writes.length, size + 1);
   openSession('requested');
   await flushPendingGives();
   assert.deepEqual(writes.at(-1), ['requested', 'poolside: Show the lap']);
 });
 
 test('a detached project transfers a one-use request and the owner pastes into the named session', async () => {
-  openSession('detached');
+  openSession('detached', 'starting');
   attached('detached');
   ui.out.add('p');
   const size = writes.length;
@@ -135,4 +153,88 @@ test('resuming an ended creator session captures with session_id and text and ha
   records.sessions.set('no-resume-agent', { id: 'no-resume-agent', agent: 'claude', project_id: 'p', state: 'ended', terminal_id: null, resume: 'conv-8' });
   await assert.rejects(bridge.resumeSession('p', 'no-handle', 'app/header'), /resumed/);
   await assert.rejects(bridge.resumeSession('p', 'no-resume-agent', 'app/header'), /resumed/);
+});
+
+test('a remote start with an open question submits the draft to the core queue exactly once', async () => {
+  records.projects.get('p').target = 'remote';
+  records.agents.set('codex', {installed:true, supported:true});
+  const before = writes.length;
+  await bridge.startSessionWithPaste('p','codex','first prompt');
+  const id = 'remote-codex';
+  openSession(id,'starting');
+  Object.assign(records.sessions.get(id), {agent:'codex', resume:'old-handle'});
+  records.thoughts.set(launches.at(-1).id, {session_id:id, phase:'working'});
+  records.questions.set('trust', {session_id:id, state:'open', prompt:'Trust this folder?'});
+  attached(id);
+  await Promise.all([flushPendingGives(),flushPendingGives()]);
+  records.questions.delete('trust');
+  await flushPendingGives();
+  assert.deepEqual(writes.slice(before), [[id,'first prompt']]);
+});
+
+test('board pages list live sandbox sessions under their real project and deliver pages.give to the sandbox target', async () => {
+  records.projects.get('p').target = '00000000-0000-0000-0000-000000000000';
+  records.sessions.clear();
+  records.terminals.clear();
+  records.thoughts.clear();
+  openSession('local-1', 'idle');
+
+  const sbLive = '66666666-6666-7666-8666-666666666601';
+  const sbEnded = '66666666-6666-7666-8666-666666666602';
+  const sbOther = '66666666-6666-7666-8666-666666666603';
+  const sbOffline = '66666666-6666-7666-8666-666666666604';
+  const makeSb = (id, project_id, state, title) => ({
+    id, name: 'sandbox-' + id.slice(-6), project_id, project_name: 'p', image: 'debian:bookworm',
+    runtime: 'docker', network: 'providers', network_label: 'Model providers', container: 'align52-sb-' + id.slice(-6),
+    agent: 'claude', title, state, branch: 'align52/x', destination: 'main', left_out: false, files: 0, insertions: 0, deletions: 0, created: 1,
+  });
+  sandboxStore.setSandboxes([
+    makeSb(sbLive, 'p', 'running', 'Fix lap count'),
+    makeSb(sbEnded, 'p', 'awaiting_settle', 'Pool export'),
+    makeSb(sbOther, 'other-project', 'running', 'Other project sandbox'),
+    makeSb(sbOffline, 'p', 'running', 'Offline sandbox'),
+  ]);
+  envStore.setEnvironments([
+    { id: sbLive, name: 'sandbox-666601', hops: [{ kind: 'docker', container: 'c1', runtime: 'docker' }], state: 'online', offline: false, sandbox: true, sandbox_project_id: 'p' },
+    { id: sbOther, name: 'sandbox-666603', hops: [{ kind: 'docker', container: 'c3', runtime: 'docker' }], state: 'online', offline: false, sandbox: true, sandbox_project_id: 'other-project' },
+  ]);
+  liveTargets.add(sbLive);
+  liveTargets.add(sbEnded);
+  liveTargets.add(sbOther);
+  slices.set(sbLive, {
+    sessions: new Map([['sb-s1', { id: 'sb-s1', agent: 'claude', project_id: 'work-proj', state: 'working', terminal_id: 'sb-t1', name: 'Fix lap count', thought_id: null }]]),
+    terminals: new Map([['sb-t1', { state: 'running' }]]),
+    thoughts: new Map(),
+  });
+  slices.set(sbEnded, {
+    sessions: new Map([['sb-s2', { id: 'sb-s2', agent: 'claude', project_id: 'work-proj', state: 'idle', terminal_id: 'sb-t2', name: 'Pool export', thought_id: null }]]),
+    terminals: new Map([['sb-t2', { state: 'running' }]]),
+    thoughts: new Map(),
+  });
+  slices.set(sbOther, {
+    sessions: new Map([['sb-s3', { id: 'sb-s3', agent: 'claude', project_id: 'work-other', state: 'idle', terminal_id: 'sb-t3', name: 'Other', thought_id: null }]]),
+    terminals: new Map([['sb-t3', { state: 'running' }]]),
+    thoughts: new Map(),
+  });
+  slices.set(sbOffline, {
+    sessions: new Map([['sb-s4', { id: 'sb-s4', agent: 'claude', project_id: 'work-off', state: 'idle', terminal_id: 'sb-t4', name: 'Offline', thought_id: null }]]),
+    terminals: new Map([['sb-t4', { state: 'running' }]]),
+    thoughts: new Map(),
+  });
+
+  const listed = await readWorkspaceSessions('p');
+  assert.deepEqual(listed.map((s) => [s.id, s.works ?? s.by, s.state]), [
+    ['local-1', 'Pi', 'idle'],
+    [recordKey(sbLive, 'sb-s1'), 'Fix lap count', 'Sandbox'],
+  ]);
+
+  const outcome = await bridge.pasteIntoSession(recordKey(sbLive, 'sb-s1'), 'Check lap-counter\r\nnow');
+  assert.equal(outcome, 'pasted');
+  assert.deepEqual(sandboxWrites.at(-1), [sbLive, {
+    project_id: 'work-proj',
+    session_id: 'sb-s1',
+    text: 'Check lap-counter now',
+    bracketed: false,
+  }]);
+  assert.deepEqual(sandboxFocuses.at(-1), ['p', sbLive, 'sb-t1']);
 });

@@ -1,14 +1,8 @@
-/* The reply microphone, voice level meter, and session history briefs/answers. */
-
-/* The microphone: quiet; dimmer without a speech service. */
-.mic{display:inline-flex;align-items:center;gap:var(--sp1);flex:none;height:var(--row-h);padding:0 var(--sp2);border-radius:var(--r1);color:var(--fg2);touch-action:none}
-.mic[data-off] .i{opacity:.55}
-.reply .mic{height:var(--ctl-h);padding:0 var(--sp1);margin-right:calc(-1 * var(--optical-inset));color:var(--fg3)}
+/* Voice level meter and session history briefs/answers. */
 
 /* The mark as loud as the voice (ui.tsx Level): the light behind the mark swells and brightens with the level;
    eased between the core's ten reports a second, and only opacity and scale, which the compositor carries. */
 .lvl>.halo{position:absolute;z-index:var(--layer-under);inset:-35%;border-radius:var(--r-round);background:radial-gradient(closest-side,rgb(214 228 255/.55),rgb(255 214 186/.22) 55%,transparent);opacity:calc(.1 + .9 * var(--l,0));transform:scale(calc(.45 + .55 * var(--l,0)));transition:opacity var(--t-switch) var(--ease-linear),transform var(--t-switch) var(--ease-linear)}
-.reply .lvl{min-width:18px}
 
 /* Session history saved brief and answered-question block (session.tsx). */
 .way-b,.way-w{margin-top:var(--sp2);font:var(--f-text);color:var(--fg);text-wrap:pretty;overflow-wrap:anywhere;white-space:pre-wrap;-webkit-user-select:text;user-select:text}

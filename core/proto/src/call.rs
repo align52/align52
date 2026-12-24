@@ -6,15 +6,14 @@
 //! answers a call never writes the name as text.
 
 use crate::args::{
-    AddProject, Adopt, Agents, AnswerQuestion, AskKey, Capture, CloseProject, DetectAgents, Diff,
-    Empty, FixtureLog, Hint, HistoryPage, OpenTerminal, ReadChanges, Ref, ResizeTerminal, Revision,
-    Route, Settle, Start, Subscribe,
+    AddProject, Adopt, Agents, Capture, CloseProject, DetectAgents, Diff, Empty, FixtureLog, Hint,
+    HistoryPage, OpenTerminal, ReadChanges, Ref, ResizeTerminal, Revision, Route, Settle, Start,
+    Subscribe,
 };
 use crate::bootstrap::{Identity, Retire};
 use crate::frame::{Control, Outcome, Reply, Request};
 use crate::ids::{CallId, DeviceId, ProjectId, QuestionId, SessionId, TerminalId, ThoughtId};
 use crate::project::*;
-use crate::records::Answer;
 use crate::writes::*;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -79,15 +78,14 @@ table! {
     ThoughtRead "thought.read" Device (Ref<ThoughtId>) -> ();
     ThoughtChanges "thought.changes" Device (ReadChanges) -> Diff;
     // Questions
-    SessionHookPrompt "session.hook_prompt" Session (String) -> Answer;
-    QuestionAnswer "question.answer" Device (AnswerQuestion) -> ();
-    SessionHookReceipt "session.hook_receipt" Session (AskKey) -> ();
     QuestionFocus "question.focus" Device (Ref<QuestionId>) -> ();
     // Sessions
     SessionEvent "session.event" Session (crate::args::SessionEvent) -> ();
-    SessionFullPermissions "session.full_permissions" Session (Empty) -> bool;
+    SessionFullPermissions "session.full_permissions" Session (crate::FullPermissions) -> bool;
     SessionWriteHint "session.write_hint" Session (Empty) -> bool;
     SessionAdopt "session.adopt" Session (Adopt) -> SessionId;
+    SessionSandbox "session.sandbox" Session (crate::AskSandbox) -> crate::SandboxAsked;
+    SessionSandboxDiff "session.sandbox_diff" Session (crate::ReadSandboxDiff) -> crate::SandboxDiffReply;
     SessionResume "session.resume" Device (Ref<SessionId>) -> TerminalId;
     // Routing and agents
     RouteHint "route.hint" Device (Hint) -> Route;
@@ -97,11 +95,14 @@ table! {
     PlacingsCount "placings.count" Device (Empty) -> u32;
     PlacingsClear "placings.clear" Device (Empty) -> ();
     AgentsDetect "agents.detect" Device (DetectAgents) -> Agents;
-    ChatgptSignIn "chatgpt.sign_in" Device (Empty) -> String;
-    ChatgptSignOut "chatgpt.sign_out" Device (Empty) -> ();
-    OwnModelSet "own_model.set" Device (crate::args::SetOwnModel) -> ();
-    OwnModelRemove "own_model.remove" Device (Empty) -> ();
-    OwnModelList "own_model.list" Device (crate::args::ListModels) -> crate::args::Models;
+    // A device only: a session never updates the program it runs on.
+    AgentsUpdate "agents.update" Device (crate::args::UpdateAgent) -> ();
+    // Bring my setup (agent-setup §3): this computer's core reads Claude
+    // Code's setup and makes the plan, a part a call; an environment's core
+    // applies a part. A device only: a session must neither read the
+    // person's setup nor write one.
+    SetupPlan "setup.plan" Device (crate::setup::PlanPart) -> crate::setup::PlanPage;
+    SetupBring "setup.bring" Device (crate::setup::BringPlan) -> crate::setup::Brought;
     // Terminals
     TerminalOpen "terminal.open" Device (OpenTerminal) -> crate::frame::Opened;
     TerminalResize "terminal.resize" Device (ResizeTerminal) -> ();
@@ -118,17 +119,22 @@ table! {
     PagesAnchorNotes "pages.anchor_notes" Either (crate::PageAnchorNotes) -> Vec<String>;
     PagesContent "pages.content" Either (crate::FetchPage) -> crate::PageContent;
     PagesGive "pages.give" Device (crate::GivePage) -> ();
+    PagesAnswerRead "pages.answer_read" Device (crate::ReadPageAnswer) -> crate::PageAnswer;
+    PagesAnswer "pages.answer" Device (crate::EditPageAnswer) -> crate::PageAnswer;
+    PagesAnswerSketch "pages.answer_sketch" Device (crate::FetchAnswerSketch) -> crate::AnswerSketchContent;
+    PagePublication "device.publication" Device (crate::PagePublication) -> String;
+    PagesRunReceipt "device.page_run" Device (crate::PageRunReceipt) -> bool;
     PagesCell "pages.cell" Device (crate::PageCell) -> Option<crate::CellOutput>;
     SessionPageHook "session.page_hook" Session (PageHook) -> PageHookAnswer;
     PagesRecord "pages.record" Device (ReadRecord) -> RecordPage;
     SessionUsage "session.usage" Session (crate::PlanUsage) -> ();
     SessionTurnUsage "session.turn_usage" Session (crate::TurnUsage) -> ();
-    SettingsModels "settings.models" Device (SettingsValues<ModelChoices>) -> ModelSettings;
-    LocalAgents "models.agents" Device (Empty) -> Vec<String>;
     SettingsProject "settings.project" Device (ProjectOptions) -> ProjectSettings;
     PagesTakeBack "pages.take_back" Device (TakeBackWrite) -> WriteReceipt;
     AgentsUsage "agents.usage" Device (Empty) -> Vec<crate::PlanUsage>;
     UsageRead "usage.read" Device (crate::ReadUsage) -> crate::UsageView;
+    UsageExport "usage.export" Device (Empty) -> crate::UsageExport;
+    UsageKeep "usage.keep" Device (crate::KeepUsage) -> ();
     ProjectStartup "project.startup" Device (StartupProject) -> Option<ProjectId>;
     // What Align52 knows of the person's projects (docs/projects-design.md)
     LookAdd "look.add" Device (crate::args::AddLook) -> crate::ids::LookId;
@@ -136,10 +142,34 @@ table! {
     ProjectsLook "projects.look" Device (Empty) -> crate::args::Looked;
     ProjectsFind "projects.find" Device (crate::args::Find) -> crate::args::Finds;
     // Files and previews (design §9)
+    FsList "fs.list" Device (crate::remote::ListFolders) -> crate::remote::FolderPage;
+    FsMkdir "fs.mkdir" Device (crate::remote::CreateFolder) -> crate::remote::FolderEntry;
+    SettingsFolder "settings.folder" Device (crate::FolderOptions) -> crate::FolderInfo;
+    SettingsShared "settings.shared" Device (crate::SharedOptions) -> crate::SharedSettings;
+    RemotePlaceSandbox "remote.place_sandbox" Device (crate::PlaceSandbox) -> crate::PlaceRuntime;
+    RemoteProjectUnbind "remote.project_unbind" Device (crate::board::ProjectUnbind) -> ();
+    RemoteProjectBind "remote.project_bind" Device (crate::board::ProjectBind) -> ();
+    RemoteBoardApply "remote.board_apply" Device (crate::board::BoardApply) -> crate::board::BoardResult;
+    RemoteBoardAnchor "remote.board_anchor" Device (crate::board::AnchorCheck) -> Vec<crate::board::AnchorSample>;
+    RemoteBoardTransfer "remote.board_transfer" Device (crate::board::BoardTransfer) -> crate::board::BoardResult;
+    RemoteBoardPending "remote.board_pending" Device (crate::board::BoardPending) -> Vec<crate::board::PendingEdit>;
+    RemoteBoardGive "remote.board_give" Device (crate::board::BoardGive) -> ();
+    HostBoardForward "host.board_forward" Ability (crate::board::BoardForward) -> crate::board::BoardReceipt;
+    RemoteAgentCapture "remote.agent_capture" Device (crate::remote::RemoteCapture) -> ();
+    RemoteCapture "remote.capture" Device (crate::remote::RemoteCapture) -> ();
+    RemoteTerminal "remote.terminal" Device (crate::remote::RemoteTerminal) -> crate::frame::Opened;
+    RemoteBind "remote.bind" Device (crate::remote::Bind) -> ();
+    RemoteKeyGrant "remote.key_grant" Device (crate::remote::Grant) -> ();
+    RemoteKeyInput "remote.key_input" Device (crate::remote::KeyStream) -> crate::frame::Opened;
+    RemoteKeyOutput "remote.key_output" Device (crate::remote::KeyStream) -> crate::frame::Opened;
+    RemoteRemove "remote.remove" Device (crate::remote::Remove) -> crate::remote::Removal;
+    RemoteOpen "remote.open" Anyone (crate::remote::OpenFolder) -> ();
+    // A stand-in opener's request, with its terminal's session token: the
+    // laptop is asked to open a page, and decides alone. (A doc comment here
+    // would mark the call deprecated in protocol.ts.)
+    RemotePage "remote.page" Session (crate::remote::OpenPage) -> ();
     FileRead "file.read" Device (crate::args::ReadFile) -> crate::args::FileRead;
     PreviewOpen "preview.open" Either (crate::args::OpenPreview) -> crate::ids::PreviewId;
-    // Input
-    Input "input" Device (crate::args::Input) -> ();
     // Speech (design §8)
     DictationStart "dictation.start" Device (crate::args::StartDictation) -> crate::args::Listening;
     DictationReport "dictation.report" Device (crate::args::ReportDictation) -> ();
@@ -365,6 +395,8 @@ words! {
         KeptOtherBranch,
         /// A process still has the working copy open.
         CopyInUse,
+        /// The bounded board worker queue has reached its limit.
+        Busy,
         Failed,
     }
 }

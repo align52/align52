@@ -28,3 +28,17 @@ export function motionAllowed() {
     !['still', 'off'].includes(document.documentElement.dataset.effects ?? 'full')
   );
 }
+
+/** Listen only for the lifetime of a scripted effect. CSS already follows these preferences. */
+export function onMotionStop(finish: () => void) {
+  const check = () => { if (document.hidden || !motionAllowed()) finish(); };
+  const observer = new MutationObserver(check);
+  observer.observe(document.documentElement, { attributes:true, attributeFilter:['data-effects'] });
+  reduce.addEventListener('change', check);
+  document.addEventListener('visibilitychange', check);
+  return () => {
+    observer.disconnect();
+    reduce.removeEventListener('change', check);
+    document.removeEventListener('visibilitychange', check);
+  };
+}

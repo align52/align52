@@ -260,18 +260,14 @@ function main() {
     }
     console.log('Wrote host/icons/tray/template-{18,36}.png and {dark,light}-{16,20,24,32}.png');
 
-    // 4. Site favicons + apple-touch-icon + nav mark from hand-drawn small sizes
+    // 4. Site favicons + apple-touch-icon from hand-drawn small sizes
     const siteAssets = path.join(repoRoot, 'site/assets');
     fs.mkdirSync(siteAssets, { recursive: true });
     fs.copyFileSync(pngOf('win-16'), path.join(siteAssets, 'favicon-16.png'));
     fs.copyFileSync(pngOf('win-32'), path.join(siteAssets, 'favicon.png'));
     fs.writeFileSync(path.join(siteAssets, 'favicon.svg'), fs.readFileSync(svgOf('win-32'), 'utf8').trim() + '\n');
     fs.copyFileSync(pngOf('apple-touch-180'), path.join(siteAssets, 'apple-touch-icon.png'));
-    // Nav mark (shown at 20px on landing, 22px on guide): hand-drawn 24px ribbon A with fold crease knockout, cropped cleanly to 21x21 optical box.
-    const navSvg = fs.readFileSync(svgOf('tray-dark-24'), 'utf8').trim()
-      .replace('width="24" height="24" viewBox="0 0 24 24"', 'viewBox="1.5 1.5 21 21"');
-    fs.writeFileSync(path.join(siteAssets, 'mark.svg'), navSvg + '\n');
-    console.log('Wrote site/assets/{favicon-16.png,favicon.png,favicon.svg,apple-touch-icon.png,mark.svg}');
+    console.log('Wrote site/assets/{favicon-16.png,favicon.png,favicon.svg,apple-touch-icon.png}');
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
   }

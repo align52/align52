@@ -149,6 +149,7 @@ pub(super) fn include_saved_cells(root: &Path, index: &mut Index, addressed: Opt
                         selector: Some(selector),
                     }),
                     name: exposed,
+                    label: None,
                     binned: None,
                 });
             }
@@ -399,6 +400,11 @@ pub(crate) fn cell(cx: &mut Cx, mut args: PageCell) -> Option<Control> {
 }
 
 impl RunningCells {
+    pub(crate) fn active_in(&self, root: &Path) -> bool {
+        self.0.lock().unwrap().iter().any(|(path, j)| {
+            path.starts_with(root.join(DIR)) && j.out.lock().unwrap().state == CellState::Running
+        })
+    }
     #[cfg(all(test, unix))]
     fn apply(&self, target: Target, action: CellAction) -> Result<Option<CellOutput>, Error> {
         self.apply_with_kernel(target, action, None)

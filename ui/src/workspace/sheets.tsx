@@ -1,3 +1,4 @@
+import { Key as ActionKey } from '../kit/key.tsx';
 import { past } from './past.ts';
 import { cycleTab, departingFace, topPicker } from '../picker.ts';
 import { dragWords } from './board-drag.ts';
@@ -15,23 +16,24 @@ import { mac } from '../system.ts';
 import * as L from './layout.ts';
 import {
   discardResult, call, dismiss, fail, focus, focusSession, focusTerminal, label, layout, open,
-  QUIET, byPerson, records, setLayout, title, ui,
+  QUIET, byPerson, records, setLayout, sheetOpener, title, ui,
 } from './model.ts';
 import { SpeechSheet } from './consent.tsx';
 import { SessionSheet } from './session.tsx';
+import { RemoteFolderSheet } from './remote-folder.tsx';
 import { RestartSheet } from './restart.tsx';
 import { footing, room } from './form.tsx';
 import { Settings } from './settings.tsx';
 
-export type Act = { k: string; label: string; do: () => void; kind?: 'primary' | 'danger' };
+export type Act = { k: string; label: string; do: () => void; kind?: 'primary' | 'danger'; disabled?: boolean };
 
 /** The frame of every sheet. `size`: a quick decision (the default), a form or a list (`md`), a view to read (`lg`).
  *  `choices`: answers that are a list of their own (where to move, where to send), each a row of the body with its
  *  key. `acts`: the foot. The way out (Esc) is always there, "Close" unless the sheet names it. A Return within 600 ms of its answer appearing or changing
  *  by itself is held back and said in the foot, so nothing meant for what was there before lands on it. `hint`: the foot has a place of a fixed height at its left for a line that
  *  comes and goes (null: empty), which Settings fills with the hint of the row pointed at or focused (form.tsx `foot`). Escape, which only puts it away, and a click are the person's at once. */
-export function Frame({ title: name, aside, children, choices = [], acts = [], size = 'sm', hint }: {
-  title: ComponentChildren; aside?: ComponentChildren; children?: ComponentChildren; choices?: Act[]; acts?: Act[]; size?: 'sm' | 'md' | 'lg'; hint?: ComponentChildren;
+export function Frame({ title: name, aside, children, choices = [], acts = [], size = 'sm', hint, leading }: {
+  title: ComponentChildren; aside?: ComponentChildren; children?: ComponentChildren; choices?: Act[]; acts?: Act[]; size?: 'sm' | 'md' | 'lg'; hint?: ComponentChildren; leading?: ComponentChildren;
 }) {
   const [held, hold] = useState('');
   const out = acts.find((x) => x.k === 'esc') ?? { k: 'esc', label: 'Close', do: dismiss };
@@ -63,9 +65,9 @@ export function Frame({ title: name, aside, children, choices = [], acts = [], s
     e.preventDefault();
     e.stopPropagation();
     hold('');
-    act.do();
+    if (!act.disabled) act.do();
   };
-  const answer = (x: Act) => <Answer cls="act" title={x.label} k={x.k} label={x.label} danger={x.kind === 'danger'} onClick={x.do} />;
+  const answer = (x: Act) => <Answer cls="act" disabled={x.disabled} title={x.label} k={x.k} label={x.label} danger={x.kind === 'danger'} onClick={x.do} />;
   return (
     <div class={`sheet ${size}`} role="dialog" aria-modal="true" aria-labelledby="sheet-title" aria-describedby="sheet-body" tabIndex={-1} data-keys onKeyDown={keys}>
       <header class="sh-h"><h2 id="sheet-title">{name}</h2>{aside}</header>
@@ -74,13 +76,14 @@ export function Frame({ title: name, aside, children, choices = [], acts = [], s
         {choices.length > 0 && <div class="choices">{choices.map(answer)}</div>}
       </div>
       <footer class="sh-f">
+        {leading}
         {hint !== undefined && <div class="sh-say"><p class="sh-room" aria-hidden="true">{room().map((h) => <span>{h}</span>)}</p><p class="sh-hint"><span>{hint}</span></p></div>}
         {rest.filter((x) => x !== main).map(answer)}
         {held && <span class="sh-held" role="status">{held}</span>}
         <span class="sh-r">
           {!one && answer(out)}
           {main && (main.kind !== 'primary' ? answer(main)
-            : <button type="button" class="key" onClick={main.do}>{main.k === '↩' && <I n="ret" />}<span>{main.label}</span>{main.k !== '↩' && <Key k={main.k} />}</button>)}
+            : <ActionKey rank="primary" type="button" class="key" disabled={main.disabled} title={main.label} onClick={main.do}><span>{main.label}</span><Key k={main.k} /></ActionKey>)}
         </span>
       </footer>
     </div>
@@ -123,8 +126,8 @@ function ResultContents({thought}: {thought:Thought}) {
     <header><h1 title={thought.text}>{title(thought)}</h1>
       {thought.workdir && <Diffstat w={thought.workdir}/>}</header>
     {failed && <div class="task-failure"><Failed>{why(thought)}.</Failed>
-      {terminal ? <button class="btn" onClick={()=>focusSession(session.id)}>Open terminal</button> :
-        <button class="btn" onClick={()=>void call('thought.retry',{id:thought.id}).catch(fail)}>Try again</button>}
+      {terminal ? <ActionKey class="btn" onClick={()=>focusSession(session.id)}>Open terminal</ActionKey> :
+        <ActionKey class="btn" onClick={()=>void call('thought.retry',{id:thought.id}).catch(fail)}>Try again</ActionKey>}
     </div>}
     {thought.workdir ? <ChangeReview t={thought}/> :
       (answer || !failed) && <p class="task-result" draggable={!!answer} onDragStart={e => answer && dragWords(e,answer,speaker)}>{answer ?? records.sessions.get(thought.session_id ?? '')?.activity.at(-1)}</p>}
@@ -149,7 +152,7 @@ function ChangeReview({ t }: {t:Thought}) {
     <>
       <div class="review">
         {changes && <><Status t={changes}/><Told t={changes}/></>}
-        {error && <Failed class="said">Align52 could not read changes for {title(t)}. {error} <button class="btn" onClick={() => retry(n => n + 1)}>Read changes again</button></Failed>}
+        {error && <Failed class="said">Align52 could not read changes for {title(t)}. {error} <ActionKey class="btn" onClick={() => retry(n => n + 1)}>Read changes again</ActionKey></Failed>}
         {!r && !error && <Loading label="Reading the changes" />}
         {r && (
           <>
@@ -186,7 +189,7 @@ function ChangeReview({ t }: {t:Thought}) {
         )}
       </div>
       <footer class="plan-actions">
-        {acts.map((action) => <button type="button" class={action.kind === 'danger' ? 'btn danger' : 'btn'} onClick={action.do}>{action.label}</button>)}
+        {acts.map((action) => <ActionKey type="button" class={action.kind === 'danger' ? 'btn danger' : 'btn'} onClick={action.do}>{action.label}</ActionKey>)}
       </footer>
     </>
   );
@@ -208,11 +211,13 @@ function Body({ d }: { d: NonNullable<typeof ui.sheet> }) {
       );
     }
     case 'settings':
-      return <Frame size="lg" title="Settings" hint={footing()} acts={[{k:'esc',label:'Close',do:dismiss}]}><Settings at={d.at ?? 'thoughts'} /></Frame>;
+      return <Frame size="lg" title="Settings" hint={footing()} acts={[{k:'esc',label:'Close',do:dismiss}]}><Settings at={d.at ?? 'general'} /></Frame>;
+    case 'remote-folder':
+      return <RemoteFolderSheet target={d.target} onPick={d.onPick} />;
     case 'speech':
       return <SpeechSheet />;
     case 'session':
-      return <SessionSheet id={d.id} />;
+      return <SessionSheet id={d.id} target={d.target} />;
     case 'restart':
       return <RestartSheet />;
     case 'settle': {
@@ -227,7 +232,7 @@ function Body({ d }: { d: NonNullable<typeof ui.sheet> }) {
   }
 }
 
-export function Sheets() {
+export function Sheets({motion}: {motion: boolean}) {
   const d = ui.sheet;
   // Settings is one sheet whichever of its sections is shown.
   const key = !d ? '' : d.kind === 'settings' ? d.kind : JSON.stringify(d);
@@ -238,10 +243,13 @@ export function Sheets() {
   const [, finish] = useState(0);
   // “Frames”. Dismiss the live sheet immediately so its shortcuts, timers and
   // microphone stop. Only its last painted content stays for the exit motion.
-  if (!d && previous.current && !exit.current && motionAllowed()) {
+  if (!d && previous.current && !exit.current && motion) {
     const live = layer.current?.querySelector<HTMLElement>('.sheet');
     if (live) {
       exit.current = departingFace(live);
+      // The copy has no live fold transitions to finish. A body already on
+      // its way out must leave with the live sheet, even during the fade.
+      exit.current.querySelectorAll('.settings-fold:not([data-open]) > div').forEach(body => body.replaceChildren());
     }
   }
   useLayoutEffect(() => {
@@ -249,40 +257,51 @@ export function Sheets() {
     previous.current = key;
     const layerEl = layer.current;
     const copy = exit.current;
-    if (d && copy) { copy.remove(); exit.current = null; }
-    if (!d && copy) layerEl?.append(copy);
-    const sheet = layerEl?.querySelector<HTMLElement>('.sheet');
+    // The scrim survives either reversal. Read its painted opacity before
+    // retiring the old tracks, even if the outgoing face was already inert.
     const veil = layerEl?.querySelector<HTMLElement>('.scrim');
-    const interrupted = animations.current.some(a => a.playState === 'running');
+    const interruptedAt = animations.current[0]?.currentTime;
+    const from = veil && animations.current.length ? Number(getComputedStyle(veil).opacity) : d && !prior ? 0 : 1;
     for (const a of animations.current) { a.onfinish = null; a.cancel(); }
     animations.current = [];
+    if (d && copy) { copy.remove(); exit.current = null; }
+    if (!d && copy && !copy.isConnected) layerEl?.append(copy);
+    const sheet = layerEl?.querySelector<HTMLElement>('.sheet');
     if (!sheet || !veil) return;
-    const opening = !!d;
-    if ((!prior || !opening || interrupted) && motionAllowed()) {
-      sheet.dataset.sheetState = opening ? 'opening' : 'closing';
-      const timing = motionTiming(opening ? '--t-pane-in' : '--t-pane-out', opening ? '--spring-drop' : '--ease-fold');
-      const frames = {
-        transform:[opening ? 'translateY(14px) scale(.9)' : sheet.style.transform, opening ? 'translateY(0px) scale(1)' : 'scale(.96)'],
-        opacity:[opening ? 0 : Number(sheet.style.opacity), opening ? 1 : 0],
-      };
-      const motion = sheet.animate(frames, {...timing, fill:'both'});
-      animations.current = [motion, veil.animate({opacity:frames.opacity}, {...timing, fill:'both'})];
-      motion.onfinish = () => {
-        if (opening) sheet.dataset.sheetState = 'open';
-        if (!opening && !ui.sheet) {
-          copy?.remove();
-          exit.current = null;
-          finish(n => n + 1);
+    const complete = () => {
+      for (const a of animations.current) { a.onfinish = null; a.cancel(); }
+      animations.current = [];
+      if (d) sheet.dataset.sheetState = 'open';
+      else if (!ui.sheet) {
+        copy?.remove();
+        exit.current = null;
+        finish(n => n + 1);
+      }
+    };
+    const to = d ? 1 : 0;
+    if (motion && motionAllowed() && from !== to) {
+      sheet.dataset.sheetState = d ? 'opening' : 'closing';
+      const options = {...motionTiming('--t-settle-short', d ? '--ease' : '--ease-glide'), fill:'both' as const};
+      // A reversal travels only the time already spent leaving.
+      if (copy && d && typeof interruptedAt === 'number') options.duration = interruptedAt;
+      animations.current = [sheet, veil].map(el => el.animate({opacity:[from, to]}, options));
+      const light = d?.kind === 'settings' && sheet.querySelector<HTMLElement>('.settings-light');
+      if (light && !copy) {
+        const button = sheetOpener()?.closest('button') ?? document.querySelector('.foot-settings button');
+        if (button) {
+          const key = button.getBoundingClientRect(), face = light.getBoundingClientRect();
+          light.style.setProperty('--from-key', Math.round(key.left + key.width / 2 - face.left) + 'px ' +
+            Math.round(key.top + key.height / 2 - face.top) + 'px');
+          animations.current.push(light.animate({opacity:[1,0]}, options));
         }
-      };
-    } else if (opening) {
-      sheet.dataset.sheetState = 'open';
-    }
-    if (!opening) return;
+      }
+      animations.current[0]!.onfinish = complete;
+    } else complete();
+    if (!d || prior === key) return;
     // The sheet takes the keyboard at once, without the ring a key press would show: the first thing a person would
     // use where there is one (a field, the first answer, Settings' open section), else the sheet, whose keys then act.
     focus(sheet?.querySelector<HTMLElement>('[role=tab][aria-selected=true]') ?? sheet);
-  }, [key]);
+  }, [key, motion]);
   // Tab stays inside the sheet, from the moment it is there; the trap of the sheet before goes the same moment (one
   // that came by itself would give Shift-Tab to what is behind this one).
   useLayoutEffect(() => {

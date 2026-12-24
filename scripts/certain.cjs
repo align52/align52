@@ -229,6 +229,38 @@ async function waitFinite(page, rootSelector = null) {
   }, rootSelector);
 }
 
+// A row can already have its data while a parent still clips every line of
+// text. Check the data immediately, then the rendered words at the end of
+// the actual disclosure. Never poll for the expected text.
+async function assertRevealed(locator, expected) {
+  const result = await locator.evaluate(async el => {
+    const folds = [];
+    for (let p = el.parentElement; p; p = p.parentElement)
+      if (p.matches('.settings-fold,.session-fold')) folds.push(p);
+    const box = node => {
+      const {x,y,width,height} = node.getBoundingClientRect();
+      return {x,y,width,height};
+    };
+    const read = () => ({
+      row:box(el), text:el.innerText, content:el.textContent, disabled:el.matches(':disabled'),
+      clips:folds.map(f => ({...box(f), name:f.className, inert:f.inert, track:getComputedStyle(f).gridTemplateRows,
+        animations:f.getAnimations().map(a => [a.transitionProperty,a.currentTime,a.playState])})),
+    });
+    const before = read();
+    await Promise.allSettled(folds.flatMap(f => f.getAnimations()
+      .filter(a => a.transitionProperty === 'grid-template-rows').map(a => a.finished)));
+    const target = el.closest('[data-target]')?.dataset.target;
+    return {width:innerWidth, target, generation:target && window.__ws?.records.forTarget(target).generation,
+      connected:el.isConnected, before, after:read()};
+  });
+  const info = JSON.stringify(result);
+  assert.match(result.before.content, expected, info);
+  const {row,clips,text} = result.after;
+  assert.ok(result.connected && row.width && row.height && clips.every(c => !c.inert &&
+    row.y >= c.y - .5 && row.y + row.height <= c.y + c.height + .5), info);
+  assert.match(text, expected, info);
+}
+
 /** Wait by MutationObserver until `selector` matches `attr` === `value` (`'*'` = present, `null` = absent or element gone). */
 async function waitState(page, selector, attr, value) {
   return page.evaluate(([sel, key, target]) => new Promise((resolve) => {
@@ -272,7 +304,7 @@ async function waitGone(page, selector) {
  * or closing (`open -> closing -> closed`) by its `data-sheet-state` attribute.
  */
 async function observeSheet(page, selector, mode, act, meta = {}) {
-  const tokenName = mode === 'opens' ? '--t-pane-in' : mode === 'closes' ? '--t-pane-out' : '--t-instant';
+  const tokenName = mode === 'opens' || mode === 'closes' ? '--t-settle-short' : '--t-instant';
   const declaredMs = await duration(page, tokenName);
   const setup = page.evaluate(([sel, m]) => new Promise((resolve) => {
     const t0 = performance.now();
@@ -336,6 +368,7 @@ module.exports = {
   expectStill,
   driveAnimationPhase,
   waitFinite,
+  assertRevealed,
   waitState,
   waitGone,
   observeSheet,

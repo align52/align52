@@ -1,8 +1,7 @@
-import { I } from '../ui.tsx';
 import { createContext, type ComponentChildren } from 'preact';
 import { useContext, useEffect, useMemo, useState } from 'preact/hooks';
 import type { DevPreview } from '../../../core/proto/protocol.ts';
-import { Key, PreviewPane, PreviewSplit, ListRow, Name, RowList } from '../kit/index.ts';
+import { PreviewPane, PreviewSplit } from '../kit/index.ts';
 import { LiveSurface } from '../pages/pane.tsx';
 import { offersPageBoard, subscribeBoard } from '../pages/board/wire.ts';
 import { uuid7 } from '../client.ts';
@@ -23,8 +22,9 @@ export function PreviewWorkspace({ project, children }: { project: string; child
   const address = selection?.address ?? '';
   const [revision, reload] = useState(0);
   const [error, setError] = useState('');
+  const projectOpen = !!records.projects.get(project)?.open;
   useEffect(() => {
-    if (!offersPageBoard() || records.projects.get(project)?.kind !== 'folder') return;
+    if (!offersPageBoard() || !projectOpen || records.projects.get(project)?.kind !== 'folder') return;
     const update = (value: DevPreview | null | undefined) => {
       setInfo(value);
       select((current) =>
@@ -34,13 +34,12 @@ export function PreviewWorkspace({ project, children }: { project: string; child
       );
     };
     return subscribeBoard(project, {
-      onSnapshot: (s) => update(s.preview),
-      onError: (e) => {
-        update(null);
-        fail(e);
+      onSnapshot: (s) => {
+        update(s.preview);
       },
+      onError: () => update(null),
     });
-  }, [project]);
+  }, [project, projectOpen]);
   const close = () => select(null);
   const open = (address: string) => {
     setError('');
@@ -76,20 +75,6 @@ export function PreviewWorkspace({ project, children }: { project: string; child
       <PreviewSplit pane={pane}>{children}</PreviewSplit>
     </PreviewContext.Provider>
   );
-}
-
-export function ServerRows({ terminal }: { terminal: string }) {
-  const preview = useDevPreview();
-  const servers = preview.info?.servers.filter((s) => s.terminal === terminal);
-  return servers?.length ? (
-    <RowList label="Dev servers">
-      {servers.map((s) => (
-        <ListRow key={s.address}><div class="kit-terminal-row"><span>Dev server</span>
-          <Name name={s.address} copyLabel="Copy server address" onCopy={text=>call('host.clipboard',{text}).then(()=>{})}/>
-          <Key icon={<I n="view"/>} onClick={() => preview.open(s.address)}>Open preview</Key></div></ListRow>
-      ))}
-    </RowList>
-  ) : null;
 }
 
 export function startDevServer(project: string, argv: string[]) {

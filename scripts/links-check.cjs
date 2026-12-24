@@ -17,7 +17,7 @@ const where = ([id, needle]) => {
   for (let y = 0; y < b.length; y++) {
     const x = (b.getLine(y)?.translateToString(true) ?? '').indexOf(needle);
     if (x < 0) continue;
-    const r = e.element.querySelector('.xterm-rows').getBoundingClientRect();
+    const r = e.element.querySelector('.xterm-screen').getBoundingClientRect();
     return { x: r.left + ((x + 2.5) * r.width) / e.term.cols, y: r.top + ((y - b.viewportY + 0.5) * r.height) / e.term.rows };
   }
   return null;

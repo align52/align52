@@ -1,8 +1,8 @@
 //! The loop check (design §13), which every phase must keep passing: a
 //! device captures a thought, the router sends it on, the hold passes, the
-//! agent runs, asks, gets the device's answer and finishes; then the core
-//! restarts and every record is still there and nothing runs again. Then
-//! the same restart in the middle of each stage.
+//! agent runs, asks, goes on after the person answers in its terminal, and
+//! finishes; then the core restarts and every record is still there and
+//! nothing runs again. Then the same restart in the middle of each stage.
 //!
 //! From Phase 2 the agent is `align52 fixture-agent` in the real terminal
 //! the real launcher started for its session ([`InTerminal`]): its steps are
@@ -10,17 +10,16 @@
 //! session's token. The router is still the fixture's. Every assertion
 //! reads records only, so none changed when it replaced Phase 1's client
 //! holding the token. A restart ends the core as a crash does, which ends
-//! its agents with it. Two tests keep the fixture launcher: one that scripts
-//! a launch the store refuses, and one that needs an agent that takes its
-//! answer and never confirms it ([`StandIn`]), which the real hook never is.
+//! its agents with it. One test keeps the fixture launcher, to script a
+//! launch the store refuses.
 
 mod common;
 
 use Status::{Done, NeedsYou, Working};
 use align52_proto::call;
 use align52_proto::{
-    Answer, AnswerQuestion, Control, Empty, FixtureScript, Frame, QuestionState, Ref, Response,
-    SessionId, SessionState, Status, TerminalKind, TerminalState,
+    Control, Empty, FixtureScript, Frame, QuestionState, Ref, SessionId, SessionState, Status,
+    TerminalKind, TerminalState,
 };
 use common::*;
 
@@ -47,14 +46,15 @@ impl InTerminal {
         self.0.line("event:turn_started");
     }
 
-    /// Asks through a hook that waits.
+    /// Reports a question through the hook without blocking.
     fn ask(&mut self, prompt: &str) {
         self.0.line(&format!("ask:{prompt}"));
+        self.0.until("asked");
     }
 
-    /// The hook printed `said` once the answer came, after confirming it.
-    fn answered(&mut self, said: &str) {
-        self.0.until(&format!("answer:{said}"));
+    /// Reports that the person answered in the terminal and the agent went on.
+    fn continued(&mut self) {
+        self.0.line("event:continued");
     }
 
     fn finish(&mut self, answer: &str) {
@@ -62,10 +62,6 @@ impl InTerminal {
         self.0.line(&format!("event:turn_finished:{answer}"));
     }
 }
-
-/// Phase 1's stand-in: a client holding the session's token, from the
-/// fixture launcher.
-struct StandIn(Agent);
 
 /// Ends the core as a crash or a power cut would, and starts it again on
 /// the same folder, with its fixtures selected again, which start with
@@ -133,7 +129,7 @@ fn the_loop() {
     let session = s.w.model.thought(t).session_id.unwrap();
 
     // The agent reports with its session's token: it is ready, starts its
-    // turn, asks and waits.
+    // turn and asks in its terminal.
     let mut agent = InTerminal::start(&mut s, session);
     agent.ready_and_begin();
     agent.ask("Deploy to staging?");
@@ -147,14 +143,10 @@ fn the_loop() {
             .question
             .expect("glance names the question");
     assert_eq!(s.w.model.question(q).thought_id, Some(t));
-    let answer = AnswerQuestion {
-        id: q,
-        response: Response::Affirm,
-    };
-    s.w.ok::<call::QuestionAnswer>(&answer);
 
-    // The agent receives the answer, acknowledges it and finishes.
-    agent.answered("yes");
+    // The person answers in the agent's own terminal, so the agent goes on and finishes.
+    agent.continued();
+    s.w.until("the thought works again", |m| m.status(t) == Working);
     agent.finish("Deployed to staging.\nAll checks green.");
     s.w.until("the thought is done", |m| m.status(t) == Done);
     s.w.sync();
@@ -167,12 +159,9 @@ fn the_loop() {
         (results[0].summary.as_str(), results[0].session_id),
         ("Deployed to staging.", Some(session))
     );
-    let receipt = m.question(q).answer.clone().expect("the answer is stored");
-    assert_eq!(receipt.response, Response::Affirm);
-    assert!(
-        receipt.delivered.is_some(),
-        "the receipt is marked delivered"
-    );
+    let asked = m.question(q);
+    assert_eq!(asked.state, QuestionState::Answered);
+    assert!(asked.answered.is_some(), "answered time is stored");
     let g = m.glance();
     assert_eq!(
         (g.working, g.needs_you, g.done, g.question),
@@ -344,6 +333,7 @@ fn a_launch_that_cannot_be_stored_stops_the_core_and_never_runs_again() {
         unrecordable: true,
         pause: false,
         agent: None,
+        record_as: None,
     };
     s.w.ok::<call::FixtureScript>(&script);
     let t = align52_proto::ThoughtId::mint();
@@ -387,35 +377,5 @@ fn a_restart_while_the_agent_waits_withdraws_its_question() {
     assert_eq!(s.w.model.question(q).state, QuestionState::Withdrawn);
     assert_eq!(s.w.model.status(t), Status::Failed);
     assert_eq!(s.w.model.glance().needs_you, 0);
-    nothing_ran_again(&mut s, &before);
-}
-
-#[test]
-fn a_restart_between_the_answer_and_its_receipt_keeps_the_answer_undelivered() {
-    let mut s = Scene::new("tv");
-    let (t, session, agent) = s.launch("ship it");
-    let mut agent = StandIn(agent);
-    agent.0.ask("ship", "Ship?");
-    s.w.until("the question opens", |m| m.glance().question.is_some());
-    let q = s.w.model.glance().question.unwrap();
-    let answer = AnswerQuestion {
-        id: q,
-        response: Response::Deny,
-    };
-    s.w.ok::<call::QuestionAnswer>(&answer);
-    let got: Answer = agent.0.reply("ship").unwrap();
-    assert_eq!(got.response, Response::Deny);
-
-    let before = s.w.model.clone();
-    let mut s = restart(s);
-    let asked = s.w.model.question(q);
-    assert_eq!(asked.state, QuestionState::Answered);
-    let receipt = asked.answer.clone().unwrap();
-    assert_eq!(
-        (receipt.response, receipt.delivered),
-        (Response::Deny, None)
-    );
-    assert_eq!(s.w.model.status(t), Status::Failed);
-    assert_eq!(s.w.model.session(session).state, SessionState::Ended);
     nothing_ran_again(&mut s, &before);
 }

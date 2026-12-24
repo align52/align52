@@ -1,0 +1,4 @@
+provider  model            context  max-out  thinking  images
+deepseek  deepseek-flash   1M       384K     yes       yes
+deepseek  deepseek-v4-pro  1M       384K     yes       no
+openai    gpt-plain        128K     16K      no        yes

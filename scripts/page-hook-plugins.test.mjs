@@ -55,3 +55,63 @@ test('OpenCode sends one prompt to the completed root session', async () => {
   await dispose();
   assert.equal(hooks.size, 0);
 });
+
+test('Session-scoped opencode-board.js injects start instructions and delivers Remind without project plugin', async () => {
+  const raw = await readFile(new URL('../core/src/agents/opencode-board.js', import.meta.url), 'utf8');
+  const calls = [];
+  const reminder = 'You changed timer.ts without a page.';
+  // Replace the spawn-based helpers with a deterministic in-process stub while running the real setup().
+  const body = raw
+    .replace(/^import .*$/m, '')
+    .replace('const ALIGN52 = "@ALIGN52@";', 'const ALIGN52 = "/fixture/align52";')
+    .replace(/function runHook[\s\S]*?\n\}\n/, `
+      function runHook(exe, args, payload) {
+        calls.push({exe, args, payload});
+        if (args[2] === 'pages' && payload.type === 'session.execution.succeeded') {
+          return Promise.resolve({context: ${JSON.stringify(reminder)}});
+        }
+        return Promise.resolve({});
+      }
+    `)
+    .replace('export default', 'return');
+  const plugin = Function('process', 'calls', body)({
+    env: {
+      ALIGN52_TOKEN: 'fixture-token',
+      ALIGN52_START_INSTRUCTIONS: 'Board sentence for OpenCode.',
+    },
+  }, calls);
+
+  const hooks = new Map(), toolHooks = new Map(), prompts = [];
+  const makeHook = map => async (name, fn) => {
+    map.set(name, fn);
+    return {dispose: () => map.delete(name)};
+  };
+  const done = Promise.withResolvers();
+  const dispose = await plugin.setup({
+    session: {hook: makeHook(hooks), get: async () => ({}), prompt: async input => prompts.push(input)},
+    tool: {hook: makeHook(toolHooks)},
+    location: {directory: '/project'},
+    event: {subscribe: async function* () {
+      const ctxEvent1 = {system: []};
+      await hooks.get('context')(ctxEvent1);
+      assert.deepEqual(ctxEvent1.system, [{type: 'text', text: 'Board sentence for OpenCode.'}]);
+      // Decision 12: second context request must NOT repeat the start sentence.
+      const ctxEvent2 = {system: []};
+      await hooks.get('context')(ctxEvent2);
+      assert.deepEqual(ctxEvent2.system, []);
+      await hooks.get('model.request')({kind: 'primary', sessionID: 'root'});
+      await toolHooks.get('execute.after')({status: 'completed', sessionID: 'root', tool: 'write', callID: 'c1', input: {path: 'timer.ts'}});
+      yield {type: 'session.execution.succeeded', data: {sessionID: 'root'}};
+      done.resolve();
+    }},
+  });
+  await done.promise;
+  assert.deepEqual(prompts, [{sessionID: 'root', text: reminder}]);
+  assert.deepEqual(
+    calls.filter(c => c.args[2] === 'pages').map(c => c.payload.type),
+    ['session.execution.started', 'tool.completed', 'session.execution.succeeded'],
+  );
+  await dispose();
+  assert.equal(hooks.size, 0);
+  assert.equal(toolHooks.size, 0);
+});

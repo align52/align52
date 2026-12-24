@@ -3,9 +3,12 @@
 
 use super::*;
 
+#[cfg(target_os = "macos")]
+mod bulk;
+
 use std::io::{self, Write};
 
-pub(super) const DIR: &str = ".align52/project";
+pub(crate) const DIR: &str = ".align52/project";
 
 pub(super) fn read_err(e: impl std::fmt::Display) -> Error {
     Error::diagnostic(
@@ -40,6 +43,10 @@ pub(crate) fn path(root: &Path, rel: &str) -> Result<PathBuf, Error> {
     for part in rel.split('/') {
         path.push(part);
         match path.symlink_metadata() {
+            #[cfg(windows)]
+            Ok(m) if std::os::windows::fs::MetadataExt::file_attributes(&m) & 0x400 != 0 => {
+                return Err(invalid(format!("{rel} goes through a reparse point.")));
+            }
             Ok(m) if m.is_symlink() => {
                 return Err(invalid(format!("{rel} goes through a symbolic link.")));
             }
@@ -51,8 +58,56 @@ pub(crate) fn path(root: &Path, rel: &str) -> Result<PathBuf, Error> {
     Ok(root.join(rel))
 }
 
+/// Compare equality, never recency. An inode catches a rename, and the
+/// kernel change time also catches in-place writes with restored mtime.
+/// Do not cache where we lack subsecond change times or file identity.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Stamp {
+    #[cfg(unix)]
+    identity: (u64, u64, u64, i64, i64, i64, i64),
+}
+
+pub(crate) fn stamp(path: &Path) -> Result<Option<Stamp>, Error> {
+    let meta = match path.symlink_metadata() {
+        Ok(meta) if meta.is_file() || meta.is_dir() => meta,
+        Ok(_) => return Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(read_err(e)),
+    };
+    Ok(metadata_stamp(&meta))
+}
+pub(crate) fn metadata_stamp(meta: &fs::Metadata) -> Option<Stamp> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (meta.ctime_nsec() != 0 && meta.ino() != 0).then_some(Stamp {
+            identity: (
+                meta.dev(),
+                meta.ino(),
+                meta.len(),
+                meta.ctime(),
+                meta.ctime_nsec(),
+                meta.mtime(),
+                meta.mtime_nsec(),
+            ),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        None
+    }
+}
+
 pub(super) fn document(root: &Path, file: &str) -> Result<Option<String>, Error> {
-    optional(&path(root, &format!("{DIR}/{file}"))?)
+    if file == pages::INDEX {
+        return Ok(pages::snapshot::load(root)?.raw.clone());
+    }
+    let raw = optional(&path(root, &format!("{DIR}/{file}"))?)?;
+    if file == pages::notes::NOTES && raw.is_some() {
+        return pages::compat::restore_notes(raw, pages::snapshot::load(root)?.details.as_deref());
+    }
+    Ok(raw)
 }
 
 pub(crate) fn optional(path: &Path) -> Result<Option<String>, Error> {
@@ -282,7 +337,7 @@ pub(crate) fn atomic(path: &Path, bytes: &[u8]) -> Result<(), Error> {
 /// A Take can touch a Markdown file, a seal and a proposal. On a failed
 /// write, restore the files already changed, provided the editor has not
 /// changed them again in the meantime.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Replacement {
     pub path: PathBuf,
     pub before: Option<String>,
@@ -465,9 +520,134 @@ pub(crate) fn managed_edit(
     })
 }
 
+/// Records are normally published by rename. The directory identity tells
+/// when to enumerate names again, but cannot detect writes to existing files.
+/// Validate those separately, and never cache failures or follow a link.
+pub(crate) struct Records<T> {
+    directory: Option<Stamp>,
+    rows: BTreeMap<String, Row<T>>,
+}
+
+struct Row<T> {
+    path: PathBuf,
+    value: Option<(Option<Stamp>, T)>,
+}
+
+impl<T> Default for Records<T> {
+    fn default() -> Self {
+        Self {
+            directory: None,
+            rows: BTreeMap::new(),
+        }
+    }
+}
+
+impl<T> Records<T> {
+    pub(crate) fn refresh(
+        &mut self,
+        root: &Path,
+        parse: impl Fn(&str, &str) -> T,
+    ) -> Result<bool, Error> {
+        let dir = path(root, &format!("{DIR}/record"))?;
+        let current = stamp(&dir)?;
+        let mut changed = current.is_none() || current != self.directory;
+        #[cfg(target_os = "macos")]
+        if !changed
+            && self.rows.len() > 64
+            && bulk::unchanged(&dir, &self.rows).is_some()
+            && current == stamp(&dir)?
+        {
+            return Ok(false);
+        }
+        if changed {
+            self.directory = None;
+            let names = listed(root, "record", "jsonl")?;
+            self.rows = names
+                .into_iter()
+                .map(|name| {
+                    let row = self
+                        .rows
+                        .remove(&name)
+                        .filter(|r| r.path == root.join(DIR).join(&name))
+                        .unwrap_or_else(|| Row {
+                            path: root.join(DIR).join(&name),
+                            value: None,
+                        });
+                    (name, row)
+                })
+                .collect();
+        }
+        for (name, row) in &mut self.rows {
+            let mark = stamp(&row.path)?;
+            if mark.is_some() && row.value.as_ref().is_some_and(|(prev, _)| *prev == mark) {
+                continue;
+            }
+            changed = true;
+            let raw = document(root, name)?.ok_or_else(conflict)?;
+            if stamp(&row.path)? != mark {
+                return Err(conflict());
+            }
+            row.value = Some((mark, parse(name, &raw)));
+        }
+        if current != stamp(&dir)? {
+            return Err(conflict());
+        }
+        self.directory = current;
+        Ok(changed)
+    }
+
+    pub(crate) fn iter(&self) -> impl DoubleEndedIterator<Item = &T> {
+        self.rows
+            .values()
+            .filter_map(|row| row.value.as_ref().map(|(_, value)| value))
+    }
+}
+
 #[cfg(test)]
 mod publication_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_changed_or_added_record_needs_another_read() {
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let dir = root.join(DIR).join("record");
+        fs::create_dir_all(&dir).unwrap();
+        let first = dir.join("1.jsonl");
+        let second = dir.join("2.jsonl");
+        fs::write(&first, "one").unwrap();
+        fs::write(&second, "two").unwrap();
+        if [&dir, &first, &second]
+            .into_iter()
+            .any(|p| stamp(p).unwrap().is_none())
+        {
+            return; // On coarse filesystems we deliberately read again.
+        }
+        let mut records = Records::default();
+        let reads = std::cell::Cell::new(0);
+        let parse = |_: &str, data: &str| {
+            reads.set(reads.get() + 1);
+            data.to_owned()
+        };
+        assert!(records.refresh(root, parse).unwrap());
+        assert_eq!(reads.replace(0), 2);
+        assert!(!records.refresh(root, parse).unwrap());
+        assert_eq!(reads.get(), 0);
+        fs::write(dir.join("3.jsonl"), "three").unwrap();
+        assert!(records.refresh(root, parse).unwrap());
+        assert_eq!(reads.replace(0), 1);
+        fs::write(&first, "two").unwrap();
+        assert!(records.refresh(root, parse).unwrap());
+        assert_eq!(reads.replace(0), 1);
+        fs::remove_file(second).unwrap();
+        assert!(records.refresh(root, parse).unwrap());
+        assert_eq!(reads.get(), 0);
+        assert_eq!(
+            records.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["two", "three"]
+        );
+    }
 
     #[test]
     fn an_editor_saving_after_the_final_comparison_keeps_its_bytes() {

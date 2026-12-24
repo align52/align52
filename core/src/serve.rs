@@ -58,6 +58,7 @@ pub struct Options {
 /// Everything the core's thread owns. Tasks borrow it between awaits, never across one.
 pub struct Core {
     pub store: Store,
+    pub(crate) boards: crate::plan::board::Boards,
     pub links: Vec<Rc<Link>>,
     pub retire: Option<When>,
     pub memory: crate::records::Memory,
@@ -76,11 +77,21 @@ pub struct Core {
     /// whether it runs them by itself at all (`Options::detect`).
     pub looked: Vec<&'static str>,
     pub looks: bool,
+    /// The file each agent's program was when its commands last ran.
+    pub prints: std::collections::HashMap<&'static str, crate::agents::update::Print>,
     /// What the agents' commands said that is still to be written to the
     /// data folder (`Core::put_agents`).
     pub said: crate::agents::checks::ToKeep,
+    /// Cached per-agent live model and effort choice reads.
+    pub choices: crate::agents::choices::Cache,
+    /// Private command supplied by the initiating laptop, consumed once before spawn.
+    pub(crate) environment_starts:
+        std::collections::HashMap<align52_proto::ThoughtId, crate::store::LaunchCommand>,
     pub terminals: crate::terminal::Terminals,
     pub plan_runs: crate::plan_runs::Runs,
+    /// Cached once at core startup from `project_guide::install_kit(&opts.data)`.
+    /// Never re-checked on disk at launch or adoption.
+    pub kit_ready: bool,
     /// The agents adopted by shims, each with the connection it belongs to.
     pub shims: crate::shim::Shims,
     /// The diffs `thought.changes` streams hold, counted to bound them.
@@ -89,12 +100,12 @@ pub struct Core {
     pub files: Rc<std::cell::Cell<usize>>,
     /// The dictations under way (design §8).
     pub speech: crate::speech::Speech,
-    /// The sign-in with ChatGPT that waits for the browser (design §8).
-    pub chatgpt: crate::chatgpt::ChatGpt,
-    /// What placing by the model at the person's own address shares.
-    pub own: crate::own::Own,
     /// Where the reading of the agents' usage stands.
     pub(crate) usage: crate::usage::State,
+    /// One sandbox manager per service data folder, including its proxy links.
+    pub(crate) machine_sandboxes: std::sync::Arc<crate::sandbox::place::Machine>,
+    /// Per-session rate limits for `session.sandbox` asks.
+    pub(crate) sandbox_asks: crate::sandbox::ask::Limiter,
     /// How long each folder check waits first, for tests (design §13).
     #[cfg(feature = "fixtures")]
     pub fixture_check: Duration,
@@ -111,10 +122,11 @@ impl Core {
     /// client once it said hello.
     pub fn busy(&self) -> bool {
         self.links.iter().any(|l| l.peer().is_some())
+            || self.machine_sandboxes.busy()
             || self.terminals() > 0
             || self.seams.holding()
             || self.speech.busy()
-            || self.chatgpt.busy()
+            || self.updating()
     }
 
     /// Every committed change passes here, in the step that committed it,
@@ -147,6 +159,22 @@ impl Core {
                             self.plan_runs.forget(*id);
                         }
                     }
+                    align52_proto::Set::Thoughts(rows) => {
+                        for id in rows
+                            .put
+                            .iter()
+                            .filter(|t| {
+                                matches!(
+                                    t.phase,
+                                    align52_proto::Phase::Failed | align52_proto::Phase::Done
+                                )
+                            })
+                            .map(|t| &t.id)
+                            .chain(&rows.del)
+                        {
+                            self.environment_starts.remove(id);
+                        }
+                    }
                     align52_proto::Set::Projects(_) => {
                         relaunch = true;
                     }
@@ -161,11 +189,10 @@ impl Core {
         }
     }
 
-    /// A connection ended; the questions only it waited for are withdrawn.
+    /// A connection ended.
     pub fn remove(&mut self, link: &Rc<Link>) {
         self.links.retain(|l| !Rc::ptr_eq(l, link));
         self.plans.left(link);
-        crate::questions::left(self, link);
         crate::shim::left(self, link);
         crate::speech::left(self, link);
         self.events.notify_one();
@@ -227,8 +254,30 @@ async fn serve(opts: Options, limit_error: Option<io::Error>) -> io::Result<()> 
     drop(moving);
     let terminals = crate::terminal::Terminals::new(&opts.data)?;
     let db = opts.data.join("core.db");
-    #[cfg_attr(not(feature = "fixtures"), allow(unused_mut))]
-    let (mut store, _) = Store::open(&db, crate::effects::wall()).map_err(io::Error::other)?;
+    // On the first start the database and the bundled kit share only
+    // the already locked data directory. Finish both before listening,
+    // including the kit's byte and path verification. On an upgrade,
+    // still check the database before touching an installed kit.
+    let install = || matches!(crate::project_guide::install_kit(&opts.data), Ok(Some(_)));
+    let fresh = !db.exists() && !crate::project_guide::kit_plugin_dir(&opts.data).exists();
+    let (mut store, installed) = std::thread::scope(|scope| {
+        let kit = fresh
+            .then(|| {
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, install)
+                    .ok()
+            })
+            .flatten();
+        let (store, _) = Store::open(&db, crate::effects::wall()).map_err(io::Error::other)?;
+        Ok::<_, io::Error>((store, kit.map(|worker| worker.join().unwrap_or(false))))
+    })?;
+    store
+        .retire_credentials(&opts.data, crate::secrets::vault().as_ref())
+        .map_err(io::Error::other)?;
+    match std::fs::remove_file(opts.data.join("agent-commands.json")) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
     #[cfg(feature = "fixtures")]
     if let Some(token) = &opts.token {
         let now = crate::effects::wall();
@@ -239,6 +288,14 @@ async fn serve(opts: Options, limit_error: Option<io::Error>) -> io::Result<()> 
     let second = opts.second;
     #[cfg(not(feature = "fixtures"))]
     let second = Duration::from_secs(1);
+    let kit_ready = installed.unwrap_or_else(install);
+    crate::plan::board::service(&opts.data);
+    let boards = crate::plan::board::Boards::open(&opts.data).map_err(io::Error::other)?;
+    {
+        let tx = store.begin().map_err(io::Error::other)?;
+        tx.index_places(&boards.saved).map_err(io::Error::other)?;
+        tx.commit().map_err(io::Error::other)?;
+    }
     let mut listener = sys::Listener::bind(&opts.data)?;
     let terminated = sys::terminated()?;
     drop(starting);
@@ -253,6 +310,7 @@ async fn serve(opts: Options, limit_error: Option<io::Error>) -> io::Result<()> 
     let core = Rc::new_cyclic(|me| {
         RefCell::new(Core {
             store,
+            boards,
             links: Vec::new(),
             retire: None,
             memory: Default::default(),
@@ -263,31 +321,34 @@ async fn serve(opts: Options, limit_error: Option<io::Error>) -> io::Result<()> 
             events: events.clone(),
             checks: 0,
             looked: Vec::new(),
+            prints: Default::default(),
             looks: opts.detect,
             said: Default::default(),
+            choices: Default::default(),
             terminals,
+            environment_starts: Default::default(),
             plan_runs: Default::default(),
+            kit_ready,
             shims: Default::default(),
             diffs: Default::default(),
             files: Default::default(),
             speech: crate::speech::Speech::new(second),
-            chatgpt: crate::chatgpt::ChatGpt::new(second),
-            own: Default::default(),
             usage: Default::default(),
+            machine_sandboxes: Default::default(),
+            sandbox_asks: Default::default(),
 
             #[cfg(feature = "fixtures")]
             fixture_check: opts.check,
         })
     });
-    if let Err(e) = crate::plan::pages::service::recover(&mut core.borrow_mut()) {
-        say(format_args!("Could not recover session pages: {e}"));
-    }
+    crate::plan::pages::service::tidy_all(&mut core.borrow_mut());
+    crate::plan::pages::service::tidy_hourly(&core.borrow());
     crate::plan::record::flush_runs(&mut core.borrow_mut());
     crate::plan::watch::start(&mut core.borrow_mut());
     crate::questions::start(&mut core.borrow_mut()).map_err(io::Error::other)?;
-    crate::chatgpt::start(&mut core.borrow_mut()).map_err(io::Error::other)?;
     crate::calls::own_agents(&mut core.borrow_mut());
-    crate::calls::agent_commands(&mut core.borrow_mut(), false);
+    crate::calls::agent_commands(&mut core.borrow_mut(), false)
+        .map_err(|e| io::Error::other(e.message))?;
     // Reopen terminals remembered from an update restart before sweeping
     // worktrees or pruning old sessions, so active copies and resuming
     // sessions stay intact.
@@ -300,6 +361,7 @@ async fn serve(opts: Options, limit_error: Option<io::Error>) -> io::Result<()> 
     if opts.detect {
         crate::calls::agents_at_start(&core.borrow());
     }
+    crate::agents::choices::start(&core.borrow());
     crate::usage::start(&mut core.borrow_mut());
     tokio::pin!(terminated);
     let mut idle = None;
@@ -309,7 +371,7 @@ async fn serve(opts: Options, limit_error: Option<io::Error>) -> io::Result<()> 
             let c = core.borrow();
             match c.retire {
                 Some(When::Now) => break,
-                Some(When::Idle) if c.terminals() == 0 => break,
+                Some(When::Idle) if c.terminals() == 0 && !c.updating() => break,
                 _ => {}
             }
             if c.busy() {

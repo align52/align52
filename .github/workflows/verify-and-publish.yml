@@ -43,9 +43,10 @@ jobs:
     needs: changes
     if: fromJSON(needs.changes.outputs.plan).site
     name: Public site
-    # The site compares before/after screenshots in WebKit and checks whether text fits.
+    # The site compares before/after screenshots in WebKit and checks whether text fits. Chromium draws the
+    # page's glass ten times as slowly on a runner whose graphics do not answer.
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v6
         with:
@@ -236,8 +237,14 @@ jobs:
       GROUP: workspace-pages
     steps: *mac-page-steps
 
+  linux_resources:
+    name: Linux resources for the Mac package
+    needs: changes
+    if: fromJSON(needs.changes.outputs.plan).host
+    uses: ./.github/workflows/remote-linux.yml
+
   host:
-    needs: [changes, site]
+    needs: [changes, site, linux_resources]
     if: ${{ !cancelled() && needs.changes.result == 'success' && fromJSON(needs.changes.outputs.plan).host }}
     name: Host on macOS (lint, release build)
     runs-on: macos-26
@@ -259,6 +266,10 @@ jobs:
       - name: Format
         run: cargo fmt --check
         working-directory: host
+      - uses: actions/download-artifact@v4
+        with:
+          name: remote-linux
+          path: build/remote-linux
       - name: Build the app (pages, core, host)
         run: host/scripts/build.sh
       - name: Lint
@@ -379,16 +390,16 @@ jobs:
         with:
           node-version: '22'
       # The site offers the newest release's files by fixed names, which only a release made by release.yml has, and
-      # the Mac's line, which installs nothing while it names no team; and its pictures of the app are made from the app
-      # as it is (scripts/render-site.cjs, run on a Mac). Until all three hold, the site that is up stays up and this job
+      # the Mac's line, which installs nothing while it names no team; and the UI inputs and site assets must still
+      # match the reviewed snapshot. Until all three hold, the site that is up stays up and this job
       # says why, in green; it publishes on the next push to main, or when run by hand. A range of one byte, since a
       # signed asset address may refuse HEAD.
-      - name: The newest release has what the site offers, the Mac line names Align52's team, and the pictures are fresh
+      - name: The newest release has what the site offers, the Mac line names Align52's team, and the site snapshot matches
         id: ready
         run: |
           why=""
           grep -Eq '^TEAM_ID="[A-Z0-9]{10}"$' site/install.sh || why="TEAM_ID in site/install.sh is empty, so the Mac line would install nothing"
-          node scripts/verify-pages.cjs --fresh --stamp || why="${why:+$why, and }the site's pictures of the app are older than the app (run scripts/render-site.cjs on a Mac and commit them)"
+          node scripts/verify-pages.cjs --fresh --stamp || why="${why:+$why, and }the UI or site assets changed (review the scenes, run node scripts/render-site.cjs and commit the updates)"
           missing=""
           for name in Align52_aarch64.dmg Align52_x64-setup.exe SHA256SUMS; do
             curl -fsL --retry 3 --proto '=https' --range 0-0 -o /dev/null "https://github.com/align52/align52/releases/latest/download/$name" || missing="$missing $name"

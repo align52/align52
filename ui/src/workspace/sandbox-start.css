@@ -1,0 +1,91 @@
+/* The deck under the composer (sandbox-start.tsx): a second surface that lies below it and shows its lower edge. The
+   composer covers its upper corners, so the two read as one thing with two storeys, and its key ends where Start does. */
+.draft-body { isolation:isolate; }
+.draft-body > .composer { z-index:var(--layer-row); }
+.sandbox-storey { container-type:inline-size; --r-deck:calc(var(--r-key) + 8px); }
+.draft-body > .sandbox-storey { position:relative; margin-top:calc(-1 * var(--r-deck)); }
+.sandbox-deck {
+  --deck:color-mix(in srgb,var(--bg),var(--pane) 34%);
+  position:relative; box-sizing:border-box; display:flex; align-items:center; gap:var(--sp2); min-width:0;
+  padding:calc(var(--r-deck) + 7px) calc(8px - var(--edge-w)) 7px;
+  border:var(--edge-w) solid transparent; border-top:0; border-radius:0 0 var(--r-deck) var(--r-deck);
+  background:linear-gradient(var(--deck),var(--deck)) padding-box,linear-gradient(rgb(var(--light-rgb)/.045),rgb(var(--light-rgb)/.07)) border-box;
+}
+.sandbox-deck > :not(.sandbox-sand,.sr) { position:relative; }
+
+/* Sand at the bottom of the box, in grains of 2 px. It is barely there until a hand is on the key, and stays lit while a
+   sandbox is made. Where none can start it does not lie there at all. */
+.sandbox-sand { position:absolute; inset:auto 0 0; height:18px; overflow:hidden; border-radius:0 0 calc(var(--r-deck) - 1px) calc(var(--r-deck) - 1px); color:var(--fg2); opacity:.11; pointer-events:none; }
+.sandbox-sand > svg { display:block; width:624px; height:18px; fill:currentColor; }
+.sandbox-deck:not([data-off]):has(> .sandbox-start:is(:hover,:focus-visible)) > .sandbox-sand { opacity:.36; }
+.sandbox-deck[data-busy] > .sandbox-sand { opacity:.28; }
+.sandbox-deck[data-off] > .sandbox-sand { opacity:0; }
+
+/* What belongs to the key has its room at all times and is there in the frame a hand or the keyboard reaches the deck. */
+.sandbox-about { display:flex; align-items:center; gap:10px; flex:1 1 auto; min-width:0; min-height:var(--action-h); }
+.sandbox-about > * { opacity:0; }
+.sandbox-deck:is(:hover,:focus-within,[data-own],[data-told],:has(.sb-image-chip[aria-expanded=true])) > .sandbox-about > * { opacity:1; }
+.sandbox-deck .sb-image-chip { --key-ink-pad:9px; background:none; box-shadow:none; color:var(--fg2); min-width:0; }
+.sandbox-deck .sb-image-chip:enabled:is(:hover,[aria-expanded=true]) { color:var(--fg); background:var(--quiet-hover); transform:none; }
+.sandbox-deck .sb-image-chip:enabled:active { background:var(--quiet-down); }
+.sandbox-why { font:var(--f-label); color:var(--fg2); padding-left:9px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.sandbox-about > .kit-key { flex:none; }
+.sandbox-start { flex:none; }
+.sandbox-start .env-mark, .start-slot .env-mark, .place-box .env-mark { width:17px; height:12px; flex:none; }
+/* Start in a sandbox that runs: its mark in the room of the shortcut. */
+.start-slot kbd[data-in-box] { position:relative; color:transparent; opacity:1; }
+.start-slot kbd[data-in-box] > .env-mark { position:absolute; inset:0; margin:auto; color:var(--env-docker); }
+/* Dim: the keyboard still reaches it, to be told why. */
+.sandbox-start:is(:disabled,[aria-disabled=true]) .env-mark { color:inherit; }
+.sandbox-start.kit-key[aria-disabled=true] {
+  transform:none; cursor:default; color:var(--key-disabled-ink);
+  --face:linear-gradient(var(--key-off),var(--key-off)); --edge:var(--key-edge-off); --shadow:none;
+}
+
+/* On its way: what is under way or asked stands in the deck, over one line of keys. */
+.sandbox-deck[data-busy] { display:block; }
+/* While it is made the line stays where the key was pressed, and its steps unfold below it. */
+.sandbox-deck[data-busy=preparing] { display:flex; flex-direction:column-reverse; align-items:stretch; gap:0; }
+.sandbox-deck[data-busy=preparing] > .session-detail { margin:4px 0 9px; }
+.sandbox-deck[data-busy] .session-detail { min-height:0; padding:0 9px; }
+.sandbox-deck[data-busy]:not([data-busy=preparing]) > .session-detail { margin:0 0 6px; }
+.sandbox-deck[data-busy] .rt-stage { margin:0; padding:0; }
+.sandbox-deck .draft-answer { display:flex; align-items:center; justify-content:flex-end; gap:var(--sp2); min-height:var(--action-h); margin:0; padding:0; }
+.sandbox-deck .draft-answer > :first-child:not(:only-child) { margin:0 auto 0 0; }
+.sandbox-deck .draft-answer > .session-signin-progress:last-child { padding-inline:10px 9px; }
+/* The mark stays where it was on the key that was pressed, and what happens is said in place of the key's own words. */
+.sandbox-deck .draft-answer > .session-signin-progress:has(> .env-docker) { box-sizing:border-box; min-width:211px; gap:var(--key-gap); }
+.sandbox-deck .session-signin-progress > .env-docker { width:17px; height:12px; }
+
+/* The sheet's lowest storey, under the same Start. */
+.session-sheet > .sandbox-storey { flex:none; }
+.session-sheet .sandbox-deck { padding:7px var(--sp4); border:0; border-radius:0; background:var(--deck); box-shadow:inset 0 var(--hairline) var(--line2); }
+.session-sheet .sandbox-deck > .sandbox-sand { border-radius:0; }
+.session-sheet .sandbox-deck .env-mark { position:static; }
+.session-sheet .sandbox-deck :is(.sandbox-why,.sb-image-chip) { --key-ink-pad:6px; padding-left:6px; }
+
+/* A sandbox among the places. */
+.place-box { display:flex; align-items:center; gap:var(--sp2); min-width:0; white-space:nowrap; }
+.places-menu .place-box { flex:1; }
+:is(.places-menu,.place-key,.session-sheet) .place-box .env-mark { color:var(--env-docker); }
+.places-menu .place-box > .path, .place-key .place-box > .path { flex:none; margin:0; font:var(--f-label); }
+.draft-address .place-key .place-box > .path { font:var(--f-label); color:var(--fg); }
+.place-box > small { font:var(--f-small); color:var(--fg2); overflow:hidden; text-overflow:ellipsis; min-width:0; }
+.place-key .place-box { gap:var(--key-gap); margin-left:2px; }
+.session-sheet .place-box { display:inline-flex; font:var(--f-label); }
+
+/* No room for both beside each other: the key first, right under Start, and what belongs to it on the line below, where
+   at rest there is only sand. */
+@container (width < 508px) {
+  .sandbox-deck:not([data-busy]) { display:grid; grid-template-columns:minmax(0,1fr); row-gap:4px; }
+  .sandbox-about { order:1; }
+  .sandbox-start { justify-self:end; }
+  .sandbox-deck .draft-answer { flex-wrap:wrap-reverse; row-gap:4px; }
+  .sandbox-deck .draft-answer > :last-child { margin-left:auto; }
+  .sandbox-deck[data-busy] .session-detail:has(.session-signin-rows) { width:auto; padding-right:0; margin-right:-7px; }
+  .sandbox-deck[data-busy] .session-signin-rows p > span { width:69px; } .sandbox-deck[data-busy] .session-signin-rows p { gap:4px; }
+  /* A step, and how far it is on a line of its own. */
+  .sandbox-deck[data-busy] .rt-stage { grid-template-columns:24px minmax(0,1fr) 16px; grid-auto-flow:row; row-gap:0; column-gap:var(--sp1); height:auto; padding-block:4px; }
+  .sandbox-deck[data-busy] .rt-num, .sandbox-deck[data-busy] .rt-stage-name, .sandbox-deck[data-busy] .rt-stage-mark { grid-row:1; }
+  .sandbox-deck[data-busy] .rt-stage-mark { grid-column:3; } .sandbox-deck[data-busy] .rt-stage-detail { grid-area:2/2/3/4; }
+}

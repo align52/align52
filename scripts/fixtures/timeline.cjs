@@ -26,7 +26,7 @@ async function timelineFixture(root) {
 
   fs.writeFileSync(path.join(root, 'private-note.html'), '<title>Private note</title>');
   fs.writeFileSync(path.join(root, 'other-page.js'), 'export const privateNote = true;');
-  return { files, requests, close: () => new Promise((resolve) => endpoint.close(resolve)) };
+  return { files, requests, endpoint: 'http://127.0.0.1:' + endpoint.address().port, close: () => new Promise((resolve) => endpoint.close(resolve)) };
 }
 function verifyReport(report) {
   const keys =

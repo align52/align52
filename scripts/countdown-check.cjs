@@ -97,13 +97,13 @@ async function check() {
     await run(b, 'tail -f cues.log');
     await tab(a).click();
     await tab(a).locator('..').locator('.x').click();
-    await ending(a).getByText('in 10 s').waitFor();
+    await ending(a).getByRole('timer',{name:'in 10 s'}).waitFor();
     assert.equal(await page.getByRole('dialog').count(),0);
     assert.equal(await second.locator('[role=dialog],.ending-row').count(),0);
     await shot('tab-start');
     await tab(b).click();
     await page.keyboard.press('Meta+Backspace');
-    await ending(b).getByText('in 10 s').waitFor();
+    await ending(b).getByRole('timer',{name:'in 10 s'}).waitFor();
     assert.equal(await page.locator('.pane:has(.ending-row)').count(), 2);
     for (const pane of await page.locator('.pane:has(.ending-row)').all()) {
       assert((await pane.locator('.surface').boundingBox()).height > 400, 'Scrollback stays visible during the countdown');
@@ -121,7 +121,7 @@ async function check() {
     await ending(b).waitFor({state:'detached'});
     assert.equal((await state(b)).state,'running');
     await page.keyboard.press('Meta+Backspace');
-    await ending(b).getByText('in 10 s').waitFor();
+    await ending(b).getByRole('timer',{name:'in 10 s'}).waitFor();
     await shot('stop-start');
     await ending(b).getByRole('button',{name:'Undo'}).click();
     await ending(b).waitFor({state:'detached'});
@@ -137,22 +137,35 @@ async function check() {
     await menu(tab(a), 'Move to sidebar');
     await tab(a).waitFor({state:'detached'});
     assert.equal((await state(a)).state,'running');
+    const deck = page.locator('.deck');
+    const before = await deck.boundingBox();
+    assert(before && before.height > 400, 'The project is visible before closing');
+    const stableDeck = async stage => {
+      const at = await deck.boundingBox();
+      assert(at && Object.keys(before).every(k => Math.abs(at[k]-before[k])<=.5),
+        'Countdown moved the deck '+JSON.stringify({stage,before,at}));
+    };
     await menu(page.locator('.srow[data-id="'+a+'"] .row'),'Stop session');
     await ending(a).getByRole('button',{name:'Stop now'}).waitFor();
+    await stableDeck('background stop');
     assert.equal(await page.getByRole('dialog').count(),0);
     assert.equal(await second.locator('[role=dialog],.ending-row').count(),0);
     await ending(a).getByRole('button',{name:'Undo'}).click();
     assert.equal((await state(a)).state,'running');
+    await stableDeck('background Undo');
     const projectRow = page.locator('section.ws[data-workspace="'+projectId+'"] .row.w');
     await menu(projectRow, 'Close project');
     await ending(projectId).getByText('in 10 s').waitFor();
     assert.equal(await second.locator('[role=dialog],.ending-row').count(),0);
-    assert((await ending(projectId).innerText()).includes('rehearsal.log'));
-    assert((await page.locator('.deck').boundingBox()).height > 400, 'Closing the project keeps its layout visible');
+    assert((await ending(projectId).innerText()).includes('1 terminal'));
+    assert(((await ending(projectId).getAttribute('aria-label')) || '').includes('rehearsal.log'));
+    assert((await deck.boundingBox()).height > 400, 'Closing the project keeps its layout visible');
+    await stableDeck('project close');
     await shot('project-start');
     await ending(projectId).getByRole('button',{name:'Undo'}).click();
     await ending(projectId).waitFor({state:'detached'});
     assert.equal((await state(a)).state,'running');
+    await stableDeck('project Undo');
     await shot('project-undo');
     await menu(projectRow, 'Close project');
     await ending(projectId).waitFor();
@@ -163,7 +176,7 @@ async function check() {
     await page.locator('.srow[data-id="'+a+'"] .row').click();
     await page.keyboard.press('Meta+w');
     await ending(a).waitFor();
-    await ending(a).getByText('in 1 s',{exact:true}).waitFor({timeout:12000});
+    await ending(a).getByRole('timer',{name:'in 1 s',exact:true}).waitFor({timeout:12000});
     assert.equal((await state(a)).state,'running');
     await tab(a).waitFor({state:'detached'});
     assert.equal((await state(a)).state,'ended');
@@ -180,8 +193,8 @@ async function check() {
     assert.equal(await page.evaluate(()=>__ws.current().id),b);
     const confirm = await launch('Cue log');
     await run(confirm,'tail -f cues.log');
-    await page.evaluate(() => __ws.open({kind:'settings',at:'terminal'}));
-    await page.getByText('Font in terminals').waitFor();
+    await page.evaluate(() => __ws.open({kind:'settings',at:'appearance'}));
+    await page.getByLabel('Font', {exact:true}).waitFor();
     assert.equal(await page.getByRole('tab', {name:/^Behaviour\b/}).count(), 0);
     assert.equal(await page.getByRole('radiogroup', {name:'Before ending a running session'}).count(), 0);
     assert.equal(await page.locator('.set-pane').getByText(/Count down 10 s|End at once|Before ending/).count(), 0);

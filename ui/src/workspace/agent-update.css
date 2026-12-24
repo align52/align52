@@ -1,0 +1,58 @@
+/* An older agent and its update (agent-update.tsx). Under the composer it is a line of its own, in the place of whatever
+   arrives late: its words begin with the prompt's and its key ends where Start does. */
+.agent-update { display:flex; align-items:center; gap:var(--sp3); min-width:0; min-height:var(--action-h); font:var(--f-label); color:var(--fg2); white-space:nowrap; }
+.new-composer .agent-update { margin-top:var(--sp2); padding:0 9px 0 18px; }
+.session-sheet .agent-update { width:100%; }
+.agent-update > .kit-key { flex:none; margin-left:auto; }
+.agent-update-mark { flex:none; color:var(--asks); }
+/* The fact behind the warning, or what stands in the way of the key: there in the frame a hand or the keyboard is on it. */
+.agent-update-why { min-width:0; overflow:hidden; text-overflow:ellipsis; opacity:0; }
+.agent-update:is(:hover,:focus-within) .agent-update-why { opacity:1; }
+.agent-update[data-state=running] > code { font:var(--f-code); color:var(--fg); background:none; }
+/* How it ended has a line for the words, whole, and one for what can be done. */
+.agent-update:is([data-state=failed],[data-state=asks],[data-state=unchanged]) { display:grid; row-gap:var(--sp1); }
+p.agent-update-line { margin:0; min-width:0; overflow:hidden; text-overflow:ellipsis; user-select:text; -webkit-user-select:text; }
+.agent-update[data-state=failed] > p { color:var(--fail); }
+.agent-update[data-state=asks] > p { color:var(--asks); }
+.agent-update-keys { display:flex; align-items:center; justify-content:flex-end; gap:var(--sp2); min-width:0; }
+.agent-update-keys > .kit-key { flex:none; }
+/* Dim: the keyboard still reaches it, to be told why. */
+:is(.agent-update,.env-agent) .kit-key[aria-disabled=true] {
+  transform:none; cursor:default; color:var(--key-disabled-ink);
+  --face:linear-gradient(var(--key-off),var(--key-off)); --edge:var(--key-edge-off); --shadow:none;
+}
+:is(.draft-agent,.session-entry) > small[data-older] { color:var(--asks); }
+
+/* Settings › Environments: the agents of a machine, one row each. Every row has the same columns. */
+.env-agents { --name-inset:calc(var(--agent-mark-width) + var(--sp2)); display:grid; grid-template-columns:minmax(132px,max-content) minmax(64px,max-content) minmax(0,1fr) max-content; column-gap:var(--sp3); }
+.env-agents > .env-agent { grid-column:1/-1; grid-template-columns:subgrid; row-gap:0; min-height:var(--settings-row); }
+.env-agents > .env-agent > .agent-command { grid-column:1/-1; margin:0 0 var(--sp1) var(--mark-inset); }
+.env-agent-version { min-width:0; overflow:hidden; text-overflow:ellipsis; font:var(--f-num); color:var(--fg2); background:none; user-select:text; -webkit-user-select:text; }
+.env-agent-state { display:grid; min-width:0; font:var(--f-small); color:var(--fg2); }
+.env-agent-state > span { grid-area:1/1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.env-agent-state:is([data-state=older],[data-state=asks],[data-state=unchanged]:has(+ .env-agent-key + .env-agent-end)) { color:var(--asks); }
+.env-agent-state[data-state=failed] { color:var(--fail); }
+.env-agent-state > .env-agent-why { color:var(--fg2); opacity:0; }
+.env-agent:has(> :is(.env-agent-key,.env-agent-end) > .kit-key:is(:hover,:focus-visible)) > .env-agent-state > .env-agent-why { opacity:1; }
+.env-agent:has(> :is(.env-agent-key,.env-agent-end) > .kit-key:is(:hover,:focus-visible)) > .env-agent-state:has(> .env-agent-why) > :first-child { opacity:0; }
+.env-agent-key { min-height:var(--action-h); display:flex; justify-content:flex-end; }
+.env-agent-end { grid-column:1/-1; display:flex; align-items:center; gap:var(--sp3); min-width:0; margin:var(--sp1) 0 var(--sp1) var(--name-inset); }
+.env-agent-end > p { flex:1 1 auto; margin:0; min-width:0; overflow:hidden; text-overflow:ellipsis; font:var(--f-small); color:var(--fg2); user-select:text; -webkit-user-select:text; }
+.env-agent-end > p[data-state=failed] { color:var(--fail); }
+.env-agent-end > .kit-key { flex:none; }
+
+/* No room for both beside each other: the words first, the key on the line below, where Start is above it too. */
+@container (width < 508px) {
+  .new-composer .agent-update[data-state=older] { flex-wrap:wrap; row-gap:var(--sp1); }
+  .new-composer .agent-update[data-state=older] > .agent-update-why { flex:1; }
+  .new-composer .agent-update[data-state=running] { flex-wrap:wrap; row-gap:0; }
+  .new-composer .agent-update-keys { flex-wrap:wrap; }
+}
+@container env-pane (width < 600px) {
+  .env-agents { grid-template-columns:minmax(0,1fr) max-content max-content; }
+  .env-agents > .env-agent > .env-agent-state { grid-area:2/1/3/-1; margin-left:var(--name-inset); }
+  .env-agents > .env-agent > .env-agent-state:not(:has(> :not(:empty))) { display:none; }
+  .env-agents > .env-agent > .env-agent-key { grid-area:1/3; }
+  .env-agent-end { flex-wrap:wrap; justify-content:flex-end; row-gap:var(--sp1); }
+  .env-agent-end > p { flex:1 1 100%; }
+}

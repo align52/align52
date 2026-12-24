@@ -6,5 +6,5 @@ import presentation from './presentation.css?raw';
 
 /** The still is a separate document. Give its package markup the same tokens and kit as the window. */
 export function styleCodeStill(markup: string) {
-  return `<style>${tokens}\n${draw}\n${craft}\n${kit}\n${presentation}</style>${markup}`;
+  return `<style class="align52-window-tokens">${tokens}\n${draw}\n${craft}\n${kit}\n${presentation}</style>${markup}`;
 }

@@ -2,7 +2,7 @@ param($Job)
 # The start of every job: job.sh sends this in front of run.ps1 or host.ps1. It takes the
 # checkout's lock, puts the job's commit there and enters the compiler's environment.
 $ErrorActionPreference = 'Stop'
-$root = if ($Job.root) { $Job.root } elseif ($env:ALIGN52_WIN_ROOT) { $env:ALIGN52_WIN_ROOT } else { 'C:\align52' }
+$root = if ($Job.root) { $Job.root } elseif ($env:ALIGN52_WIN_ROOT) { $env:ALIGN52_WIN_ROOT } else { 'C:\test-work' }
 $gitDir = "$root\repo.git"
 $checkout = "$root\checkout"
 if ($Job.polite) {

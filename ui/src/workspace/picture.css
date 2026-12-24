@@ -26,7 +26,7 @@ button.ink[aria-pressed=true]::before{outline:1px solid var(--fg);outline-offset
 
 .scratch-ink text{font:20px system-ui,sans-serif;cursor:move;user-select:none}
 .scratch-ink text.selected{text-decoration:underline}
-.label-editor{font:20px/26px var(--ui);width:auto;field-sizing:content;max-width:100%;min-width:2ch;padding:var(--optical-inset) var(--sp2);box-sizing:border-box}
+.label-editor{font:20px/26px var(--ui);width:auto;field-sizing:content;max-width:100%;min-width:2ch;padding:var(--optical-inset) var(--sp2);border:0;outline:0;box-shadow:none;background:transparent;caret-color:var(--field-caret);box-sizing:border-box}
 /* “The drawing bar”: the Draw pane's bar stands at its paper's top left, as the Pen's stands at the board's. The paper
    gives it its own band, so the bar never covers a part of the drawing area (the board's bar can be panned away from). */
 .scratch-bar{position:relative;z-index:var(--layer-row);padding:var(--sp2) var(--sp2) 0}

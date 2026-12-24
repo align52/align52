@@ -10,10 +10,10 @@
 //! | `SessionStart` | `ready` |
 //! | `UserPromptSubmit` | `turn_started` with the prompt |
 //! | `PreToolUse` | `activity`, the tool and what it does |
-//! | `PermissionRequest` | a permission request: a confirm question the hook waits on |
-//! | `PermissionRequest` of `AskUserQuestion` | its one question, with its options as choices, waited on; with several questions or many answers, a question answered in the terminal |
-//! | `PostToolUse` of `AskUserQuestion` | `continued` |
-//! | `Notification` `elicitation_dialog` | a question answered in the terminal |
+//! | `PostToolUse` | `continued` |
+//! | `PermissionRequest` | a permission request, reported at once with no decision so Claude Code shows its own prompt |
+//! | `PermissionRequest` of `AskUserQuestion` | a question, reported at once with no decision |
+//! | `Notification` `elicitation_dialog` | a question, reported at once |
 //! | `Stop` | `turn_finished` with the last message |
 //! | `StopFailure` | `turn_failed` with the error |
 //!
@@ -23,17 +23,14 @@
 //! payload with `agent_id` comes from a sub-agent. Every payload carries
 //! the session id, the handle `--resume` takes.
 //!
-//! A `PermissionRequest` hook may decide (the trial of design §14 D): Claude
-//! Code shows its own dialog in the terminal meanwhile, and the first answer,
-//! the person's in the terminal or the hook's, is taken. The hook allows or
-//! denies with `hookSpecificOutput.decision`, and answers `AskUserQuestion`
-//! by allowing it with its input and `answers`, the question's text mapped
-//! to the chosen option's label or to the text given.
+//! Align52 never decides a `PermissionRequest` hook: it reports the request
+//! and exits at once with nothing on standard output so Claude Code shows its
+//! own prompt in the terminal.
 
 use std::ffi::OsString;
 use std::path::Path;
 
-use align52_proto::{Answer, Ask, Event, MAX_LINE, QuestionKind, ReplyVia, Response};
+use align52_proto::{Ask, Event, MAX_LINE};
 use serde_json::{Value, json};
 
 use super::rules::Rules;
@@ -58,17 +55,13 @@ pub const RULES: Rules = Rules {
     taken: &["-c", "--continue", "-r", "--resume", "--session-id", "--settings", "--"],
 };
 
-/// Seconds a hook that asked may wait for the person before Claude Code
-/// gives up on it and leaves the answer to its own dialog.
-pub const WAIT: u32 = 600;
-
 /// The hook events a run reports, with the seconds Claude Code lets each run.
 const HOOKS: &[(&str, u32)] = &[
     ("SessionStart", 30),
     ("UserPromptSubmit", 30),
     ("PreToolUse", 30),
     ("PostToolUse", 30),
-    ("PermissionRequest", WAIT),
+    ("PermissionRequest", 30),
     ("Notification", 30),
     ("Stop", 30),
     ("StopFailure", 30),
@@ -102,24 +95,7 @@ impl Claude {
         settings.to_string()
     }
 
-    /// The question `AskUserQuestion` asks, when the hook can wait on it:
-    /// one question with one answer.
-    fn question(input: Option<&Value>) -> Option<(&str, Vec<String>)> {
-        let [question] = input?.get("questions")?.as_array()?.as_slice() else {
-            return None;
-        };
-        if question.get("multiSelect") == Some(&Value::Bool(true)) {
-            return None;
-        }
-        let text = question.get("question")?.as_str()?;
-        let labels = (question.get("options")?.as_array()?.iter())
-            .filter_map(|o| Some(o.get("label")?.as_str()?.to_owned()))
-            .collect();
-        Some((text, labels))
-    }
-
-    /// The key of an `AskUserQuestion` call: its turn and its questions,
-    /// which its permission request and its result both carry.
+    /// The key of an `AskUserQuestion` call: its turn and its questions.
     fn request(turn: &str, input: Option<&Value>) -> String {
         let questions = input.and_then(|i| i.get("questions"));
         let questions = questions.map(Value::to_string).unwrap_or_default();
@@ -127,51 +103,16 @@ impl Claude {
     }
 
     /// `AskUserQuestion` heard through its permission request.
-    fn asked(request: String, input: Option<&Value>) -> Result<Ask, Ask> {
-        match Self::question(input) {
-            Some((text, labels)) => {
-                let detail = (input.and_then(|i| i["questions"][0]["options"].as_array()))
-                    .map(|options| {
-                        let lines = options.iter().filter_map(|o| {
-                            let label = o.get("label")?.as_str()?;
-                            let about = o.get("description").and_then(Value::as_str);
-                            Some(about.map_or(label.into(), |a| format!("{label}: {a}")))
-                        });
-                        lines.collect::<Vec<_>>().join("\n")
-                    })
-                    .filter(|d| !d.is_empty());
-                let kind = match labels.is_empty() {
-                    true => QuestionKind::Text,
-                    false => QuestionKind::Choice {
-                        choices: labels.iter().map(|l| fit(l, 200)).collect(),
-                    },
-                };
-                Ok(Ask {
-                    request,
-                    kind,
-                    prompt: fit(text, 2000),
-                    detail: detail.map(|d| fit(&d, 16 << 10)),
-                    source: None,
-                })
-            }
-            None => {
-                let texts: Vec<&str> = (input.and_then(|i| i.get("questions")?.as_array()))
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|q| q.get("question")?.as_str())
-                    .collect();
-                let prompt = texts
-                    .first()
-                    .copied()
-                    .unwrap_or("Claude Code asks you something");
-                Err(Ask {
-                    request,
-                    kind: QuestionKind::Text,
-                    prompt: fit(prompt, 2000),
-                    detail: (texts.len() > 1).then(|| fit(&texts.join("\n"), 16 << 10)),
-                    source: None,
-                })
-            }
+    fn asked(request: String, input: Option<&Value>) -> Ask {
+        let prompt = (input.and_then(|i| i.get("questions")?.as_array()))
+            .into_iter()
+            .flatten()
+            .find_map(|q| q.get("question")?.as_str())
+            .unwrap_or("Claude Code asks you something");
+        Ask {
+            request,
+            prompt: fit(prompt, 2000),
+            source: None,
         }
     }
 }
@@ -193,19 +134,22 @@ impl Agent for Claude {
         Caps {
             events: true,
             resume: true,
-            permissions: Some(ReplyVia::Core),
-            questions: Some(ReplyVia::Core),
         }
     }
 
     fn launch(&self, run: &Run) -> Vec<String> {
         let mut argv = vec![self.program().to_owned()];
-        // As 1.2: a resumed conversation keeps its model.
+        // As 1.2: a resumed conversation keeps its model and effort.
         if run.resume.is_none() {
             argv.extend(
                 run.model
                     .into_iter()
                     .flat_map(|m| ["--model".into(), m.into()]),
+            );
+            argv.extend(
+                run.effort
+                    .into_iter()
+                    .flat_map(|e| ["--effort".into(), e.into()]),
             );
         }
         argv.extend([
@@ -242,6 +186,15 @@ impl Agent for Claude {
         format!("{brief}\n\n{WORDS}\n<persons_words>\n{words}\n</persons_words>")
     }
 
+    /// Claude Code repaints its screen in synchronized frames (mode 2026), so
+    /// that none is seen half drawn, only in a terminal it knows by name or
+    /// one that answers the question of the kitty keyboard protocol. The
+    /// window's terminal shows such frames whole and is neither: this
+    /// variable of Claude Code's own says that it does.
+    fn environment(&self, _: &Path, _: &Path) -> Vec<(&'static str, String)> {
+        vec![("CLAUDE_CODE_FORCE_SYNC_OUTPUT", "1".into())]
+    }
+
     /// Its sign-in when it is not in the keychain: an API key, the
     /// long-lived token `claude setup-token` makes for a subscription, and
     /// the folder it keeps its sign-in and settings in when moved.
@@ -257,10 +210,44 @@ impl Agent for Claude {
     /// folder it does not trust, and before any hook runs (design §7: it has
     /// no way to trust a folder for one run).
     fn prompts(&self) -> &'static [Prompt] {
-        &[Prompt {
-            shows: "Yes, I trust this folder",
-            asks: "Claude Code is asking whether to trust this folder",
-        }]
+        &[
+            Prompt {
+                shows: "Yes, I trust this folder",
+                asks: "Claude Code is asking whether to trust this folder",
+            },
+            Prompt {
+                shows: "Do you want to use this API key?",
+                asks: "Claude Code is asking which sign-in to use",
+            },
+            Prompt {
+                shows: "Yes, I accept",
+                asks: "Claude Code is asking you to confirm its permission mode",
+            },
+            Prompt {
+                shows: "Use this MCP server",
+                asks: "Claude Code is asking you to approve a project MCP server",
+            },
+            Prompt {
+                shows: "new MCP servers found in this project",
+                asks: "Claude Code is asking you to approve project MCP servers",
+            },
+            Prompt {
+                shows: "Choose the text style",
+                asks: "Claude Code is asking you to choose its terminal theme",
+            },
+            Prompt {
+                shows: "Select login method",
+                asks: "Claude Code is asking you to sign in",
+            },
+            Prompt {
+                shows: "WARNING: Loading development channels",
+                asks: "Claude Code is asking you to approve development channels",
+            },
+            Prompt {
+                shows: "Trust these hooks",
+                asks: "Claude Code is asking you to review project hooks",
+            },
+        ]
     }
 
     fn detect(&self) -> Detect {
@@ -318,45 +305,31 @@ impl Agent for Claude {
                     Event::Activity { text },
                 )
             }
-            // Answered, in the terminal or through its hook: a hook that
-            // still waits on it is told it was answered in the terminal.
-            "PostToolUse" if tool == QUESTION => {
-                let request = Some(Self::request(&turn, input));
-                said(
-                    format!("{name}:{call}"),
-                    subagent,
-                    resume,
-                    Event::Continued { request },
-                )
+            // Tool ran or failed: any pending attention for this turn ends.
+            "PostToolUse" | "PostToolUseFailure" => {
+                said(format!("{name}:{call}"), subagent, resume, Event::Continued)
             }
             // A sub-agent's request is the sub-agent's, which the core does not
-            // follow (design §5, the guards): no hook waits for it, and
-            // Claude Code asks in its own terminal.
+            // follow (design §5, the guards).
             "PermissionRequest" if subagent => return Ok(None),
             "PermissionRequest" if tool == QUESTION => {
                 let request = Self::request(&turn, input);
-                match Self::asked(request.clone(), input) {
-                    Ok(ask) => Heard::Wait(ask),
-                    Err(ask) => {
-                        let event = Event::Question { question: ask };
-                        said(request, subagent, resume, event)
-                    }
-                }
+                let ask = Self::asked(request.clone(), input);
+                said(request, subagent, resume, Event::Question { question: ask })
             }
             "PermissionRequest" => {
                 let what = input.map(Value::to_string).unwrap_or_default();
                 let what = digest(&[tool.as_bytes(), what.as_bytes()]);
                 let request = format!("{name}:{turn}:{what}");
-                Heard::Wait(permission(self.name(), request, tool, input))
+                let ask = permission(self.name(), request.clone(), tool, input);
+                said(request, subagent, resume, Event::Question { question: ask })
             }
             "Notification" if p.str("notification_type") == Some("elicitation_dialog") => {
                 let message = p.str("message").unwrap_or("An MCP server asks for input");
                 let request = format!("elicitation:{turn}:{}", digest(&[message.as_bytes()]));
                 let ask = Ask {
                     request: request.clone(),
-                    kind: QuestionKind::Text,
                     prompt: fit(message, 2000),
-                    detail: None,
                     source: None,
                 };
                 said(request, subagent, resume, Event::Question { question: ask })
@@ -390,41 +363,4 @@ impl Agent for Claude {
         };
         Ok(Some(heard))
     }
-
-    fn reply(&self, _: &[String], payload: &[u8], answer: &Answer) -> Option<String> {
-        let p = Payload::parse(payload).ok()?;
-        if p.str("hook_event_name") != Some("PermissionRequest") {
-            return None;
-        }
-        let input = p.get("tool_input");
-        let deny = |message: &str| json!({ "behavior": "deny", "message": message });
-        let decision = if p.str("tool_name") == Some(QUESTION) {
-            let (question, labels) = Self::question(input)?;
-            let said = match &answer.response {
-                Response::Choice { choice } => labels.get(*choice as usize)?.clone(),
-                Response::Text { text } => text.clone(),
-                Response::Deny => return Some(output(deny("The person chose not to answer."))),
-                Response::Affirm | Response::Terminal => return None,
-            };
-            let mut updated = input.cloned().unwrap_or_else(|| json!({}));
-            updated["answers"] = json!({ question: said });
-            json!({ "behavior": "allow", "updatedInput": updated })
-        } else {
-            match &answer.response {
-                Response::Affirm => json!({ "behavior": "allow" }),
-                Response::Deny => deny("The person denied this in Align52."),
-                // "No, and tell Claude what to do differently".
-                Response::Text { text } => deny(text),
-                Response::Choice { .. } | Response::Terminal => return None,
-            }
-        };
-        Some(output(decision))
-    }
-}
-
-fn output(decision: Value) -> String {
-    json!({
-        "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": decision }
-    })
-    .to_string()
 }

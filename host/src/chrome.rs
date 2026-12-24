@@ -42,10 +42,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_CLIPSIBLINGS, WS_VISIBLE,
 };
 
-/// The page's colours (ui/src/tokens.css `--bg`, `--line`, `--fg2`) as Windows writes one: blue, green, red.
-const GROUND: u32 = 0x000b_0a0a;
-const LINE: u32 = 0x0024_201f;
-const TEXT: u32 = 0x00aa_a4a3;
 /// A caption button as the page draws it (window.css `.wbs`), in the page's own pixels: as wide as Windows 11's,
 /// as high as the top row.
 const WIDE: i32 = 46;
@@ -106,18 +102,27 @@ fn no_browser_keys(window: &WebviewWindow) {
 
 /// Dresses the window once it is made: dark menus, no browser's keys, the frame's hairline, and either the caption
 /// buttons' window (the page's top row is the title bar) or the system's title bar in the page's colours.
-pub fn dress(app: &AppHandle, window: &WebviewWindow) {
+pub fn dress(app: &AppHandle, window: &WebviewWindow, palette: align52_proto::WindowTheme) {
     let label = window.label().to_owned();
     dark_menus();
     no_browser_keys(window);
     let Ok(frame) = window.hwnd() else { return };
     let frame = frame.0 as HWND;
-    colour(frame, DWMWA_BORDER_COLOR as u32, LINE);
+    theme(window, palette);
     if own() {
         buttons(app, &label, frame);
-    } else {
-        colour(frame, DWMWA_CAPTION_COLOR as u32, GROUND);
-        colour(frame, DWMWA_TEXT_COLOR as u32, TEXT);
+    }
+}
+
+pub fn theme(window: &WebviewWindow, theme: align52_proto::WindowTheme) {
+    let Ok(frame) = window.hwnd() else { return };
+    let frame = frame.0 as HWND;
+    let (ground, line, text) = crate::workspace::palette(theme);
+    let bgr = |c: tauri::window::Color| u32::from_le_bytes([c.0, c.1, c.2, 0]);
+    colour(frame, DWMWA_BORDER_COLOR as u32, bgr(line));
+    if !own() {
+        colour(frame, DWMWA_CAPTION_COLOR as u32, bgr(ground));
+        colour(frame, DWMWA_TEXT_COLOR as u32, bgr(text));
     }
 }
 

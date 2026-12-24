@@ -3,10 +3,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  arrangeBoard, boardShortcut, hideBoard, launchTab, toggleBoard, VACANT,
   type Layout, background, beside, close, empty, geometry, isPageTab, move, normalize, open, openPage, pageTab, pageTabAddress, paneOf, panes, ratioAt, reconcile, resize, select,
   selectedPane, PROJECT, withProject, split, tabs, textSize, toggleFocus, besideTerminal, BESIDE_RATIO,
   intoWindow, putBack, putBackWindow, settle, takeOut, windowView,
 } from './layout.ts';
+import { emptyTab, panePlace, pageGenerations, unreadPages } from './places.ts';
 
 /** Ids in order, so a test can name the panes and splits it makes. */
 const ids = () => {
@@ -86,6 +88,8 @@ test('a divider resizes within 10 to 90 percent and balances at 50', () => {
   assert.equal((resize(l, branch, 97.4).tree as { ratio: number }).ratio, 90);
   l = resize(l, branch, 70);
   assert.equal((resize(l, branch, 50).tree as { ratio: number }).ratio, 50);
+  // Where the pointer let it go, to a thousandth of a percent: not the nearest whole percent.
+  assert.equal((resize(l, branch, 61.23456).tree as { ratio: number }).ratio, 61.235);
 });
 
 test('geometry places panes with a 1 px seam and divider targets over it; focus shows one pane', () => {
@@ -369,4 +373,102 @@ test('a stored arrangement keeps its tab windows and places; a tab in both stays
   assert.deepEqual(settle(open(l, 'b', undefined, id)).windows, {});
   // A terminal the core no longer knows leaves its tab window, which goes with it.
   assert.deepEqual(reconcile(l, ['a'], new Set(['a']), id).windows, {});
+});
+
+test('the selected pane supplies the destination, including Project and a chosen empty folder', () => {
+  const local = {target:'laptop',project_id:'main',checkout:'/Users/sam/projects/tapped'};
+  const remote = {target:'devbox',project_id:'main',checkout:'/home/sam/projects/tapped'};
+  const bench = {...remote,project_id:'second',checkout:'/home/sam/experiments/tapped-bench'};
+  const left = open(empty(), PROJECT);
+  const two = split(left,left.selected!, 'x','hello');
+  const place = (l: Layout) => panePlace(selectedPane(l),local,id => id === 'hello' ? remote : undefined);
+  assert.deepEqual(place(two), remote);
+  assert.deepEqual(place(select(two,left.selected!)), local);
+  assert.deepEqual(place(normalize(open(two,emptyTab(bench)))), bench);
+  assert.deepEqual(place(empty()), local);
+});
+
+test('the board shortcut fronts, hides, then restores one Project tab after a restart', () => {
+  const working = withProject(open(empty(), 'usage'), true);
+  const front = toggleBoard(working);
+  assert.equal(selectedPane(front)?.active, PROJECT);
+  const hidden = normalize(toggleBoard(front));
+  assert.deepEqual(tabs(arrangeBoard(hidden,true)), ['usage']);
+  assert.equal(hidden.boardHidden,true);
+  const restored = toggleBoard(hidden);
+  assert.equal(selectedPane(restored)?.active, PROJECT);
+  assert.deepEqual(tabs(restored),[PROJECT,'usage']);
+  assert.equal(working.boardHidden,undefined);
+  assert.deepEqual(tabs(hideBoard(working)), ['usage']);
+  const left = working.selected!;
+  const splitBoard = open(split(working,left,'x','hello'),PROJECT);
+  assert.equal(selectedPane(toggleBoard(splitBoard,'hello'))?.active,'hello');
+});
+
+test('the board command keeps its meaning across window edits and fronts a background detached board', () => {
+  const working = withProject(open(empty(), 'usage'),true);
+  const front = open(working,PROJECT);
+  const action = boardShortcut(front);
+  const changed = open(front,'hello');
+  assert.equal(toggleBoard(changed,'usage',action).boardHidden,true);
+  assert.equal(selectedPane(toggleBoard(front,undefined,boardShortcut(working)))?.active,PROJECT);
+  const detached = takeOut(takeOut(working,PROJECT,'board'),'usage','board');
+  const view = windowView(detached,'board');
+  assert.equal(boardShortcut(view),'show');
+  const shown = intoWindow(detached,'board',toggleBoard(view));
+  assert.equal(selectedPane(windowView(shown,'board'))?.active,PROJECT);
+  const hidden = hideBoard(putBack(shown,PROJECT));
+  assert.deepEqual(tabs(windowView(hidden,'board')),['usage']);
+  assert.deepEqual(tabs(hidden),[VACANT]);
+  assert.deepEqual(tabs(toggleBoard(hidden)),[PROJECT]);
+});
+
+test('only an empty project with its board hidden needs the vacant New tab', () => {
+  const working = withProject(open(empty(), 'usage'), true);
+  assert.deepEqual(tabs(arrangeBoard(close(working,'usage'),true)), [PROJECT]);
+  const vacant = arrangeBoard(close(hideBoard(working),'usage'),true);
+  assert.deepEqual(tabs(vacant),[VACANT]);
+  assert.deepEqual(tabs(toggleBoard(vacant)),[PROJECT]);
+  assert.deepEqual(tabs(launchTab(vacant,'bash')),['bash']);
+  assert.deepEqual(tabs(arrangeBoard(empty(),false)),[]);
+});
+
+test('a session replaces the chosen New at its exact index and leaves the other pane alone', () => {
+  const id = emptyTab({target:'devbox', project_id:'second',checkout:'/bench'});
+  const l = open(open(open(empty(),PROJECT),id),'hello');
+  const left = select(l,l.selected!,id);
+  const both = split(left,left.selected!,'y','usage');
+  const started = launchTab(both,'bash',left.selected!);
+  assert.deepEqual(shape(started),['y',50,'project,bash,hello','usage']);
+  assert.equal(selectedPane(started)?.active,'bash');
+  assert.deepEqual(tabs(close(l,id)),[PROJECT,'hello']);
+  const early = open(left,'agent');
+  assert.deepEqual(tabs(launchTab(early,'agent',left.selected!,id)),[PROJECT,'agent','hello']);
+  assert.deepEqual(tabs(launchTab(left,'other',left.selected!,null)),[PROJECT,id,'hello','other']);
+});
+
+test('a session keeps its destination through a restart, detach and return until its tab is gone', () => {
+  const place = {target:'devbox',project_id:'second',checkout:'/bench'};
+  const live = {...place, live:true, sessions:[{key:'transient'}]};
+  const l = launchTab(open(empty(),PROJECT),'bash',undefined,null,live);
+  live.checkout = '/changed';
+  assert.deepEqual(l.places?.bash,place);
+  assert.deepEqual(normalize(l).places?.bash,place);
+  const away = takeOut(l,'bash','window');
+  assert.deepEqual(normalize(away).places?.bash,place);
+  const back = putBack(away,'bash');
+  assert.deepEqual(back.places?.bash,place);
+  assert.equal(settle(close(back,'bash')).places?.bash,undefined);
+  assert.equal(normalize({...l,places:{bash:{target:23},gone:place}}).places,undefined);
+});
+
+test('the Board key counts distinct agent showings since last seen, ignoring edits, removals and personal pages', () => {
+  const page = {name:'counts',area:'ui',maker:{agent:'claude'},time:12,generation:'g1',version:'v1'};
+  const seen = pageGenerations([page]);
+  const moved = {...page, version:'v2'};
+  assert.equal(unreadPages(seen,pageGenerations([moved])),0);
+  const next = pageGenerations([{...page,generation:'g3'}, {...page,area:'other'}, {...page,name:'notes',maker:{agent:'you'}}]);
+  assert.equal(unreadPages(seen,next),2);
+  assert.equal(unreadPages(next,next),0);
+  assert.equal(unreadPages(seen,pageGenerations([])),0);
 });

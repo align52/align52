@@ -23,12 +23,33 @@ use crate::state::{self, Deliver, Event};
 /// Longest a shim may take to answer `shim.hold`.
 const ANSWER: Duration = Duration::from_secs(5);
 
+/// Margin kept inside the shim's `WAIT` admission budget so adoption replies
+/// before the shim gives up.
+pub(crate) const ADMISSION_PREP_MARGIN: Duration = Duration::from_secs(1);
+
+/// Computes the folder-lock preparation deadline from the instant the shim's
+/// `session.adopt` request arrived at the core (Decision D).
+pub(crate) fn admission_prep_deadline(arrived: std::time::Instant) -> std::time::Instant {
+    arrived + crate::roles::WAIT.saturating_sub(ADMISSION_PREP_MARGIN)
+}
+
 const UNHELD: &str = "the agent no longer runs in its shell, so the follow-up was not typed";
+
+struct Adopted {
+    session: SessionId,
+    link: Rc<Link>,
+    agent: String,
+    level: align52_proto::BoardLevel,
+    /// True once `session.full_permissions` has finalized the shim's board
+    /// delivery channel; prevents a later call from injecting or rearming fallback.
+    finalized: bool,
+}
 
 #[derive(Default)]
 pub struct Shims {
+    pub(crate) changed: tokio::sync::watch::Sender<()>,
     /// Each adopted session with the connection of the shim that adopted it.
-    adopted: Vec<(SessionId, Rc<Link>)>,
+    adopted: Vec<Adopted>,
     /// Set by `fixture.script`'s `pause`: follow-ups not typed yet, each
     /// with the shim that holds its terminal, if its session is adopted.
     #[cfg(feature = "fixtures")]
@@ -36,19 +57,28 @@ pub struct Shims {
 }
 
 /// `session.adopt`: a new session in the caller's shell, owned by this connection.
-pub fn adopt(cx: &mut Cx, args: Adopt) -> Result<SessionId, Error> {
+/// Prepares the project's `.align52/` files off the core's event loop before
+/// adopting so adoption never blocks the loop.
+pub fn adopt(cx: &mut Cx, args: Adopt) -> Option<align52_proto::Control> {
+    // Decision D: capture one admission deadline as soon as the shim's request
+    // arrives and carry it through lookup and preparation.
+    let prep_deadline = admission_prep_deadline(std::time::Instant::now());
+    let reply = |res: Result<SessionId, Error>| Some(call::SessionAdopt::reply(cx.id, res));
     let Caller::Session(terminal) = cx.who else {
-        return Err(Error::new(Code::Denied, "only a shell's token adopts"));
+        return reply(Err(Error::new(Code::Denied, "only a shell's token adopts")));
     };
     if crate::agents::live(&args.agent).is_none() {
-        return Err(Error::new(Code::Invalid, "This agent is unavailable."));
+        return reply(Err(Error::new(Code::Invalid, "This agent is unavailable.")));
     }
     let resuming = cx.core.terminals.peek_resume(terminal, &args.agent);
     let session = match resuming {
         Some(id) => id,
-        None => state::fresh(cx.core.seams.now()).map_err(effects::stored)?,
+        None => match state::fresh(cx.core.seams.now()).map_err(effects::stored) {
+            Ok(id) => id,
+            Err(e) => return reply(Err(e)),
+        },
     };
-    let project = effects::read(cx.core, |tx| {
+    let project = match effects::read(cx.core, |tx| {
         if let Some(id) = resuming
             && let Some(existing) = tx.session(id)?
         {
@@ -59,42 +89,213 @@ pub fn adopt(cx: &mut Cx, args: Adopt) -> Result<SessionId, Error> {
             Some(id) => Ok(Some(id)),
             None => Ok(tx.scratch()?.map(|p| p.id)),
         }
-    })?
-    .ok_or_else(|| Error::new(Code::Gone, "The project has closed."))?;
-    let brief = crate::plan_runs::start_text(
-        cx.core,
-        project,
-        std::path::Path::new(&args.cwd),
-        &args.agent,
-    );
-    if let Err(error) = crate::board_permissions::start(
-        cx.core,
-        project,
-        std::path::Path::new(&args.cwd),
-        &args.agent,
-    ) {
-        crate::terminal::run_note(
-            cx.core,
-            terminal,
-            &format!("{} The agent’s own permissions apply.\r\n", error.message),
-        );
-    }
-    let event = Event::Adopt {
-        session,
-        terminal,
-        agent: args.agent,
-        cwd: args.cwd,
+    }) {
+        Ok(Some(id)) => id,
+        Ok(None) => return reply(Err(Error::new(Code::Gone, "The project has closed."))),
+        Err(e) => return reply(Err(e)),
     };
-    if let Err(r) = effects::run(cx.core, event) {
-        let why = effects::refusal("session.adopt", r);
-        return Err(why.unwrap_or_else(|| Error::new(Code::Conflict, "session.adopt repeated")));
-    }
-    cx.core.terminals.clear_resume(terminal);
-    crate::terminal::schedule_relaunch(cx.core);
+    let lookup_meta = match effects::read(cx.core, |tx| {
+        let project_row = tx.project(project)?;
+        let options = tx.plan_settings(project)?;
+        Ok(project_row
+            .filter(|p| p.kind == align52_proto::ProjectKind::Folder)
+            .map(|p| (std::path::PathBuf::from(p.folder), options.level())))
+    }) {
+        Ok(meta) => meta,
+        Err(e) => {
+            crate::serve::say(format_args!("Project kit setup: {}", e.message));
+            None
+        }
+    };
+    let runner = cx.core.boards.runner(project);
+    let data = cx.core.terminals.data().to_owned();
+    let weak = cx.core.me.clone();
+    let link = cx.link.clone();
+    let call_id = cx.id;
+    let typed_via_hook = args.board_via_hook == Some(true);
+    let cwd_for_bg = std::path::PathBuf::from(&args.cwd);
+    tokio::task::spawn_local(async move {
+        let checkout_plan = if let Some((root, level)) = lookup_meta {
+            let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let cancel_bg = cancel.clone();
+            let mut prep = tokio::task::spawn_blocking(move || {
+                crate::plan_runs::prepare_checkout_with_lookup(
+                    move || {
+                        crate::plan::pages::turns::checkout(&root, &cwd_for_bg).map(|checkout| {
+                            crate::plan_runs::CheckoutPlan {
+                                checkout: checkout.to_path_buf(),
+                                level,
+                                runner,
+                            }
+                        })
+                    },
+                    prep_deadline,
+                    &cancel_bg,
+                )
+            });
+            loop {
+                tokio::select! {
+                    res = &mut prep => break res.ok().flatten(),
+                    _ = tokio::time::sleep(Duration::from_millis(15)) => {
+                        let gone = weak.upgrade().is_none_or(|live| {
+                            let core = live.borrow();
+                            link.is_closing()
+                                || !core.links.iter().any(|l| Rc::ptr_eq(l, &link))
+                        });
+                        if gone {
+                            cancel.store(true, std::sync::atomic::Ordering::Release);
+                            // Always join `prep` so no detached writer can outlive adoption.
+                            break prep.await.ok().flatten();
+                        }
+                    }
+                }
+            }
+        } else {
+            None
+        };
+        let Some(live) = weak.upgrade() else {
+            return;
+        };
+        let mut core = live.borrow_mut();
+        // Do not adopt if the requesting shim connection disconnected or its
+        // shell terminal ended while preparation was in flight (Finding 17).
+        let requester_live = !link.is_closing() && core.links.iter().any(|l| Rc::ptr_eq(l, &link));
+        let terminal_live = effects::read(&mut core, |tx| tx.terminal(terminal))
+            .ok()
+            .flatten()
+            .is_some_and(|t| t.state == align52_proto::TerminalState::Running);
+        if !requester_live || !terminal_live {
+            return;
+        }
+        let Some(adapter) = crate::agents::live(&args.agent) else {
+            link.send(&call::SessionAdopt::reply(
+                call_id,
+                Err(Error::new(Code::Invalid, "This agent is unavailable.")),
+            ));
+            return;
+        };
+        let agent_id = args.agent.clone();
+        // Query ONLY the separately stored program string during adoption —
+        // never read the private `session-environment` file before admission.
+        let saved_via_hook = if agent_id == "agy" {
+            false
+        } else {
+            effects::read(&mut core, |tx| {
+                tx.adopted_terminal_program(terminal, &agent_id)
+            })
+            .ok()
+            .flatten()
+            .and_then(|program| crate::agents::judge(adapter, &program).ok())
+            .is_some_and(|words| {
+                let (_, cmd_words) = crate::agents::command_parts(&words);
+                let opts = crate::agents::instructions::scan_tokens(&agent_id, cmd_words);
+                let saved_batch = cfg!(windows)
+                    && cmd_words.first().is_some_and(|p| {
+                        crate::agents::instructions::is_windows_batch(std::path::Path::new(p))
+                    });
+                opts.sentence_option || saved_batch
+            })
+        };
+        let event = Event::Adopt {
+            session,
+            terminal,
+            agent: args.agent,
+            cwd: args.cwd,
+        };
+        if let Err(r) = effects::run(&mut core, event) {
+            let why = effects::refusal("session.adopt", r);
+            link.send(&call::SessionAdopt::reply(
+                call_id,
+                Err(why.unwrap_or_else(|| Error::new(Code::Conflict, "session.adopt repeated"))),
+            ));
+            return;
+        }
+        let board_level = checkout_plan
+            .as_ref()
+            .map_or(align52_proto::BoardLevel::Off, |plan| plan.level);
+        let kit_ready = core.kit_ready;
+        let fallback_sentence = if (typed_via_hook || saved_via_hook) && agent_id != "agy" {
+            (board_level != align52_proto::BoardLevel::Off)
+                .then(|| {
+                    let delivery = crate::plan_runs::delivery_for_kit(
+                        &agent_id,
+                        board_level,
+                        &data,
+                        kit_ready,
+                    );
+                    if agent_id == "claude" {
+                        // Plugin availability is confirmed on `session.full_permissions`;
+                        // until then use the path-free CLI-help sentence.
+                        delivery.sentence_without_plugin()
+                    } else {
+                        delivery.sentence
+                    }
+                })
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+        core.plan_runs
+            .record_board_fallback(session, fallback_sentence);
+        crate::terminal::watch(&mut core, terminal, session, adapter, false);
+        core.terminals.clear_resume(terminal);
+        crate::terminal::schedule_relaunch(&mut core);
+        core.shims.adopted.push(Adopted {
+            session,
+            link: link.clone(),
+            agent: agent_id,
+            level: board_level,
+            finalized: false,
+        });
+        link.send(&call::SessionAdopt::reply(call_id, Ok(session)));
+    });
+    None
+}
 
-    cx.core.plan_runs.adopt(session, brief.into());
-    cx.core.shims.adopted.push((session, cx.link.clone()));
-    Ok(session)
+pub(crate) fn full_permissions_call(
+    cx: &mut Cx,
+    args: align52_proto::FullPermissions,
+) -> Result<bool, Error> {
+    // Finalize the adopting shim's post-probe / post-budget board channel choice
+    // strictly once on the adopting connection before `Start` speaks (Decision B).
+    if let Some(entry) = cx
+        .core
+        .shims
+        .adopted
+        .iter_mut()
+        .find(|entry| Rc::ptr_eq(&entry.link, cx.link))
+        && !entry.finalized
+        && !cx.core.plan_runs.board_spoken.contains(&entry.session)
+    {
+        entry.finalized = true;
+        let session = entry.session;
+        let agent = entry.agent.clone();
+        let level = entry.level;
+        match args.board_via_hook {
+            Some(true) if agent != "agy" && level != align52_proto::BoardLevel::Off => {
+                let data = cx.core.terminals.data().to_owned();
+                let delivery =
+                    crate::plan_runs::delivery_for_kit(&agent, level, &data, cx.core.kit_ready);
+                let sentence = if agent == "claude" {
+                    if args.plugin_loaded == Some(true) && delivery.plugin_dir.is_some() {
+                        delivery.sentence
+                    } else {
+                        delivery.sentence_without_plugin()
+                    }
+                } else {
+                    delivery.sentence
+                };
+                cx.core
+                    .plan_runs
+                    .record_board_fallback(session, (!sentence.is_empty()).then_some(sentence));
+            }
+            Some(false) => {
+                cx.core.plan_runs.record_board_fallback(session, None);
+            }
+            _ => {}
+        }
+    }
+    full_permissions(cx.core)
 }
 
 pub(crate) fn full_permissions(core: &mut Core) -> Result<bool, Error> {
@@ -115,10 +316,10 @@ pub(crate) fn full_permissions(core: &mut Core) -> Result<bool, Error> {
 /// start recovers it as lost without binning its draft pages.
 pub fn left(core: &mut Core, link: &Rc<Link>) {
     let mut ended = Vec::new();
-    core.shims.adopted.retain(|(session, l)| {
-        let mine = Rc::ptr_eq(l, link);
+    core.shims.adopted.retain(|entry| {
+        let mine = Rc::ptr_eq(&entry.link, link);
         if mine {
-            ended.push(*session);
+            ended.push(entry.session);
         }
         !mine
     });
@@ -139,8 +340,41 @@ fn holder(core: &Core, session: SessionId) -> Option<Rc<Link>> {
     core.shims
         .adopted
         .iter()
-        .find(|(id, link)| *id == session && link.peer().is_some_and(|p| p.holds))
-        .map(|(_, link)| link.clone())
+        .find(|entry| entry.session == session && entry.link.peer().is_some_and(|p| p.holds))
+        .map(|entry| entry.link.clone())
+}
+
+pub(crate) async fn wait_for_prompt(
+    me: &std::rc::Weak<std::cell::RefCell<Core>>,
+    session: SessionId,
+) -> Result<(), String> {
+    let core = me.upgrade().ok_or(UNHELD)?;
+    let mut changes = core.borrow().shims.changed.subscribe();
+    if !crate::launch::prompt_blocked(&mut core.borrow_mut(), session)? {
+        return Ok(());
+    }
+    core.borrow_mut()
+        .prompt_waiting(session, true)
+        .map_err(|e| e.to_string())?;
+    drop(core);
+    let result = loop {
+        if changes.changed().await.is_err() {
+            break Err(UNHELD.to_owned());
+        }
+        let Some(core) = me.upgrade() else {
+            return Err(UNHELD.into());
+        };
+        match crate::launch::prompt_blocked(&mut core.borrow_mut(), session) {
+            Ok(true) => continue,
+            other => break other.map(|_| ()),
+        }
+    };
+    if let Some(core) = me.upgrade() {
+        core.borrow_mut()
+            .prompt_waiting(session, false)
+            .map_err(|e| e.to_string())?;
+    }
+    result
 }
 
 /// The device addresses a session, even when its terminal subsequently returns
@@ -169,34 +403,50 @@ pub fn give_page(cx: &mut Cx, args: align52_proto::GivePage) -> Option<align52_p
     };
     let (core, device, id) = (cx.core.me.clone(), cx.link.clone(), cx.id);
     tokio::task::spawn_local(async move {
+        let mut acquired = false;
         let send = async {
-            if let Some(link) = &shim {
-                let yes = link.call::<call::ShimHold>(&ShimHold {
-                    hold: true,
-                    stop: false,
-                });
-                if !matches!(
-                    tokio::time::timeout(ANSWER, yes).await,
-                    Ok(Ok(Outcome::Ok(_)))
-                ) {
-                    return Err(UNHELD.to_owned());
+            loop {
+                wait_for_prompt(&core, args.session_id).await?;
+                let live = core.upgrade().ok_or(UNHELD)?;
+                if let Some(link) = &shim {
+                    acquired = true;
+                    let yes = link.call::<call::ShimHold>(&ShimHold {
+                        hold: true,
+                        stop: false,
+                    });
+                    if !matches!(
+                        tokio::time::timeout(ANSWER, yes).await,
+                        Ok(Ok(Outcome::Ok(_)))
+                    ) {
+                        return Err(UNHELD.to_owned());
+                    }
                 }
+                if let Some(link) = &shim
+                    && crate::launch::prompt_blocked(&mut live.borrow_mut(), args.session_id)?
+                {
+                    link.call::<call::ShimHold>(&ShimHold {
+                        hold: false,
+                        stop: false,
+                    });
+                    acquired = false;
+                    continue;
+                }
+                let core = live;
+                let held = shim
+                    .as_ref()
+                    .map(|link| crate::launch::Holder(link.pid.get()));
+                let typing = crate::launch::send_to_prompt(
+                    &mut core.borrow_mut(),
+                    args.session_id,
+                    held.as_ref(),
+                    args.bracketed,
+                    |_| args.text,
+                )?;
+                break effects::written(typing, shim.is_some()).await;
             }
-            let core = core.upgrade().ok_or_else(|| UNHELD.to_owned())?;
-            let held = shim
-                .as_ref()
-                .map(|link| crate::launch::Holder(link.pid.get()));
-            let typing = crate::launch::send_to_prompt(
-                &mut core.borrow_mut(),
-                args.session_id,
-                held.as_ref(),
-                args.bracketed,
-                |_| args.text,
-            )?;
-            effects::written(typing, shim.is_some()).await
         }
         .await;
-        if let Some(link) = shim {
+        if acquired && let Some(link) = shim {
             link.call::<call::ShimHold>(&ShimHold {
                 hold: false,
                 stop: false,
@@ -259,17 +509,16 @@ pub fn deliver(core: &mut Core, d: Deliver) -> Option<Deliver> {
 /// state machine has ended (`thought.stop`). A shim that cannot be asked,
 /// having offered no `shim.hold`, leaves its agent running unobserved.
 pub fn stop(core: &mut Core, session: SessionId) {
-    let shim = core
-        .shims
-        .adopted
-        .iter()
-        .find(|(s, link)| *s == session && link.peer().is_some_and(|peer| peer.holds));
-    if let Some((_, link)) = shim {
+    let shim =
+        core.shims.adopted.iter().find(|entry| {
+            entry.session == session && entry.link.peer().is_some_and(|peer| peer.holds)
+        });
+    if let Some(entry) = shim {
         let stop = ShimHold {
             hold: false,
             stop: true,
         };
-        link.call::<call::ShimHold>(&stop);
+        entry.link.call::<call::ShimHold>(&stop);
     }
 }
 
@@ -354,4 +603,60 @@ pub fn fixture_shell(
         }
     }
     tx.commit().map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    use std::time::Instant;
+
+    /// Item 6 (Decision D): a single admission deadline captured when the shim's
+    /// request arrives spans BOTH checkout lookup and bounded lock wait, so time
+    /// spent in lookup shrinks the remaining lock wait instead of starting a
+    /// fresh 4-second allowance after lookup.
+    #[test]
+    fn r6_item_6_admission_deadline_carried_through_lookup_and_preparation() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::terminal::folder(std::fs::canonicalize(dir.path()).unwrap());
+        let arrived = Instant::now();
+        assert_eq!(
+            admission_prep_deadline(arrived).duration_since(arrived),
+            crate::roles::WAIT.saturating_sub(ADMISSION_PREP_MARGIN)
+        );
+
+        // Hold the exclusive folder lock on `root` for the whole call.
+        let held = crate::plan::open_folder_lock(&root).unwrap();
+        held.lock().unwrap();
+
+        // Simulate a 450ms lookup inside a 700ms remaining prep deadline.
+        // Because `prep_deadline` was taken at arrival BEFORE lookup, only ~250ms
+        // remains for the lock wait; total elapsed must stay well under 1000ms
+        // (whereas a fresh deadline after lookup would take 450ms + 700ms = 1150ms+).
+        let prep_deadline = arrived + Duration::from_millis(700);
+        let cancel = AtomicBool::new(false);
+        let checkout = root.clone();
+        let plan = crate::plan_runs::prepare_checkout_with_lookup(
+            move || {
+                std::thread::sleep(Duration::from_millis(450));
+                Some(crate::plan_runs::CheckoutPlan {
+                    checkout,
+                    level: align52_proto::BoardLevel::Mention,
+                    runner: false,
+                })
+            },
+            prep_deadline,
+            &cancel,
+        );
+        let elapsed = arrived.elapsed();
+        assert!(plan.is_some());
+        assert!(
+            elapsed >= Duration::from_millis(650) && elapsed < Duration::from_millis(1000),
+            "lock wait must use what remains of the arrival deadline after lookup (elapsed {elapsed:?})"
+        );
+        assert!(
+            !root.join(".align52/kit.css").exists(),
+            "expired bounded lock must skip writing .align52/kit.css"
+        );
+    }
 }

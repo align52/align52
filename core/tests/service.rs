@@ -112,7 +112,21 @@ fn the_handshake_picks_the_highest_shared_version() {
         // A core built with its test fixtures answers every call in the
         // table but those it makes itself.
         let answered = Name::ALL.iter().filter(|n| {
-            n.access() != Access::Ability
+            !matches!(
+                n.as_str(),
+                "remote.place_sandbox"
+                    | "remote.capture"
+                    | "remote.agent_capture"
+                    | "remote.terminal"
+                    | "remote.bind"
+                    | "remote.key_grant"
+                    | "remote.key_input"
+                    | "remote.key_output"
+                    | "remote.remove"
+                    | "remote.open"
+                    | "remote.page"
+            ) && !matches!(n.as_str(), "fs.list" | "fs.mkdir")
+                && n.access() != Access::Ability
                 && !matches!(
                     n.as_str(),
                     "thought.start"
@@ -291,6 +305,21 @@ fn each_caller_reaches_only_its_own_calls() {
     // An agent holds a token: it cannot end the core and every terminal in it.
     let now = || json!({ "when": "now" });
     assert_eq!(code(raw(&mut agent, "core.retire", now())), Code::Denied);
+    // It may ask for a sandbox (`align52 sandbox`) or read its project's
+    // sandbox diffs (`align52 sandbox diff`): the core answers why not here, as
+    // no project or agent session runs in its terminal.
+    assert_eq!(
+        code(raw(&mut agent, "session.sandbox", json!({}))),
+        Code::Invalid
+    );
+    assert_eq!(
+        code(raw(&mut agent, "session.sandbox_diff", json!({}))),
+        Code::Invalid
+    );
+    // An agent in a session can neither read the person's setup nor write one.
+    for setup_call in ["setup.plan", "setup.bring"] {
+        assert_eq!(code(raw(&mut agent, setup_call, json!({}))), Code::Denied);
+    }
     status(&mut agent);
 
     let wrong = Some(Auth::Session {
@@ -302,12 +331,12 @@ fn each_caller_reaches_only_its_own_calls() {
     );
 
     let mut host = core.device_as(DeviceId::mint(), 1, Some("host")).unwrap();
-    for token_call in [
-        "session.hook_prompt",
-        "session.event",
-        "session.hook_receipt",
-    ] {
+    for token_call in ["session.event", "session.sandbox", "session.sandbox_diff"] {
         assert_eq!(code(raw(&mut host, token_call, json!({}))), Code::Denied);
+    }
+    // The app's own window may: these arguments are only of the wrong shape.
+    for setup_call in ["setup.plan", "setup.bring"] {
+        assert_eq!(code(raw(&mut host, setup_call, json!({}))), Code::Invalid);
     }
 
     let mut nobody = core.anonymous();
@@ -318,6 +347,9 @@ fn each_caller_reaches_only_its_own_calls() {
     // With a version shared, retiring is a device's call; without one it
     // is anyone's (`without_a_shared_version_only_the_bootstrap_calls_work`).
     assert_eq!(code(raw(&mut nobody, "core.retire", now())), Code::Denied);
+    for setup_call in ["setup.plan", "setup.bring"] {
+        assert_eq!(code(raw(&mut nobody, setup_call, json!({}))), Code::Denied);
+    }
     status(&mut nobody);
     let mut core = core;
     host.call::<call::CoreRetire>(&Retire {
@@ -384,8 +416,14 @@ fn a_client_that_floods_calls_and_never_reads_is_dropped() {
 fn the_core_exits_after_the_idle_delay_and_stays_while_a_client_is_connected() {
     let data = Folder::new("tt");
     let delay = Duration::from_millis(300);
-    let mut core = Core::start_with(&data, &["--idle-ms", "300"]);
+    // Hold the admission lock through hello, just as client::admit does
+    // when it starts a core. A scheduler pause before hello must be safe.
+    let admission = std::fs::File::create(data.0.join("start.lock")).unwrap();
+    admission.lock().unwrap();
+    let mut core = Core::start_with(&data, &["--locked", "--idle-ms", "300"]);
+    std::thread::sleep(delay * 2);
     let mut c = core.anonymous();
+    drop(admission);
     // Elapsed time is what is being tested here, not a way to wait for an event.
     std::thread::sleep(delay * 3);
     assert!(core.running(), "the core left while a client was connected");
@@ -517,12 +555,20 @@ fn silent_connections_cannot_keep_a_client_out() {
 #[test]
 fn a_core_with_only_silent_connections_still_exits_when_idle() {
     let data = Folder::new("tt");
-    let mut core = Core::start_with(&data, &["--idle-ms", "300", "--hello-ms", "600000"]);
+    // Pin startup through the client's hello, just as client::admit does.
+    // The idle deadline can otherwise expire before this test is scheduled.
+    let admission = std::fs::File::create(data.0.join("start.lock")).unwrap();
+    admission.lock().unwrap();
+    let mut core = Core::start_with(
+        &data,
+        &["--locked", "--idle-ms", "300", "--hello-ms", "600000"],
+    );
     let mut c = core.anonymous();
     let silent: Vec<_> = (0..3)
         .map(|_| client::connect(&core.data).unwrap())
         .collect();
     status(&mut c);
+    drop(admission);
     drop(c);
     assert!(core.exit().success());
     drop(silent);

@@ -1,6 +1,6 @@
 // Rules 10 and 11, with Prism's values (plan, “Package 30”, point 7). Check every authored keyframe and
-// transition, then exercise the components with the OS and in-app motion controls. Styles move transform and
-// opacity only. A drawing's play may also let a line draw itself (stroke-dasharray), and nothing else.
+// transition, then exercise the components with the OS and in-app motion controls. Transform and opacity are
+// the defaults. The chart drawings and control state transitions below have narrower rules of their own.
 const assert = require('node:assert/strict');
 const engine = require('./check-browser.cjs');
 const { styles, files, source, finish } = require('./craft-source.cjs');
@@ -20,6 +20,43 @@ const WORK = [
 ];
 const endless = (d) => d.parent.selectors?.every((s) => WORK.some((w) => w.test(s.trim())));
 const LOOPS = ' (the two motions of work: a part of a work sign, [data-work=sign]; the crest of a shimmering word, [data-work=shimmer] or its own ::before)';
+// These controls interpolate between two real states. Keep the allowances on the
+// exact control or chart drawing so a new layout transition still needs review.
+const transitions = {
+  'workspace/session-controls.css': {
+    '.effort-point::before': ['background-color'],
+    '.effort-point > i': ['box-shadow'],
+  },
+  'workspace/statistics.css': {
+    '.st-tab .st-prow': ['background-color', 'box-shadow', 'color'],
+    '.st-tab .st-prow .st-go': ['background-color', 'box-shadow', 'color'],
+    '.st-seg button': ['background-color', 'box-shadow', 'color'],
+  },
+  'workspace/window.css': { '.session-fold': ['grid-template-rows'] },
+};
+// Revealing a raster through a clip preserves the size of each cell. The
+// SVG line draws along its length, and the live raster advances its mask.
+const chartFrames = {
+  'st-grow': ['clip-path'], 'st-up': ['clip-path'], 'st-draw': ['stroke-dashoffset'],
+  'st-tw': ['mask-position', '-webkit-mask-position'],
+};
+const liveChart = {
+  '.st-lane::after': 'st-np', '.st-blk.cur::after': 'st-sweep', '.st-ld i': 'st-ld',
+  '.st-mt .edge': 'st-blink', '.st-pbar.livetip::after': 'st-tw',
+  '.st-stacks.live .st-col.today .st-stk::after': 'st-tw',
+};
+function chartLoop(d, file) {
+  return file === 'workspace/statistics.css' && d.prop === 'animation' &&
+    d.parent.parent.name === 'media' && d.parent.parent.params === '(prefers-reduced-motion:no-preference)' &&
+    d.parent.selectors.every(s => liveChart[s] === d.value.split(/\s+/)[0]);
+}
+// Only the neighbouring board items slide into a drop gap during a drag.
+const gapItems = ':root:not([data-effects=still],[data-effects=off]) [data-ordering] :is(.pb-tile:not([data-lifted]),.pb-slot,.pb-bucket,.pb-topic,.pb-mini,.pb-fold-key)';
+function dropGap(d, file, property) {
+  return file === 'pages/board/board.css' && ['left', 'top'].includes(property) &&
+    d.parent.selector === gapItems && d.parent.parent.name === 'media' &&
+    /^\(prefers-reduced-motion:\s*no-preference\)$/.test(d.parent.parent.params);
+}
 function split(value) {
   return value.split(/,(?![^()]*\))/);
 }
@@ -27,16 +64,19 @@ function inspectCSS(css, file) {
   const problems = [];
   css.walkAtRules(/keyframes$/, (at) =>
     at.walkDecls((d) => {
-      if (!movable.has(d.prop)) problems.push(file + ' ' + at.params + ' moves ' + d.prop);
+      if (!movable.has(d.prop) && !(file === 'workspace/statistics.css' && chartFrames[at.params]?.includes(d.prop))) problems.push(file + ' ' + at.params + ' moves ' + d.prop);
     }),
   );
   css.walkDecls((d) => {
     if (d.prop === 'transition' || d.prop === 'transition-property') {
       for (const property of split(d.value).map((v) => v.trim().split(/\s/)[0])) {
-        if (!movable.has(property) && property !== 'none') problems.push(file + ' transition ' + property);
+        const scoped = d.parent.selectors?.every(s => transitions[file]?.[s]?.includes(property));
+        const settingsFold = file === 'workspace/settings.css' && d.parent.selector === '.settings-fold' &&
+          d.prop === 'transition' && d.value === 'grid-template-rows var(--t-settle-short) var(--ease)';
+        if (!movable.has(property) && property !== 'none' && !scoped && !settingsFold && !dropGap(d, file, property)) problems.push(file + ' transition ' + property);
       }
     }
-    if (/^animation/.test(d.prop) && /\binfinite\b/.test(d.value) && !endless(d)) problems.push(file + ' endless ' + d.value + LOOPS);
+    if (/^animation/.test(d.prop) && /\binfinite\b/.test(d.value) && !endless(d) && !chartLoop(d, file)) problems.push(file + ' endless ' + d.value + LOOPS);
   });
   return problems;
 }
@@ -58,6 +98,8 @@ async function main() {
       if (!src.includes('reduced') && !src.includes('prefers-reduced-motion') && !src.includes('motionAllowed'))
         issues.push(file + ' lacks a still path');
       for (const k of m[1].matchAll(/(?:\{|,)\s*(\w+)\s*:/g)) {
+        // A board leaf reveals its reading through a local clip. Its text and box stay at full size.
+        if (file === 'pages/board/leaf.tsx' && k[1] === 'clipPath') continue;
         if (!movable.has(k[1]) && !['offset', 'easing'].includes(k[1])) issues.push(file + ' moves ' + k[1]);
       }
     }
@@ -69,7 +111,7 @@ async function main() {
       .length,
     3,
   );
-  // A height is no exception: a transition or a keyframe of grid-template-rows fails wherever it stands.
+  // Only the clipped sidebar and Settings disclosures can transition their grid tracks.
   const rows = inspectCSS(postcss.parse('.fold-row{transition:grid-template-rows 1s}@keyframes y{to{grid-template-rows:1fr}}'), 'test');
   assert.equal(rows.length, 2, rows.join('\n'));
   // The two motions of work and nothing wider: a sign's part, a word's crest and its own ::before, as the craft
@@ -81,7 +123,23 @@ async function main() {
   const loops = inspectCSS(postcss.parse('.wrong{animation:b 1s infinite}[data-work=sign] .x{animation:b 1s infinite}[data-work=sign]::before{animation:b 1s infinite}[data-work=light]{animation:b 1s infinite}[data-work=signs]{animation:b 1s infinite}[data-working]{animation:b 1s infinite}.a[data-work=sign],.wrong{animation:b 1s infinite}.board-card[data-live]::before{animation:b 1s infinite}[data-sign=working]{animation:b 1s infinite}[data-work=shimmer]::after{animation:b 1s infinite}[data-work=light]::after{animation:b 1s infinite}[data-work=light]::before{animation:b 1s infinite}'), 'test');
   assert.equal(loops.length, 12, loops.join('\n'));
   assert.ok(loops.every((p) => p.includes('[data-work=sign]') && p.includes('[data-work=shimmer]')), loops.join('\n'));
+  const board = css => inspectCSS(postcss.parse(css), 'pages/board/board.css');
+  assert.equal(board(gapItems + '{transition:top 1s}').length, 1);
+  assert.equal(board('@media (prefers-reduced-motion:no-preference){.pb-tile{transition:left 1s}}').length, 1);
+  const scoped = (css, file) => inspectCSS(postcss.parse(css), 'workspace/' + file + '.css');
+  assert.equal(scoped('.session-fold{transition:grid-template-rows 1s}', 'window').length, 0);
+  assert.equal(scoped('.session-fold,.other{transition:grid-template-rows 1s}', 'window').length, 1);
+  const fold = '{transition:grid-template-rows var(--t-settle-short) var(--ease)}';
+  assert.equal(scoped('.settings-fold' + fold, 'settings').length, 0);
+  assert.equal(scoped('.settings-fold,.other' + fold, 'settings').length, 1);
+  assert.equal(scoped('.settings-fold{transition:grid-template-rows 1s}', 'settings').length, 1);
+  assert.equal(scoped('@keyframes session-agent{to{filter:brightness(1)}}', 'session-controls').length, 1);
+  assert.equal(scoped('.terminal-find,.other{transition:width 1s}', 'window').length, 1);
+  assert.equal(scoped('@keyframes st-grow{from{width:0}}', 'statistics').length, 1);
+  assert.equal(scoped('.st-lane::after{animation:st-np 1s infinite}', 'statistics').length, 1);
+  assert.equal(scoped('@media (prefers-reduced-motion:no-preference){.st-lane::after{animation:other 1s infinite}}', 'statistics').length, 1);
   finish('Motion properties', issues, keyframes + ' keyframes');
+  if (process.argv.includes('--static')) return;
   const example = await specimen(),
     browser = await engine.launch();
   try {
@@ -110,7 +168,7 @@ async function main() {
     for (const still of ['full', 'os', 'app']) {
       await page.emulateMedia({ reducedMotion: still === 'os' ? 'reduce' : 'no-preference' });
       await page.evaluate((s) => (document.documentElement.dataset.effects = s === 'app' ? 'still' : 'full'), still);
-      for (const name of [...signs, 'needs-you', 'failed']) {
+      for (const name of [...signs, 'failed']) {
         await show(name);
         await page.clock.runFor(name.startsWith('loading') ? 1120 : 32);
         const animations = await names();

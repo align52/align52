@@ -11,10 +11,10 @@ mod common;
 use align52_core::client;
 use align52_proto::call::{self, Call, Code};
 use align52_proto::{
-    AddProject, AnswerQuestion, Auth, CallId, Capture, Changes, Control, DetectAgents, DeviceId,
-    Empty, Hello, Hint, Isolate, Place, PrefPatch, ProjectId, ProjectPatch, Put, PutTarget,
-    QuestionSource, QuestionState, Ref, Register, Response, Role, Route, Secret, SessionId,
-    StartTerminal, Status, Subscribe, TerminalId, ThoughtId, VERSION, Versions,
+    AddProject, Auth, CallId, Capture, Changes, Control, DetectAgents, DeviceId, Empty, Hello,
+    Hint, Isolate, Place, PrefPatch, ProjectId, ProjectPatch, Put, PutTarget, QuestionSource,
+    QuestionState, Ref, Register, Role, Route, Secret, SessionId, StartTerminal, Status, Subscribe,
+    TerminalId, ThoughtId, VERSION, Versions,
 };
 use common::*;
 use serde_json::{Map, Value, json};
@@ -24,16 +24,11 @@ use std::process::Command;
 use std::time::Duration;
 
 /// The calls only this build has.
-const NEWER: [&str; 9] = [
+const NEWER: [&str; 4] = [
     "route.guess",
     "route.preview",
     "placings.count",
     "placings.clear",
-    "chatgpt.sign_in",
-    "chatgpt.sign_out",
-    "own_model.set",
-    "own_model.remove",
-    "own_model.list",
 ];
 
 fn patience() -> Duration {
@@ -234,11 +229,10 @@ fn this_builds_page_runs_every_step_of_a_task_on_an_earlier_core() {
         (row.source, row.state, row.thought_id),
         (QuestionSource::Agent, QuestionState::Open, Some(t2))
     );
-    let answer = AnswerQuestion {
-        id: q,
-        response: Response::Affirm,
-    };
-    s.w.ok::<call::QuestionAnswer>(&answer);
+    assert!(matches!(
+        s.w.raw("question.answer", json!({ "id": q, "kind": "affirm" })),
+        align52_proto::Outcome::Ok(_)
+    ));
     agent.until("answer:yes");
     agent.line("event:turn_finished:Horn sounded.");
     s.w.until("it is done", |m| m.status(t2) == Status::Done);

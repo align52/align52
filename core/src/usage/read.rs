@@ -738,6 +738,7 @@ pub fn codex_limits(limits: &Value, read: Time) -> (Option<String>, Vec<UsageLim
             state: LimitState::Used { percent, resets },
             read,
             source: LimitSource::Rollout,
+            elsewhere: None,
         });
     }
     if !out.is_empty() {
@@ -749,6 +750,7 @@ pub fn codex_limits(limits: &Value, read: Time) -> (Option<String>, Vec<UsageLim
                     state: LimitState::Absent,
                     read,
                     source: LimitSource::Rollout,
+                    elsewhere: None,
                 });
             }
         }

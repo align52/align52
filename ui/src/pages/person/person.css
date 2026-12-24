@@ -1,10 +1,96 @@
 .person-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp2); }
 .person-still-pane { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; width: 100%; height: 100%; min-width: 0; }
-.person-declared { max-height: var(--kit-thumb-h); overflow: auto; }
+.person-declared { max-height: var(--kit-thumb-h); overflow: auto; border-top: var(--hairline) solid var(--line); background: var(--bg); }
 .person-still { position: relative; width: 100%; height: 100%; min-width: 0; overflow: hidden; }
 .person-still > iframe { display: block; width: 100%; height: 100%; border: 0; }
-.person-sketch[open] { position:fixed; inset:var(--sp5); margin:0; width:auto; height:auto; max-width:none; max-height:none; padding:0; display:flex; flex-direction:column; background:var(--craft-fill); color:var(--fg); border:0; border-radius:var(--craft-radius); box-shadow:var(--dialog-depth); overflow:hidden; }
-.person-sketch::backdrop { background:var(--scrim); }
-.person-sketch header { display:flex; align-items:center; flex-wrap:wrap; gap:var(--sp2); padding:var(--sp3); }
-.person-sketch header > .kit-dither-field { flex:1; min-width:12ch; }
-.person-sketch header .person-actions { margin-inline-start:auto; }
+
+/* ── Answering overlays over the still (never alters the still iframe) ──────────────────── */
+.person-part { position: absolute; pointer-events: auto; z-index: var(--layer-row); }
+.person-part[data-pointed] { z-index: var(--layer-bar); }
+.person-part[data-editing] { z-index: var(--layer-menu); }
+.person-part-scrim { position: absolute; inset: 0; pointer-events: none; background: color-mix(in srgb, var(--bg) 48%, transparent); }
+.person-part-wash { position: absolute; inset: 0; pointer-events: none; background: var(--hover); }
+.person-part-focus { position: absolute; inset: 0; padding: 0; border: 0; background: transparent; pointer-events: none; }
+.person-part-focus:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+
+.person-part-rail { position: absolute; inset-block: 0; left: var(--sp2); right: var(--sp2); display: flex; align-items: center; justify-content: flex-end; gap: var(--sp2); pointer-events: none; }
+.person-part-actions { display: flex; align-items: center; gap: var(--sp2); flex: none; pointer-events: auto; }
+.person-part-chooser { display: flex; align-items: center; gap: var(--sp1); flex: none; }
+.person-part-chooser .kit-key[data-mark-meaning=keep] > .i { color: var(--patina); opacity: 1; }
+.person-part-chooser .kit-key[data-mark-meaning=neutral] > .i { color: var(--lit-ice); opacity: 1; }
+
+.person-part-status { display: inline-flex; align-items: center; gap: var(--compact-gap); min-width: 92px; height: var(--action-h); padding: 0 var(--sp2); border: 0; background: transparent; font: var(--f-label); color: var(--fg); white-space: nowrap; pointer-events: auto; flex: none; }
+.person-part-status > .i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8px; stroke-linecap: round; stroke-linejoin: round; }
+.person-part-status[data-meaning=keep] > .i { color: var(--patina); }
+.person-part-status[data-meaning=drop] { color: var(--fg2); }
+.person-part-status[data-meaning=neutral] > .i { color: var(--lit-ice); }
+.person-part-status[data-meaning=open] { color: var(--asks); }
+.person-open-mark { display: inline-grid; place-items: center; width: 16px; font: var(--f-code); color: var(--asks); }
+.person-part-status-key { cursor: pointer; border-radius: var(--r-key); }
+.person-part-status-key:hover { background: var(--hover); }
+.person-part-status-key:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* ── Attached sketch previews on a part ─────────────────────────────────────────────────── */
+.person-part-sketch-thumb { position: absolute; padding: 0; border: 0; background: var(--bg); pointer-events: auto; cursor: pointer; overflow: hidden; }
+.person-part-sketch-thumb > svg { display: block; width: 100%; height: 100%; }
+.person-part-sketch-thumb:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.person-part-sketch-inline { width: 88px; height: 34px; padding: 0; border: 0; background: var(--craft-well); pointer-events: auto; cursor: pointer; flex: none; overflow: hidden; }
+.person-part-sketch-inline > svg { display: block; width: 100%; height: 100%; }
+.person-part-sketch-inline:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* ── Remarks on parts: flat rows between hairlines ──────────────────────────────────────── */
+.person-remark-author { display: inline-flex; align-items: center; gap: var(--compact-gap); flex: none; font: var(--f-small); color: var(--fg2); white-space: nowrap; }
+.person-remark-author > .i { width: 14px; height: 14px; flex: none; fill: none; stroke: var(--fg); stroke-width: 1.5px; stroke-linecap: round; stroke-linejoin: round; }
+
+.person-remark-read { display: inline-flex; align-items: baseline; gap: var(--sp2); padding: var(--sp1) var(--sp2); border: 0; background: var(--bg); color: var(--fg); text-align: left; pointer-events: auto; cursor: pointer; min-width: 0; max-width: 460px; }
+.person-remark-inline { flex: 0 1 auto; max-width: min(380px, 42%); }
+.person-part[data-pointed] .person-remark-inline { background: color-mix(in srgb, var(--bg) 93.5%, rgb(var(--light-rgb)) 6.5%); }
+.person-remark-read:hover { background: var(--hover); }
+.person-remark-read:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.person-remark-quote { font: var(--f-reading); color: var(--fg); overflow: hidden; white-space: nowrap; min-width: 0; }
+
+.person-remark-bottom { position: absolute; left: 0; right: 0; bottom: 0; max-width: none; border-top: var(--hairline) solid var(--line); padding: var(--sp1) var(--sp3); }
+.person-remark-declared { display: flex; max-width: none; width: 100%; padding: var(--sp1) var(--sp4) var(--sp2); }
+
+.person-remark-editor { display: flex; align-items: center; gap: var(--sp2); pointer-events: auto; }
+.person-remark-editor > .kit-field-box { flex: 1; min-width: 0; }
+.person-remark-editor-rail { flex: 0 1 460px; width: clamp(280px, 48%, 460px); max-width: calc(100% - 108px); min-width: 0; padding: var(--sp1) var(--sp2); background: color-mix(in srgb, var(--bg) 93.5%, rgb(var(--light-rgb)) 6.5%); }
+.person-remark-editor-rail[data-unmarked] { width: clamp(280px, 54%, 520px); max-width: 100%; }
+.person-remark-editor-bottom { position: absolute; left: 0; right: 0; bottom: 0; z-index: var(--layer-bar); padding: var(--sp1) var(--sp3); background: var(--bg); border-top: var(--hairline) solid var(--line); }
+.person-remark-editor-snap { position: absolute; z-index: var(--layer-bar); padding: var(--sp1) var(--sp3); background: var(--bg); border-top: var(--hairline) solid var(--line); border-bottom: var(--hairline) solid var(--line2); box-sizing: border-box; }
+.person-remark-editor-inline { padding: var(--sp2) var(--sp3); background: var(--bg); border-top: var(--hairline) solid var(--line); }
+
+/* ── Unplaced declared parts strip ──────────────────────────────────────────────────────── */
+.person-declared-row { border-top: var(--hairline) solid var(--line); }
+.person-declared-row:first-child { border-top: 0; }
+.person-declared-row[data-meaning=drop] .person-declared-name { color: var(--fg2); text-decoration: line-through; }
+.person-declared-line { display: flex; align-items: center; justify-content: space-between; gap: var(--sp3); padding: var(--sp2) var(--sp4); min-height: var(--action-h); }
+.person-declared-name { font: var(--f-label); color: var(--fg); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ── Whole-page remark & sketch strip beneath the page head ─────────────────────────────── */
+.page-whole-answer { display: flex; flex-direction: column; background: var(--bg); border-bottom: var(--hairline) solid var(--line); }
+.page-whole-answer-row { display: flex; align-items: center; gap: var(--sp3); padding: var(--sp2) var(--sp4); min-height: calc(var(--action-h) + var(--sp2)); }
+.page-whole-answer-row > .kit-field-box { flex: 1; min-width: 0; }
+.page-whole-answer-row > .person-remark-read { flex: 1; max-width: none; padding-inline: 0; }
+.page-whole-sketch-preview { display: inline-flex; align-items: center; gap: var(--sp2); flex: none; margin-left: auto; }
+.page-whole-sketch-thumb { width: 88px; height: 34px; padding: 0; border: 0; background: var(--craft-well); cursor: pointer; overflow: hidden; flex: none; }
+.page-whole-sketch-thumb > svg { display: block; width: 100%; height: 100%; }
+.page-whole-sketch-thumb:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* ── Sketch dialog (standalone board sketch + part/page answer sketch) ──────────────────── */
+.person-sketch[open] { position: fixed; inset: var(--sp5); margin: 0; width: auto; height: auto; max-width: none; max-height: none; padding: 0; display: flex; flex-direction: column; color: var(--fg); border: var(--edge-w) solid transparent; background: linear-gradient(var(--pane), var(--pane)) padding-box, var(--action-surface-edge) border-box; border-radius: var(--r-sheet); box-shadow: var(--sheet-shadow); overflow: hidden; }
+.person-sketch::backdrop { background: var(--scrim); }
+.person-sketch header { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp2); padding: var(--sp3); }
+.person-sketch header > .kit-dither-field { flex: 1; min-width: 12ch; }
+.person-sketch header .person-actions { margin-inline-start: auto; }
+.person-sketch-title { display: inline-flex; align-items: center; gap: var(--sp2); min-width: 0; }
+.person-sketch-title > .i { width: 16px; height: 16px; flex: none; fill: none; stroke: var(--fg2); stroke-width: 1.5px; stroke-linecap: round; stroke-linejoin: round; }
+.person-sketch-title > strong { font: var(--f-title); color: var(--fg); white-space: nowrap; }
+.person-sketch-file { font: var(--f-code); color: var(--fg2); white-space: nowrap; }
+.person-sketch-error { padding: 0 var(--sp3) var(--sp2); font: var(--f-small); color: var(--fail); }
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-effects=still],[data-effects=off]) .person-part-actions {
+    transition: opacity var(--t-switch) var(--ease-out);
+  }
+}

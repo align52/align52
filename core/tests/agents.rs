@@ -21,8 +21,8 @@ use std::process::{Command, Stdio};
 use align52_core::agents::{self, Heard, Run};
 use align52_proto::call;
 use align52_proto::{
-    Agents, Answer, Ask, Capture, DetectAgents, Event, Mode, PrefPatch, Put, PutTarget,
-    QuestionKind, Response, SessionEvent, SessionId, Status, Time,
+    Agents, Capture, DetectAgents, Event, Mode, QuestionSource, QuestionState, SessionEvent,
+    SessionId, Status,
 };
 use common::*;
 use serde_json::{Value, json};
@@ -56,25 +56,6 @@ fn event(agent: &str, name: &str) -> SessionEvent {
     }
 }
 
-fn waits(agent: &str, name: &str) -> Ask {
-    match heard(agent, &payload(agent, name)) {
-        Some(Heard::Wait(ask)) => ask,
-        other => panic!("{agent} {name}: {other:?}"),
-    }
-}
-
-fn reply(agent: &str, bytes: &[u8], response: Response) -> Option<Value> {
-    let answer = Answer {
-        response,
-        device_id: None,
-        created: Time::ZERO,
-        delivered: None,
-    };
-    let adapter = agents::find(agent).unwrap();
-    let out = adapter.reply(&[], bytes, &answer)?;
-    Some(serde_json::from_str(&out).unwrap())
-}
-
 const SESSION: &str = "00000000-0000-4000-8000-000000000001";
 const TURN: &str = "00000000-0000-4000-8000-000000000002";
 /// A session of the core, whose id a new Claude Code run takes.
@@ -102,28 +83,16 @@ fn claude_hooks_map_to_the_one_vocabulary() {
     assert!(prompt.starts_with("First use the AskUserQuestion tool"));
     assert_eq!(started.id, format!("UserPromptSubmit:{TURN}"));
 
-    // Its permission request asks; the tool's own hooks only report.
+    // Its permission request reports a question at once; no hook waits.
     assert!(heard("claude", &payload("claude", "pre-tool-use-question")).is_none());
-    let asked = waits("claude", "permission-request-question");
-    assert_eq!(asked.prompt, "Which color do you prefer?");
-    assert_eq!(
-        asked.kind,
-        QuestionKind::Choice {
-            choices: vec!["Red".into(), "Blue".into()]
-        }
-    );
-    assert_eq!(
-        asked.detail.as_deref(),
-        Some("Red: Choose red.\nBlue: Choose blue.")
-    );
+    let asked = event("claude", "permission-request-question");
+    let Event::Question { question } = asked.event else {
+        panic!("{asked:?}");
+    };
+    assert_eq!(question.prompt, "Which color do you prefer?");
+    assert_eq!(question.source, None);
     let went_on = event("claude", "post-tool-use-question");
-    assert_eq!(
-        went_on.event,
-        Event::Continued {
-            request: Some(asked.request.clone())
-        },
-        "names the question its hook may still wait on"
-    );
+    assert_eq!(went_on.event, Event::Continued);
 
     let activity = event("claude", "pre-tool-use-bash");
     assert_eq!(
@@ -132,24 +101,23 @@ fn claude_hooks_map_to_the_one_vocabulary() {
             text: "Bash: Write trial text to trial.txt".into()
         }
     );
-    let permission = waits("claude", "permission-request-bash");
-    assert_eq!(permission.kind, QuestionKind::Confirm);
+    let permission = event("claude", "permission-request-bash");
+    let Event::Question { question: perm } = permission.event else {
+        panic!("{permission:?}");
+    };
+    assert_eq!(perm.source, Some(QuestionSource::Permission));
     assert_eq!(
-        permission.prompt,
+        perm.prompt,
         "Claude Code asks to run echo trial > trial.txt"
     );
     assert!(
-        permission
-            .detail
-            .unwrap()
-            .contains("\"command\": \"echo trial > trial.txt\"")
-    );
-    assert!(
-        permission
-            .request
+        perm.request
             .starts_with(&format!("PermissionRequest:{TURN}:"))
     );
-    assert!(heard("claude", &payload("claude", "post-tool-use-bash")).is_none());
+    assert_eq!(
+        event("claude", "post-tool-use-bash").event,
+        Event::Continued
+    );
     // Its own hook asked already.
     assert!(heard("claude", &payload("claude", "notification-permission")).is_none());
 
@@ -208,10 +176,8 @@ fn claude_payloads_name_their_ids_sub_agents_and_failures() {
     let Event::Question { question } = elicited.event else {
         panic!()
     };
-    assert_eq!(
-        (question.kind, question.prompt.as_str()),
-        (QuestionKind::Text, "Pick a repository")
-    );
+    assert_eq!(question.prompt.as_str(), "Pick a repository");
+    assert_eq!(question.source, None);
     // Nothing the core keeps, and nothing that disturbs the tool.
     for name in ["SessionEnd", "SubagentStop", "PreCompact", "NoSuchHook"] {
         let other = changed("claude", "stop", json!({ "hook_event_name": name }));
@@ -221,53 +187,6 @@ fn claude_payloads_name_their_ids_sub_agents_and_failures() {
     let claude = agents::find("claude").unwrap();
     assert!(claude.event(&[], b"not json").is_err());
     assert!(claude.event(&[], b"[1]").is_err());
-}
-
-#[test]
-fn claude_hooks_decide_in_its_own_format() {
-    let bash = payload("claude", "permission-request-bash");
-    let decision = |response| reply("claude", &bash, response).unwrap();
-    assert_eq!(
-        decision(Response::Affirm),
-        json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest",
-                "decision": { "behavior": "allow" } } })
-    );
-    assert_eq!(
-        decision(Response::Deny)["hookSpecificOutput"]["decision"]["behavior"],
-        "deny"
-    );
-    // A text answer is "no, and do this instead".
-    assert_eq!(
-        decision(Response::Text {
-            text: "Use a temp file.".into()
-        })["hookSpecificOutput"]["decision"],
-        json!({ "behavior": "deny", "message": "Use a temp file." })
-    );
-    assert!(reply("claude", &bash, Response::Terminal).is_none());
-
-    // A question is answered by allowing it with its answers.
-    let question = payload("claude", "permission-request-question");
-    let input: Value = serde_json::from_slice::<Value>(&question).unwrap()["tool_input"].clone();
-    for (response, said) in [
-        (Response::Choice { choice: 1 }, "Blue"),
-        (
-            Response::Text {
-                text: "Otter".into(),
-            },
-            "Otter",
-        ),
-    ] {
-        let out = reply("claude", &question, response).unwrap();
-        let decision = &out["hookSpecificOutput"]["decision"];
-        assert_eq!(decision["behavior"], "allow");
-        assert_eq!(decision["updatedInput"]["questions"], input["questions"]);
-        assert_eq!(
-            decision["updatedInput"]["answers"],
-            json!({ "Which color do you prefer?": said })
-        );
-    }
-    // Only a permission request is answered.
-    assert!(reply("claude", &payload("claude", "stop"), Response::Affirm).is_none());
 }
 
 #[test]
@@ -286,21 +205,16 @@ fn codex_hooks_map_to_the_one_vocabulary() {
     ));
     assert_eq!(started.id, format!("UserPromptSubmit:{TURN}"));
 
-    // request_user_input is shown, and answered in the terminal.
+    // request_user_input is noticed, and answered in the terminal.
     let asked = event("codex", "pre-tool-use-question");
     let Event::Question { question } = &asked.event else {
         panic!("{asked:?}")
     };
     assert_eq!(question.prompt, "Which color do you prefer?");
-    assert_eq!(
-        question.kind,
-        QuestionKind::Choice {
-            choices: vec!["Red".into(), "Blue".into()]
-        }
-    );
+    assert_eq!(question.source, None);
     assert_eq!(
         event("codex", "post-tool-use-question").event,
-        Event::Continued { request: None }
+        Event::Continued
     );
 
     assert_eq!(
@@ -309,13 +223,13 @@ fn codex_hooks_map_to_the_one_vocabulary() {
             text: "Bash: echo trial > trial.txt".into()
         }
     );
-    let permission = waits("codex", "permission-request-bash");
-    assert_eq!(permission.kind, QuestionKind::Confirm);
-    assert_eq!(
-        permission.prompt,
-        "Codex asks to run echo trial > trial.txt"
-    );
-    assert!(heard("codex", &payload("codex", "post-tool-use-bash")).is_none());
+    let permission = event("codex", "permission-request-bash");
+    let Event::Question { question: perm } = permission.event else {
+        panic!("{permission:?}")
+    };
+    assert_eq!(perm.source, Some(QuestionSource::Permission));
+    assert_eq!(perm.prompt, "Codex asks to run echo trial > trial.txt");
+    assert_eq!(event("codex", "post-tool-use-bash").event, Event::Continued);
 
     let finished = event("codex", "stop");
     assert_eq!(
@@ -342,19 +256,6 @@ fn codex_hooks_map_to_the_one_vocabulary() {
     }
 }
 
-#[test]
-fn codex_hooks_decide_in_its_own_format() {
-    let bash = payload("codex", "permission-request-bash");
-    assert_eq!(
-        reply("codex", &bash, Response::Affirm).unwrap(),
-        json!({ "hookSpecificOutput": { "hookEventName": "PermissionRequest",
-                "decision": { "behavior": "allow" } } })
-    );
-    let denied = reply("codex", &bash, Response::Deny).unwrap();
-    assert_eq!(denied["hookSpecificOutput"]["decision"]["behavior"], "deny");
-    assert!(reply("codex", &bash, Response::Terminal).is_none());
-}
-
 fn run<'a>(prompt: &'a str, model: Option<&'a str>, resume: Option<&'a str>) -> Run<'a> {
     Run {
         session: SessionId::try_from(uuid(RUN)).unwrap(),
@@ -362,6 +263,7 @@ fn run<'a>(prompt: &'a str, model: Option<&'a str>, resume: Option<&'a str>) -> 
         prompt,
         words: None,
         model,
+        effort: None,
         resume,
         hook: Path::new("/opt/align52/align52"),
         home: Path::new("/data/agents/x"),
@@ -372,6 +274,39 @@ fn run<'a>(prompt: &'a str, model: Option<&'a str>, resume: Option<&'a str>) -> 
 
 fn uuid(text: &str) -> align52_proto::Uuid {
     text.parse().unwrap()
+}
+
+#[test]
+fn interactive_start_keeps_one_literal_message_after_the_launch_options() {
+    let prompts = [
+        "--model".into(),
+        "--yolo".into(),
+        "-y".into(),
+        "--".into(),
+        "@file".into(),
+        " \"雪\" 'Grüße'\nnext ".into(),
+        "é".repeat(20_000),
+    ];
+    for id in ["codex", "claude", "pi", "opencode", "agy"] {
+        let agent = agents::find(id).unwrap();
+        assert!(agent.accepts_initial_prompt());
+        let options = agent.launch(&run("", Some("model"), None));
+        for text in &prompts {
+            let argv = agent.launch(&run(text, Some("model"), None));
+            let args = argv.strip_prefix(options.as_slice()).unwrap();
+            match id {
+                "codex" | "claude" => assert_eq!(args, ["--", text]),
+                "agy" => assert_eq!(args, [format!("--prompt-interactive={text}")]),
+                "opencode" => assert_eq!(args, [format!("--prompt={text}")]),
+                "pi" if text.starts_with(['-', '@']) => {
+                    assert_eq!(args, [format!(" {text}")]);
+                    assert!(agent.launch_environment(&run(text, None, None)).iter()
+                        .any(|(key, value)| *key == "ALIGN52_PI_ESCAPED_PROMPT" && value == "1"));
+                }
+                _ => assert_eq!(args, [text.as_str()]),
+            }
+        }
+    }
 }
 
 #[test]
@@ -389,13 +324,17 @@ fn claude_runs_with_its_hooks_its_id_and_own_permissions() {
         stop["command"],
         format!("{} hook claude", quoted("/opt/align52/align52"))
     );
-    assert_eq!(hooks["PermissionRequest"][0]["hooks"][0]["timeout"], 600);
+    assert_eq!(hooks["PermissionRequest"][0]["hooks"][0]["timeout"], 30);
     // A resumed run continues the conversation, with the model it had.
     let argv = claude.launch(&run("Go on", Some("sonnet"), Some("abc")));
     let rest: Vec<&str> = argv.iter().map(String::as_str).collect();
     assert_eq!(rest[0], "claude");
     assert_eq!(rest[3..], ["--resume", "abc", "--", "Go on"]);
-    assert!(claude.probe(Path::new("/x"), Path::new("/y")).is_none());
+    assert!(
+        claude
+            .probe(Path::new("/x"), Path::new("/y"), None)
+            .is_none()
+    );
 }
 
 /// `exe` as the adapters quote it for the shell that runs a hook command.
@@ -422,17 +361,8 @@ fn codex_runs_trusted_with_its_hooks_after_a_probe() {
     let codex = agents::find("codex").unwrap();
     let argv = codex.launch(&run("Fix it", Some("o3"), None));
     let rest: Vec<&str> = argv.iter().map(String::as_str).collect();
-    assert_eq!(
-        rest[..6],
-        [
-            "codex",
-            "--no-daemon",
-            "-c",
-            r#"projects={"/tmp/project"={trust_level="trusted"}}"#,
-            "--model",
-            "o3"
-        ]
-    );
+    assert_eq!(rest[..4], ["codex", "--no-daemon", "--model", "o3"]);
+    assert!(!rest.iter().any(|a| a.starts_with("projects=")));
     assert_eq!(rest[rest.len() - 2..], ["--", "Fix it"]);
     let hooks: Vec<&str> = (rest.iter())
         .filter(|a| a.starts_with("hooks."))
@@ -442,7 +372,7 @@ fn codex_runs_trusted_with_its_hooks_after_a_probe() {
     assert_eq!(
         hooks[4],
         format!(
-            "hooks.PermissionRequest=[{{hooks=[{{type=\"command\",command={},timeout=600}}]}}]",
+            "hooks.PermissionRequest=[{{hooks=[{{type=\"command\",command={},timeout=30}}]}}]",
             json!(format!("{} hook codex", quoted("/opt/align52/align52")))
         )
     );
@@ -457,9 +387,10 @@ fn codex_runs_trusted_with_its_hooks_after_a_probe() {
     // The probe asks the app server about the same hooks, and trusts
     // exactly those, with the hashes it gives, plus any the person trusted.
     let probe = codex
-        .probe(Path::new("/tmp/align52"), Path::new("/tmp/project"))
+        .probe(Path::new("/tmp/align52"), Path::new("/tmp/project"), None)
         .unwrap();
     assert_eq!(probe.argv[0], "codex");
+    assert!(!probe.argv.iter().any(|a| a.starts_with("projects=")));
     assert_eq!(
         probe.argv[probe.argv.len() - 3..],
         ["app-server", "--listen", "stdio://"]
@@ -494,7 +425,7 @@ fn codex_runs_trusted_with_its_hooks_after_a_probe() {
     untrusted["key"] = "/tmp/project/.codex/config.toml:stop:0:0".into();
     untrusted["trustStatus"] = "untrusted".into();
     hooks.extend([own, untrusted]);
-    let probe = codex.probe(Path::new("/tmp/align52"), Path::new("/tmp/project"));
+    let probe = codex.probe(Path::new("/tmp/align52"), Path::new("/tmp/project"), None);
     let mut read = probe.unwrap().read;
     let refused = read(&listed.to_string()).unwrap().unwrap_err();
     assert_eq!(
@@ -504,7 +435,7 @@ fn codex_runs_trusted_with_its_hooks_after_a_probe() {
     let hooks = listed["result"]["data"][0]["hooks"].as_array_mut().unwrap();
     let list: Value = serde_json::from_str(&recorded_hooks()).unwrap();
     hooks.push(list["result"]["data"][0]["hooks"][6].clone());
-    let probe = codex.probe(Path::new("/tmp/align52"), Path::new("/tmp/project"));
+    let probe = codex.probe(Path::new("/tmp/align52"), Path::new("/tmp/project"), None);
     let mut read = probe.unwrap().read;
     let state = read(&listed.to_string()).unwrap().unwrap()[1].clone();
     assert!(
@@ -516,11 +447,59 @@ fn codex_runs_trusted_with_its_hooks_after_a_probe() {
         "nothing else is trusted"
     );
     let error = r#"{"id":2,"error":{"code":-32601,"message":"no such method"}}"#;
-    let mut read = codex.probe(Path::new("/x"), Path::new("/y")).unwrap().read;
+    let mut read = codex
+        .probe(Path::new("/x"), Path::new("/y"), None)
+        .unwrap()
+        .read;
     assert_eq!(
         read(error).unwrap().unwrap_err(),
         "Codex did not list its hooks: no such method"
     );
+}
+
+#[test]
+fn codex_trusts_only_align52s_four_project_board_handlers() {
+    let cwd = Path::new("/tmp/project");
+    let mut list: Value = serde_json::from_str(&recorded_hooks()).unwrap();
+    let hooks = list["result"]["data"][0]["hooks"].as_array_mut().unwrap();
+    let command = if cfg!(windows) {
+        r#"if defined ALIGN52_TOKEN if defined ALIGN52_PAGES_EXE "%ALIGN52_PAGES_EXE%" hook codex pages"#
+    } else {
+        r#"if [ -n "${ALIGN52_TOKEN:-}" ] && [ -n "${ALIGN52_PAGES_EXE:-}" ]; then "$ALIGN52_PAGES_EXE" hook codex pages; fi"#
+    };
+    for (event, matcher) in [
+        ("userPromptSubmit", None),
+        ("preToolUse", Some("exec_command")),
+        ("postToolUse", None),
+        ("stop", None),
+    ] {
+        let board = json!({
+            "key":format!("board-{event}"), "currentHash":format!("hash-{event}"),
+            "source":"project", "sourcePath":cwd.join(".codex/hooks.json"),
+            "eventName":event, "matcher":matcher, "handlerType":"command",
+            "command":command, "trustStatus":"untrusted"
+        });
+        for (field, changed) in [
+            ("sourcePath", "another/hooks.json"),
+            ("command", "another tool"),
+            ("handlerType", "agent"),
+            ("matcher", "another_tool"),
+            ("source", "user"),
+        ] {
+            let mut other = board.clone();
+            other[field] = changed.into();
+            other["key"] = format!("unreviewed-{event}-{field}").into();
+            hooks.push(other);
+        }
+        hooks.push(board);
+    }
+    let mut probe = agents::find("codex")
+        .unwrap()
+        .probe(Path::new("/tmp/align52"), cwd, None)
+        .unwrap();
+    let flags = (probe.read)(&list.to_string()).unwrap().unwrap();
+    assert_eq!(flags[1].matches("board-").count(), 0);
+    assert!(!flags[1].contains("unreviewed"));
 }
 
 #[test]
@@ -629,35 +608,24 @@ fn antigravitys_states_map_to_the_one_vocabulary() {
     };
     assert_eq!(question.request, asked.id);
     assert_eq!(question.prompt, "Antigravity asks to run touch made.txt");
-    assert_eq!(question.kind, QuestionKind::Confirm);
-    assert_eq!(
-        question.source,
-        Some(align52_proto::QuestionSource::Permission)
-    );
-    let detail: Value = serde_json::from_str(question.detail.as_deref().unwrap()).unwrap();
-    assert_eq!(detail["CommandLine"], "touch made.txt");
+    assert_eq!(question.source, Some(QuestionSource::Permission));
     // Without the transcript it still says that it waits there.
     let Event::Question { question } = read("state-approval", None).event else {
         panic!();
     };
     assert_eq!(
-        (question.prompt.as_str(), question.detail),
-        (
-            "Antigravity is asking for an approval in its terminal",
-            None
-        )
+        question.prompt.as_str(),
+        "Antigravity is asking for an approval in its terminal"
     );
 
     // A question it asks with its own tool looks like any tool in use; the
-    // transcript says it is one, with its options.
+    // transcript says it is one.
     let asked = read("state-question", Some(&transcript("question")));
     assert_eq!(asked.id, format!("question:{TALK}:45"));
     let Event::Question { question } = asked.event else {
         panic!("{asked:?}");
     };
     assert_eq!(question.prompt, "Which color do you choose?");
-    let choices = ["(Recommended) red", "blue"].map(String::from).to_vec();
-    assert_eq!(question.kind, QuestionKind::Choice { choices });
     assert_eq!(question.source, None);
     // Any other tool in use, or a transcript that cannot be read: at work.
     for end in [Some(transcript("approval")), None] {
@@ -742,9 +710,6 @@ fn antigravitys_states_map_to_the_one_vocabulary() {
     assert!(heard("agy", &other).is_none());
     assert!(heard("agy", b"{}").is_none());
     assert!(agents::find("agy").unwrap().event(&[], b"[]").is_err());
-    // Nothing it asks is answered through a hook.
-    let yes = Response::Affirm;
-    assert!(reply("agy", &payload("agy", "state-approval"), yes).is_none());
 }
 
 #[test]
@@ -756,7 +721,7 @@ fn antigravity_runs_trusted_with_its_title_script_and_no_policy_of_ours() {
         rest[..4],
         ["agy", "--model", "gemini-4-carbon-low", "--settings"]
     );
-    assert_eq!(rest[5..], ["--prompt-interactive", "Fix it"]);
+    assert_eq!(rest[5..], ["--prompt-interactive=Fix it"]);
     // One flag holds the script and the trust: of two it reads the last alone.
     let settings: Value = serde_json::from_str(&argv[4]).unwrap();
     assert_eq!(settings["queuedMessages"], "send-immediately");
@@ -765,7 +730,7 @@ fn antigravity_runs_trusted_with_its_title_script_and_no_policy_of_ours() {
         settings["title"]["command"],
         format!("{} hook agy", quoted("/opt/align52/align52"))
     );
-    assert_eq!(settings["trustedWorkspaces"], json!(["/tmp/project"]));
+    assert!(settings.get("trustedWorkspaces").is_none());
     assert!(
         settings.get("hooks").is_none(),
         "per-run settings cannot carry hooks"
@@ -781,7 +746,7 @@ fn antigravity_runs_trusted_with_its_title_script_and_no_policy_of_ours() {
     let rest = &rest[2..];
     assert_eq!(
         rest[3..],
-        ["--conversation", "abc", "--prompt-interactive", "Go on"]
+        ["--conversation", "abc", "--prompt-interactive=Go on"]
     );
     // A session typed in a Align52 shell hears plan edits too. The person
     // decides whether to trust its folder.
@@ -794,33 +759,25 @@ fn antigravity_runs_trusted_with_its_title_script_and_no_policy_of_ours() {
     assert!(settings.get("trustedWorkspaces").is_none());
     assert_eq!(settings["queuedMessages"], "send-immediately");
     assert!(settings["title"]["command"].is_string());
-    assert!(agy.probe(Path::new("/x"), Path::new("/y")).is_none());
+    assert!(agy.probe(Path::new("/x"), Path::new("/y"), None).is_none());
     let caps = agy.caps();
     assert!(caps.events && caps.resume);
-    let terminal = Some(align52_proto::ReplyVia::Terminal);
-    assert_eq!((caps.permissions, caps.questions), (terminal, terminal));
 }
 
 #[test]
-fn antigravity_is_signed_in_when_it_lists_its_models() {
+fn antigravity_reports_sign_in_by_exit_status_without_disclosing_the_account() {
     let agy = agents::find("agy").unwrap().detect();
     assert_eq!(agy.version, ["--version"]);
-    assert_eq!((agy.version_of)("1.5.11\n").as_deref(), Some("1.5.11"));
-    assert_eq!(agy.account, ["models"]);
-    let listed = "Fetching available models...\n\
-                  gemini-4-carbon-low\tGemini 4 Carbon (Low)\n\
-                  gemini-3.8-flash-low\tGemini 3.8 Flash (Low)\n";
-    assert_eq!((agy.account_of)(Some(0), listed), (Some(true), None));
-    let out = "Fetching available models...\nError: Please sign in to view available models. \
-               Launch the CLI without arguments to sign in.\n";
-    assert_eq!((agy.account_of)(Some(1), out), (Some(false), None));
-    // Anything else, such as no network, says nothing either way.
-    for (code, said) in [
-        (Some(1), "Error: deadline exceeded"),
-        (Some(0), ""),
-        (None, listed),
+    assert_eq!((agy.version_of)("1.6.0\n").as_deref(), Some("1.6.0"));
+    assert_eq!(agy.account, ["login", "--status"]);
+    for (code, expected) in [
+        (Some(0), Some(true)),
+        (Some(1), Some(false)),
+        (Some(2), None),
+        (None, None),
     ] {
-        assert_eq!((agy.account_of)(code, said), (None, None), "{said}");
+        assert_eq!((agy.account_of)(code, ""), (expected, None));
+        assert_eq!((agy.account_of)(code, "stand-in"), (expected, None));
     }
 }
 
@@ -959,8 +916,7 @@ fn an_antigravity_hook_reads_what_its_state_leaves_out_from_the_transcript() {
     let q = s.shown();
     let asked = s.w.model.question(q).clone();
     assert_eq!(asked.prompt, "Antigravity asks to run touch made.txt");
-    assert_eq!(asked.reply_via, align52_proto::ReplyVia::Terminal);
-    assert_eq!(asked.source, align52_proto::QuestionSource::Permission);
+    assert_eq!(asked.source, QuestionSource::Permission);
     // The same state again says nothing new, and is no failure: after 30
     // failed runs in a row Antigravity stops running the script.
     assert_eq!(hook("state-approval", "approval"), Some(0));
@@ -996,7 +952,7 @@ fn an_antigravity_hook_reads_what_its_state_leaves_out_from_the_transcript() {
 // Through the binary.
 
 #[test]
-fn a_claude_hook_waits_on_the_core_and_prints_the_decision() {
+fn a_claude_permission_hook_reports_and_returns_at_once_with_no_decision() {
     let mut s = Scene::new("ah");
     let (_, session, mut agent) = s.launch("tidy up");
     let log = s.log();
@@ -1007,44 +963,38 @@ fn a_claude_hook_waits_on_the_core_and_prints_the_decision() {
         .unwrap()
         .token
         .clone();
-    let mut hook = Command::new(EXE);
-    hook.args(["hook", "claude"])
-        .env("ALIGN52_SOCKET", s.data.0.join("core.sock"))
-        .env(
-            "ALIGN52_TOKEN",
-            serde_json::to_value(&token).unwrap().as_str().unwrap(),
-        )
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped());
-    let mut child = hook.spawn().unwrap();
-    let request = payload("claude", "permission-request-bash");
-    child.stdin.take().unwrap().write_all(&request).unwrap();
+    let socket = s.data.0.join("core.sock");
+    let run_hook = |bytes: &[u8]| {
+        let mut hook = Command::new(EXE);
+        hook.args(["hook", "claude"])
+            .env("ALIGN52_SOCKET", &socket)
+            .env(
+                "ALIGN52_TOKEN",
+                serde_json::to_value(&token).unwrap().as_str().unwrap(),
+            )
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        let mut child = hook.spawn().unwrap();
+        child.stdin.take().unwrap().write_all(bytes).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let out = run_hook(&payload("claude", "permission-request-bash"));
+    assert_eq!(out.status.code(), Some(0));
+    assert!(out.stdout.is_empty(), "no decision is printed");
     let q = s.shown();
     let asked = s.w.model.question(q).clone();
     assert_eq!(
         asked.prompt,
         "Claude Code asks to run echo trial > trial.txt"
     );
-    assert_eq!(asked.reply_via, align52_proto::ReplyVia::Core);
     // Stored as what it is: the agent's permission request (design §5).
-    assert_eq!(asked.source, align52_proto::QuestionSource::Permission);
-    let answer = align52_proto::AnswerQuestion {
-        id: q,
-        response: Response::Affirm,
-    };
-    s.w.ok::<call::QuestionAnswer>(&answer);
-    let out = child.wait_with_output().unwrap();
+    assert_eq!(asked.source, QuestionSource::Permission);
+    assert_eq!(asked.state, QuestionState::Open);
+    let out = run_hook(&payload("claude", "post-tool-use-bash"));
     assert_eq!(out.status.code(), Some(0));
-    let printed: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(
-        printed["hookSpecificOutput"]["decision"]["behavior"],
-        "allow"
-    );
-    s.w.until("the receipt", |m| {
-        m.question(q)
-            .answer
-            .as_ref()
-            .is_some_and(|a| a.delivered.is_some())
+    assert!(out.stdout.is_empty());
+    s.w.until("attention ends when the tool runs", |m| {
+        m.question(q).state == QuestionState::Answered && m.question(q).answered.is_some()
     });
     agent.sync();
 }
@@ -1071,9 +1021,14 @@ fn claudes_trust_dialog_is_read_from_its_terminal_once() {
     assert!(watch.read(&dialog).is_none());
     let mut other = agents::Watch::new(claude.prompts()).unwrap();
     assert!(other.read(b"Yes, I trust that folder").is_none());
-    // Codex is trusted for each run (`-c projects=`): it shows nothing to wait on.
+    // The person decides Codex folder trust in its terminal.
     let codex = agents::find("codex").unwrap();
-    assert!(agents::Watch::new(codex.prompts()).is_none());
+    assert!(
+        agents::Watch::new(codex.prompts())
+            .unwrap()
+            .read(b"Trust this folder?")
+            .is_some()
+    );
 }
 
 #[test]
@@ -1131,7 +1086,7 @@ fn a_sub_agents_permission_request_opens_nothing_and_waits_for_nothing() {
 }
 
 #[test]
-fn a_new_run_uses_the_captures_agent_else_the_preference_else_the_first() {
+fn a_capture_uses_its_named_agent_or_the_default_before_any_session_starts() {
     let data = Folder::new("aa");
     let core = Core::start(&data.0);
     let mut w = core.watch();
@@ -1153,19 +1108,6 @@ fn a_new_run_uses_the_captures_agent_else_the_preference_else_the_first() {
         note(&mut w, Some("codex"), Some("o3")).unwrap(),
         ("codex".into(), Some("o3".into()))
     );
-    let prefer = |w: &mut Watch, agent: &str| {
-        let target = PutTarget::Prefs(PrefPatch::Agent(Some(agent.into())));
-        w.ok::<call::Put>(&Put {
-            target,
-            if_rev: None,
-        });
-    };
-    prefer(&mut w, "codex");
-    assert_eq!(note(&mut w, None, None).unwrap().0, "codex");
-    assert_eq!(note(&mut w, Some("claude"), None).unwrap().0, "claude");
-    // A preference for an agent this build lacks is passed over.
-    prefer(&mut w, "nobody");
-    assert_eq!(note(&mut w, None, None).unwrap().0, "claude");
     for (agent, model) in [
         (Some("nobody"), None),
         (None, Some("--yolo")),
@@ -1196,7 +1138,7 @@ fn a_capture_is_refused_for_an_agent_found_missing_or_signed_out_and_never_run_b
         options: Vec::new(),
         stale: false,
         rev: Rev::ZERO,
-        checked: Time::ZERO,
+        checked: align52_proto::Time::ZERO,
         installed,
         version: None,
         signed_in,
@@ -1204,8 +1146,8 @@ fn a_capture_is_refused_for_an_agent_found_missing_or_signed_out_and_never_run_b
         limited: None,
         events: true,
         resume: true,
-        permissions: None,
-        questions: None,
+        choices: None,
+        update: None,
     };
     let codex = agents::find("codex").unwrap();
     let usable = |health: Option<AgentHealth>| agents::usable(codex, health.as_ref());
@@ -1274,17 +1216,13 @@ fn a_capture_is_refused_for_an_agent_found_missing_or_signed_out_and_never_run_b
         (th.session_id, th.agent.as_deref(), th.mode),
         (Some(session), Some(ran_by.as_str()), Mode::Nudge)
     );
-    // Without a name the preference applies as before, also for an agent
-    // found missing: its run fails and says why.
-    let preferred = PutTarget::Prefs(PrefPatch::Agent(Some("fixture".into())));
-    s.w.ok::<call::Put>(&Put {
-        target: preferred,
-        if_rev: None,
-    });
     s.script(clear(s.project), None);
     let unnamed = ThoughtId::mint();
     s.w.ok::<call::ThoughtCapture>(&typed(unnamed, "tidy up"));
-    assert_eq!(s.w.model.thought(unnamed).agent.as_deref(), Some("fixture"));
+    assert_eq!(
+        s.w.model.thought(unnamed).agent.as_deref(),
+        Some(ran_by.as_str())
+    );
 }
 
 #[test]
@@ -1554,9 +1492,19 @@ fn the_persons_words_follow_the_brief_as_each_agent_takes_them() {
             words: Some(words),
             ..run(brief, None, None)
         };
-        assert_eq!(agent.launch(&both).last(), Some(&agent.told(brief, words)));
-        let argv = agent.launch(&run(words, None, None));
-        assert_eq!(argv.last().map(String::as_str), Some(words));
+        let flag = if agent.id() == "agy" {
+            "--prompt-interactive="
+        } else {
+            ""
+        };
+        assert_eq!(
+            agent.launch(&both).last(),
+            Some(&format!("{flag}{}", agent.told(brief, words)))
+        );
+        assert_eq!(
+            agent.launch(&run(words, None, None)).last(),
+            Some(&format!("{flag}{words}"))
+        );
     }
 }
 

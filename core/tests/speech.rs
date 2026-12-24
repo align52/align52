@@ -14,11 +14,10 @@ mod common;
 use align52_core::client::Client;
 use align52_proto::call::{self, Code, Error};
 use align52_proto::{
-    Ask, Capture, CloseWhy, Control, Delete, Dictation, DictationId, DictationPhase,
-    DictationTarget, Empty, FinishAs, FinishDictation, Frame, Listening, MAX_CREDIT, Outcome,
-    PrefKey, PrefPatch, PrefValue, Put, PutTarget, QuestionKind, Ref, ReportDictation, Request,
-    Response, Server, SetKey, Source, SpeechBy, StartDictation, Status, StreamId, ThoughtId,
-    encode_data,
+    Capture, CloseWhy, Control, Delete, Dictation, DictationId, DictationPhase, DictationTarget,
+    Empty, FinishAs, FinishDictation, Frame, Listening, MAX_CREDIT, Outcome, PrefKey, PrefPatch,
+    PrefValue, Put, PutTarget, Ref, ReportDictation, Request, Server, SetKey, Source, SpeechBy,
+    StartDictation, Status, StreamId, ThoughtId, encode_data,
 };
 use common::*;
 use serde_json::{Value, json};
@@ -159,6 +158,11 @@ fn answer(mut conn: TcpStream, log: &Mutex<Vec<Seen>>) {
         "slow" => {
             std::thread::sleep(Duration::from_secs(3));
             ("200 OK", heard)
+        }
+        "unanswered" => {
+            // Never answer. The client closes this socket when its own deadline expires.
+            let _ = conn.read(&mut [0]);
+            return;
         }
         // The connection ends with no answer.
         "cut" => return,
@@ -469,16 +473,12 @@ fn words_for_a_field_are_only_heard_and_a_spoken_follow_up_is_a_thought() {
     let (mut s, service) = stage("speech-reply", &[]);
     consent(&mut s.w, &service.url(), "ok");
     let (first, session, mut agent) = s.launch("Fix the build");
-    let ask = Ask {
-        kind: QuestionKind::Text,
-        ..confirm("r1", "Which branch?")
-    };
-    agent.ask_with(ask);
+    agent.ask("r1", "Which branch?");
     let question = s.shown();
     let thoughts = s.w.model.thoughts.len();
 
-    // Speech into the answer's field, or into a thought half typed: the
-    // words are there to read, and the core does nothing with them.
+    // Speech into a text field: the words are there to read, and the core
+    // does nothing with them.
     let mut r = recorded(&s, DictationTarget::Text, &tone(300, 8000));
     let id = r.id;
     r.finish().unwrap();
@@ -492,8 +492,7 @@ fn words_for_a_field_are_only_heard_and_a_spoken_follow_up_is_a_thought() {
     // No language was set, so none was sent, and no key was stored.
     let seen = service.seen().pop().unwrap();
     assert!(seen.fields("language").is_empty() && seen.header("authorization").is_none());
-    // Nothing was captured and nothing answered: the question waits for
-    // the person, who sends what they read, as typed.
+    // Nothing was captured and the open question stays open until the agent goes on.
     s.w.sync();
     assert_eq!(s.w.model.thoughts.len(), thoughts);
     assert_eq!(s.w.model.glance().question, Some(question));
@@ -504,14 +503,12 @@ fn words_for_a_field_are_only_heard_and_a_spoken_follow_up_is_a_thought() {
     nothing_left(&s.data.0);
     // It is over for its recorder, and stays until it is dismissed.
     assert_eq!(r.finish().unwrap_err().code, Code::Gone);
-    let answered = align52_proto::AnswerQuestion {
-        id: question,
-        response: Response::Text { text: row.text },
-    };
-    s.w.ok::<call::QuestionAnswer>(&answered);
-    let answer = agent.reply("r1").unwrap();
-    let text = HEARD.to_owned();
-    assert_eq!(answer.response, Response::Text { text });
+    agent.say(align52_proto::Event::Continued);
+    s.w.sync();
+    assert_eq!(
+        s.w.model.question(question).state,
+        align52_proto::QuestionState::Answered
+    );
     cancel(&mut s.w, id);
     assert!(s.w.model.dictations.is_empty());
     // A recorder that transcribes itself leaves its words the same way,
@@ -592,9 +589,7 @@ fn the_newer_model_is_given_every_language_and_a_key_goes_only_to_its_server() {
 
 #[test]
 fn every_failure_of_the_speech_service_says_what_the_interface_shows() {
-    // A second of this core's limits lasts 20 ms: the call's 90 s are 1.8 s,
-    // which the slow answer of the service, after 3 s, misses.
-    let (mut s, service) = stage("speech-failures", &["--second-ms", "20"]);
+    let (mut s, service) = stage("speech-failures", &[]);
     set_key(&mut s.w, &service.url(), KEY).unwrap();
     let cases = [
         ("refuse", "The speech service refused the key"),
@@ -620,7 +615,6 @@ fn every_failure_of_the_speech_service_says_what_the_interface_shows() {
             "huge",
             "The speech service could not be called (the answer is too large)",
         ),
-        ("slow", "The speech service did not answer within 90 s"),
     ];
     for (model, shown) in cases {
         consent(&mut s.w, &service.url(), model);
@@ -661,6 +655,18 @@ fn every_failure_of_the_speech_service_says_what_the_interface_shows() {
     let wants = "The speech service wants a key, and none is stored for it";
     assert_eq!(row.error.as_deref(), Some(wants));
     assert_eq!(service.seen().pop().unwrap().header("authorization"), None);
+}
+
+#[test]
+fn the_speech_deadline_ends_an_unanswered_request() {
+    let (mut s, service) = stage("speech-deadline", &["--second-ms", "20"]);
+    consent(&mut s.w, &service.url(), "unanswered");
+    let mut r = recorded(&s, thought_target(), &tone(300, 8000));
+    r.finish().unwrap();
+    assert_eq!(
+        failed(&mut s.w, r.id).error.as_deref(),
+        Some("The speech service did not answer within 90 s")
+    );
 }
 
 #[test]
@@ -1083,11 +1089,22 @@ fn a_recorder_that_leaves_interrupts_a_recording_but_not_what_the_core_has_whole
 
 #[test]
 fn a_recording_is_bounded_by_the_credit_of_its_stream() {
+    // Send a full five minutes twice. The watchdog bounds a stalled exchange,
+    // independently of the time the whole transfer takes on an emulated guest.
+    let chunk = tone(1000, 8000);
+    let fill = |s: &Scene, target| {
+        let mut r = Recorder::start(&s.core, target, false).unwrap();
+        for _ in 0..300 {
+            r.hear(&chunk);
+            s.core.progress();
+        }
+        r
+    };
     let (mut s, service) = stage("speech-bounds", &[]);
     consent(&mut s.w, &service.url(), "ok");
     // Five minutes are taken whole, and transcribed whole.
     let (t, target) = thought();
-    let mut r = recorded(&s, target, &tone(300_000, 8000));
+    let mut r = fill(&s, target);
     let stream = r.s.unwrap();
     // Every credit the core will ever grant has arrived with the reply.
     r.c.call::<call::CoreStatus>(&Empty {}).unwrap().unwrap();
@@ -1101,7 +1118,7 @@ fn a_recording_is_bounded_by_the_credit_of_its_stream() {
 
     // A byte beyond the credit ends the connection, as on every stream,
     // and with it the recording.
-    let mut r = recorded(&s, thought_target(), &tone(300_000, 8000));
+    let mut r = fill(&s, thought_target());
     let id = r.id;
     let mut frame = Vec::new();
     encode_data(r.s.unwrap(), &[0], &mut frame).unwrap();

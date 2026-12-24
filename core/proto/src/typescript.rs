@@ -65,6 +65,8 @@ fn typescript() -> String {
     call::each(&mut calls);
     calls.types.visit::<Control>();
     calls.types.visit::<Opened>();
+    calls.types.visit::<crate::PageTransfer>();
+    calls.types.visit::<crate::PageDelivery>();
     calls.types.visit::<Access>();
     calls.types.visit::<crate::HostUpdate>();
     calls.types.visit::<crate::HostUpdateArgs>();
@@ -89,9 +91,8 @@ fn typescript() -> String {
     }
     out.push_str(concat!(
         "// Bounds of what a call writes into a row; a call over one is `invalid`. MAX_TEXT: a thought's\n",
-        "// text, a question's detail, a text answer. MAX_LINE: a question's prompt and its choices, a\n",
-        "// router's brief, a session's error, a project's name, color, folder and aliases, a device's\n",
-        "// name. Both count bytes of JSON: `new TextEncoder().encode(JSON.stringify(value)).length`.\n",
+        "// text. MAX_LINE: a question's prompt, a router's brief, a session's error, a project's name,\n",
+        "// color and folder, a device's name. Both count bytes of JSON: `new TextEncoder().encode(JSON.stringify(value)).length`.\n",
         "// MAX_POINTS: the points of a thought's strokes, an empty stroke counting as one.\n",
     ));
     let bounds = [

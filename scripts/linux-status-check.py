@@ -83,8 +83,8 @@ def run(panel, host, core, tmp):
             if row.get("event") == "ended":
                 raise RuntimeError("The fixture host ended")
 
-    def js(expression):
-        send("eval workspace "+expression)
+    def js(expression, page="workspace"):
+        send("eval "+page+" "+expression)
         return event("report").get("data")
 
     def until(read, expected, seconds=20):
@@ -99,7 +99,7 @@ def run(panel, host, core, tmp):
     def state():
         send("state")
         result = event("state")
-        assert result["windows"] == ["workspace"], result
+        assert set(result["windows"]) in ({"workspace"}, {"workspace", "new-session"}), result
         return result["status"]
 
     class Speech(BaseHTTPRequestHandler):
@@ -146,7 +146,10 @@ def run(panel, host, core, tmp):
         until(state, lambda s: not s["prompts"])
         server = f"http://127.0.0.1:{speech.server_port}"
         js("__ws.call('put',{c:'prefs',id:'speech_by',patch:{model:'fixture',server:"+json.dumps(server)+"}})")
-        js("(__speech.talk.source='tone',true)")
+        send("where behind")
+        send("capture")
+        until(lambda: js("Boolean(window.__speech && document.querySelector('#session-sheet textarea'))", "new-session"), bool)
+        assert js("(__speech.talk.source='tone')", "new-session") == "tone"
         send("where behind")
         try:
             subprocess.run(["xdotool", "keydown", "ctrl+alt+shift+v"], check=True)
@@ -155,15 +158,14 @@ def run(panel, host, core, tmp):
         finally:
             subprocess.run(["xdotool", "keyup", "ctrl+alt+shift+v"], check=True)
         until(state, lambda s: s["level"] is None)
-        until(lambda: js("[...__ws.records.thoughts.values()].some(t=>t.source==='voice' && t.text==='Record a cue')"), bool)
+        until(lambda: js("document.querySelector('#session-sheet textarea')?.value", "new-session"), lambda text: text == "Record a cue")
         js("__ws.call('put',{c:'prefs',id:'speech_by',patch:{model:'fixture',server:'http://127.0.0.1:1'}})")
-        send("capture-down")
-        until(state, lambda s: s["description"] == "Align52 recording" and s["level"] > 0)
-        send("capture-up")
-        failed = until(state, lambda s: bool(s["error"]))
-        until(rows, lambda r: bool(r) and r[0][1] == failed["error"])
-        print("First Linux menu item", failed["error"], flush=True)
-        print("Linux panel exposed the waiting agent, project and prompt, opened its terminal, and showed the synthetic input level. Only the workspace existed.", flush=True)
+        send("talk-down")
+        until(state, lambda s: s["level"] is not None and s["level"] > 0)
+        send("talk-up")
+        until(lambda: js("document.querySelector('.speech-failure span')?.textContent", "new-session"),
+              lambda text: text == "Align52 could not reach the speech service.")
+        print("Linux tray, terminal focus, recording level and New session speech checked.", flush=True)
     except BaseException:
         traceback.print_exc()
         raise

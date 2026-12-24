@@ -5,6 +5,7 @@ import {
   copyPageName,
   copyPagePrompt,
   defaultGiveDestination,
+  formatSandboxReviewPrompt,
   giveDestinations,
   giveToNewSession,
   giveToResumedSession,
@@ -15,7 +16,7 @@ import {
 } from './give.ts';
 import { resolveSketchAddress } from './names.ts';
 import type { BoardNote, BoardPage } from '../../../../core/proto/protocol.ts';
-import { piecesForStill, pieceAtPoint, resolvePieceName } from './piece.ts';
+import { computeRemarkEditorPlacement, piecesForStill, pieceAtPoint, resolvePieceName, truncateAtWord } from './piece.ts';
 import { saveDrawing, saveSketchPage, UPLOAD_CHUNK, type PagesCaller } from './store.ts';
 import { parseHTML } from 'linkedom';
 import { promptTarget } from './workspace-bridge.ts';
@@ -228,7 +229,7 @@ test('non-resumable creator sessions are omitted and the remaining destinations 
 });
 
 test('a concurrent launch of the same agent is never chosen for a pending prompt', () => {
-  const row = { id: 'other', project_id: 'p', agent: 'codex', terminal_id: 't1', state: 'idle' as const };
+  const row = { id: 'other', project_id: 'p', agent: 'codex', resume: null as string | null, terminal_id: 't1', state: 'idle' as const };
   const records = {
     thoughts: new Map([['capture', { session_id: 'mine', phase: 'done' as const }]]),
     sessions: new Map([[row.id, row]]), terminals: new Map([['t1', { state: 'running' as const }]]),
@@ -295,4 +296,77 @@ test('a running live surface hides while a Send dialog, sheet, or picker popover
   document.dispatchEvent(new DomEvent('toggle'));
   stop();
   assert.deepEqual(seen, [false, true]);
+});
+
+test('sandbox review prompt opens with Review <name> in <project>, includes any question, and names align52 sandbox diff', async () => {
+  assert.equal(
+    formatSandboxReviewPrompt('sandbox-a31c52', 'Tidepool'),
+    'Review sandbox-a31c52 in Tidepool. Read the changes with `align52 sandbox diff sandbox-a31c52`.',
+  );
+  assert.equal(
+    formatSandboxReviewPrompt('sandbox-a31c52', 'Tidepool', 'Can the counter still\nbe off by one?'),
+    'Review sandbox-a31c52 in Tidepool. Can the counter still be off by one? Read the changes with `align52 sandbox diff sandbox-a31c52`.',
+  );
+  const writes: string[] = [];
+  const bridge: SessionPromptBridge = {
+    async writeClipboard(text) { writes.push('copy:' + text); },
+    async pasteIntoSession(id, text) { writes.push(`live:${id}:${text}`); return 'pasted'; },
+    async resumeSession(project, id, text) { writes.push(`resume:${project}:${id}:${text}`); return 'queued'; },
+    async startSessionWithPaste(project, agent, text) { writes.push(`new:${project}:${agent}:${text}`); return 'queued'; },
+  };
+  const format = (name: string, q?: string) => formatSandboxReviewPrompt(name, 'Tidepool', q);
+  const dests = giveDestinations('p1', [
+    { id: 's-codex', maker: 'codex', by: 'Codex', works: 'Lap tests', state: 'idle' },
+  ], ['codex'], bridge, format);
+  await copyPagePrompt(bridge, 'sandbox-a31c52', 'Check edge cases', format);
+  await dests[0]!.send('sandbox-a31c52', 'Check edge cases');
+  await dests[1]!.send('sandbox-a31c52', '');
+  assert.deepEqual(writes, [
+    'copy:Review sandbox-a31c52 in Tidepool. Check edge cases Read the changes with `align52 sandbox diff sandbox-a31c52`.',
+    'live:s-codex:Review sandbox-a31c52 in Tidepool. Check edge cases Read the changes with `align52 sandbox diff sandbox-a31c52`.',
+    'new:p1:codex:Review sandbox-a31c52 in Tidepool. Read the changes with `align52 sandbox diff sandbox-a31c52`.',
+  ]);
+});
+
+test('remark truncation cuts at whole-word boundaries with an ellipsis and leaves fitting remarks untouched', () => {
+  const measure = (s: string) => s.length * 8;
+  assert.equal(
+    truncateAtWord('weekly, not daily', 240, measure),
+    '“weekly, not daily”',
+  );
+  // 26 chars * 8 = 208px budget: cannot fit the full sentence, must cut at a word boundary and strip trailing comma.
+  assert.equal(
+    truncateAtWord('Send only on Monday, drop zero-activity weeks automatically.', 208, measure),
+    '“Send only on Monday…”',
+  );
+  // Single overlong token without spaces falls back cleanly within budget.
+  const cut = truncateAtWord('supercalifragilisticexpialidocious', 120, measure);
+  assert.ok(cut.startsWith('“') && cut.endsWith('…”'));
+  assert.ok(measure(cut) <= 120);
+});
+
+test('remark editor stays inside compact and tall rows and snaps tiny rows to whole sibling boundaries', () => {
+  const row1 = { left: 24, top: 60, width: 880, height: 69 };
+  const row2 = { left: 24, top: 129, width: 880, height: 69 };
+  const tall = { left: 24, top: 200, width: 880, height: 140 };
+  const host = { width: 928, height: 700 };
+
+  assert.deepEqual(computeRemarkEditorPlacement(row1, [row2, tall], host), { mode: 'rail' });
+  assert.deepEqual(computeRemarkEditorPlacement(tall, [row1, row2], host), { mode: 'bottom' });
+
+  // Tiny row (24px tall) followed by a 28px sibling row: snaps down to cover the whole second row (top 60 -> bottom 112), never slicing it.
+  const tiny1 = { left: 24, top: 60, width: 880, height: 24 };
+  const tiny2 = { left: 24, top: 84, width: 880, height: 28 };
+  const tiny3 = { left: 24, top: 112, width: 880, height: 28 };
+  assert.deepEqual(computeRemarkEditorPlacement(tiny1, [tiny2, tiny3], host), {
+    mode: 'snap',
+    rect: { left: 24, top: 60, width: 880, height: 52 },
+  });
+
+  // Tiny row at the very bottom of the viewport snaps upward to the previous row's top hairline.
+  const bottomHost = { width: 928, height: 140 };
+  assert.deepEqual(computeRemarkEditorPlacement(tiny3, [tiny1, tiny2], bottomHost), {
+    mode: 'snap',
+    rect: { left: 24, top: 84, width: 880, height: 56 },
+  });
 });

@@ -1,7 +1,7 @@
-# scripts\winvm\vm-desk-account.ps1, run once on the VM as administrator over SSH (copied to C:\align52): a standard account for the desktop round,
+# scripts\winvm\vm-desk-account.ps1, run once on the VM as administrator over SSH (copied to C:\test-work): a standard account for the desktop round,
 # align52-desk, signed in at the desktop automatically at start. Its password is made here, at random, and kept only as
 # the LSA secret Winlogon reads (DefaultPassword): it is never printed, logged or written to a file. The round's task
-# ("Align52 Desktop") runs as this account in its session, with a PowerShell 7 of its own in C:\align52\pwsh.
+# ("Align52 Desktop") runs as this account in its session, with a PowerShell 7 of its own in C:\test-work\pwsh.
 $ErrorActionPreference = 'Stop'
 $name = 'align52-desk'
 Add-Type -TypeDefinition @'
@@ -63,10 +63,10 @@ New-Item -Force 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE' | Out-Null
 Set-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE' -Name DisablePrivacyExperience -Value 1 -Type DWord
 # PowerShell 7 for the account: the Store's copy is this administrator's alone; its folder is copied whole.
 $store = Get-ChildItem 'C:\Program Files\WindowsApps' -Directory -Filter 'Microsoft.PowerShell_7*_arm64__*' | Sort-Object Name | Select-Object -Last 1
-if (-not (Test-Path 'C:\align52\pwsh\pwsh.exe')) { Copy-Item $store.FullName 'C:\align52\pwsh' -Recurse }
+if (-not (Test-Path 'C:\test-work\pwsh\pwsh.exe')) { Copy-Item $store.FullName 'C:\test-work\pwsh' -Recurse }
 # The round's task runs as the account, in its signed-in session, not elevated, at normal priority.
-$action = New-ScheduledTaskAction -Execute 'C:\align52\pwsh\pwsh.exe' -Argument '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File C:\align52\desk\job.ps1'
+$action = New-ScheduledTaskAction -Execute 'C:\test-work\pwsh\pwsh.exe' -Argument '-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File C:\test-work\desk\job.ps1'
 $principal = New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$name" -LogonType Interactive -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 3) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -Priority 4
 Register-ScheduledTask -TaskName 'Align52 Desktop' -Action $action -Principal $principal -Settings $settings -Force | Out-Null
-"account ${name}: standard; automatic sign-in at start; task Align52 Desktop runs as it; PowerShell $(& C:\align52\pwsh\pwsh.exe -NoProfile -Command '$PSVersionTable.PSVersion.ToString()')"
+"account ${name}: standard; automatic sign-in at start; task Align52 Desktop runs as it; PowerShell $(& C:\test-work\pwsh\pwsh.exe -NoProfile -Command '$PSVersionTable.PSVersion.ToString()')"

@@ -248,40 +248,32 @@ async function main() {
     const viewSwitch = '[aria-label="Project view"]';
     await click(q(viewSwitch + ' button:last-child'));
     await has(q(viewSwitch + ' button:last-child[aria-pressed=true]'));
-    await has(q('[data-buckets="168"]'));
-    await key('Show month');
+    // The Statistics tab opens on the month and steps to the week.
     const now = new Date();
     const monthDays = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-    await has(q('[data-buckets="' + monthDays + '"]'));
+    await has(q('.st-stacks[data-columns="' + monthDays + '"]'));
     await host.photo('07-statistics-month');
+    await key('Week');
+    await has(q('.st-stacks[data-columns="7"]'));
     await click(q(viewSwitch + ' [aria-label=Board]'));
     await board();
     pass('07 week, month and board');
 
+    const options = { project_id: project };
+    const policy = await f.core.rpc('settings.shared', options);
+    assert.equal(policy.board_level, 'mention');
+    for (const board_level of ['off','remind']) {
+      const set = { ...policy, board_level };
+      await f.core.rpc('settings.shared', { ...options, set });
+      assert.deepEqual(await f.core.rpc('settings.shared', options), set);
+    }
+    pass('08 project board instructions');
+    const {settings} = await f.core.rpc('settings.folder', options);
+    await f.core.rpc('settings.folder', {...options,set:{...settings,dev_command:'"$HOME/node" serve.cjs'}});
     host.send('menu settings');
-    await click('[...document.querySelectorAll("[role=tab]")].find(e=>e.textContent.startsWith("Projects"))');
-    const group = '[aria-label="Agents and the board"][role=radiogroup]';
-    await has(q(group + ' [aria-checked=true]'));
-    assert.equal(await js(q(group + ' [aria-checked=true]') + '.textContent'), 'Mention');
-    const instructions = path.join(f.root, 'AGENTS.md'),
-      original = read(instructions);
-    assert.match(original, /<!-- align52:project -->/);
-    const personal = '# Pool conventions\n\n';
-    fs.writeFileSync(instructions, personal + original);
-    await key('Off');
-    await until('managed block removed', () => read(instructions)?.trim() === personal.trim());
-    await key('Remind');
-    await readWhen(
-      instructions,
-      (s) =>
-        s.includes('<!-- align52:project -->') && s.includes('align52 show') && s.startsWith(personal.trim()),
-    );
-    await has(q(group + ' [aria-checked=true]') + '.textContent==="Remind"');
-    await host.photo('08-project-settings');
-    pass('08 managed project instructions');
-    await host.fill('[aria-label="Dev server command"]', '"$HOME/node" serve.cjs');
-    await key('Save dev server settings');
-    await has('!(' + b('Save dev server settings') + ')');
+    await click(q('#set-tab-environments'));
+    await has(q('.env-list'));
+    await host.photo('08-environments');
     await click(q('.sheet button[title=Close]'));
     await has('!' + q('.sheet'));
     fs.writeFileSync(

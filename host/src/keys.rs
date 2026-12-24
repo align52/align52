@@ -1,12 +1,6 @@
-//! The keys a person records (design §12). Four are global: the capture key, which opens capture from any app, and
-//! the three keys that answer a waiting question from any app (one goes to the question, one says yes, one says no).
-//! The talk key reaches the focused field inside Align52 and starts a spoken task in another app. Each is what its preference says
-//! (`capture_key`, `question_key`, `yes_key`, `no_key`, `talk_key`), or with none this system's own
-//! (`Shortcut::usual`). The host registers the global ones whenever the core's records say they changed: the capture
-//! key always, the answer keys only while a question waits, so that they take no keys from other apps the rest of
-//! the time. A review build takes no global key at all, chosen or not: they are the person's own Align52's, which it
-//! runs beside, and its pages name none (`takes` in the replies below).
-//!
+//! The capture shortcut starts a session. The question shortcut opens the waiting terminal
+//! and is registered only while a question waits. The talk shortcut records speech.
+
 //! Settings records every key through the host (`host.capture_key {key}`, `host.answer_key {which, key}`,
 //! `host.talk_key {key}`) rather than with a `put` of its own, so that it hears a refusal at once and the key in use
 //! stays. Each is held, in this order, to the rule of a shortcut (`Shortcut::refused`), to Align52's other keys as they
@@ -35,9 +29,8 @@ pub const NONE_HERE: &str = "Align52 Review takes no keys from other apps";
 /// asked for so far, and always in a review build.
 pub static CAPTURE: Mutex<Option<Key>> = Mutex::new(None);
 
-/// The answer keys, as the preferences and this system say, and what of them is registered.
-pub static ANSWERS: Mutex<Answers> =
-    Mutex::new(Answers { keys: [None, None, None], held: [None, None, None], asking: false });
+/// The shortcut that opens the waiting terminal.
+static QUESTION: Mutex<QuestionShortcut> = Mutex::new(QuestionShortcut { key: None, held: None, asking: false });
 
 /// The person's talk shortcut. While Align52 is in front its text fields handle it locally.
 pub static TALK: Mutex<Option<Key>> = Mutex::new(None);
@@ -213,12 +206,12 @@ pub fn talk(key: Option<Key>) {
     *TALK.lock().unwrap() = Some(talk_key(key));
 }
 
-/// Align52's keys but the one `except` names, as the host has them now: the capture key registered, the answer keys,
+/// Align52's keys but the one `except` names, as the host has them now: the capture key registered, the question shortcut,
 /// the talk key.
 fn others(except: PrefKey) -> Vec<(PrefKey, Key)> {
     let capture = CAPTURE.lock().unwrap().clone().map(|k| (PrefKey::CaptureKey, k));
     let talk = TALK.lock().unwrap().clone().map(|k| (PrefKey::TalkKey, k));
-    let answers = ANSWERS.lock().unwrap().in_use();
+    let answers = QUESTION.lock().unwrap().in_use();
     capture.into_iter().chain(answers).chain(talk).filter(|(id, _)| *id != except).collect()
 }
 
@@ -316,50 +309,31 @@ pub fn talk_call(app: &AppHandle, args: &Value) -> Result<Value, String> {
     }
 }
 
-/// The three answer keys, in the order of `Which::ALL`.
-pub struct Answers {
-    /// Each key as it is now: the person's, or this system's own; none in a review build.
-    keys: [Option<Key>; 3],
-    /// What the system holds of them now: each key while a question waits, nothing otherwise.
-    held: [Option<Key>; 3],
-    /// A question waits.
+/// The shortcut that selects the terminal with a waiting question.
+struct QuestionShortcut {
+    key: Option<Key>,
+    held: Option<Key>,
     asking: bool,
 }
 
-impl Answers {
-    /// The keys the preferences say now (`stored`, none for this system's own): while a question waits a changed key
-    /// is registered at once and the one before let go. The keys the system refused.
-    fn want(&mut self, stored: [Option<Key>; 3], set: impl FnMut(&Key, bool) -> Result<(), String>) -> Vec<Which> {
-        for which in Which::ALL {
-            let mac = cfg!(target_os = "macos");
-            self.keys[which as usize] = global(stored[which as usize].clone(), || Key::answer(mac, which));
-        }
-        let asking = self.asking;
-        self.ask(asking, set)
+impl QuestionShortcut {
+    fn want(&mut self, stored: Option<Key>, set: impl FnMut(&Key, bool) -> Result<(), String>) -> Result<(), String> {
+        self.key = global(stored, || Key::answer(cfg!(target_os = "macos"), Which::Question));
+        self.ask(self.asking, set)
     }
 
-    /// A question began to wait (`on`), or none waits any more: each key is registered, or let go. A key the system
-    /// refuses is left out, and the others work; the keys refused.
-    fn ask(&mut self, on: bool, mut set: impl FnMut(&Key, bool) -> Result<(), String>) -> Vec<Which> {
+    fn ask(&mut self, on: bool, mut set: impl FnMut(&Key, bool) -> Result<(), String>) -> Result<(), String> {
         self.asking = on;
-        let mut refused = Vec::new();
-        for which in Which::ALL {
-            let i = which as usize;
-            match (on, self.keys[i].clone()) {
-                (true, Some(key)) => {
-                    if follow(&mut self.held[i], key, &mut set).is_err() {
-                        refused.push(which);
-                    }
-                }
-                _ => back(&mut self.held[i], None, &mut set),
-            }
+        if let Some(key) = self.key.clone().filter(|_| on) {
+            follow(&mut self.held, key, &mut set)?;
+        } else {
+            back(&mut self.held, None, &mut set);
         }
-        refused
+        Ok(())
     }
 
-    /// The answer keys as they are now, each by its preference.
-    fn in_use(&self) -> Vec<(PrefKey, Key)> {
-        Which::ALL.into_iter().filter_map(|w| Some((w.pref(), self.keys[w as usize].clone()?))).collect()
+    fn in_use(&self) -> Option<(PrefKey, Key)> {
+        self.key.clone().map(|key| (PrefKey::QuestionKey, key))
     }
 
     /// Makes `key` (none: this system's own) the `which` key, beside Align52's other keys but the answer keys
@@ -368,7 +342,6 @@ impl Answers {
     /// The key it was before.
     fn try_key(
         &mut self,
-        which: Which,
         key: Option<Key>,
         others: &[(PrefKey, Key)],
         mut set: impl FnMut(&Key, bool) -> Result<(), String>,
@@ -376,85 +349,75 @@ impl Answers {
         if !TAKES {
             return Err(NONE_HERE.into());
         }
-        let i = which as usize;
-        let wanted = key.unwrap_or_else(|| Key::answer(cfg!(target_os = "macos"), which));
-        let all: Vec<_> = others.iter().cloned().chain(self.in_use()).collect();
-        allowed(which.pref(), &wanted, &all)?;
+        let wanted = key.unwrap_or_else(|| Key::answer(cfg!(target_os = "macos"), Which::Question));
+        allowed(PrefKey::QuestionKey, &wanted, others)?;
         if self.asking {
-            follow(&mut self.held[i], wanted.clone(), &mut set)?;
-        } else if self.keys[i].as_ref() != Some(&wanted) {
+            follow(&mut self.held, wanted.clone(), &mut set)?;
+        } else if self.key.as_ref() != Some(&wanted) {
             ask_free(&wanted, &mut set)?;
         }
-        Ok(self.keys[i].replace(wanted))
+        Ok(self.key.replace(wanted))
     }
 
     /// Puts back `before` as the `which` key, after a change the core refused to store.
-    fn put_back(&mut self, which: Which, before: Option<Key>, set: impl FnMut(&Key, bool) -> Result<(), String>) {
-        let i = which as usize;
-        self.keys[i] = before.clone();
+    fn put_back(&mut self, before: Option<Key>, set: impl FnMut(&Key, bool) -> Result<(), String>) {
+        self.key = before.clone();
         if self.asking {
-            back(&mut self.held[i], before, set);
+            back(&mut self.held, before, set);
         }
     }
 
-    /// The keys in use, as a page is told them: `{question, yes, no, takes}`, each a shortcut or null, and whether
+    /// The keys in use, as a page is told them: `{question, takes}`, each a shortcut or null, and whether
     /// this copy takes global keys at all.
     fn told(&self) -> Value {
-        let [question, yes, no] = &self.keys;
-        json!({"question": question, "yes": yes, "no": no, "takes": TAKES})
+        json!({"question": self.key, "takes": TAKES})
     }
 }
 
-/// The answer keys' preferences as the core's records have them now, in the order of `Which::ALL`.
-pub fn answers(app: &AppHandle, stored: [Option<Key>; 3]) {
-    let mut answers = ANSWERS.lock().unwrap();
-    let before = answers.keys.clone();
+/// Apply the stored question shortcut.
+pub fn question_key(app: &AppHandle, stored: Option<Key>) {
+    let mut answers = QUESTION.lock().unwrap();
+    let before = answers.key.clone();
     let refused = answers.want(stored, register(app, "answer-keys"));
-    if answers.keys != before {
+    if answers.key != before {
         crate::log(
-            json!({"event": "answer-keys", "keys": answers.told(), "on": answers.asking, "ok": refused.is_empty()}),
+            json!({"event": "answer-keys", "keys": answers.told(), "on": answers.asking, "ok": refused.is_ok()}),
         );
     }
 }
 
 /// A question began to wait, or none waits any more.
 pub fn asking(app: &AppHandle, on: bool) {
-    let mut answers = ANSWERS.lock().unwrap();
+    let mut answers = QUESTION.lock().unwrap();
     let refused = answers.ask(on, register(app, "answer-keys"));
-    let refused: Vec<_> = refused.iter().map(|w| format!("{w:?}")).collect();
-    crate::log(json!({"event": "answer-keys", "on": on, "ok": refused.is_empty(), "refused": refused}));
+    crate::log(json!({"event": "answer-keys", "on": on, "ok": refused.is_ok()}));
 }
 
-/// Which answer key a key the system reported is: one registered now.
-pub fn answering(shortcut: &Shortcut) -> Option<Which> {
-    let answers = ANSWERS.lock().unwrap();
-    Which::ALL.into_iter().find(|w| answers.held[*w as usize].as_ref().and_then(system).as_ref() == Some(shortcut))
+pub fn question_pressed(shortcut: &Shortcut) -> bool {
+    QUESTION.lock().unwrap().held.as_ref().and_then(system).as_ref() == Some(shortcut)
 }
 
-/// `host.answer_key {which?, key?}`. With `which` (`question`, `yes` or `no`) and `key`, a shortcut or null for this
-/// system's own: `Answers::try_key`, and only when the system took it the preference is stored (or deleted, for
+/// `host.answer_key {which?, key?}`. With `which` (`question`) and `key`, a shortcut or null for this
+/// system's own: `QuestionShortcut::try_key`, and only when the system took it the preference is stored (or deleted, for
 /// null); the core's refusal, or its silence, puts back the key before. The reply is the keys in use,
-/// `{question, yes, no, takes}`.
+/// `{question, takes}`.
 pub fn answer_call(app: &AppHandle, args: &Value) -> Result<Value, String> {
     let which = match args["which"].as_str() {
-        None => return Ok(ANSWERS.lock().unwrap().told()),
+        None => return Ok(QUESTION.lock().unwrap().told()),
         Some("question") => Which::Question,
-        Some("yes") => Which::Yes,
-        Some("no") => Which::No,
         Some(other) => return Err(format!("there is no answer key {other}")),
     };
     let key: Option<Key> = serde_json::from_value(args["key"].clone()).map_err(|e| e.to_string())?;
-    let mut others = others(which.pref());
-    others.retain(|(id, _)| Which::of(*id).is_none());
-    let before = ANSWERS.lock().unwrap().try_key(which, key.clone(), &others, register(app, "answer-keys"))?;
+    let others = others(which.pref());
+    let before = QUESTION.lock().unwrap().try_key(key.clone(), &others, register(app, "answer-keys"))?;
     match store(app, which.pref(), &key) {
         Ok(()) => {
-            let answers = ANSWERS.lock().unwrap();
+            let answers = QUESTION.lock().unwrap();
             crate::log(json!({"event": "answer-keys", "keys": answers.told(), "on": answers.asking, "ok": true}));
             Ok(answers.told())
         }
         Err(refused) => {
-            ANSWERS.lock().unwrap().put_back(which, before, register(app, "answer-keys"));
+            QUESTION.lock().unwrap().put_back(before, register(app, "answer-keys"));
             Err(refused)
         }
     }
@@ -560,20 +523,20 @@ mod tests {
         let mut held = None;
         let capture = take_capture(&mut held, Some(mine.clone()), &[], |_, _| Ok(()));
         assert_eq!(capture.is_err(), crate::REVIEW);
-        let mut answers = Answers { keys: [None, None, None], held: [None, None, None], asking: false };
-        answers.want([Some(mine.clone()), None, None], NEVER);
-        assert_eq!(answers.in_use().is_empty(), crate::REVIEW);
+        let mut answers = QuestionShortcut { key: None, held: None, asking: false };
+        answers.want(Some(mine.clone()), NEVER).unwrap();
+        assert_eq!(answers.in_use().is_none(), crate::REVIEW);
         if crate::REVIEW {
             assert_eq!(capture, Err(NONE_HERE.into()));
-            assert_eq!(answers.try_key(Which::Yes, None, &[], NEVER), Err(NONE_HERE.into()));
-            assert_eq!(answers.ask(true, NEVER), Vec::new());
+            assert_eq!(answers.try_key(None, &[], NEVER), Err(NONE_HERE.into()));
+            assert_eq!(answers.ask(true, NEVER), Ok(()));
         }
     }
 
     /// The answer keys with none stored, as the core's records first say them.
-    fn defaults() -> Answers {
-        let mut answers = Answers { keys: [None, None, None], held: [None, None, None], asking: false };
-        answers.want([None, None, None], NEVER);
+    fn defaults() -> QuestionShortcut {
+        let mut answers = QuestionShortcut { key: None, held: None, asking: false };
+        answers.want(None, NEVER).unwrap();
         answers
     }
 
@@ -585,32 +548,27 @@ mod tests {
         let mac = cfg!(target_os = "macos");
         // This system's own: Control-Option on a Mac; Alt-Shift on Windows, where Control-Alt is AltGr.
         let mut answers = defaults();
-        let codes = ["KeyJ", "KeyY", "KeyN"];
-        for (i, code) in codes.into_iter().enumerate() {
-            let k = answers.keys[i].clone().unwrap();
-            assert_eq!((k.control, k.alt, k.shift, k.meta, k.code.as_str()), (mac, true, !mac, false, code));
-        }
+        let k = answers.key.as_ref().unwrap();
+        assert_eq!((k.control, k.alt, k.shift, k.meta, k.code.as_str()), (mac, true, !mac, false, "KeyJ"));
         for (mac, written) in [(true, [true, true, false]), (false, [false, true, true])] {
-            for (which, code) in Which::ALL.into_iter().zip(codes) {
-                let k = Key::answer(mac, which);
-                assert_eq!(([k.control, k.alt, k.shift], k.code.as_str()), (written, code), "{which:?}");
-            }
+            let k = Key::answer(mac, Which::Question);
+            assert_eq!(([k.control, k.alt, k.shift], k.code.as_str()), (written, "KeyJ"));
         }
         // No question waits: nothing is registered, and the system is not asked.
         let mut system = System::new(Vec::new());
-        assert_eq!(answers.ask(false, system.set()), Vec::new());
-        assert!(system.asked.is_empty() && answers.held.iter().all(Option::is_none));
-        // A question waits: all three are registered; it is answered: all three are let go.
-        assert_eq!(answers.ask(true, system.set()), Vec::new());
-        assert_eq!(system.registered, answers.keys.iter().flatten().cloned().collect::<Vec<_>>());
-        assert_eq!(answers.ask(false, system.set()), Vec::new());
-        assert!(system.registered.is_empty() && answers.held.iter().all(Option::is_none));
-        // Another app holds the Yes key: the other two still work while a question waits.
-        let yes = answers.keys[1].clone().unwrap();
-        let mut system = System::new(vec![yes.clone()]);
-        assert_eq!(answers.ask(true, system.set()), vec![Which::Yes]);
-        assert_eq!(system.registered.len(), 2);
-        assert_eq!(answers.held[1], None);
+        assert_eq!(answers.ask(false, system.set()), Ok(()));
+        assert!(system.asked.is_empty() && answers.held.is_none());
+        // Register the shortcut only while a question waits.
+        assert_eq!(answers.ask(true, system.set()), Ok(()));
+        assert_eq!(system.registered, answers.key.iter().cloned().collect::<Vec<_>>());
+        assert_eq!(answers.ask(false, system.set()), Ok(()));
+        assert!(system.registered.is_empty() && answers.held.is_none());
+        // Another app holds the question shortcut.
+        let question = answers.key.clone().unwrap();
+        let mut system = System::new(vec![question.clone()]);
+        assert_eq!(answers.ask(true, system.set()), Err(TAKEN.into()));
+        assert!(system.registered.is_empty());
+        assert_eq!(answers.held, None);
     }
 
     #[test]
@@ -624,11 +582,11 @@ mod tests {
         // No question waits: the system is asked for the key and it is let go at once; nothing stays registered.
         let mut answers = defaults();
         let mut system = System::new(vec![taken.clone()]);
-        let old = answers.try_key(Which::Yes, Some(mine.clone()), &others, system.set());
-        assert_eq!(old, Ok(Some(Key::answer(mac, Which::Yes))));
+        let old = answers.try_key(Some(mine.clone()), &others, system.set());
+        assert_eq!(old, Ok(Some(Key::answer(mac, Which::Question))));
         assert_eq!(system.asked, vec![(mine.clone(), true), (mine.clone(), false)]);
         assert!(system.registered.is_empty());
-        assert_eq!(answers.keys[1], Some(mine.clone()));
+        assert_eq!(answers.key, Some(mine.clone()));
         // The same refusals as the capture key's: no modifier, Align52's own other keys (each named), and the key
         // another app holds, also with no question waiting; each leaves the key before, and only the last asks the
         // system.
@@ -636,40 +594,39 @@ mod tests {
             (key(false, false, "KeyN"), Key::BARE),
             (Key::capture(mac), Key::taken(PrefKey::CaptureKey).unwrap()),
             (Key::talk(mac), Key::taken(PrefKey::TalkKey).unwrap()),
-            (mine.clone(), Key::taken(PrefKey::YesKey).unwrap()),
         ];
         for (k, why) in refusals {
-            assert_eq!(answers.try_key(Which::No, Some(k.clone()), &others, NEVER), Err(why.into()), "{k:?}");
+            assert_eq!(answers.try_key(Some(k.clone()), &others, NEVER), Err(why.into()), "{k:?}");
         }
         system.asked.clear();
-        assert_eq!(answers.try_key(Which::No, Some(taken.clone()), &others, system.set()), Err(TAKEN.into()));
+        assert_eq!(answers.try_key(Some(taken.clone()), &others, system.set()), Err(TAKEN.into()));
         assert_eq!((system.asked.clone(), system.registered.len()), (vec![(taken.clone(), true)], 0));
-        assert_eq!(answers.keys[2], Some(Key::answer(mac, Which::No)), "a refused key changes nothing");
+        assert_eq!(answers.key, Some(mine.clone()), "a refused key changes nothing");
 
         // A question waits: the new key is registered and the one before let go, at once.
         let mut system = System::new(Vec::new());
-        answers.ask(true, system.set());
+        answers.ask(true, system.set()).unwrap();
         let other = key(true, false, "KeyQ");
         system.asked.clear();
-        answers.try_key(Which::Yes, Some(other.clone()), &others, system.set()).unwrap();
+        answers.try_key(Some(other.clone()), &others, system.set()).unwrap();
         assert_eq!(system.asked, vec![(other.clone(), true), (mine.clone(), false)]);
         assert!(system.registered.contains(&other) && !system.registered.contains(&mine));
         // Another app holds the next one while a question waits: refused, and the key before stays registered.
         let mut busy = System::new(vec![taken.clone()]);
         busy.registered = system.registered.clone();
-        assert_eq!(answers.try_key(Which::Yes, Some(taken.clone()), &others, busy.set()), Err(TAKEN.into()));
-        assert_eq!((answers.keys[1].clone(), answers.held[1].clone()), (Some(other.clone()), Some(other.clone())));
+        assert_eq!(answers.try_key(Some(taken.clone()), &others, busy.set()), Err(TAKEN.into()));
+        assert_eq!((answers.key.clone(), answers.held.clone()), (Some(other.clone()), Some(other.clone())));
         // The core refused to store it: the one before is registered again.
-        answers.put_back(Which::Yes, Some(mine.clone()), system.set());
+        answers.put_back(Some(mine.clone()), system.set());
         assert!(system.registered.contains(&mine) && !system.registered.contains(&other));
         // Back to this system's own (null), and a preference changed elsewhere follows at once too.
-        answers.try_key(Which::Yes, None, &others, system.set()).unwrap();
-        assert_eq!(answers.held[1], Some(Key::answer(mac, Which::Yes)));
-        let refused = answers.want([Some(other.clone()), None, None], system.set());
-        assert_eq!((refused, answers.held[0].clone()), (Vec::new(), Some(other.clone())));
+        answers.try_key(None, &others, system.set()).unwrap();
+        assert_eq!(answers.held, Some(Key::answer(mac, Which::Question)));
+        let refused = answers.want(Some(other.clone()), system.set());
+        assert_eq!((refused, answers.held.clone()), (Ok(()), Some(other.clone())));
         assert!(system.registered.contains(&other) && !system.registered.contains(&Key::answer(mac, Which::Question)));
         // Answered: nothing of them stays registered.
-        answers.ask(false, system.set());
+        answers.ask(false, system.set()).unwrap();
         assert!(system.registered.is_empty());
         assert_eq!(answers.told()["question"], serde_json::to_value(&other).unwrap());
         assert_eq!(answers.told()["takes"], json!(true));
@@ -682,13 +639,13 @@ mod tests {
         }
         let mac = cfg!(target_os = "macos");
         let (first, mine, taken) = (Key::capture(mac), key(true, false, "F9"), key(true, false, "KeyH"));
-        let others = [(PrefKey::NoKey, Key::answer(mac, Which::No)), (PrefKey::TalkKey, Key::talk(mac))];
+        let others = [(PrefKey::QuestionKey, Key::answer(mac, Which::Question)), (PrefKey::TalkKey, Key::talk(mac))];
         let mut system = System::new(vec![taken.clone()]);
         let mut held = None;
         assert_eq!(take_capture(&mut held, None, &others, system.set()), Ok(None));
         assert_eq!(system.registered, vec![first.clone()]);
         // Align52's other keys are refused before the system is asked, each named.
-        for (k, id) in [(Key::answer(mac, Which::No), PrefKey::NoKey), (Key::talk(mac), PrefKey::TalkKey)] {
+        for (k, id) in [(Key::answer(mac, Which::Question), PrefKey::QuestionKey), (Key::talk(mac), PrefKey::TalkKey)] {
             assert_eq!(take_capture(&mut held, Some(k), &others, NEVER), Err(Key::taken(id).unwrap().into()));
         }
         // Another app's: the registration fails, which is the refusal, and the key before is still the one held.
@@ -705,15 +662,19 @@ mod tests {
     fn the_talk_key_another_app_holds_is_refused_and_none_stays_registered() {
         let mac = cfg!(target_os = "macos");
         let (mine, taken) = (key(true, false, "F9"), key(true, false, "KeyH"));
-        let others = [(PrefKey::CaptureKey, Key::capture(mac)), (PrefKey::YesKey, Key::answer(mac, Which::Yes))];
+        let others =
+            [(PrefKey::CaptureKey, Key::capture(mac)), (PrefKey::QuestionKey, Key::answer(mac, Which::Question))];
         let mut now = Some(Key::talk(mac));
         // Another app holds it globally, so it would never reach Align52: refused, the talk key before stays.
         let mut system = System::new(vec![taken.clone()]);
         assert_eq!(take_talk(&mut now, Some(taken.clone()), &others, system.set()), Err(TAKEN.into()));
         assert_eq!(now, Some(Key::talk(mac)));
         // Align52's other keys, and the rule, are refused before the system is asked.
-        let yes = Key::answer(mac, Which::Yes);
-        assert_eq!(take_talk(&mut now, Some(yes), &others, NEVER), Err(Key::taken(PrefKey::YesKey).unwrap().into()));
+        let question = Key::answer(mac, Which::Question);
+        assert_eq!(
+            take_talk(&mut now, Some(question), &others, NEVER),
+            Err(Key::taken(PrefKey::QuestionKey).unwrap().into())
+        );
         assert_eq!(take_talk(&mut now, Some(key(false, false, "KeyH")), &others, NEVER), Err(Key::BARE.into()));
         // A free one: asked for and let go at once; it is the page's own, so nothing stays registered.
         system.asked.clear();
@@ -740,12 +701,12 @@ mod tests {
         let mut held = None;
         assert_eq!(take_capture(&mut held, Some(own("⌘N")), &[], NEVER), Err(says("⌘N", "New session")));
         let mut answers = defaults();
-        assert_eq!(answers.try_key(Which::Yes, Some(own("⌘1")), &[], NEVER), Err(says("⌘1", "Tasks in Settings")));
+        assert_eq!(answers.try_key(Some(own("⌘1")), &[], NEVER), Err(says("⌘1", "General in Settings")));
         let mut talk = None;
         assert_eq!(take_talk(&mut talk, Some(own("⌘,")), &[], NEVER), Err(says("⌘,", "Settings")));
         // The system's command modifier alone takes a key from every app: refused for a global key, not to talk.
         let alone = Key { control: !mac, alt: false, shift: false, meta: mac, code: "KeyB".into() };
-        let refused = answers.try_key(Which::No, Some(alone.clone()), &[], NEVER).unwrap_err();
+        let refused = answers.try_key(Some(alone.clone()), &[], NEVER).unwrap_err();
         assert!(refused.starts_with("Other apps use"), "{refused}");
         let mut system = System::new(Vec::new());
         assert_eq!(take_talk(&mut talk, Some(alone.clone()), &[], system.set()), Ok(None));
@@ -754,7 +715,7 @@ mod tests {
         let all = Key { control: !mac, alt: false, shift: false, meta: mac, code: "KeyA".into() };
         let field = take_talk(&mut talk, Some(all), &[], NEVER).unwrap_err();
         assert!(field.starts_with("A text field uses") && field.ends_with("for Select all"), "{field}");
-        assert_eq!((held, answers.keys[2].clone()), (None, Some(Key::answer(mac, Which::No))));
+        assert_eq!((held, answers.key.clone()), (None, Some(Key::answer(mac, Which::Question))));
     }
 
     #[test]
@@ -802,6 +763,6 @@ mod tests {
         // The answer keys, on both systems.
         assert_eq!(system(&Key::answer(true, Which::Question)), Some(Shortcut::new(control_alt, Code::KeyJ)));
         let alt_shift = Some(Modifiers::ALT | Modifiers::SHIFT);
-        assert_eq!(system(&Key::answer(false, Which::Yes)), Some(Shortcut::new(alt_shift, Code::KeyY)));
+        assert_eq!(system(&Key::answer(false, Which::Question)), Some(Shortcut::new(alt_shift, Code::KeyJ)));
     }
 }

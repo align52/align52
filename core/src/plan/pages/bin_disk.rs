@@ -48,9 +48,60 @@ fn file_bytes(root: &Path, digest: &str, cache: &mut BTreeMap<String, Option<u64
     size
 }
 
-/// Walk the project's record once in reverse to collect each current page's
-/// content versions and every file digest held by its history.
+// Keep only the inverse facts needed for accounting. Rename and creation
+// boundaries still apply in reverse record order, even after an outside
+// replacement, undo, or insertion with a timestamp before an older record.
+#[derive(Default)]
+pub(super) struct Cache {
+    records: files::Records<Changes>,
+    history: Option<(Index, BTreeMap<String, PageHistory>)>,
+}
+
+#[derive(Default)]
+struct Changes {
+    activity: Option<record::Activity>,
+    renamed: Option<String>,
+    pages: Vec<(String, Previous)>,
+}
+enum Previous {
+    Created,
+    Files(Vec<String>),
+}
+fn changes(name: &str, raw: &str) -> Changes {
+    let activity = record::activity(name, raw);
+    let Ok(row) = serde_json::from_str::<ProjectRecord>(raw) else {
+        return Changes {
+            activity,
+            ..Default::default()
+        };
+    };
+    Changes {
+        activity,
+        renamed: (row.action == "renamed area").then_some(row.place),
+        pages: row
+            .blocks
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|block| {
+                let name = block.at.strip_prefix("page/")?;
+                let previous = match block.previous {
+                    None => Previous::Created,
+                    Some(raw) => Previous::Files(page_digests(&serde_json::from_str(&raw).ok()?)),
+                };
+                Some((name.to_owned(), previous))
+            })
+            .collect(),
+    }
+}
+
+/// Permanent deletion always calculates reachability afresh.
 pub(super) fn history(root: &Path, index: &Index) -> Result<BTreeMap<String, PageHistory>, Error> {
+    let mut records = files::Records::default();
+    records.refresh(root, changes)?;
+    Ok(replay(index, &records))
+}
+
+fn replay(index: &Index, records: &files::Records<Changes>) -> BTreeMap<String, PageHistory> {
     let mut out: BTreeMap<String, PageHistory> = index
         .iter()
         .map(|(key, page)| {
@@ -65,63 +116,72 @@ pub(super) fn history(root: &Path, index: &Index) -> Result<BTreeMap<String, Pag
             )
         })
         .collect();
-    if out.is_empty() {
-        return Ok(out);
-    }
     let mut owner: BTreeMap<String, String> =
         index.keys().map(|k| (k.clone(), k.clone())).collect();
-    for path in files::listed(root, "record", "jsonl")?.into_iter().rev() {
+    for row in records.iter().rev() {
         if owner.is_empty() {
             break;
         }
-        let Some(raw) = files::document(root, &path)? else {
-            continue;
-        };
-        let Ok(row) = serde_json::from_str::<ProjectRecord>(&raw) else {
-            continue;
-        };
-        let Some(blocks) = row.blocks else {
-            continue;
-        };
-        if row.action == "renamed area" {
-            for block in &blocks {
-                if block.previous.is_none()
-                    && let Some(new_addr) = block.at.strip_prefix("page/")
-                    && let Some(current_key) = owner.get(new_addr).cloned()
-                    && let Some((_, leaf)) = new_addr.rsplit_once('/')
+        if let Some(place) = &row.renamed {
+            for (addr, prev) in &row.pages {
+                if matches!(prev, Previous::Created)
+                    && let Some(current_key) = owner.get(addr).cloned()
+                    && let Some((_, leaf)) = addr.rsplit_once('/')
                 {
-                    owner.insert(format!("{}/{leaf}", row.place), current_key);
+                    owner.insert(format!("{place}/{leaf}"), current_key);
                 }
             }
         }
-        for block in &blocks {
-            let Some(addr) = block.at.strip_prefix("page/") else {
+        for (addr, prev) in &row.pages {
+            let Some(current_key) = owner.get(addr) else {
                 continue;
             };
-            let Some(current_key) = owner.get(addr).cloned() else {
-                continue;
-            };
-            if let Some(prev_json) = &block.previous {
-                if let Ok(prev_page) = serde_json::from_str::<BoardPage>(prev_json) {
-                    let digests = page_digests(&prev_page);
-                    if let Some(entry) = out.get_mut(&current_key) {
-                        entry.all.extend(digests.iter().cloned());
-                        if entry.versions.last() != Some(&digests) {
-                            entry.versions.push(digests);
-                        }
+            match prev {
+                Previous::Files(digests) => {
+                    let entry = out.get_mut(current_key).unwrap();
+                    entry.all.extend(digests.iter().cloned());
+                    if entry.versions.last() != Some(digests) {
+                        entry.versions.push(digests.clone());
                     }
                 }
-            } else if row.action != "renamed area" {
-                owner.remove(addr);
+                Previous::Created if row.renamed.is_none() => {
+                    owner.remove(addr);
+                }
+                Previous::Created => {}
             }
         }
     }
-    Ok(out)
+    out
+}
+
+impl Cache {
+    fn refresh(&mut self, root: &Path) -> Result<(), Error> {
+        // A partial refresh or a stats pass that found a changed record
+        // invalidates any accounting derived from the previous history.
+        let previous = self.history.take();
+        if !self.records.refresh(root, changes)? {
+            self.history = previous;
+        }
+        Ok(())
+    }
+
+    pub(super) fn activity(&mut self, root: &Path) -> Result<Vec<record::Activity>, Error> {
+        self.refresh(root)?;
+        Ok(self
+            .records
+            .iter()
+            .filter_map(|r| r.activity.clone())
+            .collect())
+    }
 }
 
 /// Summarize removable version files and disk sizes for the idea bin.
 /// Returns `None` when nothing is in the idea bin.
-pub(super) fn summarize(root: &Path, index: &Index) -> Result<Option<BinDisk>, Error> {
+pub(super) fn summarize(
+    root: &Path,
+    index: &Index,
+    cache: &mut Cache,
+) -> Result<Option<BinDisk>, Error> {
     let has_binned = index.values().any(|page| {
         page.state == PageState::IdeaBin
             || page.pieces.iter().any(|p| p.state == PageState::IdeaBin)
@@ -129,7 +189,19 @@ pub(super) fn summarize(root: &Path, index: &Index) -> Result<Option<BinDisk>, E
     if !has_binned {
         return Ok(None);
     }
-    let hist = history(root, index)?;
+    cache.refresh(root)?;
+    if cache
+        .history
+        .as_ref()
+        .is_some_and(|(old, _)| !old.same(index))
+    {
+        cache.history = None;
+    }
+    let (_, hist) = cache
+        .history
+        .get_or_insert_with(|| (index.clone(), replay(index, &cache.records)));
+    // Prices depend on the files still present. Re-stat the referenced
+    // digests, including those missing in the previous generation.
     let mut live_digests = BTreeSet::new();
     for (key, page) in index {
         if page.state != PageState::IdeaBin

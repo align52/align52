@@ -25,8 +25,8 @@ async function run(browser,url) {
     await p.setViewportSize({width:360,height:760});
     const label = p.locator('.bar .crumb').first();
     if (!old) {
-      await label.focus();
-      await label.locator('.full-path').waitFor();
+      assert.equal(await label.locator('.place-key,.path').count(), 0);
+      assert((await label.locator('b').textContent()).length);
       assert((await label.boundingBox()).width >= 24);
       await label.hover();
     }
@@ -62,12 +62,12 @@ async function run(browser,url) {
     });
   }
   await at('startup','one',async p => {
-    await p.locator('.rail-r button').last().click();
-    await p.getByRole('tab',{name:/About/}).click();
+    await p.locator(old ? '.rail-r button' : '.foot-settings button').last().click();
+    await p.getByRole('tab',{name:old ? /About/ : /General/}).click();
     const notes='a'.repeat(399)+'🧭e\u0301 Final line 🎼';
     await p.evaluate(notes=>__fake.emit({do:'update',state:'available',version:'4.3.1',notes}),notes);
     if (!old) {
-      await p.getByRole('button',{name:'Release notes for 4.3.1'}).click();
+      await p.getByRole('button',{name:'Release notes for 4.3.1',exact:true}).click();
       assert.equal(await p.locator('pre.instr').innerText(), notes);
     }
     await save(p,'update','release-notes');

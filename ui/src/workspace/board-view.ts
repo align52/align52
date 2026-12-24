@@ -2,10 +2,35 @@
 // Layout and card rendering stay outside the pointer's hot path.
 import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { nextFrame } from '../frame.ts';
+import { duration, motionAllowed, onMotionStop, token } from '../motion/timing.ts';
+import { gridAt, ZOOM } from './board-scale.ts';
 
 export type XY = { x: number; y: number };
-/** The zoom a board can take: the zoom control's bar runs over this range on a logarithmic scale. */
-export const ZOOM = { min: 0.1, max: 5 };
+export type FrameTarget = string | string[] | { area: string };
+
+function parseCubicBezier(raw: string): (u: number) => number {
+  const m = /cubic-bezier\(\s*([-\d.]+)\s*,\s*([-\d.]+)\s*,\s*([-\d.]+)\s*,\s*([-\d.]+)\s*\)/.exec(raw);
+  if (!m) return (u) => u;
+  const [x1, y1, x2, y2] = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
+  const ax = 1 - 3 * x2 + 3 * x1, bx = 3 * x2 - 6 * x1, cx = 3 * x1;
+  const ay = 1 - 3 * y2 + 3 * y1, by = 3 * y2 - 6 * y1, cy = 3 * y1;
+  const sx = (t: number) => ((ax * t + bx) * t + cx) * t;
+  const dx = (t: number) => (3 * ax * t + 2 * bx) * t + cx;
+  const sy = (t: number) => ((ay * t + by) * t + cy) * t;
+  return (u: number) => {
+    if (u <= 0) return 0;
+    if (u >= 1) return 1;
+    let t = u;
+    for (let i = 0; i < 6; i++) {
+      const err = sx(t) - u;
+      if (Math.abs(err) < 1e-6) break;
+      const d = dx(t);
+      if (Math.abs(d) < 1e-6) break;
+      t = Math.max(0, Math.min(1, t - err / d));
+    }
+    return sy(t);
+  };
+}
 /** The zoom at which the camera frames one place (`fit(key)`: Show on board, a place reached with the keyboard): its
  *  words read comfortably, half again their size, while the room around shows its neighbours. A larger place takes the
  *  zoom that fits it. */
@@ -38,13 +63,19 @@ const cameras = new Map<string, { x: number; y: number; z: number }>();
 export function useBoardView(project: string, scope = '') {
   const kept = project + '\n' + scope;
   const port = useRef<HTMLDivElement>(null),
-    plane = useRef<HTMLDivElement>(null);
-  const focusedPlace = useRef<string | string[] | undefined>(undefined);
+    plane = useRef<HTMLDivElement>(null),
+    grid = useRef<HTMLDivElement>(null);
+  const focusedPlace = useRef<FrameTarget | undefined>(undefined);
   const focusedAt = useRef(-Infinity);
   /** Whether the place in focus is framed at reading size, so that a refit keeps that size. */
   const focusedReading = useRef(false);
   const camera = useRef({ x: 0, y: 0, z: 1 });
   const framing = useRef<'opening' | 'all' | 'place' | 'manual'>('opening');
+  const glideStop = useRef<(() => void) | null>(null);
+  const cancelGlide = () => {
+    glideStop.current?.();
+    glideStop.current = null;
+  };
   const [projectDetail, setProjectDetail] = useState<'near' | 'title'>('near');
   // The project board switches to title cards around 70%. A part scales its whole drawing.
   const levelAt = (z: number) => {
@@ -89,10 +120,12 @@ export function useBoardView(project: string, scope = '') {
       el.dispatchEvent(new Event('boardzoom'));
     }
     port.current!.dispatchEvent(new Event('boardview'));
-    const origin = x + 'px ' + y + 'px';
-    port.current!.style.backgroundPosition = origin;
-    const spacing = 24 * z * Math.pow(2, -Math.round(Math.log2(z)));
-    port.current!.style.setProperty('--grid-size', spacing + 'px');
+    const ground = grid.current!;
+    const { pitch, blend } = gridAt(z);
+    // The first dot is one quarter of a square in from each edge. It stands at world (0,0).
+    ground.style.backgroundPosition = (x - pitch / 4) + 'px ' + (y - pitch / 4) + 'px';
+    ground.style.setProperty('--grid-size', pitch + 'px');
+    ground.style.setProperty('--grid-blend', String(blend));
   };
   const local = (x: number, y: number) => {
     const rect = port.current!.getBoundingClientRect();
@@ -102,14 +135,14 @@ export function useBoardView(project: string, scope = '') {
     const c = camera.current;
     return { x: Math.round((p.x - c.x) / c.z), y: Math.round((p.y - c.y) / c.z) };
   };
-  const stopFollowing = () => { focusedPlace.current = undefined; framing.current = 'manual'; frameOn(undefined); };
+  const stopFollowing = () => { cancelGlide(); focusedPlace.current = undefined; framing.current = 'manual'; frameOn(undefined); };
   /** The person zooms or pans: the zoom control appears for the gesture and a moment after it (section 1 of the
    *  owner's first try, 2026-11-28). A fit or a pointer's arrival is no gesture. */
   const gestured = () => port.current?.dispatchEvent(new Event('boardgesture'));
   const zoom = (point: XY, scale: number) => {
     stopFollowing();
     const c = camera.current,
-      z = Math.max(1e-7, Math.min(ZOOM.max, scale)),
+      z = Math.max(ZOOM.min, Math.min(ZOOM.max, scale)),
       ratio = z / c.z;
     camera.current = { x: point.x - (point.x - c.x) * ratio, y: point.y - (point.y - c.y) * ratio, z };
     draw();
@@ -120,33 +153,27 @@ export function useBoardView(project: string, scope = '') {
     const el = port.current;
     if (el) zoom({ x: el.clientWidth / 2, y: el.clientHeight / 2 }, scale);
   };
-  const fit = (key?: string | string[], opening = false, read = false, fill = false) => {
-    framing.current = key ? 'place' : opening ? 'opening' : 'all';
-    if (key && key !== focusedPlace.current) focusedAt.current = performance.now();
-    focusedPlace.current = key;
-    focusedReading.current = !!key && read;
-    frameOn(typeof key === 'string' ? key : undefined);
-    if (!port.current || !plane.current) return;
+  const computeTarget = (key?: FrameTarget, opening = false, read = false, fill = false): { x: number; y: number; z: number } | null => {
+    if (!port.current || !plane.current) return null;
+    const isArea = !!key && typeof key === 'object' && !Array.isArray(key);
     const nodes = [...plane.current.querySelectorAll<HTMLElement>(':scope > [data-board-key], :scope > [data-fits]')].filter(
-      (el) => !key || (Array.isArray(key) ? key.includes(el.dataset.boardKey ?? '') : el.dataset.boardKey === key),
+      (el) => !key || (isArea ? el.dataset.area === key.area : Array.isArray(key) ? key.includes(el.dataset.boardKey ?? '') : el.dataset.boardKey === key),
     );
-    if (!nodes.length) return;
+    if (!nodes.length) return null;
     const left = Math.min(...nodes.map((n) => n.offsetLeft)),
       top = Math.min(...nodes.map((n) => n.offsetTop));
     const width = Math.max(...nodes.map((n) => n.offsetLeft + n.offsetWidth)) - left;
     const height = Math.max(...nodes.map((n) => n.offsetTop + n.offsetHeight)) - top;
     const w = port.current.clientWidth,
       h = port.current.clientHeight;
-    if (!w || !h) return;
+    if (!w || !h) return null;
     // “Board order”: one place stands in the middle of the free room at a zoom where its words read comfortably, with
     // its docked rows, clear of the tool tray and the task field.
     // “Same page”: framed at reading size, a place shows at 100 % or the largest zoom at which it fits.
     if (key) {
       const room = freeRoom(port.current), margin = 24;
       const z = Math.min(fill ? ZOOM.max : read ? 1 : READ_ZOOM, Math.max(1, room.w - 2 * margin) / width, Math.max(1, room.h - 2 * margin) / height);
-      camera.current = { z, x: room.x + room.w / 2 - (left + width / 2) * z, y: room.y + room.h / 2 - (top + height / 2) * z };
-      draw(true);
-      return;
+      return { z, x: room.x + room.w / 2 - (left + width / 2) * z, y: room.y + room.h / 2 - (top + height / 2) * z };
     }
     // “Same page”: everything is framed in the room the tool tray and the task field leave. A part's canvas that would
     // open smaller than reading size opens at its caption and first groups instead.
@@ -156,10 +183,8 @@ export function useBoardView(project: string, scope = '') {
       const fitted = Math.min(1, Math.max(1, room.w - 2 * margin) / width, Math.max(1, room.h - 2 * margin) / height);
       // A part opens as a page reads, at 100 % from its caption at the top left, never shrunk to fit everything; F
       // frames everything in the middle.
-      if (opening) camera.current = { z: 1, x: room.x + margin - left, y: room.y + margin - top };
-      else camera.current = { z: fitted, x: room.x + room.w / 2 - (left + width / 2) * fitted, y: room.y + room.h / 2 - (top + height / 2) * fitted };
-      draw(true);
-      return;
+      if (opening) return { z: 1, x: room.x + margin - left, y: room.y + margin - top };
+      return { z: fitted, x: room.x + room.w / 2 - (left + width / 2) * fitted, y: room.y + room.h / 2 - (top + height / 2) * fitted };
     }
     // Change 12. Leave the controls clear of the cards. If seeing the whole
     // board would shrink the type, start at its purpose; F still fits everything.
@@ -168,9 +193,7 @@ export function useBoardView(project: string, scope = '') {
     let cx = left + width / 2, cy = top + height / 2;
     if (opening && w <= 460) {
       const anchor = nodes.find(n => n.dataset.boardKey === 'purpose') ?? nodes[0]!;
-      camera.current = {z:1, x:room.x+12-anchor.offsetLeft, y:Math.max(16,(h-anchor.offsetHeight)/2)-anchor.offsetTop};
-      draw(true);
-      return;
+      return {z:1, x:room.x+12-anchor.offsetLeft, y:Math.max(16,(h-anchor.offsetHeight)/2)-anchor.offsetTop};
     }
     if (opening && z < .88) {
       const anchor = nodes.find(n => n.dataset.boardKey === 'purpose') ?? nodes[0]!;
@@ -181,8 +204,81 @@ export function useBoardView(project: string, scope = '') {
       if (width*z < innerWidth) cx = left + width/2;
       if (height*z < innerHeight) cy = top + height/2;
     }
-    camera.current = { z, x: room.x + room.w / 2 - cx * z, y: room.y + room.h / 2 - cy * z };
+    return { z, x: room.x + room.w / 2 - cx * z, y: room.y + room.h / 2 - cy * z };
+  };
+  const fit = (key?: FrameTarget, opening = false, read = false, fill = false) => {
+    cancelGlide();
+    framing.current = key ? 'place' : opening ? 'opening' : 'all';
+    if (key && key !== focusedPlace.current) focusedAt.current = performance.now();
+    focusedPlace.current = key;
+    focusedReading.current = !!key && read;
+    frameOn(typeof key === 'string' ? key : undefined);
+    const target = computeTarget(key, opening, read, fill);
+    if (!target) return;
+    camera.current = target;
     draw(true);
+  };
+  /** Glide the camera smoothly to frame one page or area using `--t-view-change` and `--ease-glide`;
+   *  snaps directly to the end state under Effects: Still, reduced motion, or when already framed. */
+  const glide = (key: FrameTarget, read = true, onArrive?: () => void) => {
+    cancelGlide();
+    framing.current = 'place';
+    focusedAt.current = performance.now();
+    focusedPlace.current = key;
+    focusedReading.current = read;
+    frameOn(typeof key === 'string' ? key : undefined);
+    const target = computeTarget(key, false, read, false);
+    if (!target) return;
+    const from = { ...camera.current };
+    const close = Math.abs(from.x - target.x) < 0.5 && Math.abs(from.y - target.y) < 0.5 && Math.abs(from.z - target.z) < 0.001;
+    const ms = duration('--t-view-change');
+    if (close || !motionAllowed() || document.hidden || !(ms > 0)) {
+      camera.current = target;
+      framing.current = 'manual';
+      focusedPlace.current = undefined;
+      draw(true);
+      onArrive?.();
+      return;
+    }
+    const ease = parseCubicBezier(token('--ease-glide'));
+    const start = performance.now();
+    let raf = 0;
+    let finished = false;
+    const stop = () => {
+      if (finished) return;
+      finished = true;
+      cancelAnimationFrame(raf);
+      unwatch();
+      if (glideStop.current === stop) glideStop.current = null;
+    };
+    const settleNow = () => {
+      if (finished) return;
+      stop();
+      camera.current = { ...(computeTarget(key, false, read, false) ?? target) };
+      framing.current = 'manual';
+      focusedPlace.current = undefined;
+      draw(true);
+      onArrive?.();
+    };
+    const unwatch = onMotionStop(settleNow);
+    glideStop.current = stop;
+    const step = (now: number) => {
+      if (finished) return;
+      const u = Math.max(0, Math.min(1, (now - start) / ms));
+      if (u >= 1) {
+        settleNow();
+        return;
+      }
+      const t = ease(u);
+      camera.current = {
+        x: from.x + (target.x - from.x) * t,
+        y: from.y + (target.y - from.y) * t,
+        z: from.z + (target.z - from.z) * t,
+      };
+      draw();
+      raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
   };
   useLayoutEffect(() => {
     const el = port.current!;
@@ -214,6 +310,7 @@ export function useBoardView(project: string, scope = '') {
     let width = el.clientWidth,
       height = el.clientHeight;
     const fitResizedPane = nextFrame(() => {
+      if (!el.clientWidth || !el.clientHeight) return;
       if (el.clientWidth !== width || el.clientHeight !== height) {
         width = el.clientWidth;
         height = el.clientHeight;
@@ -235,6 +332,7 @@ export function useBoardView(project: string, scope = '') {
       draw(true);
     } else fit(undefined, true);
     return () => {
+      cancelGlide();
       // Leaving an empty board before its first page arrives has no framing to restore.
       if (surface.dataset.zoom) cameras.set(kept, { ...camera.current });
       boards.delete(shortcut);
@@ -252,7 +350,7 @@ export function useBoardView(project: string, scope = '') {
     // Following an agent’s pointer is an explicit camera move. Finish measuring the requested place
     // even while its earlier write is arriving. A later write still leaves the camera alone.
     if (framing.current === 'opening') fit(undefined, true);
-    else if (key && (Array.isArray(key) || cards.some(card => card.dataset.boardKey === key))) fit(key, false, focusedReading.current);
+    else if (key && (typeof key !== 'string' || cards.some(card => card.dataset.boardKey === key))) fit(key, false, focusedReading.current);
   };
-  return { port, plane, camera, draw, local, world, fit, resized, stopFollowing, zoomTo, gestured, framed, projectDetail };
+  return { port, plane, grid, camera, draw, local, world, fit, glide, resized, stopFollowing, zoomTo, gestured, framed, projectDetail };
 }

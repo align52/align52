@@ -1,7 +1,7 @@
 // Fixture records for rendering the Instrument pages without the host (motion-pages.cjs serves them): the four
 // states of Home (busy, normal, quiet, first run), and a workspace with two splits, several tabs, real-looking terminal
-// text, a long question with three choices, a question only its terminal can answer, and a result with changes
-// waiting. Invented projects and people only. `scene(name, {now, changes})` returns the records for one page.
+// text, open agent questions and permissions, and a result with changes waiting. Invented projects and people only.
+// `scene(name, {now, changes})` returns the records for one page.
 const MIN = 60000;
 let serial = 0;
 /** A UUID v7 made `ago` milliseconds before `now`. */
@@ -171,12 +171,12 @@ function scene(name, { now = Date.now(), changes = false } = {}) {
   serial = 0;
   const P = { cuegrid: uid(now, 90 * 864e5), fieldnotes: uid(now, 80 * 864e5), ledger: uid(now, 70 * 864e5), scratch: uid(now, 99 * 864e5) };
   const first = name === 'first';
-  const project = (key, n, folder) => ({ id: P[key], rev: 1, name: n, folder, kind: 'folder', color: '#7aa2f7', aliases: [], git: true, isolate: 'busy', open: !first, available: true });
+  const project = (key, n, folder) => ({ id: P[key], rev: 1, name: n, folder, kind: 'folder', color: '#7aa2f7', git: true, isolate: 'busy', open: !first, available: true });
   const projects = [
     project('cuegrid', 'cuegrid', '/Users/example/projects/cuegrid'),
     project('fieldnotes', 'fieldnotes', '/Users/example/projects/fieldnotes'),
     project('ledger', 'ledger-api', '/Users/example/work/ledger-api'),
-    { id: P.scratch, rev: 1, name: 'Scratch', folder: '/Users/example/Scratch', kind: 'scratch', color: '#9aa5b1', aliases: [], git: false, isolate: 'never', open: false, available: true },
+    { id: P.scratch, rev: 1, name: 'Scratch', folder: '/Users/example/Scratch', kind: 'scratch', color: '#9aa5b1', git: false, isolate: 'never', open: false, available: true },
   ];
   const thoughts = [], sessions = [], terminals = [], questions = [], results = [], scr = {};
   const T = {};
@@ -198,8 +198,7 @@ function scene(name, { now = Date.now(), changes = false } = {}) {
     terminals.push({ id: tid, rev: 10, project_id: P[o.p], kind: 'agent', title: o.text, cwd: '', argv: [t.agent], cols: 100, rows: 30, state: ended ? 'exited' : 'running', exit: ended ? 0 : null });
     if (o.screen) scr[tid] = screens[o.screen];
     if (o.summary) results.push({ id: uid(updated), rev: 11, thought_id: id, session_id: sid, turn: 1, kind: status === 'failed' ? 'failure' : o.workdir ? 'changes' : 'answer', summary: o.summary });
-    if (o.ask) questions.push({ id: uid(now - (o.askAge ?? 2) * MIN), rev: 12, thought_id: id, session_id: sid, turn: 1, source: o.ask.source ?? 'agent', prompt: o.ask.prompt, detail: null,
-      reply_via: o.ask.via ?? 'core', state: 'open', answer: null, ...(o.ask.choices ? { kind: 'choice', choices: o.ask.choices } : { kind: o.ask.kind ?? 'confirm' }) });
+    if (o.ask) questions.push({ id: uid(now - (o.askAge ?? 2) * MIN), rev: 12, thought_id: id, session_id: sid, turn: 1, source: o.ask.source ?? 'agent', prompt: o.ask.prompt, state: 'open' });
     thoughts.push(t);
     T[key] = { t, sid, tid };
     return T[key];
@@ -219,11 +218,9 @@ function scene(name, { now = Date.now(), changes = false } = {}) {
   const busy = name === 'busy' || name === 'workspace', normal = name === 'normal', quiet = name === 'quiet', beside = name === 'beside';
   const longPrompt = 'The export test reads the real clock, so a run that crosses midnight in UTC names the file for the next day. Should I freeze time in the test fixture, retry the assertion up to three times, or pass the date into the exporter so the test can choose it?';
   if (busy) {
-    // A question with answers on keys is Claude Code's here: Codex's own questions are answered in its terminal
-    // (core/src/agents/codex.rs), and only its requests to run or change something in the app.
     run('export', { p: 'cuegrid', text: 'Fix the flaky export test', age: 9, screen: 'export', activity: ['Ran npm test -- export 20 times'],
-      ask: { prompt: longPrompt, choices: ['Freeze the clock in the fixture', 'Retry the assertion up to 3 times', 'Pass the date into the exporter'] }, askAge: 2 });
-    run('v1', { p: 'ledger', text: 'Retire the v1 import route', age: 12, ask: { prompt: 'Two clients still call v1. Remove it now, or keep it behind a flag for one release?', kind: 'confirm' }, askAge: 9 });
+      ask: { prompt: longPrompt, source: 'agent' }, askAge: 2 });
+    run('v1', { p: 'ledger', text: 'Retire the v1 import route', age: 12, ask: { prompt: 'Allow rm -rf dist?', source: 'permission' }, askAge: 9 });
   }
   if (beside) run('cues', { p: 'cuegrid', agent: 'codex', text: 'Export the cue sheet as PDF', age: 8, idle: true, screen: 'codex', activity: ['Showed the poolside timer'] });
   if (busy || normal || beside) run('timer', { p: 'cuegrid', text: 'Make the rehearsal timer readable on mobile', age: 6, screen: 'timer', activity: ['Read src/rehearsal/Timer.tsx', 'Checking the layout at 390 px'] });
@@ -231,7 +228,7 @@ function scene(name, { now = Date.now(), changes = false } = {}) {
     run('search', { p: 'fieldnotes', agent: 'codex', text: 'Add search to the notes list', age: 3, activity: ['Writing the index query'] });
     run('csv', { p: 'ledger', text: 'Accept CSV as well as JSON on import', age: 11, activity: ['Running the importer tests, 41 of 58'] });
     run('backup', { p: 'ledger', text: 'Check that last night’s backup restores', age: 21, activity: ['Restoring into a scratch database'] });
-    run('trust', { p: 'ledger', text: 'Bump the logging library', age: 1, screen: 'trust', ask: { prompt: 'Do you trust the files in this folder?', via: 'terminal', kind: 'text' }, askAge: 1 });
+    run('trust', { p: 'ledger', text: 'Bump the logging library', age: 1, screen: 'trust', ask: { prompt: 'Do you trust the files in this folder?', source: 'agent' }, askAge: 1 });
   }
   if (busy || normal || quiet) {
     run('pdf', { p: 'cuegrid', text: 'Export the cue sheet as PDF', status: 'done', age: 50, done: busy ? 20 : 40, read: quiet, screen: 'pdf', ended: false, idle: true,
@@ -249,7 +246,7 @@ function scene(name, { now = Date.now(), changes = false } = {}) {
     shell('devsrv', 'cuegrid', 'dev server', 'dev');
   }
 
-  const agent = (id, version, signed) => ({ id, name: { claude: 'Claude Code', codex: 'Codex' }[id] ?? id, program: id, supported: true, own: false, note: null, checks: true, options: [], stale: false, rev: 5, checked: now, installed: true, version, signed_in: signed, identity: signed ? 'person@example.com' : null, events: true, resume: true, permissions: 'core', questions: 'core' });
+  const agent = (id, version, signed) => ({ id, name: { claude: 'Claude Code', codex: 'Codex' }[id] ?? id, program: id, supported: true, own: false, note: null, checks: true, options: [], stale: false, rev: 5, checked: now, installed: true, version, signed_in: signed, identity: signed ? 'person@example.com' : null, events: true, resume: true });
   const agents = [agent('claude', '2.1.326', true), agent('codex', '0.169.0', !first)];
   // The arrangement: the timer and the result left; the shell and the dev server right; the export below them.
   const layouts = [];
@@ -316,8 +313,7 @@ function flow(records, kind, { voice = true, now = Date.now() } = {}) {
       Object.assign(s, { turn: 3, name: 'Export the cue sheet as PDF', model: 'sonnet', cwd: newest.workdir ? newest.workdir.path : '/Users/example/projects/cuegrid' });
       records.thoughts.push(second);
       const q = { id: uid(now, 3 * HOUR - 4 * 60000), rev: 31, thought_id: second.id, session_id: session, turn: 2, source: 'agent', prompt: 'A scene with more than 28 cues does not fit one page. Split it across pages with the title repeated, or shrink the type for that scene?',
-        detail: null, places: null, reply_via: 'core', state: 'answered', kind: 'choice', choices: ['Split it and repeat the title', 'Shrink the type for that scene'],
-        answer: { device_id: null, created: now - 3 * HOUR + 6 * 60000, kind: 'choice', choice: 0, delivered: now - 3 * HOUR + 6 * 60000 } };
+        state: 'answered', answered: now - 3 * HOUR + 6 * 60000 };
       records.questions.push(q);
       records.results.push({ id: uid(now, 3 * HOUR - 9 * 60000), rev: 32, thought_id: second.id, session_id: session, turn: 2, kind: 'answer', summary: 'Cues now paginate by scene. A long scene splits across pages and repeats its title with “continued”.' });
       const result = records.results.find((r) => r.thought_id === last);

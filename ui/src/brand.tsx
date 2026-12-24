@@ -19,6 +19,9 @@ const FLAT_F = 'M267 0C280 0 288.26 8.71 293.12 25L311.9 88C319.33 112.92 325 14
 const SHADED_R = FLAT_R + 'M264.88 298.43L270.07 291.34L275.13 287.15L279.94 282.76L284.5 278.17L288.8 273.37L292.52 268.78L295.72 264.45L299.04 259.51L301.86 254.85L305.02 249.06L307.92 243.03L310.56 236.76L312.75 230.81L314.89 224.07L316.62 217.68L318.25 210.46L319.51 203.61L320.63 195.89L321.42 188.57L321.98 181.03L322.3 173.27L322.4 165.42L322.24 158.45L321.83 151.44L321.12 143.81L320.14 136.16L318.83 127.93L317.27 119.73L315.35 110.99L311.2 94.93L303.94 70.42L303.87 61.08L346.36 203.58L342.92 198.34L308.98 84.51L312.57 83.97L320.21 109.48L324.76 125.98L328.41 141.27L331.15 155.56L332.25 163.01L333.09 170.43L333.62 177.77L333.8 184.4L333.66 193.5L333.19 202.52L332.38 211.38L331.3 219.45L329.91 227.36L328.2 235.11L326.15 242.67L323.76 250.05L321.02 257.22L318.16 263.66L314.99 269.91L311.49 275.96L307.34 282.29L302.78 288.36L297.82 294.17L292.44 299.7L286.65 304.95L280.42 309.9L274.33 312Z';
 const SHADED_F = FLAT_F + 'M217.32 85.1L217.39 75.75L231.86 27.3L234.23 21.04L237.15 15.27L240.28 10.59L243.94 6.47L247.66 3.35L251.83 0.82L255.26 -0.65L257.7 -1.33L262.35 -0.97L267 0L264.61 1.05L262.52 2.38L260.38 3.1L258.3 4.1L256.29 5.38L254.36 6.93L252.16 9.15L250.1 11.76L248.2 14.74L246.49 18.08L244.73 22.42L243.28 27.21L230.07 82.46L226.92 87.87Z';
 
+// Front, fold and rear in the geometry used by the large shaded mark.
+export const ribbonFaces = [FLAT_L, SHADED_F, SHADED_R];
+
 export function BrandMark({
   size = 16,
   shaded = false,
@@ -79,21 +82,7 @@ export function BrandMark({
   return (
     <svg class={cls} viewBox="0 -2 424 468" width={width} height={size} {...a11y}>
       <defs>
-        <linearGradient id={`${uid}-t0`} gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="150" y2="464">
-          <stop offset="0" stop-color="#f6f3ec" /><stop offset="1" stop-color="#ece8e0" />
-        </linearGradient>
-        <linearGradient id={`${uid}-t1`} gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="150" y2="464">
-          <stop offset="0" stop-color="#d3d3d4" /><stop offset="1" stop-color="#c0c1c5" />
-        </linearGradient>
-        <linearGradient id={`${uid}-t2`} gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="150" y2="464">
-          <stop offset="0" stop-color="#b3b5ba" /><stop offset="1" stop-color="#9c9fa7" />
-        </linearGradient>
-        <filter id={`${uid}-ao`} x="-30%" y="-30%" width="160%" height="160%">
-          <feGaussianBlur stdDeviation="15" />
-        </filter>
-        <filter id={`${uid}-ct`} x="-30%" y="-30%" width="160%" height="160%">
-          <feGaussianBlur stdDeviation="4.5" />
-        </filter>
+        <RibbonShading uid={uid} />
         <clipPath id={`${uid}-legR`}><path d={SHADED_R} /></clipPath>
         <clipPath id={`${uid}-fold`}><path d={SHADED_F} /></clipPath>
       </defs>
@@ -110,4 +99,25 @@ export function BrandMark({
       <path d={FLAT_L} fill={`url(#${uid}-t0)`} />
     </svg>
   );
+}
+
+// Shared by the large mark and the rest of the shaded wordmark, in the same 468-unit space.
+export function RibbonShading({ uid }: { uid: string }) {
+  return <>
+    <linearGradient id={`${uid}-t0`} gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="150" y2="464">
+      <stop offset="0" stop-color="#f6f3ec" /><stop offset="1" stop-color="#ece8e0" />
+    </linearGradient>
+    <linearGradient id={`${uid}-t1`} gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="150" y2="464">
+      <stop offset="0" stop-color="#d3d3d4" /><stop offset="1" stop-color="#c0c1c5" />
+    </linearGradient>
+    <linearGradient id={`${uid}-t2`} gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="150" y2="464">
+      <stop offset="0" stop-color="#b3b5ba" /><stop offset="1" stop-color="#9c9fa7" />
+    </linearGradient>
+    <filter id={`${uid}-ao`} x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="15" />
+    </filter>
+    <filter id={`${uid}-ct`} x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="4.5" />
+    </filter>
+  </>;
 }

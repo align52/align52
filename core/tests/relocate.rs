@@ -285,6 +285,19 @@ fn the_copies_of_projects_are_found_by_their_projects_at_their_new_place() {
             copy.to_str().unwrap(),
         ],
     );
+    let db = Connection::open(from.join("core.db")).unwrap();
+    db.execute(
+        "INSERT INTO projects(id,rev,data) VALUES ('project',1,json_object('folder',?1))",
+        [repo.to_str().unwrap()],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE thoughts SET data=json_set(data,'$.project_id','project') WHERE id='fixture'",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    fs::remove_file(copy.join(".git")).unwrap();
     let moved = relocate::run(&from, &to).unwrap();
     assert_eq!(
         (moved.worktrees, moved.repaired),
@@ -301,6 +314,95 @@ fn the_copies_of_projects_are_found_by_their_projects_at_their_new_place() {
     assert!(shown, "{list}");
     assert!(!list.contains("prunable"), "{list}");
     assert_eq!(git(&at, &["status", "--porcelain"]), "");
+
+    // Compare the repair with Git writing the same registration at the same path.
+    let admin = repo.join(".git/worktrees/0123456789abcdef");
+    let records = || {
+        [
+            at.join(".git"),
+            admin.join("gitdir"),
+            admin.join("commondir"),
+        ]
+        .map(|p| fs::read(p).unwrap())
+    };
+    let repaired = records();
+    let aside = dir.0.join("aside");
+    let at = at.to_str().unwrap();
+    let aside = aside.to_str().unwrap();
+    git(&repo, &["worktree", "move", at, aside]);
+    git(&repo, &["worktree", "move", aside, at]);
+    assert_eq!(repaired, records());
+}
+
+#[test]
+fn a_sandbox_moves_from_its_record_only_after_teardown() {
+    let dir = Dir::new("sandbox-move");
+    let (from, to) = (dir.0.join("Old"), dir.0.join("New"));
+    let repo = from.join("project");
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(
+        &repo,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-qm",
+            "base",
+            "--allow-empty",
+        ],
+    );
+    let workdir = align52_core::FixtureGit::new(&from, vec![])
+        .unwrap()
+        .prepare(
+            &repo,
+            &align52_core::state::Worktree::New {
+                name: "123456789abc".into(),
+            },
+        )
+        .unwrap();
+    let mut store = serde_json::json!({"v":1, "sandboxes":[{
+        "id":align52_proto::Uuid::new_v4(), "name":"sandbox", "project_id":align52_proto::ProjectId::mint(),
+        "project_name":"project", "repo":repo, "workdir":workdir, "image":"fixture", "network":"none",
+        "runtime":"docker", "container":"fixture", "state":"running", "created":1
+    }]});
+    let save = |value: &serde_json::Value| {
+        fs::write(from.join("sandboxes.json"), value.to_string()).unwrap()
+    };
+    save(&store);
+    assert!(
+        matches!(relocate::run(&from, &to), Err(Refused::Failed(why)) if why.contains("End the running sandboxes"))
+    );
+    assert!(!to.exists());
+    store["sandboxes"][0]["state"] = "awaiting_settle".into();
+    save(&store);
+    fs::write(Path::new(&workdir.path).join(".git"), "incomplete fixture").unwrap();
+    let moved = relocate::run(&from, &to).unwrap();
+    assert_eq!(
+        (moved.worktrees, moved.repaired),
+        (1, 1),
+        "{:?}",
+        moved.unrepaired
+    );
+    let state: serde_json::Value =
+        serde_json::from_slice(&fs::read(to.join("sandboxes.json")).unwrap()).unwrap();
+    let record = &state["sandboxes"][0];
+    assert_eq!(
+        Path::new(record["repo"].as_str().unwrap()),
+        to.join("project")
+    );
+    let work = Path::new(record["workdir"]["path"].as_str().unwrap());
+    assert_eq!(
+        work.canonicalize().unwrap(),
+        to.join("worktrees/123456789abc").canonicalize().unwrap()
+    );
+    assert_eq!(
+        git(work, &["branch", "--show-current"]).trim(),
+        workdir.branch
+    );
+    assert!(!git(&to.join("project"), &["worktree", "list", "--porcelain"]).contains("prunable"));
 }
 
 #[test]

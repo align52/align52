@@ -1,14 +1,38 @@
-import { pageDocument, pageGround } from './document.ts';
+import { stillPolicy } from './still-policy.ts';
+import { pageDocument, pageGround, themedKit } from './document.ts';
 import { basicMarkup, rasterURL } from './markup.ts';
+import { firstFrame } from './first-frame.ts';
 import { isRunForm, renderRunStill, type RunFile } from './forms/run/still.ts';
 export { escapeText, rasterURL } from './markup.ts';
 
 // Documents are built in an inert template inside the script-disabled frame.
 // Rebuild presentational elements with a positive list. No URL-bearing
 // attribute is copied except a self-contained raster image.
-export const shell = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; connect-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-src 'none'; form-action 'none'; base-uri 'none'"><meta name="referrer" content="no-referrer"><body></body>`;
+export const shell = `<!doctype html><meta charset="utf-8">${stillPolicy}<meta name="referrer" content="no-referrer"><body></body>`;
 
-export function paint(doc: Document, markup: string, running: boolean, disclosure = false) {
+// WebKit scales WebP differently through an <img> than through its bitmap
+// decoder. Keep the existing sampling for the pictures actually shown.
+// A clipped image costs nothing until it comes into view.
+function matchWebKitSampling(doc:Document) {
+  if (!/AppleWebKit/.test(navigator.userAgent) || /Chrom(e|ium)/.test(navigator.userAgent)) return;
+  const images = doc.querySelectorAll<HTMLImageElement>('img[src^="data:image/webp" i]');
+  if (!images.length) return;
+  const observer = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      const image = entry.target as HTMLImageElement;
+      observer.unobserve(image);
+      const own = image.getAttribute('src')!;
+      if (!/^data:image\/webp/i.test(own)) continue;
+      void firstFrame(own, true).then(frozen => {
+        if (frozen && image.getAttribute('src') === own) image.setAttribute('src', frozen);
+      });
+    }
+  }, {root:doc});
+  for (const image of images) observer.observe(image);
+}
+
+export function paint(doc: Document, markup: string, running: boolean, disclosure = false, tile = false) {
   const htmlTags = new Set(
     'article aside section main header footer nav div span p pre code blockquote figure figcaption h1 h2 h3 h4 h5 h6 ol ul li dl dt dd b strong i em s small sup sub br hr table thead tbody tfoot tr td th caption colgroup col details summary button img style a label time picture kbd samp mark'.split(
       ' ',
@@ -36,6 +60,8 @@ export function paint(doc: Document, markup: string, running: boolean, disclosur
     }
   }
   doc.head.querySelector('[data-page-ground]')?.remove();
+  if (sourcePage.querySelector('style.align52-window-tokens')) doc.documentElement.dataset.theme = document.documentElement.dataset.theme;
+  else delete doc.documentElement.dataset.theme;
   const ground = pageGround(doc);
   ground.dataset.pageGround = '';
   doc.head.append(ground);
@@ -63,21 +89,12 @@ export function paint(doc: Document, markup: string, running: boolean, disclosur
         el.setAttribute(attr, value);
     }
     if (!running && name === 'img' && el.hasAttribute('src')) {
-      // Canvas reads the default image of an animated raster. Display only that frame.
-      const image = el as HTMLImageElement;
-      const decoded = doc.createElement('img');
-      decoded.onload = () => {
-        const canvas = doc.createElement('canvas');
-        canvas.width = decoded.naturalWidth;
-        canvas.height = decoded.naturalHeight;
-        const context = canvas.getContext('2d');
-        if (context) {
-          context.drawImage(decoded, 0, 0);
-          image.src = canvas.toDataURL('image/png');
-        }
-      };
-      decoded.src = image.getAttribute('src')!;
-      image.removeAttribute('src');
+      // An animated raster holds still: swap in its first frame once it is read. The picture keeps its own
+      // address until then, and for good when the frame cannot be read, so that it is never left empty.
+      const image = el as HTMLImageElement, own = image.getAttribute('src')!;
+      void firstFrame(own).then((frozen) => {
+        if (frozen && image.getAttribute('src') === own) image.setAttribute('src', frozen);
+      });
     }
     for (const n of source.childNodes) copy(n, el);
     parent.appendChild(el);
@@ -92,9 +109,17 @@ export function paint(doc: Document, markup: string, running: boolean, disclosur
     style.textContent =
       '*,*::before,*::after{animation-play-state:paused!important;transition:none!important}';
     doc.body.append(style);
+    matchWebKitSampling(doc);
+    // Without keyframes there is no animation to commit. Avoid resolving
+    // styles until the tile's flat stylesheet is also in place.
+    if (tile && !Array.from(doc.querySelectorAll('style')).some(style => /keyframes|\\/i.test(style.textContent ?? ''))) return;
     for (const animation of doc.getAnimations()) {
       animation.pause();
       animation.currentTime = 0;
+      if (tile) {
+        try { animation.commitStyles(); } catch { /* No rendered target. */ }
+        animation.cancel();
+      }
     }
   }
 }
@@ -138,7 +163,8 @@ export async function embedCompanions(
       if (url) node.setAttribute('src', url);
     } else if (node.localName === 'link') {
       const style = page.createElement('style');
-      style.textContent = new TextDecoder().decode(bytes).replace(/<(?=\/style)/gi, '\\3c ');
+      const css = new TextDecoder().decode(bytes);
+      style.textContent = (name === 'kit.css' ? themedKit(css) : css).replace(/<(?=\/style)/gi, '\\3c ');
       node.replaceWith(style);
     }
   }

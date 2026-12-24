@@ -21,14 +21,60 @@ export function pageAddress(page: Pick<BoardPage, 'area' | 'name'>): string {
   return page.area ? `${page.area}/${page.name}` : page.name;
 }
 
+// A device may act on its own checkout only. In particular a lost connection
+// must not offer a write into the next checkout that happens to connect.
+export function publicationControls(page: BoardPage, access: {
+  local: boolean; connected: boolean; device: boolean; upload: boolean;
+}) {
+  const available = access.local && access.connected && access.device &&
+    page.state !== 'idea_bin' && !page.publication?.foreign;
+  return {
+    folder: available && access.upload ? page.publish_folder : undefined,
+    withdraw: available && !!page.publication,
+  };
+}
+
 /** Qualified address of a piece inside a page: `area/page/piece` or `page/piece`. */
 export function pieceAddress(page: Pick<BoardPage, 'area' | 'name'>, piece: string): string {
   return `${pageAddress(page)}/${piece}`;
 }
 
-/** Map wire state (`idea_bin`) to the kit's state word (`bin`). */
-export function toKitState(state: WirePageState): KitPageState {
-  return state === 'idea_bin' ? 'bin' : state;
+/** A page's state as the board reads it: a draft, a draft `chosen` and being built, truth, or in the idea bin. */
+export type BoardState = WirePageState;
+
+/** Where a card stands in its area: waiting on the person (a draft), being built (chosen), or built (truth). */
+export type Bucket = 'wait' | 'building' | 'built';
+export const BUCKETS: readonly Bucket[] = ['wait', 'building', 'built'];
+export const BUCKET_WORDS: Readonly<Record<Bucket, string>> = { wait: 'Waiting on you', building: 'Being built', built: 'Built' };
+
+/** The bucket of a state; a page in the idea bin has none. */
+export function bucketOf(state: BoardState): Bucket | undefined {
+  return state === 'draft' ? 'wait' : state === 'chosen' ? 'building' : state === 'truth' ? 'built' : undefined;
+}
+
+/** Map wire state (`idea_bin`) to the kit's state word (`bin`); a chosen page still wears the draft's sign. */
+export function toKitState(state: BoardState): KitPageState {
+  return state === 'idea_bin' ? 'bin' : state === 'chosen' ? 'draft' : state;
+}
+
+/** Each live note belongs to one visible card or to the project. Stored coordinates never decide ownership. */
+export function boardNotes(notes: readonly BoardNote[], pages: readonly BoardPage[]) {
+  const targets = threadTargets(pages.filter(p => p.state !== 'idea_bin'));
+  const cards = new Map<string, BoardNote[]>();
+  const holder = new Map<string, string>();
+  const project: BoardNote[] = [];
+  for (const note of [...notes].sort((a,b) => b.time - a.time || a.id.localeCompare(b.id))) {
+    if (note.binned) continue;
+    const card = note.on && targets.get(note.on);
+    if (!card) project.push(note);
+    else {
+      holder.set(note.id, card);
+      const list = cards.get(card) ?? [];
+      list.push(note);
+      cards.set(card, list);
+    }
+  }
+  return {cards, project, holder};
 }
 
 /** Resolve only published addresses. Forward references acquire an edge on their next snapshot. */
@@ -40,6 +86,30 @@ export function threadTargets(pages: readonly BoardPage[]): Map<string, string> 
   }
   for (const page of pages) targets.set(pageAddress(page), pageAddress(page));
   return targets;
+}
+
+/** Cards linked by `--on`: a card shown on another page names that page in one line, and hovering either lights the
+ *  other. `on` holds, for each card shown on another, the first such page on the board; `linked` holds each card's
+ *  links in both directions. Only cards on the board count: a page in the idea bin links nothing. */
+export function cardLinks(pages: readonly BoardPage[]): { on: Map<string, string>; linked: Map<string, Set<string>> } {
+  const shown = pages.filter((p) => p.state !== 'idea_bin');
+  const targets = threadTargets(shown);
+  const on = new Map<string, string>(), linked = new Map<string, Set<string>>();
+  const tie = (a: string, b: string) => {
+    if (!linked.has(a)) linked.set(a, new Set());
+    linked.get(a)!.add(b);
+  };
+  for (const page of shown) {
+    const address = pageAddress(page);
+    for (const raw of page.threads) {
+      const to = targets.get(raw);
+      if (!to || to === address) continue;
+      if (!on.has(address)) on.set(address, to);
+      tie(address, to);
+      tie(to, address);
+    }
+  }
+  return { on, linked };
 }
 
 /** Readable name of a page maker (`claude` -> `Claude Code`, `you` -> `You`). */
@@ -77,7 +147,7 @@ export function formatPageDate(timeMs: number, nowMs: number = Date.now(), utc =
   return { label: year === nowYear ? short : `${short} ${year}`, dateTime };
 }
 
-/** One entry listed in the idea bin pane: either a whole binned page or a binned piece of an active page. */
+/** One entry listed in the idea bin pane: a page, a piece or a note. */
 export interface BinnedItem {
   kind: 'page' | 'piece' | 'note';
   address: string;
@@ -90,17 +160,21 @@ export interface BinnedItem {
   version: string;
   page?: BoardPage;
   note?: BoardNote;
+  noteCard?: string;
   binnedBy?: string;
   binnedSession?: string | null;
   binnedReason?: string | null;
   binnedAt?: number;
   binnedAutomatic?: boolean;
+  /** When time deletes the entry for good; none while the bin keeps it. */
+  leaves?: number;
   files: BinFile[];
   bytes: number;
 }
 
 /** Collect binned pages and archived/unselected pieces of visible pages, newest first then by address. */
-export function binnedItems(pages: readonly BoardPage[], binDisk?: BinDisk | null, notes: readonly BoardNote[] = []): BinnedItem[] {
+export function binnedItems(pages: readonly BoardPage[], binDisk?: BinDisk | null, notes: readonly BoardNote[] = [],
+  due: Readonly<Record<string, number | undefined>> = {}): BinnedItem[] {
   const diskByAddress = new Map(binDisk?.entries.map((entry) => [entry.address, entry]) ?? []);
   const out: BinnedItem[] = [];
   for (const page of pages) {
@@ -158,6 +232,7 @@ export function binnedItems(pages: readonly BoardPage[], binDisk?: BinDisk | nul
       });
     }
   }
+  const targets = threadTargets(pages.filter(p => p.state !== 'idea_bin'));
   for (const note of notes) {
     const info = note.binned;
     if (!info) continue;
@@ -171,6 +246,7 @@ export function binnedItems(pages: readonly BoardPage[], binDisk?: BinDisk | nul
       time: info.at,
       version: note.version,
       note,
+      noteCard: note.on ? targets.get(note.on) : undefined,
       binnedBy: info.by.agent,
       binnedSession: info.by.session ?? null,
       binnedReason: info.reason ?? null,
@@ -180,8 +256,52 @@ export function binnedItems(pages: readonly BoardPage[], binDisk?: BinDisk | nul
       bytes: 0,
     });
   }
+  for (const item of out) {
+    const leaves = due[item.kind === 'note' ? item.pageAddress : item.address];
+    if (leaves !== undefined) item.leaves = leaves;
+  }
   out.sort((a, b) => b.time - a.time || a.address.localeCompare(b.address));
   return out;
+}
+
+const DAY = 86_400_000;
+/** Calendar days from `now` to `at`, 0 when `at` is today or past. */
+function daysUntil(at: number, now: number, utc: boolean): number {
+  const day = (t: number) => {
+    const d = new Date(t);
+    return utc ? Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) : Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+  };
+  return Math.max(0, Math.round((day(at) - day(now)) / DAY));
+}
+const inDays = (n: number) => n === 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days`;
+
+/** A draft's date place in the last three days before time moves it to the idea bin ("to the bin in 2 days"). */
+export function binCountdown(due: number | undefined, nowMs: number = Date.now(), utc = false): string | undefined {
+  if (due === undefined || due - nowMs > 3 * DAY) return undefined;
+  return 'to the bin ' + inDays(daysUntil(due, nowMs, utc));
+}
+
+/** When an idea bin entry leaves for good ("leaves in 29 days", "leaves tomorrow"). */
+export function leavesIn(due: number | undefined, nowMs: number = Date.now(), utc = false): string | undefined {
+  return due === undefined ? undefined : 'leaves ' + inDays(daysUntil(due, nowMs, utc));
+}
+
+const counted = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** The idea bin's counts in words, kinds at zero left out ("10 pages, 1 note, 18 version files"). */
+export function binCountWords(pages: number, pieces: number, notes: number, files: number): string {
+  return [
+    pages && counted(pages, 'page', 'pages'),
+    pieces && counted(pieces, 'piece', 'pieces'),
+    notes && counted(notes, 'note', 'notes'),
+    files && counted(files, 'version file', 'version files'),
+  ].filter(Boolean).join(', ');
+}
+
+/** The idea bin head's second line ("11 items, 2.1 MB"). */
+export function binHeadLine(items: number, bytes: number): string {
+  if (items === 0) return 'Empty';
+  return counted(items, 'item', 'items') + (bytes > 0 ? ', ' + formatBytes(bytes) : '');
 }
 
 /** Count entries binned by agents since the person last opened the idea bin, with their unique agent ids. */
@@ -255,13 +375,11 @@ export function formatBinTime(timeMs: number, nowMs: number = Date.now(), utc = 
   return year === nowYear ? short : `${short} ${year}`;
 }
 
-/** Label for the whole-bin final deletion key ("Delete 5 pages and 2 pieces for good"). */
+/** Label for the whole-bin final deletion key ("Delete all 11 for good"; one entry by its kind). */
 export function emptyBinLabel(pages: number, pieces: number, notes = 0): string {
-  const parts: string[] = [];
-  if (pages > 0) parts.push(`${pages} ${pages === 1 ? 'page' : 'pages'}`);
-  if (pieces > 0) parts.push(`${pieces} ${pieces === 1 ? 'piece' : 'pieces'}`);
-  if (notes > 0) parts.push(`${notes} ${notes === 1 ? 'note' : 'notes'}`);
-  return parts.length ? `Delete ${parts.join(' and ')} for good` : 'Delete for good';
+  const all = pages + pieces + notes;
+  if (all === 1) return `Delete 1 ${pages ? 'page' : pieces ? 'piece' : 'note'} for good`;
+  return all > 1 ? `Delete all ${all} for good` : 'Delete for good';
 }
 
 /** Map of page addresses to versions guarding an EmptyBin edit against concurrent changes. */
@@ -292,7 +410,7 @@ export function boardCounts(pages: readonly BoardPage[], notes: readonly BoardNo
     if (page.described_files_changed) changed++;
   }
   const bin = binnedItems(pages, null, notes).length;
-  return { truth, draft, changed, bin, visible: truth + draft, empty: pages.length === 0 };
+  return { truth, draft, changed, bin, visible: truth + draft, empty: pages.length === 0 && notes.length === 0 };
 }
 
 /** Find the board page matching a qualified page address or one of its piece addresses. */

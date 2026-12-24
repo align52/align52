@@ -11,10 +11,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use align52_core::agents::{self, Agent, Heard, Run};
-use align52_proto::{
-    Answer, Event, QuestionKind, QuestionState, ReplyVia, Response, SessionEvent, SessionId,
-    SessionState, Time,
-};
+use align52_proto::{Event, QuestionState, SessionEvent, SessionId, SessionState};
 use common::*;
 use serde_json::{Value, json};
 
@@ -64,6 +61,7 @@ fn run<'a>(prompt: &'a str, model: Option<&'a str>, resume: Option<&'a str>) -> 
         prompt,
         words: None,
         model,
+        effort: None,
         resume,
         hook: Path::new("/opt/align52/align52"),
         home: Path::new("/data/agents/pi"),
@@ -117,14 +115,8 @@ fn pis_events_map_to_the_one_vocabulary() {
         panic!("{asked:?}");
     };
     assert_eq!(question.prompt, "Tea or coffee?");
-    assert_eq!(question.kind, QuestionKind::Text);
     assert_eq!(question.request, asked.id);
     assert_eq!(question.source, None);
-    let confirm = changed("ui-prompt-start", json!({ "kind": "confirm" }));
-    let Event::Question { question } = heard(&confirm).unwrap().event else {
-        panic!();
-    };
-    assert_eq!(question.kind, QuestionKind::Confirm);
     let untitled = changed(
         "ui-prompt-start",
         json!({ "kind": "custom", "title": null }),
@@ -133,10 +125,7 @@ fn pis_events_map_to_the_one_vocabulary() {
         panic!();
     };
     assert_eq!(question.prompt, "Pi is waiting for you in its terminal");
-    assert_eq!(
-        event("ui-prompt-end").event,
-        Event::Continued { request: None }
-    );
+    assert_eq!(event("ui-prompt-end").event, Event::Continued);
 
     assert_eq!(
         event("agent-settled").event,
@@ -193,20 +182,9 @@ fn a_repeat_has_the_same_id_and_the_next_event_another() {
 }
 
 #[test]
-fn nothing_pi_asks_is_answered_by_a_hook() {
-    let answer = Answer {
-        response: Response::Affirm,
-        device_id: None,
-        created: Time::ZERO,
-        delivered: None,
-    };
-    let asked = payload("ui-prompt-start");
-    assert!(pi().reply(&[], &asked, &answer).is_none());
+fn pi_reports_events_and_resumes() {
     let caps = pi().caps();
     assert!(caps.events && caps.resume);
-    // It asks for no approval, so none is heard; a dialog is only shown.
-    assert_eq!(caps.permissions, None);
-    assert_eq!(caps.questions, Some(ReplyVia::Terminal));
 }
 
 #[test]
@@ -266,7 +244,7 @@ fn pi_runs_with_align52s_extension_and_reads_a_projects_own_files_only_when_let(
         Path::new("/data/agents/pi"),
     );
     assert_eq!(attached, ["-e", &*extension]);
-    assert!(pi().probe(Path::new("/x"), Path::new("/y")).is_none());
+    assert!(pi().probe(Path::new("/x"), Path::new("/y"), None).is_none());
     assert!(
         pi().environment(Path::new("/x"), Path::new("/y"))
             .is_empty()
@@ -435,7 +413,6 @@ fn a_pi_hook_tells_the_core_what_its_run_does() {
     let q = s.shown();
     let asked = s.w.model.question(q).clone();
     assert_eq!(asked.prompt, "Tea or coffee?");
-    assert_eq!(asked.reply_via, ReplyVia::Terminal);
     // Told again, it is the same question.
     assert_eq!(hook("ui-prompt-start"), Some(0));
     assert_eq!(hook("ui-prompt-end"), Some(0));

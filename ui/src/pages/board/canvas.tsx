@@ -1,49 +1,122 @@
-import type { ComponentChildren } from 'preact';
+import { RunMark } from '../run-receipt.tsx';
+import type { ComponentChildren, RefObject } from 'preact';
+import { memo } from 'preact/compat';
 import { SelectionTray } from './selection.tsx';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
-import type { BoardNote, BoardPage } from '../../../../core/proto/protocol.ts';
-import { Thread, Threads, Tile, Key, type Tool } from '../../kit/index.ts';
+import type { BoardNote, BoardPage, BoardTidy } from '../../../../core/proto/protocol.ts';
+import { Field, Tile, Key, Mark, type Tool } from '../../kit/index.ts';
+import { STATE_WORDS } from '../../kit/state.tsx';
+import { I } from '../../ui.tsx';
+import { CardLeaf } from './leaf.tsx';
+import { foldsLeaf } from './leaf-layout.ts';
 import { GONE } from '../../kit/dither.ts';
 import { ZoomControl } from '../../workspace/board-keys.tsx';
 import { consumePendingAreaFrame } from '../../workspace/model.ts';
 import { useBoardView } from '../../workspace/board-view.ts';
 import { snapPoint, worldPosition, type Box, type XY } from '../../workspace/part-canvas.ts';
-import { computeBoardLayout, includeEmptyAreas, GRID, TILE_W, TILE_H, TILE_GAP_X, nextDetailLevel, type DetailLevel, type StoredPositions } from './layout.ts';
-import { changedFileCount, pageAddress, makerLabel, formatPageDate } from './model.ts';
+import { computeBoardLayout, includeEmptyAreas, includePublished, GRID, TILE_W, TILE_H, nextDetailLevel, rankOf, type DetailLevel, type StoredPositions, type TileSize } from './layout.ts';
+import { BUCKET_WORDS, binCountdown, cardLinks, changedFileCount, pageAddress, makerLabel, formatPageDate, toKitState, type BoardState } from './model.ts';
+import { dropOrder, orderOf, ranksFor } from './order.ts';
 import type { LeavingTile } from './leaving.ts';
-import { threadRoute } from './route.ts';
 import { Thumbnail } from './thumbnail.tsx';
 import { SketchDialog } from '../person/sketch-dialog.tsx';
-import { readFile } from '../pane.tsx';
+import { readFile } from './wire.ts';
 import type { Paper } from '../person/paper.tsx';
 import type { PagesCaller } from '../person/store.ts';
 import type { BoardStills } from './wire.ts';
-import { BoardNoteCard, NoteWriter } from './note.tsx';
+import type { NoteEditor } from './note.tsx';
 import { nextFrame } from '../../frame.ts';
-import { noteText, noteTie, toggleCheck, type NoteTie } from './note-text.ts';
-
-type Hand = {id: number; key?: string; area?:string; members?:StoredPositions; note?: string; start: XY; origin: XY; moved: boolean};
-/** A note being written: a new one at the click, or one already on the board. */
-type Writing = {key: number; id?: string; version?: string; text: string; original: string; place?: XY; point?: XY; tool: boolean};
-type NotePlace = {place: XY; on: string | null};
-/** The tile column's width, and the gap a note keeps beside the element it is on. */
-const NOTE_W = TILE_W, NOTE_GAP = 48;
-/** How long the trace of a binned note stays: as long as its fade in board.css. */
-const GONE_MS = 900;
+import { motionAllowed, onMotionStop } from '../../motion/timing.ts';
+export type CanvasJump =
+  | { kind: 'page'; address: string; noteId?: string; seq: number }
+  | { kind: 'area'; area: string; seq: number };
+type Hand = {id: number; key?: string; area?:string; start: XY; origin: XY; moved: boolean};
+/** What the hand carries: one card to a point, lifted over the gap its bucket opens where it would land; or a whole
+ *  area by an offset. */
+type Moving = {key: string; at: XY} | {area: string; delta: XY};
 type CanvasProps = {
-  project: string; areas: string[]; index: BoardPage[]; pages: BoardPage[]; positions: StoredPositions; leaving: Map<string, LeavingTile>;
+  project: string; projectName:string; areas: string[]; index: BoardPage[]; pages: BoardPage[]; positions: StoredPositions; leaving: Map<string, LeavingTile>;
+  vacant: Set<string>; binStep: RefObject<((step:number) => void) | null>;
   tool: Tool; caller?: PagesCaller; report: (message:string) => void;
-  notes: BoardNote[]; selectedNote: string; selectNote: (id: string) => void; noteKeys?: ComponentChildren; binNote: (note: BoardNote) => void;
-  selectionKeys?: ComponentChildren; sendArea:(area:string)=>void; selected: string; select: (name: string) => void; open: (name: string) => void;
+  held: Map<string, BoardNote[]>; editor: NoteEditor; selectedNote: string; selectNote: (id: string) => void; noteKeys?: ComponentChildren;
+  selectionKeys?: ComponentChildren; sendArea?:(area:string)=>void; selected: string; select: (name: string) => void; open: (name: string) => void;
   finishDrawing: () => void; dropArea:(area:string,places:Record<string,XY>) => void;
-  drop: (name: string, point: XY) => void; dissolved: (name: string) => void; stills: BoardStills;
+  dissolved: (name: string) => void; stills: BoardStills; tidy?: BoardTidy | null;
+  jumpTarget?: CanvasJump;
 };
 const boxStyle = (b: Box) => ({...worldPosition(b), width: b.w + 'px', height: b.h + 'px'});
 
-const scaledBox = (b: Box, z: number) => ({x:b.x*z, y:b.y*z, w:b.w*z, h:b.h*z});
+const shifted = (b: Box, d: XY | undefined) => d ? {...b, x:b.x + d.x, y:b.y + d.y} : b;
+const sameSizes = (a: Record<string, TileSize>, b: Record<string, TileSize>) =>
+  Object.keys(a).length === Object.keys(b).length &&
+  Object.entries(b).every(([k, v]) => a[k]?.w === v.w && a[k]?.h === v.h && a[k]?.faceH === v.faceH);
 
-export function PageCanvas({project, areas, index, pages, positions, leaving, selected, selectionKeys, sendArea, select, open, drop, dropArea, finishDrawing, dissolved, stills, tool, caller, report,
-  notes, selectedNote, selectNote, noteKeys, binNote}: CanvasProps) {
+// The outline, camera and tab order always have every position. Outside a
+// small board's worth of faces, mount the card only around the camera.
+// A border of one card buys the next frame without fetching its document.
+function useFaces(view: ReturnType<typeof useBoardView>, layout: ReturnType<typeof computeBoardLayout>) {
+  const [faces, setFaces] = useState<Set<string>>();
+  const boxes = useMemo(() => new Map([...layout.boxes,
+    ...layout.folds.flatMap(f => f.minis.map(m => [m.address,m.box] as const))]), [layout]);
+  const large = boxes.size > 24;
+  useLayoutEffect(() => {
+    if (!large) { setFaces(undefined); return; }
+    const port = view.port.current!;
+    let width = port.clientWidth, height = port.clientHeight;
+    const update = () => {
+      if (!width || !height) return;
+      const {x,y,z} = view.camera.current;
+      const pad = TILE_W * z;
+      const active = document.activeElement?.closest<HTMLElement>('[data-board-key]')?.dataset.boardKey;
+      const next = new Set<string>();
+      for (const [name,b] of boxes) {
+        if (name === active || (b.x*z+x < width+pad && (b.x+b.w)*z+x > -pad &&
+            b.y*z+y < height+pad && (b.y+b.h)*z+y > -pad)) next.add(name);
+      }
+      setFaces(prev => prev && prev.size === next.size && [...next].every(name => prev.has(name)) ? prev : next);
+    };
+    const remeasure = nextFrame(() => {
+      width = port.clientWidth;
+      height = port.clientHeight;
+      update();
+    });
+    const resize = new ResizeObserver(remeasure);
+    resize.observe(port);
+    port.addEventListener('boardview',update);
+    update();
+    return () => { resize.disconnect(); remeasure.cancel(); port.removeEventListener('boardview',update); };
+  },[boxes,large]);
+  return useMemo(() => (key:string) => !large || faces?.has(key), [large,faces]);
+}
+
+// Keep the event handlers current without rebuilding a face when another
+// card is selected, or when a hand moves the card's outer box.
+type Actions = {press:(name:string)=>void; open:(page:BoardPage)=>void; jump:(address:string)=>void};
+const CardFace = memo(function Face({page, grouped, stills, selected, prior, free, soon, on, title, missing, actions, date, time}: {
+  page:BoardPage; grouped:boolean; stills:BoardStills; selected:boolean; prior?:LeavingTile; free:boolean; soon?:string;
+  on?:string; title?:string; missing:boolean; actions:{current:Actions}; date:string; time:string;
+}) {
+  const name = pageAddress(page);
+  const copy = page.publication;
+  const label = copy ? copy.foreign ? copy.publisher : 'Published' : STATE_WORDS[toKitState(page.state)];
+  const caption = (copy || grouped) && !prior ? <div class="pb-public-caption">
+    <strong>{page.title}</strong>
+    <span>{copy && !copy.foreign && <I n="check"/>}{label}</span>
+    {copy?.foreign && <code>{copy.path}</code>}
+    {on && <LinkLine title={title ?? on} missing={missing} jump={() => actions.current.jump(on)}/>}
+  </div> : undefined;
+  return <Tile caption={caption} captionLabel={caption ? [page.title,label,copy?.path ?? name].join(', ') : undefined} runMark={page.runnable && <RunMark page={page}/>} title={page.title} name={name} maker={page.maker.agent}
+    by={free ? 'Free' : makerLabel(page.maker.agent)} free={free}
+    state={toKitState(prior?.priorState ?? page.state)}
+    date={soon ?? date} dateTime={time} dateNew={!!soon} changed={page.described_files_changed}
+    fileCount={changedFileCount(page)} selected={selected} leaving={!!prior}
+    onPress={() => actions.current.press(name)} onOpen={() => actions.current.open(page)}
+    notes={on && <LinkLine title={title ?? on} missing={missing} jump={() => actions.current.jump(on)}/>}
+    face={<Thumbnail key={page.version} page={page} stills={stills}/>}/>;
+});
+
+export function PageCanvas({project, projectName, areas, index, pages, vacant, binStep, positions, leaving, selected, selectionKeys, sendArea, select, open, dropArea, finishDrawing, dissolved, stills, tool, caller, report,
+  held, editor, selectedNote, selectNote, noteKeys, tidy, jumpTarget}: CanvasProps) {
   const view = useBoardView(project, 'pages');
   const [areaKey, setArea] = useState('');
   const [rename, setRename] = useState<string>();
@@ -56,42 +129,79 @@ export function PageCanvas({project, areas, index, pages, positions, leaving, se
       chooseArea('');
     } catch (e) { report(String(e)); }
   };
-  const [detail, setDetail] = useState<DetailLevel>('near');
-  const [bundleScale, setBundleScale] = useState(1);
-  const [moving, move] = useState<StoredPositions>();
-  const layout = useMemo(() => includeEmptyAreas(computeBoardLayout(pages,
-    moving ? {...positions, ...moving} : positions, {},
-    new Map(Array.from(leaving, ([key, tile]) => [key, tile.priorState]))), areas, index, positions),
-    [pages, positions, moving, leaving, areas, index]);
-  const routes = useMemo(() => layout.threads.map(t => {
-    const owners = pages.filter(p => [t.from,t.to].includes(pageAddress(p))).map(p => p.area);
-    const obstacles = [...layout.boxes].filter(([name]) => name !== t.from && name !== t.to).map(([,box]) => box);
-    obstacles.push(...layout.areas.filter(a => !owners.includes(a.name)).map(a => a.box));
-    return threadRoute(t.fromBox,t.toBox,obstacles);
-  }), [layout,pages]);
-  const overviewRoutes = useMemo(() => {
-    const nodes = [...layout.areas.map(a => ({id:'area:'+a.name, box:a.box})),
-      ...layout.topLevel.map(p => ({id:'page:'+p.address, box:p.box}))];
-    return layout.bundles.map(bundle => {
-      const blocks = nodes.filter(n => n.id !== bundle.fromId && n.id !== bundle.toId).map(n => n.box);
-      // The kit draws overview fibres at screen size. Reserve their clearance in
-      // the same units. In a tighter corridor scale the strand with the board.
-      const wide = threadRoute(bundle.from, bundle.to, blocks, Math.ceil(12 / bundleScale));
-      const scale = wide.length ? bundleScale : 1;
-      const path = wide.length ? wide : threadRoute(bundle.from, bundle.to, blocks);
-      return { bundle, scale, route: path.map(p => ({x:p.x * scale, y:p.y * scale})) };
-    });
-  }, [layout, bundleScale]);
+  const detail = useRef<DetailLevel>('near');
+  const [moving, move] = useState<Moving>();
+  const [sizes, setSizes] = useState<Record<string, TileSize>>({});
+  /** An area can stay unfolded, but only one card at a time has an open leaf. */
+  const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
+  const [reading, read] = useState('');
+  const [trayAbove, setTrayAbove] = useState(true);
+  const [arriving, setArriving] = useState('');
+  const [noteScroll, setNoteScroll] = useState<{ address: string; id: string; seq: number }>();
+  const dragged = useRef(false);
+  const expanded = editor.draft?.on ?? reading;
+  useEffect(() => onMotionStop(() => setArriving('')), []);
+  useEffect(() => { if (arriving && selected !== arriving) setArriving(''); }, [arriving, selected]);
+  useLayoutEffect(() => {
+    // At very high zoom the card itself can fill the pane. Make room for a first line when opening.
+    if (!expanded || !editor.draft) return;
+    const port = view.port.current!;
+    const card = port.querySelector<HTMLElement>('[data-board-key="'+CSS.escape(expanded)+'"] > .kit-tile');
+    if (!card) return;
+    const pane = port.getBoundingClientRect(), box = card.getBoundingClientRect();
+    const strip = card.parentElement!.querySelector('.pb-open .pb-byline');
+    if (strip && Math.max(box.top - pane.top, pane.bottom - box.bottom) < 2 * strip.getBoundingClientRect().height) {
+      view.fit(expanded,false,true);
+    }
+  },[expanded, editor.draft]);
+  const fold = () => {
+    if (held.get(reading)?.some(note => note.id === selectedNote)) selectNote('');
+    read('');
+  };
+  useLayoutEffect(() => {
+    if (!reading) return;
+    if (editor.draft || !held.has(reading)) { read(''); return; }
+    const key = (e:KeyboardEvent) => {
+      if (!view.port.current?.getClientRects().length || !foldsLeaf(e) || document.querySelector('dialog[open],[role=dialog],[data-picker]:popover-open')) return;
+      e.preventDefault();
+      fold();
+    };
+    const start = () => { dragged.current = false; };
+    const away = (e:MouseEvent) => {
+      const target = e.target as Element;
+      const inside = target.closest<HTMLElement>('[data-board-key]')?.dataset.boardKey === reading ||
+        !!target.closest('.pb-selection,.board-zoom,dialog');
+      if (foldsLeaf({inside, dragged:dragged.current && !!e.detail})) fold();
+    };
+    document.addEventListener('keydown',key,true);
+    document.addEventListener('pointerdown',start,true);
+    document.addEventListener('click',away,true);
+    return () => {
+      document.removeEventListener('keydown',key,true);
+      document.removeEventListener('pointerdown',start,true);
+      document.removeEventListener('click',away,true);
+    };
+  },[reading, editor.draft, held, selectedNote]);
+  const flip = (set: ReadonlySet<string>, key: string) => { const next = new Set(set); if (!next.delete(key)) next.add(key); return next; };
   const hand = useRef<Hand | null>(null);
-  const far = detail === 'overview';
-  const empty = !pages.length && !areas.length;
+  useEffect(() => {
+    if (!selectedNote) return;
+    setArea('');
+    // Saving an older note can close its reader. A hidden note must not keep the Delete key.
+    if ([...held].some(([name, list]) => name !== expanded && list.some((n,i) => i > 0 && n.id === selectedNote))) selectNote('');
+  }, [selectedNote, expanded, held]);
+
+  const empty = pages.length === vacant.size && !areas.length;
 
   useLayoutEffect(() => {
     const plane = view.plane.current!;
     const changed = () => {
       const zoom = view.camera.current.z;
-      setDetail(level => nextDetailLevel(level, zoom));
-      if (zoom < .5) setBundleScale(zoom);
+      const level = nextDetailLevel(detail.current, zoom);
+      if (level === detail.current) return;
+      detail.current = level;
+      plane.toggleAttribute('data-overview',level === 'overview');
+      plane.dispatchEvent(new Event('boarddetail'));
     };
     changed();
     plane.addEventListener('boardzoom', changed);
@@ -100,7 +210,7 @@ export function PageCanvas({project, areas, index, pages, positions, leaving, se
   const firstLayout = useRef(true);
   useLayoutEffect(() => {
     const frameArea = (area: string) => {
-      const members = pages.filter(p => p.area === area).map(pageAddress);
+      const members = pages.filter(p => p.area === area && !vacant.has(pageAddress(p))).map(pageAddress);
       if (members.length) view.fit(members, false, true);
     };
     const pending = !empty ? consumePendingAreaFrame(project) : undefined;
@@ -122,180 +232,196 @@ export function PageCanvas({project, areas, index, pages, positions, leaving, se
     return () => window.removeEventListener('align52-board-frame', onFrame);
   }, [empty, pages, project]);
 
+
+  const serial = useRef(0);
+  const tiles = useMemo(() => new Map(pages.map(p => [pageAddress(p), p])), [pages]);
+  const previous = useRef({held,tiles});
+  useLayoutEffect(() => { previous.current = {held,tiles}; }, [held,tiles]);
+  const links = useMemo(() => cardLinks(pages), [pages]);
+  /** Ranks of an order the person dropped, until the board reports them. */
+  const [ordered, setOrdered] = useState<ReadonlyMap<string, number>>(new Map());
+  const options = {
+    sizes, vacant, links:new Set(links.on.keys()), open:unfolded,
+    priorStates:new Map(Array.from(leaving, ([key, tile]) => [key, tile.priorState as BoardState])),
+  };
+  const layoutWith = (ranks:ReadonlyMap<string,number>) => {
+    const personal = pages.filter(p => !p.publication?.foreign);
+    const own = includeEmptyAreas(computeBoardLayout(personal, positions, {...options, ranks}), areas, index, positions);
+    return includePublished(own, pages.filter(p => p.publication?.foreign), sizes);
+  };
+  const rest = useMemo(() => layoutWith(ordered),
+    [pages, positions, leaving, vacant, areas, index, sizes, links, unfolded, ordered]);
+  /** Where a dragged card would land: its bucket's order with the card in its new place, from the cards at rest. */
+  const card = moving && 'key' in moving ? moving : undefined;
+  const proposal = useMemo(() => {
+    const order = card && orderOf(rest.orders, card.key);
+    if (!card || !order) return undefined;
+    const size = rest.boxes.get(card.key) ?? {w:TILE_W, h:TILE_H};
+    return dropOrder(order, card.key, {x:card.at.x + size.w / 2, y:card.at.y + size.h / 2}, rest.boxes);
+  }, [card, rest]);
+  const proposed = proposal?.join('\n');
+  const layout = useMemo(() => {
+    const ranks = proposal && ranksFor(pages, proposal, ordered);
+    return ranks?.size ? layoutWith(new Map([...ordered, ...ranks])) : rest;
+  }, [rest, proposed]);
+  const hasFace = useFaces(view,layout);
+  const focusAfterMount = useRef('');
   useLayoutEffect(() => {
-    if (!leaving.size) return;
+    const name = focusAfterMount.current;
+    if (!name) return;
+    const tile = view.plane.current?.querySelector<HTMLElement>('[data-board-key="'+CSS.escape(name)+'"] > .kit-tile');
+    if (tile) {
+      focusAfterMount.current = '';
+      tile.focus({preventScroll:true});
+    }
+  });
+  // A dropped order holds until the board reports it.
+  useEffect(() => {
+    const byAddr = new Map(pages.map(p => [pageAddress(p), p]));
+    setOrdered(all => {
+      const left = [...all].filter(([name, rank]) => byAddr.has(name) && rankOf(byAddr.get(name)!) !== rank);
+      return left.length === all.size ? all : new Map(left);
+    });
+  }, [pages]);
+  /** A card dropped settles into its place: the cards slide while it does, and only then. */
+  const [settling, settle] = useState(0);
+  useEffect(() => { if (!settling) return; const t = setTimeout(() => settle(0), 260); return () => clearTimeout(t); }, [settling]);
+  /** The card the pointer is on, or the selected one: the cards it is linked with light up, the rest dim a little. */
+  // Pointer feedback belongs to the tile. Only a page with actual links
+  // needs to change its neighbours. Avoid diffing every card on each crossing.
+  const hovered = useRef<string | undefined>(undefined);
+  const light = () => {
+    const plane = view.plane.current;
+    if (!plane) return;
+    const focus = card ? undefined : hovered.current ?? (tiles.has(selected) ? selected : undefined);
+    const neighbours = focus && !vacant.has(focus) ? links.linked.get(focus) : undefined;
+    const lit = neighbours && [...neighbours].some(key => !vacant.has(key)) ? neighbours : undefined;
+    if (!lit && !plane.hasAttribute('data-lighting')) return;
+    plane.toggleAttribute('data-lighting', !!lit);
+    for (const tile of plane.querySelectorAll<HTMLElement>('.pb-tile,.pb-mini')) {
+      const key = tile.dataset.boardKey ?? tile.dataset.miniKey!;
+      tile.toggleAttribute('data-lit', !!lit?.has(key));
+      tile.toggleAttribute('data-dim', !!lit && key !== focus && !lit.has(key));
+    }
+  };
+  useLayoutEffect(light);
+  const hover = (name?:string) => { hovered.current = name; light(); };
+  const pointing = (name: string) => ({onPointerEnter:() => { if (!hand.current?.moved) hover(name); },
+    onPointerLeave:() => { if (hovered.current === name) hover(); }});
+  /** A link line jumps to its page as Show on board does; a folded page unfolds first. */
+  const jumping = useRef<string | undefined>(undefined);
+  const pendingJump = useRef<CanvasJump | undefined>(undefined);
+  const handledJumpSeq = useRef(0);
+  const frame = (name: string) => { setArea(''); selectNote(''); view.fit(name); select(name); };
+  const performJump = (target: CanvasJump) => {
+    if (target.kind === 'area') {
+      select('');
+      selectNote('');
+      read('');
+      setArea('');
+      setArriving('');
+      setNoteScroll(undefined);
+      view.glide({ area: target.area }, true);
+      view.port.current?.focus({ preventScroll: true });
+      return;
+    }
+    const page = tiles.get(target.address);
+    if (!page) return;
+    if (layout.folded.has(target.address)) {
+      pendingJump.current = target;
+      setUnfolded((set) => new Set(set).add(page.area ?? ''));
+      return;
+    }
+    setArea('');
+    select(target.address);
+    if (target.noteId) {
+      read(target.address);
+      setNoteScroll({ address: target.address, id: target.noteId, seq: target.seq });
+    } else {
+      read('');
+      selectNote('');
+      setNoteScroll(undefined);
+    }
+    setArriving(motionAllowed() ? target.address : '');
+    view.glide(target.address, true);
+    const tileEl = view.plane.current?.querySelector<HTMLElement>(
+      '[data-board-key="' + CSS.escape(target.address) + '"] > .kit-tile',
+    );
+    if (tileEl) tileEl.focus({ preventScroll: true });
+    else {
+      focusAfterMount.current = target.address;
+      view.port.current?.focus({ preventScroll: true });
+    }
+  };
+  const jump = (name: string) => {
+    const page = tiles.get(name);
+    if (!page) return;
+    if (layout.folded.has(name)) {
+      jumping.current = name;
+      setUnfolded(set => new Set(set).add(page.area ?? ''));
+    } else frame(name);
+  };
+  useLayoutEffect(() => {
+    if (jumpTarget && jumpTarget.seq !== handledJumpSeq.current) {
+      const ready = jumpTarget.kind === 'area' ? layout.areas.length > 0 : tiles.has(jumpTarget.address);
+      if (ready) {
+        firstLayout.current = false;
+        handledJumpSeq.current = jumpTarget.seq;
+        performJump(jumpTarget);
+      }
+    }
+    const pending = pendingJump.current;
+    if (pending && pending.kind === 'page' && layout.positions.has(pending.address)) {
+      pendingJump.current = undefined;
+      performJump(pending);
+    }
+    const name = jumping.current;
+    if (name && layout.positions.has(name)) { jumping.current = undefined; frame(name); }
+  }, [layout, jumpTarget, tiles]);
+  useLayoutEffect(() => {
+    if (!leaving.size) { binStep.current?.(GONE); return; }
     const plane = view.plane.current!;
     const finish = () => {
+      let step = GONE;
       for (const [name] of leaving) {
         const tile = plane.querySelector('[data-board-key="' + CSS.escape(name) + '"] > .kit-tile');
-        if (far || tile?.getAttribute('data-step') === String(GONE)) dissolved(name);
+        const at = Number(tile?.getAttribute('data-step') ?? GONE);
+        if (detail.current === 'overview' || layout.folded.has(name) || at === GONE) dissolved(name);
+        else step = Math.min(step,at);
       }
+      // The count reads the tile's own clock, including interrupted and overlapping removals.
+      binStep.current?.(step);
     };
     const observer = new MutationObserver(finish);
     observer.observe(plane, {subtree:true, attributes:true, attributeFilter:['data-step']});
+    plane.addEventListener('boarddetail',finish);
     finish();
-    return () => observer.disconnect();
-  }, [leaving, far]);
-
-  const serial = useRef(0);
-  const [writing, setWriting] = useState<Writing>();
-  const written = useRef<Writing | undefined>(undefined);
-  const swallow = useRef<Event | undefined>(undefined);
-  const [shown, show] = useState<Record<string, {text: string; base: string}>>({});
-  const [fresh, setFresh] = useState<{id?: string; text: string; place: XY}>();
-  const [moves, setMoves] = useState<Record<string, NotePlace>>({});
-  const [dragged, setDragged] = useState<{id: string; at: XY}>();
-  const [heights, setHeights] = useState<Record<string, number>>({});
-  const [gone, setGone] = useState<{id: string; at: XY; h: number}[]>([]);
-  const tiles = useMemo(() => new Map(pages.map(p => [pageAddress(p), p])), [pages]);
-  const textOf = (note: BoardNote) => shown[note.id]?.base === note.version ? shown[note.id]!.text : note.text;
-  /** The tile a note is on, if that page or piece is on the board. */
-  const targetOf = (on: string) => {
-    if (tiles.has(on) && layout.positions.has(on)) return {key:on, piece:false};
-    const cut = on.lastIndexOf('/');
-    const parent = on.slice(0, cut), leaf = on.slice(cut + 1);
-    if (cut > 0 && layout.positions.has(parent) && tiles.get(parent)?.pieces.some(p => p.name === leaf)) return {key:parent, piece:true};
-  };
-  /** The tile a note placed in this box would sit against. */
-  const against = (box: Box) => {
-    let best: {key: string; at: XY} | undefined, near = NOTE_GAP + 1;
-    for (const [key, at] of layout.positions) {
-      if (!tiles.has(key)) continue;
-      const dx = Math.max(at.x - box.x - box.w, box.x - at.x - TILE_W, 0), dy = Math.max(at.y - box.y - box.h, box.y - at.y - TILE_H, 0);
-      const d = Math.hypot(dx, dy);
-      if (d < near) { near = d; best = {key, at}; }
-    }
-    return best;
-  };
-  const placed = useMemo(() => {
-    const out = new Map<string, {at: XY; tie?: NoteTie}>();
-    const stacks = new Map<string, number>();
-    let loose = 0;
-    const tie = (at: XY, h: number, on: string | null) => {
-      const target = on ? targetOf(on) : undefined;
-      const tile = target && layout.positions.get(target.key)!;
-      return tile && noteTie({...at, w:NOTE_W, h}, {...tile, w:TILE_W, h:TILE_H}, target.piece);
-    };
-    for (const note of [...notes].sort((a, b) => a.time - b.time || a.id.localeCompare(b.id))) {
-      if (note.binned) continue;
-      const h = heights[note.id] ?? 74, moved = moves[note.id];
-      const on = moved ? moved.on : note.on ?? null, place = moved ? moved.place : note.place;
-      if (dragged?.id === note.id) {
-        const near = against({...dragged.at, w:NOTE_W, h});
-        const keep = on && near && targetOf(on)?.key === near.key ? on : near?.key ?? null;
-        out.set(note.id, {at:dragged.at, tie:tie(dragged.at, h, keep)});
-        continue;
-      }
-      if (on) {
-        const target = targetOf(on);
-        if (!target) continue;
-        const tile = layout.positions.get(target.key)!;
-        let at: XY;
-        if (place) at = {x:tile.x + place.x, y:tile.y + place.y};
-        else {
-          const y = stacks.get(target.key) ?? 0;
-          at = {x:tile.x + TILE_W + NOTE_GAP, y:tile.y + y};
-          stacks.set(target.key, y + h + GRID);
-        }
-        out.set(note.id, {at, tie:tie(at, h, on)});
-      } else if (place) out.set(note.id, {at:place});
-      else {
-        out.set(note.id, {at:{x:layout.bounds.x + layout.bounds.w + TILE_GAP_X, y:layout.bounds.y + loose}});
-        loose += h + GRID;
-      }
-    }
-    return out;
-  }, [notes, moves, dragged, heights, layout, tiles]);
-  // A moved note keeps its new place until the board reports it.
-  useEffect(() => {
-    setMoves(all => {
-      const left = Object.fromEntries(Object.entries(all).filter(([id, m]) => {
-        const note = notes.find(n => n.id === id);
-        return !!note && ((note.on ?? null) !== m.on || note.place?.x !== m.place.x || note.place?.y !== m.place.y);
-      }));
-      return Object.keys(left).length === Object.keys(all).length ? all : left;
-    });
-    if (fresh?.id && notes.some(n => n.id === fresh.id)) setFresh(undefined);
-  }, [notes]);
-  // A note that went to the idea bin leaves a dithered trace where it stood for as long as its fade lasts, or until it
-  // comes back. The trace goes on a timer, since with effects off the fade never runs and never ends.
-  const lastPlaced = useRef(placed);
-  useEffect(() => {
-    const left = [...lastPlaced.current].filter(([id]) => notes.find(n => n.id === id)?.binned).map(([id, {at}]) => ({id, at, h:heights[id] ?? 74}));
-    lastPlaced.current = placed;
-    setGone(all => {
-      const kept = all.filter(g => !placed.has(g.id));
-      return left.length || kept.length !== all.length ? [...kept, ...left] : all;
-    });
-    if (left.length) setTimeout(() => setGone(all => all.filter(g => !left.includes(g))), GONE_MS);
-  }, [placed]);
-  const plane = view.plane;
+    return () => { observer.disconnect(); plane.removeEventListener('boarddetail',finish); };
+  }, [leaving, layout.folded]);
+  // The face sets row spacing. The tile includes a count only when it occupies space
+  // below the face. Keep the last measurements of a vacant slot for this visit.
   useLayoutEffect(() => {
-    const cards = [...plane.current!.querySelectorAll<HTMLElement>('.pb-note[data-note-id]')];
+    const plane = view.plane.current!;
     const measure = nextFrame(() => {
-      const next: Record<string, number> = {};
-      for (const card of cards) next[card.dataset.noteId!] = card.offsetHeight;
-      setHeights(all => Object.entries(next).some(([id, h]) => all[id] !== h) ? {...all, ...next} : all);
+      if (!plane.getClientRects().length) return;
+      const next: Record<string, TileSize> = {};
+      for (const el of plane.querySelectorAll<HTMLElement>(':scope > .pb-tile[data-board-key]')) {
+        const face = el.firstElementChild as HTMLElement;
+        const byline = plane.hasAttribute('data-overview') ? el.querySelector<HTMLElement>('.pb-closed') : null;
+        next[el.dataset.boardKey!] = {w:el.offsetWidth, h:el.offsetHeight + (byline?.offsetHeight ?? 0), faceH:face.offsetHeight};
+      }
+      setSizes(all => {
+        for (const name of tiles.keys()) if (!Object.hasOwn(next,name) && Object.hasOwn(all,name)) next[name] = all[name]!;
+        return sameSizes(all, next) ? all : next;
+      });
     });
+    measure();
     const observer = new ResizeObserver(measure);
-    for (const card of cards) observer.observe(card);
+    for (const el of plane.querySelectorAll(':scope > .pb-tile')) observer.observe(el);
     return () => { observer.disconnect(); measure.cancel(); };
-  }, [notes.map(n => n.id).join('\n'), writing?.key, fresh?.id]);
-
-  const write = (next?: Writing) => { written.current = next; setWriting(next); };
-  const startWriting = (note: BoardNote, point: XY | undefined, viaTool: boolean) => {
-    if (!caller) return;
-    const text = textOf(note);
-    selectNote('');
-    write({key:++serial.current, id:note.id, version:note.version, text, original:text, point, tool:viaTool});
-  };
-  const finishWriting = async (how: 'escape' | 'away') => {
-    const w = written.current;
-    if (!w || !caller) return;
-    write(undefined);
-    if (w.tool) finishDrawing();
-    if (how === 'escape' || document.activeElement === document.body) view.port.current?.focus({preventScroll:true});
-    const text = noteText(w.text);
-    try {
-      if (!w.id) {
-        if (!text) return;
-        setFresh({text, place:w.place!});
-        const id = await caller.edit({project_id:project, edit:{kind:'save_note', id:null, version:null, text,
-          place:{x:Math.round(w.place!.x), y:Math.round(w.place!.y)}, on:null}});
-        setFresh(f => f && !f.id ? {...f, id} : f);
-        return;
-      }
-      const note = notes.find(n => n.id === w.id);
-      if (!text) { if (note) binNote({...note, version:w.version!}); return; }
-      if (text !== noteText(w.original)) {
-        show(all => ({...all, [w.id!]:{text, base:w.version!}}));
-        await caller.edit({project_id:project, edit:{kind:'save_note', id:w.id, version:w.version!, text, place:null, on:null}});
-      }
-      if (how === 'escape') selectNote(w.id);
-    } catch (reason) {
-      setFresh(undefined);
-      if (w.id) show(all => { const {[w.id!]:_, ...rest} = all; return rest; });
-      report(String(reason));
-    }
-  };
-  useLayoutEffect(() => {
-    if (!writing) return;
-    const outside = (e: PointerEvent) => {
-      if (e.target instanceof Element && e.target.closest('.pb-note[data-writing]')) return;
-      if (written.current?.tool) swallow.current = e;
-      void finishWriting('away');
-    };
-    document.addEventListener('pointerdown', outside, true);
-    return () => document.removeEventListener('pointerdown', outside, true);
-  }, [writing?.key]);
-  useLayoutEffect(() => { if (writing?.tool && tool !== 'write') void finishWriting('away'); }, [tool]);
-  const tick = (note: BoardNote, line: number) => {
-    if (!caller) return;
-    const text = toggleCheck(textOf(note), line);
-    show(all => ({...all, [note.id]:{text, base:note.version}}));
-    caller.edit({project_id:project, edit:{kind:'save_note', id:note.id, version:note.version, text, place:null, on:null}})
-      .catch(reason => { show(all => { const {[note.id]:_, ...rest} = all; return rest; }); report(String(reason)); });
-  };
+  }, [pages, vacant, layout.folded, hasFace]);
+  /** The offset of an area the hand is carrying, which everything of that area follows. */
+  const offsetOf = (area: string | null | undefined) => moving && 'area' in moving && moving.area === area ? moving.delta : undefined;
   const lastClick = useRef<XY | undefined>(undefined);
   const [sketch, setSketch] = useState<Paper>();
   const areaAt = (at:XY) => layout.areas.find(({box}) => at.x >= box.x && at.x <= box.x+box.w && at.y >= box.y && at.y <= box.y+box.h)?.name;
@@ -309,7 +435,7 @@ export function PageCanvas({project, areas, index, pages, positions, leaving, se
     const name = pageAddress(page);
     if (caller && page.form === 'svg' && page.maker.agent === 'you' && !page.selected) {
       try {
-        const {bytes} = await readFile(project,name,page.version);
+        const {bytes} = await readFile(project,name,page);
         const source = new TextDecoder().decode(bytes);
         if (new DOMParser().parseFromString(source,'image/svg+xml').documentElement.classList.contains('align52-sketch')) {
           setSketch({id:++serial.current,tool:'draw',place:layout.positions.get(name)!,area:page.area ?? undefined,source,page,original:name});
@@ -319,56 +445,45 @@ export function PageCanvas({project, areas, index, pages, positions, leaving, se
     }
     open(name);
   };
+  const actions: Actions = {
+    press(name) {
+      if (tool !== 'select' || leaving.has(name)) return;
+      setArea('');
+      view.stopFollowing();
+      select(name);
+    },
+    open(page) {
+      if (tool === 'select' && !leaving.has(pageAddress(page))) void openTile(page);
+    },
+    jump,
+  };
+  const handlers = useRef(actions);
+  handlers.current = actions;
   const down = (e: PointerEvent) => {
     if (hand.current || (e.button !== 0 && e.button !== 1) || !(e.target instanceof Element) ||
-        e.target.closest('.board-zoom,.pb-selection,.pb-note[data-writing],.kit-edit-name,dialog')) return;
-    if (swallow.current === e) { e.preventDefault(); return; }
+        e.target.closest('.board-zoom,.pb-selection,.pb-entry[data-writing],.pb-note-box,.kit-edit-name,.pb-fold-key,.pb-notes-key,dialog')) return;
+    if (editor.outside.current === e) { e.preventDefault(); return; }
     const key = e.button === 0 ? e.target.closest<HTMLElement>('[data-board-key]')?.dataset.boardKey : undefined;
     if (e.button === 0) lastClick.current = view.world(view.local(e.clientX,e.clientY));
-    const noteId = e.button === 0 ? e.target.closest<HTMLElement>('.pb-note[data-note-id]')?.dataset.noteId : undefined;
-    const note = noteId ? notes.find(n => n.id === noteId) : undefined;
-    if (note && tool === 'write' && caller) {
-      e.preventDefault();
-      startWriting(note, {x:e.clientX, y:e.clientY}, true);
-      return;
-    }
-    if (note && tool === 'select') {
-      const at = placed.get(note.id)?.at;
-      if (!at) return;
-      setArea('');
-      hand.current = {id:e.pointerId, note:note.id, start:{x:e.clientX, y:e.clientY}, origin:{...at}, moved:false};
-      return;
-    }
+    if (key && (leaving.has(key) || tiles.get(key)?.publication?.foreign)) return;
     if (e.button === 0 && tool === 'write' && caller) {
-      if (key) return;
       e.preventDefault();
       view.stopFollowing();
-      const pointer = view.local(e.clientX, e.clientY);
-      const start = view.world(pointer);
-      const camera = view.camera.current;
-      if (camera.z < 1) {
-        Object.assign(camera, {z:1, x:pointer.x-start.x, y:pointer.y-start.y});
-        view.draw();
-      }
-      // The caret starts where the click was: the note's text begins 16 px in and half a line down.
-      const at = view.world(pointer);
-      firstLayout.current = false;
-      selectNote('');
-      select('');
-      write({key:++serial.current, text:'', original:'', place:{x:at.x - 16, y:at.y - 24}, tool:true});
+      chooseArea('');
+      if (key && detail.current === 'overview') view.fit(key, false, true);
+      editor.start(key);
       return;
     }
-    if (key && leaving.has(key)) return;
     const frame = !key && e.button === 0 && caller ? e.target.closest<HTMLElement>('[data-area]') : null;
     const rect = frame?.getBoundingClientRect();
     const onFrame = rect && Math.min(e.clientX-rect.left,rect.right-e.clientX,e.clientY-rect.top,rect.bottom-e.clientY) <= 5;
     const region = (onFrame || e.target.closest('h2')) ? frame?.dataset.area : undefined;
-    const members = region && Object.fromEntries(pages.filter(p=>p.area===region && !leaving.has(pageAddress(p)))
-      .map(p=>[pageAddress(p),layout.positions.get(pageAddress(p))!]));
-    const area = members && Object.keys(members).length ? region : undefined;
+    const area = region && pages.some(p => p.area === region && !vacant.has(pageAddress(p)) && !leaving.has(pageAddress(p))) ? region : undefined;
     if (!key && !area && e.button === 0) { chooseArea(''); selectNote(''); }
-    const origin = key ? layout.positions.get(key)! : view.camera.current;
-    hand.current = {id:e.pointerId, key, area, members:members || undefined, start:{x:e.clientX, y:e.clientY}, origin:{...origin}, moved:false};
+    // A card is dragged within its bucket where the board can be changed; elsewhere the hand moves the board.
+    const card = key && caller && layout.positions.has(key) ? key : undefined;
+    const origin = card ? layout.positions.get(card)! : view.camera.current;
+    hand.current = {id:e.pointerId, key:card, area, start:{x:e.clientX, y:e.clientY}, origin:{...origin}, moved:false};
     if (!key) view.port.current?.focus({preventScroll:true});
   };
   const drag = (e: PointerEvent) => {
@@ -378,18 +493,17 @@ export function PageCanvas({project, areas, index, pages, positions, leaving, se
     if (!held.moved && Math.hypot(dx, dy) < 4) return;
     if (!held.moved) {
       held.moved = true;
+      dragged.current = true;
       try { view.port.current!.setPointerCapture(e.pointerId); } catch { /* synthetic pointers may not capture */ }
       view.stopFollowing();
+      hover(undefined);
     }
-    if (held.note) {
+    if (held.area) {
       const z = view.camera.current.z;
-      setDragged({id:held.note, at:{x:held.origin.x + dx/z, y:held.origin.y + dy/z}});
-    } else if (held.area && held.members) {
-      const z = view.camera.current.z;
-      move(Object.fromEntries(Object.entries(held.members).map(([name,p])=>[name,{x:p.x+dx/z,y:p.y+dy/z}])));
+      move({area:held.area, delta:{x:dx/z, y:dy/z}});
     } else if (held.key) {
       const z = view.camera.current.z;
-      move({[held.key]:{x:held.origin.x + dx/z, y:held.origin.y + dy/z}});
+      move({key:held.key, at:{x:held.origin.x + dx/z, y:held.origin.y + dy/z}});
     } else {
       Object.assign(view.camera.current, {x:held.origin.x+dx, y:held.origin.y+dy});
       view.draw(); view.gestured();
@@ -399,38 +513,26 @@ export function PageCanvas({project, areas, index, pages, positions, leaving, se
     const held = hand.current;
     if (!held || e.pointerId !== held.id) return;
     hand.current = null;
-    if (held.note) {
-      setDragged(undefined);
-      if (view.port.current?.hasPointerCapture(e.pointerId)) view.port.current.releasePointerCapture(e.pointerId);
-      const note = notes.find(n => n.id === held.note);
-      if (!commit || !note || !caller) return;
-      if (!held.moved) {
-        if (selectedNote === note.id) startWriting(note, {x:e.clientX, y:e.clientY}, false);
-        else { view.stopFollowing(); selectNote(note.id); }
-        return;
+    if (held.key && held.moved) {
+      // The card settles where the gap opened; the order the drop made is the bucket's from now on.
+      const ranks = commit && proposal ? ranksFor(pages, proposal, ordered) : new Map<string, number>();
+      if (ranks.size && caller) {
+        setOrdered(all => new Map([...all, ...ranks]));
+        caller.edit({project_id:project, edit:{kind:'order', names:proposal!}}).catch(reason => {
+          setOrdered(all => new Map([...all].filter(([name]) => !ranks.has(name))));
+          report(String(reason));
+        });
       }
-      const z = view.camera.current.z;
-      const at = snapPoint({x:held.origin.x + (e.clientX-held.start.x)/z, y:held.origin.y + (e.clientY-held.start.y)/z}, GRID);
-      const near = against({...at, w:NOTE_W, h:heights[note.id] ?? 74});
-      const on = near ? (note.on && targetOf(note.on)?.key === near.key ? note.on : near.key) : null;
-      const move = {on, place:near ? {x:at.x - near.at.x, y:at.y - near.at.y} : at};
-      setMoves(all => ({...all, [note.id]:move}));
-      caller.edit({project_id:project, edit:{kind:'place_note', id:note.id, ...move}}).catch(reason => {
-        setMoves(all => { const {[note.id]:_, ...rest} = all; return rest; });
-        report(String(reason));
-      });
-      return;
-    }
-    if (commit && held.key && held.moved && layout.positions.has(held.key)) {
-      const z = view.camera.current.z;
-      drop(held.key, snapPoint({x:held.origin.x+(e.clientX-held.start.x)/z,
-        y:held.origin.y+(e.clientY-held.start.y)/z}, GRID));
+      settle(n => n + 1);
     }
     if (commit && held.area && !held.moved) chooseArea(held.area);
-    if (commit && held.area && held.members && held.moved) {
+    if (commit && held.area && held.moved) {
       const z=view.camera.current.z;
       const delta=snapPoint({x:(e.clientX-held.start.x)/z,y:(e.clientY-held.start.y)/z},GRID);
-      dropArea(held.area,Object.fromEntries(Object.entries(held.members).map(([name,p])=>[name,{x:p.x+delta.x,y:p.y+delta.y}])));
+      const region = layout.areas.find(a => a.name === held.area);
+      // The area's pages share one place: the new start of its order.
+      if (region) dropArea(held.area, Object.fromEntries(pages.filter(p => p.area === held.area && !vacant.has(pageAddress(p)) && !leaving.has(pageAddress(p)))
+        .map(p => [pageAddress(p), {x:region.origin.x + delta.x, y:region.origin.y + delta.y}])));
     }
     if (view.port.current?.hasPointerCapture(e.pointerId)) view.port.current.releasePointerCapture(e.pointerId);
     move(undefined);
@@ -440,72 +542,96 @@ export function PageCanvas({project, areas, index, pages, positions, leaving, se
     onPointerCancel={e => end(e,false)} onLostPointerCapture={e => end(e,false)}
     onPointerLeave={e => { if (!hand.current?.moved) end(e,false); }}
     onKeyDown={e => {
-      if (e.target instanceof Element && e.target.closest('.pb-note[data-writing]')) return;
+      if (e.target instanceof Element && e.target.closest('.pb-entry[data-writing]')) return;
       if (e.key.toLowerCase() === 'f' && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); view.fit(); }
     }}>
-    <div class="board-plane" ref={view.plane} data-overview={far || undefined}>
-      <Threads width={Math.max(1,layout.bounds.w)} height={Math.max(1,layout.bounds.h)}>
-        {far ? overviewRoutes.map(({bundle, scale, route}) =>
-          <g key={bundle.key} transform={`scale(${1/scale})`}>
-            <Thread single route={route} from={scaledBox(bundle.from,scale)} to={scaledBox(bundle.to,scale)} kind={bundle.kind}/>
-          </g>)
-          : layout.threads.map((t,i) => <Thread single route={routes[i]} key={t.key} from={t.fromBox} to={t.toBox} kind={t.kind}/>)}
-      </Threads>
+    <div ref={view.grid} class="pb-grid" aria-hidden="true"/>
+    <div class="board-plane" ref={view.plane} data-ordering={card || settling ? '' : undefined}>
+      {layout.groups?.personal && <section data-fits class="pb-public-group" aria-label="My pages"
+        style={boxStyle(layout.groups.personal)}><h2>My pages</h2></section>}
+      {layout.groups && <section data-fits class="pb-public-group" aria-label={'Published in ' + projectName}
+        style={boxStyle(layout.groups.published)}><h2>Published in {projectName}<small>Read only</small></h2></section>}
       {layout.areas.map(area => <section key={area.name} data-area={area.name} data-selected={areaKey === area.name || undefined} data-fits class="pb-region" aria-label={area.name}
-        style={boxStyle(area.box)}><h2><button onClick={()=>chooseArea(area.name)} aria-pressed={areaKey===area.name}>{area.name}</button>
-          <small>{area.total} {area.total === 1 ? 'page' : 'pages'}　{area.draft} {area.draft === 1 ? 'draft' : 'drafts'}</small></h2>{far && <>
-          {pages.filter(p => p.area === area.name).map(p => {
-            const box = layout.boxes.get(pageAddress(p))!;
-            return <i class="pb-cell" key={pageAddress(p)} data-state={p.state} style={{left:(box.x-area.box.x+box.w/2)+"px",top:(box.y-area.box.y+box.h/2)+"px", width:box.w/3+"px",height:box.h/3+"px"}}><Thumbnail page={p} stills={stills} miniature/></i>;
-          })}
-        </>}</section>)}
-      {far ? layout.topLevel.map(p => <div data-fits data-board-key={p.address} key={p.address} class="pb-region" style={boxStyle(p.box)}>
-        <h2>{p.address}</h2></div>) : pages.map(page => {
-        const name = pageAddress(page), at = layout.positions.get(name)!;
-        const prior = leaving.get(name), date = formatPageDate(page.time);
-        return <div key={name} data-board-key={name} class="pb-tile" style={worldPosition(at)}>
-          <Tile title={page.title} name={name} maker={page.maker.agent} by={makerLabel(page.maker.agent)}
-            state={prior?.priorState ?? (page.state === 'truth' ? 'truth' : 'draft')}
-            date={date.label} dateTime={date.dateTime} changed={page.described_files_changed} fileCount={changedFileCount(page)}
-            selected={selected === name} leaving={!!prior} onPress={() => {
-              if (tool === 'select' && !prior) {
-                setArea('');
-                view.stopFollowing();
-                select(name);
-              }
-            }}
-            onOpen={() => tool === 'select' && !prior && void openTile(page)}
-            face={<Thumbnail key={page.version} page={page} stills={stills}/>}/>
+        style={boxStyle(shifted(area.box, offsetOf(area.name)))}><h2><button onClick={()=>chooseArea(area.name)} aria-pressed={areaKey===area.name}>{area.name}</button>
+          <small>{area.total} {area.total === 1 ? 'page' : 'pages'}{area.draft ? '　' + area.draft + (area.draft === 1 ? ' draft' : ' drafts') : ''}</small></h2></section>)}
+      {layout.heads.map(head => <h3 key={head.area + ':' + head.bucket} class="pb-bucket" data-bucket={head.bucket}
+        style={worldPosition(shifted(head.box, offsetOf(head.area)))}>{BUCKET_WORDS[head.bucket]}<small>{head.count}</small></h3>)}
+      {layout.topics.map(topic => <span key={topic.area + ':' + topic.box.x + ':' + topic.box.y} class="pb-topic"
+        style={{...worldPosition(shifted(topic.box, offsetOf(topic.area))), width:topic.box.w + 'px'}}>{topic.name}</span>)}
+      {layout.folds.map(fold => <div key={fold.area} class="pb-fold" data-open={fold.open || undefined}>
+        {fold.minis.map(({address, box}) => {
+          if (!hasFace(address)) return null;
+          const page = tiles.get(address)!;
+          return <div key={address} class="pb-mini" data-mini-key={address} data-state={toKitState(page.state)} aria-hidden="true"
+            {...pointing(address)} style={worldPosition(shifted(box, offsetOf(fold.area)))}>
+            <div class="pb-mini-face"><div class="kit-thumb pb-mini-thumb"><Thumbnail key={page.version} page={page} stills={stills}/></div></div>
+            <span class="pb-mini-title"><Mark maker={page.maker.agent} size={12}/><span>{page.title}</span></span>
+          </div>;
+        })}
+        <span class="pb-fold-key" data-open={fold.open || undefined} style={worldPosition(shifted(fold.key, offsetOf(fold.area)))}>
+          <Key rank={fold.open ? 'quiet' : 'ordinary'} icon={<I n="chev"/>} aria-expanded={fold.open}
+            onClick={() => setUnfolded(set => flip(set, fold.area))}>{(fold.open ? 'Fold ' : 'Unfold ') + fold.pages.length + ' older'}</Key></span>
+      </div>)}
+      {card && layout.boxes.has(card.key) && <i class="pb-slot" style={boxStyle(layout.boxes.get(card.key)!)}/>}
+      {pages.map(page => {
+        const name = pageAddress(page);
+        if (vacant.has(name) || layout.folded.has(name)) return null;
+        const lifted = card?.key === name;
+        const at = lifted ? card.at : shifted({...layout.positions.get(name)!, w:0, h:0}, offsetOf(page.area));
+        const prior = leaving.get(name), date = formatPageDate(page.time), list = held.get(name), on = links.on.get(name);
+        const free = !!tidy?.free.includes(name), soon = page.state === 'draft' ? binCountdown(tidy?.due[name]) : undefined;
+        if (!hasFace(name) && !lifted && name !== expanded && name !== selected && !prior && !offsetOf(page.area)) {
+          const label = [page.title,name,STATE_WORDS[toKitState(page.state)],
+            ...(page.described_files_changed ? ['described files have changed'] : []),
+            free ? 'Free' : makerLabel(page.maker.agent),soon ?? date.label].join(', ');
+          return <div key={name} class="pb-anchor" data-board-key={name} role="button" aria-label={label} aria-pressed="false"
+            tabIndex={0} style={boxStyle(layout.boxes.get(name)!)} onClick={() => actions.press(name)} onDblClick={() => actions.open(page)}
+            onFocus={() => { focusAfterMount.current = name; view.fit(name,false,true); }}
+            onKeyDown={e => { if (e.key === 'Enter') actions.open(page); else if (e.key === ' ') { e.preventDefault(); actions.press(name); } }}/>;
+        }
+        return <div key={name} data-board-key={name} class="pb-tile" data-read-only={page.publication?.foreign || undefined} data-grouped={!!layout.groups || undefined} data-drop={editor.target === name || undefined} data-lifted={lifted || undefined}
+          data-arriving={arriving === name && selected === name ? '' : undefined}
+          onAnimationEnd={() => setArriving(cur => cur === name ? '' : cur)}
+          {...pointing(name)}
+          style={worldPosition(at)}>
+          <CardFace page={page} grouped={!!layout.groups} stills={stills} selected={selected === name} prior={prior} free={free} soon={soon}
+            on={on} title={on ? tiles.get(on)?.title : undefined} missing={!!on && vacant.has(on)}
+            actions={handlers} date={date.label} time={date.dateTime}/>
+          {!prior && (list || editor.draft?.on === name) && <CardLeaf name={name}
+            previousCount={previous.current.tiles.has(name) ? previous.current.held.get(name)?.length ?? 0 : list?.length ?? 0} notes={list ?? []} selected={selectedNote}
+            editor={editor} open={expanded === name} port={view.port} setTrayAbove={setTrayAbove}
+            scrollToNote={noteScroll?.address === name ? { id: noteScroll.id, seq: noteScroll.seq } : undefined}
+            toggle={() => {
+              if (expanded === name) return fold();
+              if (selected !== name) chooseArea('');
+              if (selectedNote && !list?.some(n => n.id === selectedNote)) selectNote('');
+              read(name);
+            }}/>}
         </div>;
       })}
-      {!far && notes.map(note => {
-        const spot = placed.get(note.id);
-        if (!spot) return null;
-        const editing = writing?.id === note.id ? writing : undefined;
-        return <BoardNoteCard key={note.id} id={note.id} text={textOf(note)} maker={note.maker.agent} at={spot.at} tie={spot.tie}
-          selected={selectedNote === note.id && !editing} dragging={dragged?.id === note.id}
-          tick={caller ? line => tick(note, line) : undefined}
-          writing={editing && <NoteWriter key={editing.key} text={editing.text} point={editing.point}
-            change={text => { if (written.current) written.current.text = text; }} end={how => void finishWriting(how)}/>}/>;
-      })}
-      {!far && fresh && !notes.some(n => n.id === fresh.id) && <BoardNoteCard id="" text={fresh.text} maker="you" at={fresh.place} selected={false}/>}
-      {!far && writing && !writing.id && <BoardNoteCard id="" text="" maker="you" at={writing.place!} selected={false}
-        writing={<NoteWriter key={writing.key} text="" change={text => { if (written.current) written.current.text = text; }}
-          end={how => void finishWriting(how)}/>}/>}
-      {gone.map(g => <i key={g.id} class="pb-note-gone" style={{...worldPosition(g.at), height:g.h + 'px'}}/>)}
     </div>
-    {!far && selected && selectionKeys && <SelectionTray port={view.port} selector={'[data-board-key="'+CSS.escape(selected)+'"]'}>{selectionKeys}</SelectionTray>}
-    {!far && selectedNote && noteKeys && placed.has(selectedNote) && !writing &&
-      <SelectionTray port={view.port} selector={'.pb-note[data-note-id="'+CSS.escape(selectedNote)+'"]'}>{noteKeys}</SelectionTray>}
-    {areaKey && tool === 'select' && layout.areas.some(a=>a.name===areaKey) &&
+    {selected && selectionKeys && <SelectionTray port={view.port} card trayAbove={expanded === selected ? trayAbove : undefined}
+      selector={'[data-board-key="'+CSS.escape(selected)+'"]'}>{selectionKeys}</SelectionTray>}
+    {selectedNote && noteKeys && !editor.draft && [...held].some(([key, list]) =>
+      !layout.folded.has(key) && list.some((n, i) => n.id === selectedNote && (i === 0 || expanded === key))) &&
+      <div class="pb-note-selection"><SelectionTray port={view.port} selector={'[data-note-id="'+CSS.escape(selectedNote)+'"]'}
+        trayAbove={held.get(expanded)?.some(n => n.id === selectedNote) ? trayAbove : undefined}>{noteKeys}</SelectionTray></div>}
+    {sendArea && areaKey && tool === 'select' && layout.areas.some(a=>a.name===areaKey) &&
       <SelectionTray port={view.port} above selector={'[data-area="'+CSS.escape(areaKey)+'"] h2'}>
         {rename === undefined ? <><Key onClick={()=>sendArea(areaKey)}>Send to agent</Key>
           {caller && <><Key rank="quiet" onClick={()=>setRename(areaKey)}>Rename area</Key>
             <Key rank="quiet" onClick={()=>void changeArea(true)}>Move to idea bin</Key></>}</> :
-          <form onSubmit={e=>{e.preventDefault();void changeArea(false);}}><input autoFocus aria-label="Area name" value={rename} onInput={e=>setRename(e.currentTarget.value)}/>
+          <form onSubmit={e=>{e.preventDefault();void changeArea(false);}}><Field autoFocus class="pb-rename-field" hint="Area name" placeholder="Name" value={rename} onInput={setRename}/>
             <Key type="submit" disabled={!rename.trim() || rename===areaKey}>Save name</Key><Key rank="quiet" onClick={()=>setRename(undefined)}>Cancel</Key></form>}
       </SelectionTray>}
     {caller && sketch && <SketchDialog project={project} caller={caller} paper={sketch} close={()=>{setSketch(undefined);finishDrawing();view.port.current?.focus({preventScroll:true});}}/>}
     {!empty && <ZoomControl port={view.port} camera={view.camera} zoomTo={view.zoomTo} fit={() => view.fit()}/>}
   </div>;
+}
+
+/** The line of a card shown on another page: it names that page, and a click on it goes there. */
+function LinkLine({title, missing, jump}: {title: string; missing:boolean; jump: () => void}) {
+  return <><i class="pb-link-mark" aria-hidden="true" style={{visibility:missing ? 'hidden' : undefined}}><svg viewBox="0 0 12 12"><path d="M3 2.5v4.25c0 .7.55 1.25 1.25 1.25H9.5M7.25 5.75 9.5 8l-2.25 2.25"/></svg></i>
+    <button type="button" class="pb-link" style={{visibility:missing ? 'hidden' : undefined}} aria-label={'Go to ' + title} onClick={e => { e.stopPropagation(); jump(); }}
+      onDblClick={e => e.stopPropagation()}><span>on</span> <u>{title}</u></button></>;
 }

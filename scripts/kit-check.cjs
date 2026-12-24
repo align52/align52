@@ -83,12 +83,12 @@ async function main() {
       const tile = document.querySelector('[data-shot=tile] [data-case="'+label+'"] .kit-tile');
       const face = tile.querySelector('.kit-tile-face'), css = getComputedStyle(face);
       return {shadow:getComputedStyle(tile).boxShadow, corner:css.borderRadius, tone:getComputedStyle(tile.querySelector('.kit-thumb')).opacity,
-        inset:css.marginLeft, mark:!!tile.querySelector('.kit-mark'), maker:tile.querySelector('.kit-tile-by').textContent};
+        inset:parseFloat(css.marginLeft)+parseFloat(getComputedStyle(tile).borderLeftWidth), mark:!!tile.querySelector('.kit-mark'), maker:tile.querySelector('.kit-tile-by').textContent};
     }));
-    assert.equal(faces[0].inset,'6px');
-    assert.equal(faces[0].corner,'8px');
+    assert.equal(faces[0].inset,6);
+    assert.equal(faces[0].corner,'6px');
     assert.notEqual(faces[0].shadow,'none');
-    assert.notEqual(faces[0].shadow,faces[1].shadow);
+    assert.equal(faces[0].shadow,faces[1].shadow);
     assert.deepEqual(faces.map(f=>Number(f.tone)),[1,.5,.56,1]);
     assert.deepEqual(faces.map(face => face.mark),[true,true,true,false]);
     assert.equal(faces[3].maker,'You');
@@ -97,7 +97,7 @@ async function main() {
     const picked = await page.evaluate(() => {
       const t = document.querySelector('[data-shot=tile] .kit-tile[data-selected]'), s = getComputedStyle(t);
       const probe = document.body.appendChild(document.createElement('div'));
-      probe.style.boxShadow = 'var(--craft-selection)';
+      probe.style.boxShadow = 'var(--selection-glow)';
       const token = getComputedStyle(probe).boxShadow;
       probe.remove();
       return { shadow: s.boxShadow, token, outline: s.outlineStyle, moving: t.getAnimations({ subtree: true }).length, pressed: t.getAttribute('aria-pressed') };
@@ -143,21 +143,33 @@ async function main() {
     },pixels.toString('base64'));
     assert.deepEqual(density,[8,7,6,5,4,3,2,1],'four rows of fading weave');
 
-    // Compare the painted field with its weave hidden, keeping the hint or value in place.
+    // Compare the painted field with its fine-grain texture hidden, keeping the hint or value in place.
+    const widths = {};
     for (const state of ['empty', 'typed', 'full']) {
       const field = page.locator(`[data-case="dither ground, ${state}"] .kit-dither-field`);
-      const before = await field.screenshot();
-      const weave = field.locator('.kit-raster');
-      await weave.evaluate(el => { el.style.visibility = 'hidden'; });
-      assert.equal(before.equals(await field.screenshot()), state === 'full', state + ' field weave');
-      await weave.evaluate(el => { el.style.removeProperty('visibility'); });
+      const grain = field.locator('.kit-field-remaining');
+      const width = await grain.evaluate(el => el.getBoundingClientRect().width);
+      widths[state] = width;
+      assert.ok(width >= 16, state + ' field keeps its far-end texture run');
+      const before = await field.screenshot({caret:'hide'});
+      await grain.evaluate(el => { el.style.visibility = 'hidden'; });
+      assert.ok(!before.equals(await field.screenshot({caret:'hide'})), state + ' field paints its texture');
+      await grain.evaluate(el => { el.style.removeProperty('visibility'); });
     }
+    assert.ok(widths.empty > widths.full && widths.typed > widths.full, 'full field clears down to the far-end run');
+    assert.ok(widths.full >= 16 && widths.full <= 24, 'full field keeps a short dense run at its far end');
+    const growing = page.locator('[data-case="one line, empty"] .kit-field-box');
+    const emptyW = await growing.locator('.kit-field-remaining').evaluate(el => el.getBoundingClientRect().width);
+    await growing.locator('input').fill('lap-counter-sketch');
+    const typedW = await growing.locator('.kit-field-remaining').evaluate(el => el.getBoundingClientRect().width);
+    assert.ok(emptyW > typedW && typedW > widths.full, 'texture gives way live as text grows');
+    await growing.locator('input').fill('');
 
-    for (const [rank, token] of [['primary','--depth-main'],['ordinary','--depth-key'],['quiet',null]]) {
+    for (const [rank, token] of [['primary','var(--commit-shadow),var(--commit-glow)'],['ordinary','var(--key-shadow)'],['quiet',null]]) {
       const keys = page.locator('[data-shot=key] .kit-key[data-rank="'+rank+'"]');
       const states = await keys.evaluateAll((buttons,token)=>{
         const probe=document.body.appendChild(document.createElement('span'));
-        probe.style.boxShadow=token ? 'var('+token+')' : 'none';
+        probe.style.boxShadow=token || 'none';
         const expected=getComputedStyle(probe).boxShadow;
         probe.remove();
         return buttons.map(b=>{ const style=getComputedStyle(b);return {shadow:style.boxShadow,expected,
@@ -165,7 +177,7 @@ async function main() {
       },token);
       assert.equal(states.length,5);
       assert.equal(states[0].shadow,states[0].expected,rank+' rest depth');
-      assert.equal(states[0].image.includes('gradient'),rank==='primary');
+      assert.equal(states[0].image.includes('gradient'),rank!=='quiet');
       assert.equal(states[1].transform,'none',rank+' stays still under the pointer');
       assert.equal(states[3].focus,'solid');
       assert.equal(states[4].shadow,'none');
@@ -195,7 +207,7 @@ async function main() {
     await rail.locator('button').nth(1).click();
     assert.equal(await rail.locator('button[aria-pressed=true]').getAttribute('aria-label'), 'Draw');
     // The idea bin's count: quiet in a header line by default, floating only where asked.
-    assert.deepEqual(await page.locator('[data-shot=rail] [data-case=count] .kit-bin').evaluate((b) => [b.getAttribute('aria-label'), b.dataset.form, getComputedStyle(b).boxShadow !== 'none', b.offsetHeight]), ['Idea bin, 22 pages', 'line', false, 28]);
+    assert.deepEqual(await page.locator('[data-shot=rail] [data-case=count] .kit-bin').evaluate((b) => [b.getAttribute('aria-label'), b.dataset.form, getComputedStyle(b).boxShadow !== 'none', b.offsetHeight]), ['Idea bin, 22 items', 'line', false, 28]);
     assert.deepEqual(await page.locator('[data-shot=rail] [data-case=floating] .kit-bin').evaluate((b) => [b.dataset.form, getComputedStyle(b).boxShadow !== 'none']), ['floating', true]);
     // A tile under the pointer differs from rest in its fill and hairline, and in nothing that has a size or a place.
     const pointed = await page.evaluate(() => { const of = (label) => { const t = document.querySelector(`[data-shot=tile] [data-case="${label}"] .kit-tile`), f = t.querySelector('.kit-tile-face'), r = t.getBoundingClientRect(); return { fill: getComputedStyle(f).backgroundColor, edge: getComputedStyle(f, '::after').borderColor, w: r.width, h: r.height, transform: getComputedStyle(t).transform }; }; return [of('truth'), of('under the pointer')]; });
@@ -228,8 +240,8 @@ async function main() {
 
     // ── Moving: the definitions, and the end states with the clock driven. ──
     page = await openKit(browser, server.url, { viewport: { width: 1440, height: 1200 }, dpr: 1 });
-    const T = await page.evaluate(() => Object.fromEntries(['--t-step', '--t-rise', '--t-linger', '--t-row'].map((n) => { const v = getComputedStyle(document.documentElement).getPropertyValue(n).trim(); return [n, parseFloat(v) * (v.endsWith('ms') ? 1 : 1000)]; })));
-    // The dissolve: one step each --t-step, to the still end, and no further.
+    const T = await page.evaluate(() => Object.fromEntries(['--t-settle-short', '--t-rise', '--t-linger', '--t-row'].map((n) => { const v = getComputedStyle(document.documentElement).getPropertyValue(n).trim(); return [n, parseFloat(v) * (v.endsWith('ms') ? 1 : 1000)]; })));
+    // The dissolve: all five masks within one receipt, then the still end.
     await page.clock.install({ time: PAGE_TIME });
     await page.clock.pauseAt(new Date(PAGE_TIME.getTime() + 3600000));
     const leaving = page.locator('[data-case="leaving, played once"] .kit-tile');
@@ -238,10 +250,10 @@ async function main() {
     await page.locator('[data-play=tile] button').click();
     assert.deepEqual(await stepOf(), ['leaving', 1], 'the dissolve starts at its first step');
     for (let step = 2; step <= GONE; step++) {
-      await page.clock.runFor(T['--t-step']);
+      await page.clock.runFor(T['--t-settle-short'] / (GONE - 1));
       assert.deepEqual(await stepOf(), ['leaving', step]);
     }
-    await page.clock.runFor(T['--t-step'] * 20);
+    await page.clock.runFor(T['--t-settle-short'] * 20);
     assert.deepEqual(await stepOf(), ['leaving', GONE], 'the dissolve rests at its last step');
     const end = await leaving.evaluate((t) => ({ w: t.offsetWidth, h: t.offsetHeight, mask: t.style.getPropertyValue('mask-image') || t.style.getPropertyValue('-webkit-mask-image') }));
     assert.equal(end.mask, cellsImage('leaving', GONE, Math.ceil(end.w / CELL), Math.ceil(end.h / CELL)));
@@ -251,7 +263,7 @@ async function main() {
 
     // The name: pressed, it is on the clipboard and says so for --t-linger; its width never changes.
     await page.evaluate(() => { window.__copied = []; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: (t) => (window.__copied.push(t), Promise.resolve()) } }); });
-    const nameKey = page.locator('[data-shot=name] [data-case=rest] .kit-name');
+    const nameKey = page.locator('[data-shot=name] [data-case=rest] button.kit-name');
     const width = await nameKey.evaluate((b) => b.offsetWidth);
     await nameKey.click();
     await page.evaluate(() => Promise.resolve().then(() => Promise.resolve()));

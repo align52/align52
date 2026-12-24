@@ -62,8 +62,7 @@ function Gallery() {
       caller={{upload:async () => null, edit:async () => 'Show sketch.'}} close={() => setDrawing(false)}/>}
     {example === 'piece' ? <>
       <PageFrame {...facts} title="Start button" name="interface/start-button" onCopy={bridge.writeClipboard}>
-        <PointableStill name="interface/start-button" form="svg" markup={markup} pieces={pieces}
-          selected={name} onPoint={select} />
+        <PointableStill name="interface/start-button" form="svg" markup={markup} pieces={pieces} />
       </PageFrame>
       {give}
     </> : <div class="person-board-case kit-ground">

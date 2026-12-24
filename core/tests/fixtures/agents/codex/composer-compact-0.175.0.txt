@@ -1,0 +1,38 @@
+
+  >_ OpenAI Codex (v0.175.0)
+     ~/repo
+
+⚠ Heads up, you have less than 25% of your weekly limit left. Run /status for a breakdown.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+                                                                              ⚠ weekly limit: 13% left · /status
+
+› Ask Codex to do anything
+
+  ← for agents · ? for shortcuts                                    100% context left · ⚠ 1 warning · f2 to view

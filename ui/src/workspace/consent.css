@@ -26,21 +26,18 @@
 .set .c>.disc{margin:0}
 .set .c>:is(.instr,.hint){margin-right:0}
 .disc:hover{background:var(--hover);color:var(--fg)}
-.disc .i{width:12px;height:12px;transition:transform var(--t-fast) var(--ease)}
-.disc[aria-expanded=true] .i{transform:rotate(90deg)}
+.disc .i{width:12px;height:12px}
 .instr{margin:var(--sp2) var(--sp4) 0 var(--sp5);padding-left:var(--sp3);border-left:1px solid var(--line2);font:var(--f-num);line-height:17px;color:var(--fg2);white-space:pre-wrap;overflow-wrap:anywhere;-webkit-user-select:text;user-select:text}
 .warn,.set .v.warn,.sheet .terms>p.warn{color:var(--asks)}
 .sheet .terms>p.warn[data-sign=failed],.warn[data-sign=failed],.set .v.warn[data-sign=failed]{color:var(--fail)}
 .set .v.dim{color:var(--fg3)}
 .set .text.wide{width:min(100%,360px)}
-.set .text:read-only{color:var(--fg2)}
 .seg button:disabled{opacity:.38}
 /* How much of the model for speech on this Mac is here: one thin line under its row. */
 .set .got{flex-basis:100%;height:2px;border:0;border-radius:var(--r-tick);background:var(--line2);-webkit-appearance:none;appearance:none}
 .set .got::-webkit-progress-bar{background:transparent}
 .set .got::-webkit-progress-value{border-radius:var(--r-tick);background:var(--accent)}
 
-.model-options { border: 0; padding: 0; margin: 0; min-width: 0; }
 .model-jobs { display: grid; grid-template-columns:minmax(0,1fr);min-width:0;max-width:100%; gap: var(--sp1); }
 .model-jobs label { display: flex; align-items: center; gap: var(--sp3); min-height: 24px; }
 .own[role=group]{display:flex;flex-direction:column;align-items:stretch;max-width:28rem;padding:var(--sp2) 0;gap:var(--sp2);border:0}

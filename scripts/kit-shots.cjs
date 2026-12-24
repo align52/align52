@@ -12,7 +12,7 @@ const { serve } = require('./motion-pages.cjs');
 
 const ui = path.resolve(__dirname, '../ui');
 const arg = (name, fallback) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : fallback; };
-const PIECES = ['tile', 'header', 'state', 'name', 'key', 'rows', 'field', 'thread', 'dither', 'frame', 'rail', 'code-output', 'drawing', 'outline'];
+const PIECES = ['tile', 'header', 'state', 'name', 'key', 'rows', 'field', 'thread', 'dither', 'frame', 'rail', 'code-output', 'drawing'];
 const WIDE = { width: 1440, height: 900 }, NARROW = { width: 720, height: 900 }, SLIM = { width: 480, height: 900 };
 
 /** Build the gallery beside the workspace page into `dir`, with the app's own Vite configuration. */

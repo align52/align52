@@ -15,8 +15,10 @@
 
 pub mod antigravity;
 pub mod checks;
+pub mod choices;
 pub mod claude;
 pub mod codex;
+pub mod install;
 pub(crate) mod instructions;
 pub mod opencode;
 pub(crate) mod page_hooks;
@@ -26,11 +28,14 @@ pub mod plain;
 pub(crate) mod plan;
 pub mod quota;
 pub mod rules;
+pub(crate) mod sandboxed;
+pub mod setup;
+pub mod update;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use align52_proto::{AgentHealth, Answer, Ask, Event, ReplyVia, SessionEvent, SessionId};
+use align52_proto::{AgentHealth, Ask, Event, SessionEvent, SessionId};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -39,9 +44,6 @@ use sha2::{Digest, Sha256};
 pub enum Heard {
     /// Reported, and the hook exits.
     Event(SessionEvent),
-    /// Asked through the core: the agent lets this hook decide, so it waits
-    /// for the answer and prints [`Agent::reply`].
-    Wait(Ask),
     /// Reported once the hook has read the end of a file its agent keeps:
     /// what the payload leaves out, such as the turn's last message, is
     /// there. `fill` completes the event from the end of the first of
@@ -64,11 +66,6 @@ pub struct Caps {
     /// A new run can continue the conversation of an ended session, from
     /// the handle its hooks report.
     pub resume: bool,
-    /// Where its permission requests are answered: `Core` when a hook may
-    /// decide them; none when none are heard.
-    pub permissions: Option<ReplyVia>,
-    /// Where the questions it asks the person are answered.
-    pub questions: Option<ReplyVia>,
 }
 
 /// A new run, as the launcher starts it.
@@ -82,6 +79,7 @@ pub struct Run<'a> {
     /// differently (design §8).
     pub words: Option<&'a str>,
     pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
     /// The agent's handle of the conversation this run continues.
     pub resume: Option<&'a str>,
     /// This program, which the hooks run as `<hook> hook <id>`.
@@ -303,6 +301,11 @@ pub trait Agent: Sync {
         &[]
     }
 
+    /// Whether this agent accepts a reasoning effort choice on a new session.
+    fn supports_effort(&self) -> bool {
+        true
+    }
+
     fn caps(&self) -> Caps;
 
     /// The command line of a run, new or continuing `run.resume`: first the
@@ -310,6 +313,11 @@ pub trait Agent: Sync {
     /// [`Agent::attach`] does. The core starts it as the terminal's direct
     /// child, with no shell around it.
     fn launch(&self, run: &Run) -> Vec<String>;
+
+    /// Whether this adapter consumes the first message from its interactive launch arguments.
+    fn accepts_initial_prompt(&self) -> bool {
+        matches!(self.id(), "claude" | "codex" | "pi" | "opencode" | "agy")
+    }
 
     /// The command typed into an Align52 shell to resume `handle` with no
     /// prompt and no hook flags (the shell's shim attaches those). None when
@@ -341,9 +349,16 @@ pub trait Agent: Sync {
         Vec::new()
     }
 
+    /// Variables a launched run is given beside its terminal's own. Defaults
+    /// to [`Agent::environment`]; adapters that pass per-run settings such as
+    /// a chosen model through the environment override this.
+    fn launch_environment(&self, run: &Run) -> Vec<(&'static str, String)> {
+        self.environment(run.hook, run.home)
+    }
+
     /// The check a run in `cwd` needs before it starts, with its hooks
     /// calling `exe`; none for most agents.
-    fn probe(&self, _exe: &Path, _cwd: &Path) -> Option<Probe> {
+    fn probe(&self, _exe: &Path, _cwd: &Path, _data: Option<&Path>) -> Option<Probe> {
         None
     }
 
@@ -372,10 +387,6 @@ pub trait Agent: Sync {
     /// payload on standard input: `None` when nothing the core keeps, `Err`
     /// only when it is no payload at all, which the hook reports and exits.
     fn event(&self, args: &[String], payload: &[u8]) -> Result<Option<Heard>, String>;
-
-    /// What a hook that asked prints for its agent once the answer came;
-    /// none prints nothing, which leaves the decision to the agent.
-    fn reply(&self, args: &[String], payload: &[u8], answer: &Answer) -> Option<String>;
 }
 
 /// The agent named `id`: one this core has, or one the person removed,
@@ -399,9 +410,10 @@ pub fn option(name: &str) -> Option<&'static Choice> {
 /// Whether a capture may name the agent, by what detection last found of
 /// it (`health`, its row of the `agents` collection): not while it is
 /// known to be missing or signed out, so that no other agent runs the
-/// thought in its place. While nothing is known, because no detection
-/// has finished or the agent would not say whether it is signed in, it
-/// may: a run that cannot start fails and says why.
+/// thought in its place, nor while its program is being replaced. While
+/// nothing is known, because no detection has finished or the agent would
+/// not say whether it is signed in, it may: a run that cannot start fails
+/// and says why.
 pub fn usable(agent: &dyn Agent, health: Option<&AgentHealth>) -> Result<(), String> {
     let name = agent.name();
     if let Some(why) = removed(agent.id()) {
@@ -409,7 +421,9 @@ pub fn usable(agent: &dyn Agent, health: Option<&AgentHealth>) -> Result<(), Str
     }
     match health {
         _ if !agent.supported() => Err(format!("{name} does not run on this system yet")),
+        Some(h) if h.command_fails.is_some() => Err(h.command_fails.clone().unwrap()),
         Some(h) if !h.installed => Err(format!("{name} is not installed on this computer")),
+        Some(h) if update::replaces(h) => Err(format!("{name} is being updated")),
         // What was said before this look, and not since, refuses nothing:
         // the person may have signed in meanwhile.
         Some(h) if h.signed_in == Some(false) && !h.stale => {
@@ -430,8 +444,18 @@ pub fn merged(
     found: AgentHealth,
     now: align52_proto::Time,
 ) -> AgentHealth {
+    let update = update::kept(last, &found);
+    let choices = if found.installed && found.supported {
+        found
+            .choices
+            .or_else(|| last.and_then(|last| last.choices.clone()))
+    } else {
+        None
+    };
     let found = AgentHealth {
         limited: last.and_then(|last| last.limited).or(found.limited),
+        choices,
+        update,
         ..found
     };
     match last.filter(|last| last.signed_in.is_some()) {
@@ -531,6 +555,18 @@ pub fn check_commands(
     list: &[align52_proto::AgentCommand],
     was: &[align52_proto::AgentCommand],
 ) -> Result<(), String> {
+    check_commands_for(
+        list,
+        was,
+        std::env::var("ALIGN52_SANDBOX_NETWORK").ok().as_deref(),
+    )
+}
+
+pub(crate) fn check_commands_for(
+    list: &[align52_proto::AgentCommand],
+    was: &[align52_proto::AgentCommand],
+    network: Option<&str>,
+) -> Result<(), String> {
     for (i, command) in list.iter().enumerate() {
         let id = command.agent.as_str();
         if list[..i].iter().any(|other| other.agent == id) {
@@ -541,7 +577,11 @@ pub fn check_commands(
         }
         let agent = AGENTS.iter().find(|agent| agent.id() == id);
         let agent = agent.ok_or_else(|| format!("Align52 brings no agent named {id}"))?;
-        judge(*agent, &command.command)?;
+        let words = judge(*agent, &command.command)?;
+        check_sandbox_command(&words, network)?;
+        if crate::secrets::remote() && omits_environment() && !command_parts(&words).0.is_empty() {
+            return Err("Save the start command on this computer.".into());
+        }
     }
     Ok(())
 }
@@ -554,6 +594,19 @@ pub fn check_commands(
 /// an agent with no shim [`Agent::refused`]. That changes nothing of how
 /// the command starts.
 pub fn judge(agent: &dyn Agent, command: &str) -> Result<Vec<String>, String> {
+    judge_for(agent, command, cfg!(windows))
+}
+
+/// The host validates environment commands using the target's Unix program rules.
+pub fn judge_environment(agent: &dyn Agent, command: &str) -> Result<Vec<String>, String> {
+    judge_for(agent, command, false)
+}
+
+fn judge_for(
+    agent: &dyn Agent,
+    command: &str,
+    windows_program: bool,
+) -> Result<Vec<String>, String> {
     let name = agent.name();
     if command.len() > 2000 || command.chars().any(char::is_control) {
         return Err(format!(
@@ -561,19 +614,38 @@ pub fn judge(agent: &dyn Agent, command: &str) -> Result<Vec<String>, String> {
         ));
     }
     let words = split(command)?;
-    if words.first().is_some_and(String::is_empty) {
+    let (env, argv) = command_parts(&words);
+    if (!env.is_empty() && argv.is_empty()) || argv.first().is_some_and(String::is_empty) {
         return Err(format!(
             "The command of {name} needs a program as its first word"
         ));
     }
-    if cfg!(windows)
-        && let Some(why) = words
+    if argv.first().is_some_and(|program| program.contains('='))
+        || (assignments(command)?.0.len() != env.len())
+    {
+        return Err(format!(
+            "The command of {name} needs a program after valid NAME=value assignments."
+        ));
+    }
+    for assignment in env {
+        if assignment
+            .split_once('=')
+            .unwrap()
+            .0
+            .to_ascii_uppercase()
+            .starts_with("ALIGN52_")
+        {
+            return Err("Align52 sets its own session variables.".into());
+        }
+    }
+    if windows_program
+        && let Some(why) = argv
             .first()
             .and_then(|first| windows(name, agent.program(), first))
     {
         return Err(why);
     }
-    let args = theirs(agent.program(), &words);
+    let args = theirs(agent.program(), argv);
     let flag = match rules::of(agent.id()) {
         Some(rules) => rules.refused(args),
         None => {
@@ -589,15 +661,272 @@ pub fn judge(agent: &dyn Agent, command: &str) -> Result<Vec<String>, String> {
     }
 }
 
-/// The words of a person's command for an agent, as [`plain::words`] has
-/// them, with a leading `~/` their home folder, as a shell would have it.
+/// Parse assignment values without expanding variables, running substitutions or
+/// invoking a shell. Keep the remaining command's existing path and quoting rules.
+pub(crate) fn assignments(mut line: &str) -> Result<(Vec<String>, &str), String> {
+    let mut env = Vec::new();
+    loop {
+        line = line.trim_start();
+        let name_len = line
+            .bytes()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_')
+            .count();
+        let (name, rest) = line.split_at(name_len);
+        let Some(value) = rest
+            .strip_prefix('=')
+            .filter(|_| !name.is_empty() && !name.as_bytes()[0].is_ascii_digit())
+        else {
+            return Ok((env, line));
+        };
+        let mut word = format!("{name}=");
+        let mut quote = None;
+        let mut chars = value.char_indices().peekable();
+        while let Some(&(_, ch)) = chars.peek() {
+            if quote.is_none() && ch.is_whitespace() {
+                break;
+            }
+            chars.next();
+            match ch {
+                ch if quote == Some(ch) => quote = None,
+                '\'' | '"' if quote.is_none() => quote = Some(ch),
+                '\\' if quote != Some('\'') => {
+                    let Some(&(_, next)) = chars.peek() else {
+                        return Err("An escape in the environment value is incomplete.".into());
+                    };
+                    if quote.is_none() || matches!(next, '"' | '$' | '`' | '\\') {
+                        chars.next();
+                        word.push(next);
+                    } else {
+                        word.push(ch);
+                    }
+                }
+                _ => word.push(ch),
+            }
+        }
+        if quote.is_some() {
+            return Err("A quote in the command is not closed".into());
+        }
+        line = chars.peek().map_or("", |(i, _)| &value[*i..]);
+        env.push(word);
+    }
+}
+
 pub fn split(text: &str) -> Result<Vec<String>, String> {
+    let (mut env, command) = assignments(text)?;
     let home = crate::terminal::home();
-    let home = |word: String| match word.strip_prefix("~/") {
-        Some(rest) => home.join(rest).to_string_lossy().into_owned(),
-        None => word,
+    for word in plain::words(command)? {
+        env.push(match word.strip_prefix("~/") {
+            Some(rest) => home.join(rest).to_string_lossy().into_owned(),
+            None => word,
+        });
+    }
+    Ok(env)
+}
+
+/// Assignments are consumed only at the beginning of a configured command.
+pub(crate) fn command_parts(words: &[String]) -> (&[String], &[String]) {
+    let count = words
+        .iter()
+        .take_while(|word| {
+            word.split_once('=').is_some_and(|(key, _)| {
+                !key.is_empty()
+                    && !key.as_bytes()[0].is_ascii_digit()
+                    && key.bytes().all(|c| c == b'_' || c.is_ascii_alphanumeric())
+            })
+        })
+        .count();
+    words.split_at(count)
+}
+
+pub fn public_command(text: &str) -> Result<String, String> {
+    let (env, command) = assignments(text)?;
+    if env.is_empty() {
+        return Ok(text.to_owned());
+    }
+    let mut masked = String::new();
+    for pair in env {
+        let (key, _) = pair.split_once('=').unwrap();
+        masked.push_str(key);
+        masked.push_str("=•••• ");
+    }
+    masked.push_str(command);
+    Ok(masked)
+}
+
+/// Preserve masked values when Settings writes the list back after an edit.
+pub fn restore_command(text: &str, old: Option<&str>) -> String {
+    let Some(old) = old else {
+        return text.to_owned();
     };
-    Ok(plain::words(text)?.into_iter().map(home).collect())
+    if public_command(old).as_deref() == Ok(text) {
+        return old.to_owned();
+    }
+    let (Ok((env, tail)), Ok((was, _))) = (assignments(text), assignments(old)) else {
+        return text.to_owned();
+    };
+    if !env.iter().any(|e| e.ends_with("=••••")) {
+        return text.to_owned();
+    }
+    let mut full = String::new();
+    for pair in env {
+        let (key, value) = pair.split_once('=').unwrap();
+        let value = if value == "••••" {
+            was.iter()
+                .rev()
+                .filter_map(|s| s.split_once('='))
+                .find(|(k, _)| *k == key)
+                .map_or(value, |(_, v)| v)
+        } else {
+            value
+        };
+        full.push_str(key);
+        full.push_str("='");
+        full.push_str(&value.replace('\'', "'\\''"));
+        full.push_str("' ");
+    }
+    full.push_str(tail);
+    full
+}
+
+/// Enforce the selected network before saving or starting a sandbox command.
+pub fn check_sandbox_command(words: &[String], network: Option<&str>) -> Result<(), String> {
+    if !matches!(network, Some("none" | "providers")) {
+        return Ok(());
+    }
+    let program = command_parts(words).0.len();
+    for (index, word) in words.iter().enumerate() {
+        let (key, value) = word.split_once('=').unwrap_or(("", word));
+        let name = key.to_ascii_uppercase();
+        let base = name.ends_with("BASE_URL")
+            || name.ends_with("BASE_URI")
+            || name.ends_with("API_BASE")
+            || name.ends_with("ENDPOINT")
+            || matches!(name.as_str(), "OLLAMA_HOST" | "OPENAI_API_HOST")
+            || matches!(name.as_str(), "--BASE-URL" | "--ENDPOINT" | "--API-BASE")
+            || matches!(word.as_str(), "--base-url" | "--endpoint" | "--api-base");
+        let host = value.split('/').next().unwrap_or(value);
+        let with_port = host
+            .rsplit_once(':')
+            .filter(|(_, port)| port.parse::<u16>().is_ok());
+        let host = with_port
+            .map_or(host, |(host, _)| host)
+            .trim_matches(['[', ']']);
+        let hostname = with_port.is_some()
+            && !host.is_empty()
+            && host.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            || value.parse::<std::net::IpAddr>().is_ok()
+            || host.eq_ignore_ascii_case("localhost")
+            || host.parse::<std::net::IpAddr>().is_ok()
+            || host.rsplit_once('.').is_some_and(|(labels, tld)| {
+                !labels.is_empty()
+                    && tld.len() >= 2
+                    && tld.bytes().all(|c| c.is_ascii_alphabetic())
+                    && labels.split('.').all(|l| {
+                        !l.is_empty() && l.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                    })
+            });
+        let address =
+            value.contains("://") || value.starts_with("//") || index != program && hostname;
+        if network == Some("none") && (base || address) {
+            return Err(
+                "The No network sandbox refuses a start command that names an address.".into(),
+            );
+        }
+        if network == Some("providers") && base {
+            return Err("The Provider only sandbox network refuses a custom model address.".into());
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn omits_environment() -> bool {
+    (crate::secrets::remote()
+        || std::env::var("ALIGN52_TOKEN").is_ok_and(|token| token.starts_with("broker-")))
+        && std::env::var("ALIGN52_SANDBOX").as_deref() != Ok("1")
+}
+
+/// The configuration folder the person's command for the agent `id` names
+/// with a word `NAME=value`, which its sessions get
+/// ([`session_environment`]): Claude Code's `CLAUDE_CONFIG_DIR`, Codex's
+/// `CODEX_HOME`. None where it names none or where sessions do not get its
+/// words; its usage, its sign-in check and its limits then follow the
+/// folder its sessions run with.
+pub(crate) fn folder_word(id: &str) -> Option<(&'static str, PathBuf)> {
+    if omits_environment() {
+        return None;
+    }
+    folder_named(id, &command(find(id)?))
+}
+
+/// [`folder_word`] in `words`, a command for the agent `id`: a whole path
+/// only.
+pub(crate) fn folder_named(id: &str, words: &[String]) -> Option<(&'static str, PathBuf)> {
+    let name = folder_variable(id)?;
+    let (env, _) = command_parts(words);
+    // The last word of a name is the one the session gets.
+    let value = (env.iter().rev().filter_map(|w| w.split_once('=')))
+        .find(|(key, _)| *key == name)?
+        .1;
+    let path = PathBuf::from(value);
+    path.is_absolute().then_some((name, path))
+}
+
+/// The variable that moves the agent `id`'s configuration folder.
+fn folder_variable(id: &str) -> Option<&'static str> {
+    match id {
+        "claude" => Some("CLAUDE_CONFIG_DIR"),
+        "codex" => Some("CODEX_HOME"),
+        _ => None,
+    }
+}
+
+/// The words of the person's command for the agent `id` that say how its
+/// sessions sign in, as its sessions get them ([`session_environment`]):
+/// the agent's own variables ([`Agent::variables`]), for Claude Code its
+/// folder, token and key. Its sign-in check and its limits reading run with
+/// them, so that they ask about the sign-in its sessions use. None where
+/// sessions do not get its words.
+pub(crate) fn sign_in_words(id: &str) -> Vec<(String, String)> {
+    if omits_environment() {
+        return Vec::new();
+    }
+    find(id).map_or_else(Vec::new, |agent| sign_in_named(agent, &command(agent)))
+}
+
+/// [`sign_in_words`] in `words`, a command for `agent`: the last word of
+/// each name, which is the one a session gets; its folder only as a whole
+/// path ([`folder_named`]).
+pub(crate) fn sign_in_named(agent: &dyn Agent, words: &[String]) -> Vec<(String, String)> {
+    let (env, _) = command_parts(words);
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (key, value) in env.iter().filter_map(|w| w.split_once('=')) {
+        if agent.variables().contains(&key) {
+            out.retain(|(k, _)| k != key);
+            out.push((key.to_owned(), value.to_owned()));
+        }
+    }
+    if let Some(name) = folder_variable(agent.id())
+        && folder_named(agent.id(), words).is_none()
+    {
+        out.retain(|(k, _)| k != name);
+    }
+    out
+}
+
+pub(crate) fn session_environment(words: &[String]) -> Result<Vec<(String, String)>, String> {
+    if omits_environment() {
+        return Ok(Vec::new());
+    }
+    check_sandbox_command(
+        words,
+        std::env::var("ALIGN52_SANDBOX_NETWORK").ok().as_deref(),
+    )?;
+    Ok(command_parts(words)
+        .0
+        .iter()
+        .filter_map(|pair| pair.split_once('='))
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .collect())
 }
 
 /// Whether `word` names a file of the program `program`: with a folder or
@@ -691,6 +1020,12 @@ pub fn start(
     words: &[String],
     find: impl Fn(&str) -> Option<PathBuf>,
 ) -> Result<Start, String> {
+    let (env, words) = command_parts(words);
+    if !env.is_empty() && words.is_empty() {
+        return Err(format!(
+            "The command of {name} needs a program after its environment."
+        ));
+    }
     let Some((first, rest)) = words.split_first() else {
         let found = find(program)
             .ok_or_else(|| format!("{program} is not installed: no folder of the PATH has it"))?;
@@ -741,10 +1076,14 @@ pub fn windows(name: &str, program: &str, first: &str) -> Option<String> {
 }
 
 /// What starts `agent` as the core runs and asks it: the person's command
-/// for it, its first word found on the PATH of the terminals.
+/// for it, its first word found on the PATH of the terminals, or else where
+/// the agent's installer puts it ([`install::placed`]): an agent installed
+/// since this core started is there before any PATH names its folder.
 pub fn started(agent: &dyn Agent) -> Result<Start, String> {
+    crate::terminal::login::snapshot().map_err(|e| e.to_string())?;
     let words = command(agent);
-    start(agent.name(), agent.program(), &words, crate::terminal::find)
+    let find = |name: &str| crate::terminal::find(name).or_else(|| install::placed(name));
+    start(agent.name(), agent.program(), &words, find)
 }
 
 /// The agents a core lists as it starts and looks at by itself, the first
@@ -932,8 +1271,7 @@ pub(crate) fn activity(tool: &str, input: Option<&Value>) -> String {
     }
 }
 
-/// A permission request as a confirm question: its prompt and, in its
-/// detail, the tool's whole input.
+/// A permission request noticed from an agent's hook.
 pub(crate) fn permission(agent: &str, request: String, tool: &str, input: Option<&Value>) -> Ask {
     let what = match input.and_then(|i| i.get("command")?.as_str()) {
         Some(command) => format!("run {}", line(command, 200)),
@@ -942,12 +1280,9 @@ pub(crate) fn permission(agent: &str, request: String, tool: &str, input: Option
             None => format!("use {tool}"),
         },
     };
-    let detail = input.map(|i| serde_json::to_string_pretty(i).unwrap_or_default());
     Ask {
         request,
-        kind: align52_proto::QuestionKind::Confirm,
         prompt: fit(&format!("{agent} asks to {what}"), 1000),
-        detail: detail.map(|d| fit(&d, 16 << 10)),
         source: Some(align52_proto::QuestionSource::Permission),
     }
 }
@@ -964,10 +1299,10 @@ pub(crate) fn quoted(exe: &Path) -> String {
 
 /// The stand-in agent of the tests: the program `fixture-agent`, this
 /// binary under that name (design §13). As `fixture` its payloads are
-/// already in the core's words: a `session.event`'s arguments, and a
-/// question with `"wait": true` waits. As `fixture-silent` it has no hooks
-/// and reports only by exiting. As `fixture-probed` its runs need a check
-/// before they start, which runs `fixture-agent` once and adds `--probed`.
+/// already in the core's words: a `session.event`'s arguments. As
+/// `fixture-silent` it has no hooks and reports only by exiting. As
+/// `fixture-probed` its runs need a check before they start, which runs
+/// `fixture-agent` once and adds `--probed`.
 #[cfg(feature = "fixtures")]
 struct Fixture {
     events: bool,
@@ -976,16 +1311,8 @@ struct Fixture {
 
 #[cfg(feature = "fixtures")]
 impl Fixture {
-    fn said(payload: &[u8]) -> Result<(bool, SessionEvent), String> {
-        let mut said: serde_json::Value =
-            serde_json::from_slice(payload).map_err(|e| e.to_string())?;
-        let wait = (said.as_object_mut())
-            .and_then(|fields| fields.remove("wait"))
-            .is_some_and(|wait| wait == true);
-        Ok((
-            wait,
-            serde_json::from_value(said).map_err(|e| e.to_string())?,
-        ))
+    fn said(payload: &[u8]) -> Result<SessionEvent, String> {
+        serde_json::from_slice(payload).map_err(|e| e.to_string())
     }
 }
 
@@ -1019,8 +1346,6 @@ impl Agent for Fixture {
         Caps {
             events: self.events,
             resume: self.events,
-            permissions: None,
-            questions: self.events.then_some(ReplyVia::Core),
         }
     }
 
@@ -1038,11 +1363,23 @@ impl Agent for Fixture {
         }
     }
 
+    fn accepts_initial_prompt(&self) -> bool {
+        true
+    }
+
     fn launch(&self, run: &Run) -> Vec<String> {
         let hooks = self.events.then(|| self.attach(run.hook, run.home));
         let hooks = hooks.into_iter().flatten();
         let mut argv = vec![self.program().to_owned()];
         argv.extend(hooks.map(|a| a.to_string_lossy().into_owned()));
+        if run.resume.is_none() {
+            if let Some(model) = run.model {
+                argv.extend(["--model".into(), model.into()]);
+            }
+            if let Some(effort) = run.effort {
+                argv.extend(["--effort".into(), effort.into()]);
+            }
+        }
         argv.extend(run.allows(self, "more").then(|| "--more".to_owned()));
         if let Some(handle) = run.resume {
             argv.extend(["--resume".into(), handle.into()]);
@@ -1088,7 +1425,7 @@ impl Agent for Fixture {
         if self.events { TRUST } else { &[] }
     }
 
-    fn probe(&self, _: &Path, _: &Path) -> Option<Probe> {
+    fn probe(&self, _: &Path, _: &Path, _: Option<&Path>) -> Option<Probe> {
         self.probed.then(|| Probe {
             argv: vec![self.program().into(), "print:probed".into()],
             input: String::new(),
@@ -1119,29 +1456,7 @@ impl Agent for Fixture {
     }
 
     fn event(&self, _: &[String], payload: &[u8]) -> Result<Option<Heard>, String> {
-        match Self::said(payload)? {
-            (false, event) => Ok(Some(Heard::Event(event))),
-            (
-                true,
-                SessionEvent {
-                    event: Event::Question { question },
-                    ..
-                },
-            ) => Ok(Some(Heard::Wait(question))),
-            (true, _) => Err("only a question waits".into()),
-        }
-    }
-
-    fn reply(&self, _: &[String], payload: &[u8], answer: &Answer) -> Option<String> {
-        use align52_proto::QuestionKind;
-        let choices = match Self::said(payload).ok()?.1.event {
-            Event::Question { question } => match question.kind {
-                QuestionKind::Choice { choices } => choices,
-                _ => Vec::new(),
-            },
-            _ => Vec::new(),
-        };
-        Some(crate::roles::said(answer, &choices))
+        Ok(Some(Heard::Event(Self::said(payload)?)))
     }
 }
 

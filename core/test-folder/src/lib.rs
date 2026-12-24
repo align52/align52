@@ -53,7 +53,14 @@ impl Folder {
         let parent = if cfg!(target_os = "macos") {
             PathBuf::from("/private/tmp")
         } else {
-            std::env::temp_dir()
+            // Windows may name it in the short form (C:\Users\RUNNER~1), while the core keeps every folder in the
+            // long one: a test then compares two names of one folder.
+            let temp = std::env::temp_dir();
+            let long = temp.canonicalize().ok();
+            (long.as_ref().and_then(|long| long.to_str()))
+                .and_then(|long| long.strip_prefix(r"\\?\"))
+                .filter(|long| !long.starts_with("UNC"))
+                .map_or(temp, PathBuf::from)
         };
         Self::under(&parent)
     }

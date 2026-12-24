@@ -31,7 +31,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use align52_proto::{Ask, Event, MAX_LINE, QuestionKind, QuestionSource, ReplyVia, SessionEvent};
+use align52_proto::{Ask, Event, MAX_LINE, QuestionSource, SessionEvent};
 use serde_json::{Value, json};
 
 use super::rules::Rules;
@@ -51,7 +51,7 @@ impl Antigravity {
 pub const RULES: Rules = Rules {
     agent: "agy",
     passthrough: &["acp", "agent", "agents", "changelog", "conversations", "help", "install",
-        "mcp", "mic-serve", "models", "plugin", "plugins", "remote-control", "update", "usage"],
+        "login", "logout", "mcp", "mic-serve", "models", "plugin", "plugins", "remote-control", "update", "usage"],
     noninteractive: &["-p", "--prompt"],
     policy: &["--mode", "--dangerously-skip-permissions"],
     // Its own default stands: the mode the person set, `auto` where it has one.
@@ -63,20 +63,15 @@ pub const RULES: Rules = Rules {
 
 const QUESTION: &str = "ask_question";
 
-/// `--settings`: the title script, and for a run the core starts, the
-/// folder the person chose as trusted for this run. One flag holds both:
-/// of two, Antigravity reads the last alone.
-fn settings(exe: &Path, trusted: Option<&Path>) -> String {
+/// Run-scoped settings for the title hook and follow-up delivery.
+fn settings(exe: &Path) -> String {
     let command = format!("{} hook agy", quoted(exe));
     // “How agents use the surface”: Enter normally queues a pasted edit for
     // the next turn. Antigravity can read it after the current step instead.
-    let mut settings = json!({
+    let settings = json!({
         "title": { "type": "command", "command": command },
         "queuedMessages": "send-immediately",
     });
-    if let Some(folder) = trusted {
-        settings["trustedWorkspaces"] = json!([folder.to_string_lossy()]);
-    }
     settings.to_string()
 }
 
@@ -157,30 +152,17 @@ fn fill(heard: &SessionEvent, transcript: &str) -> Option<SessionEvent> {
     Some(heard)
 }
 
-/// `ask_question`, answered in its terminal: its one question with its
-/// options, or the first of several with the rest as the detail. None
-/// while its step holds no question yet.
+/// `ask_question`, answered in its terminal. None while its step holds no
+/// question yet.
 fn asked(request: String, input: &Value) -> Option<Ask> {
-    let questions = input.get("questions").and_then(Value::as_array);
-    let questions: Vec<&Value> = questions.into_iter().flatten().collect();
-    let text = |q: &&Value| Some(q.get("question")?.as_str()?.to_owned());
-    let all: Vec<String> = questions.iter().filter_map(text).collect();
-    let choices: Vec<String> = match questions.as_slice() {
-        [only] => (only.get("options").and_then(Value::as_array))
-            .into_iter()
-            .flatten()
-            .filter_map(|o| Some(fit(o.as_str()?, 200)))
-            .collect(),
-        _ => Vec::new(),
-    };
+    let prompt = input
+        .get("questions")?
+        .as_array()?
+        .iter()
+        .find_map(|q| q.get("question")?.as_str())?;
     Some(Ask {
         request,
-        kind: match choices.is_empty() {
-            true => QuestionKind::Text,
-            false => QuestionKind::Choice { choices },
-        },
-        prompt: fit(all.first()?, 2000),
-        detail: (all.len() > 1).then(|| fit(&all.join("\n"), 16 << 10)),
+        prompt: fit(prompt, 2000),
         source: None,
     })
 }
@@ -198,21 +180,14 @@ fn approval(request: String, tool: &str, input: &Value) -> Option<Ask> {
         "path": path.into_iter().find(Value::is_string),
         "url": named("Url"),
     });
-    let ask = permission("Antigravity", request, tool, Some(&said));
-    let detail = serde_json::to_string_pretty(input).ok();
-    Some(Ask {
-        detail: detail.map(|d| fit(&d, 16 << 10)),
-        ..ask
-    })
+    Some(permission("Antigravity", request, tool, Some(&said)))
 }
 
 /// What it waits on in its terminal when the transcript does not say.
 fn waits(request: String, prompt: &str, source: Option<QuestionSource>) -> Ask {
     Ask {
         request,
-        kind: QuestionKind::Confirm,
         prompt: prompt.into(),
-        detail: None,
         source,
     }
 }
@@ -240,14 +215,10 @@ impl Agent for Antigravity {
         "agy"
     }
 
-    /// What it asks, it asks in its terminal: the workspace shows it and the
-    /// person answers there.
     fn caps(&self) -> Caps {
         Caps {
             events: true,
             resume: true,
-            permissions: Some(ReplyVia::Terminal),
-            questions: Some(ReplyVia::Terminal),
         }
     }
 
@@ -255,14 +226,35 @@ impl Agent for Antigravity {
         let mut argv = vec![self.program().to_owned()];
         // Also for a resume: it continues a conversation on the person's
         // usual model, not on the one the conversation had.
-        if let Some(model) = run.model {
-            argv.extend(["--model".into(), model.into()]);
+        if run.resume.is_some() {
+            if let Some(model) = run.model {
+                argv.extend(["--model".into(), model.into()]);
+            }
+        } else {
+            match (run.model, run.effort) {
+                (Some(model), Some(effort)) => {
+                    let full = if model
+                        .strip_suffix(effort)
+                        .is_some_and(|prefix| prefix.ends_with('-'))
+                    {
+                        model.to_owned()
+                    } else {
+                        format!("{model}-{effort}")
+                    };
+                    argv.extend(["--model".into(), full]);
+                }
+                (Some(model), None) => argv.extend(["--model".into(), model.into()]),
+                (None, Some(effort)) => argv.extend(["--effort".into(), effort.into()]),
+                (None, None) => {}
+            }
         }
-        argv.extend(["--settings".into(), settings(run.hook, Some(run.cwd))]);
+        argv.extend(["--settings".into(), settings(run.hook)]);
         if let Some(handle) = run.resume {
             argv.extend(Self::resume_args(handle));
         }
-        argv.extend(["--prompt-interactive".into(), run.told(self)]);
+        if !run.prompt.is_empty() {
+            argv.push(format!("--prompt-interactive={}", run.told(self)));
+        }
         argv
     }
 
@@ -276,7 +268,7 @@ impl Agent for Antigravity {
     }
 
     fn attach(&self, exe: &Path, _: &Path) -> Vec<OsString> {
-        vec!["--settings".into(), settings(exe, None).into()]
+        vec!["--settings".into(), settings(exe).into()]
     }
 
     /// The person's words after a rule, as Codex is told them.
@@ -284,20 +276,31 @@ impl Agent for Antigravity {
         format!("{brief}\n\n---\n{WORDS}\n\n{words}")
     }
 
-    /// Its sign-in is in the system's keyring; a key signs in the one who
-    /// set it to ask Gemini's API itself.
+    /// Google sign-in uses the system keyring or a token file on headless Linux.
+    /// A key can also be set for Gemini's API.
     fn variables(&self) -> &'static [&'static str] {
         &["GEMINI_API_KEY"]
     }
 
     /// Its folder-trust dialog, shown before anything else in a folder it
-    /// does not trust. A run the core starts is told its folder is trusted,
-    /// so only an agent typed by hand shows it.
+    /// does not trust. The person answers in its terminal.
     fn prompts(&self) -> &'static [Prompt] {
         &[
             Prompt {
                 shows: "Do you trust the contents of this project?",
                 asks: "Antigravity is asking whether to trust this folder",
+            },
+            Prompt {
+                shows: "Choose your color scheme",
+                asks: "Antigravity is asking you to choose its terminal theme",
+            },
+            Prompt {
+                shows: "Terms of Service & Data Use",
+                asks: "Antigravity is asking you to review its terms and data use",
+            },
+            Prompt {
+                shows: "No authentication methods available",
+                asks: "Antigravity needs a sign-in method",
             },
             // Signed out, it stops here before anything else and no state
             // follows: a run started while detection could not tell.
@@ -313,13 +316,10 @@ impl Agent for Antigravity {
             // "1.5.11"
             version: &["--version"],
             version_of: |out| out.split_whitespace().next().map(Into::into),
-            // It has no command that says who is signed in. Listing its
-            // models needs the sign-in and nothing else: a model to a line,
-            // or "Please sign in to view available models" and exit 1.
-            account: &["models"],
-            account_of: |code, out| match code {
-                Some(0) if out.lines().any(|l| l.contains('\t')) => (Some(true), None),
-                Some(1) if out.contains("Please sign in") => (Some(false), None),
+            account: &["login", "--status"],
+            account_of: |code, _| match code {
+                Some(0) => (Some(true), None),
+                Some(1) => (Some(false), None),
                 _ => (None, None),
             },
         }
@@ -393,10 +393,5 @@ impl Agent for Antigravity {
             _ => return Ok(None),
         };
         Ok(Some(heard))
-    }
-
-    /// Nothing it asks is answered through a hook.
-    fn reply(&self, _: &[String], _: &[u8], _: &align52_proto::Answer) -> Option<String> {
-        None
     }
 }

@@ -1,4 +1,5 @@
-import { NeedsYou } from './signs/index.tsx';
+import { useContext } from 'preact/hooks';
+import { InKey, Key as ActionKey } from './kit/key.tsx';
 import { Dots, Turning, TurningSign, turnOf } from './craft/sign.tsx';
 // The small parts both pages draw (parts.css): the icon set, the state mark with its words, Align52's mark, key caps,
 // an answer, a diffstat, and the words for times.
@@ -17,10 +18,13 @@ const icons = {
   copy: () => <><rect x="5.75" y="5.75" width="7.5" height="7.5" rx="1.75"/><path d="M10 3H3v7"/></>,
   bin: () => <path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 5.5l.75 7.5h5.5l.75-7.5"/>,
   board: () => <><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></>,
+  list: () => <path d="M2 3h2m2 0h8M2 8h2m2 0h8M2 13h2m2 0h8"/>,
   chart: () => <path d="M2 13h12M4 10V7m4 3V3m4 7V5"/>,
   reload: () => <path d="M13 3v4H9m3.3-.9A4.9 4.9 0 1 0 13 10"/>,
   external: () => <path d="M9 2.5h4.5V7m0-4.5L7 9m-1-5H3v9h9v-3"/>,
   window: () => <><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.25" /><path d="M1.75 6.25h12.5" /></>,
+  /** Settings: two sliders, things one can adjust. */
+  sliders: () => <><path d="M2 5h5.25M11.25 5H14M2 11h2.75M8.75 11H14"/><circle cx="9.25" cy="5" r="2"/><circle cx="6.75" cy="11" r="2"/></>,
   sidebar: () => <><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.25" /><path d="M5.75 2.75v10.5" /></>,
   splitr: () => <><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.25" /><path d="M8 2.75v10.5" /></>,
   splitd: () => <><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="2.25" /><path d="M1.75 8h12.5" /></>,
@@ -37,21 +41,45 @@ const icons = {
   pad: () => <><rect x="3.25" y="3" width="9.5" height="10.5" rx="1.75" /><path d="M6 1.75v2.5M10 1.75v2.5M5.75 7.25h4.5M5.75 10h3" /></>,
   ret: () => <path d="M12.75 3.5v4.75H3.5M6.75 5L3.5 8.25l3.25 3.25" />,
   down: () => <path d="M8 2.75v10M4 9l4 4 4-4" />,
+  up: () => <path d="M8 13.25v-10M4 7l4-4 4 4" />,
   check: () => <path d="M3.25 8.25l3 3 6.5-6.5" />,
+  dash: () => <path d="M3.5 8h9" />,
+  draw: () => <path d="M2.5 12c2.4-6.3 4.4-7.3 5.5-4s2.2 3.1 3.4-.2 2.1-4.1 3.1-3.8" />,
+  clip: () => <path d="M11 5.5 5.6 11a2 2 0 0 1-2.8-2.8l6.1-6.1a3.1 3.1 0 0 1 4.4 4.4L6.6 13.2a4.1 4.1 0 0 1-5.8-5.8L6 2.2" transform="translate(1 1) scale(.91)" />,
+  you: () => <><circle cx="8" cy="5" r="2.6" /><path d="M3 14a5 5 0 0 1 10 0" /></>,
   view: () => <><path d="M1.75 8S4 3.75 8 3.75 14.25 8 14.25 8 12 12.25 8 12.25 1.75 8 1.75 8z" /><circle cx="8" cy="8" r="1.75" /></>,
   menu: () => <path d="M2.75 4.75h10.5M2.75 8h10.5M2.75 11.25h10.5" />,
   mic: () => <><rect x="6" y="2.25" width="4" height="7.5" rx="2" /><path d="M3.75 7.75a4.25 4.25 0 0 0 8.5 0M8 12v1.75" /></>,
+  computer: () => <path d="M2 3h12v8.5H2zM8 11.5v2M5 13.5h6" />,
+  host: () => <path d="M2.25 2.5h11.5V8H2.25zM2.25 9.5h11.5v4H2.25zM4 5.25h1M4 11.5h1" />,
 } as const;
 export type IconName = keyof typeof icons;
 
-export function I({ n }: { n: IconName }) {
-  return <svg class="i" viewBox="0 0 16 16" aria-hidden="true">{icons[n]()}</svg>;
+const keyGlyphs = {
+  chev: ['0 0 5 8', 'M.75 .75 4.25 4 .75 7.25'],
+  'chev-down': ['0 0 8 5', 'M.75 .75 4 4.25 7.25 .75'],
+  plus: ['0 0 8 8', 'M4 .75v6.5M.75 4h6.5'],
+  play: ['0 0 7 8', 'M.85 .9v6.2L6.2 4z'],
+} as const;
+
+export function I({ n }: { n: IconName | "chev-down" }) {
+  return icon(n, useContext(InKey));
+}
+
+export function keyIcon(n:IconName | 'chev-down') { return icon(n,true); }
+
+function icon(n:IconName | 'chev-down', inside:boolean) {
+  if ((inside || n === "chev-down") && n in keyGlyphs) {
+    const [box, path] = keyGlyphs[n as keyof typeof keyGlyphs];
+    return <svg class="i" data-icon={n} viewBox={box} aria-hidden="true"><path d={path}/></svg>;
+  }
+  return <svg class="i" data-icon={inside ? n : undefined} viewBox="0 0 16 16" aria-hidden="true">{icons[n as IconName]()}</svg>;
 }
 
 /** What a mark can say: a thought's or a terminal's state. */
 export type State = 'working' | 'asks' | 'ready' | 'failed' | 'ended' | 'shell';
 const WORDS: Record<State, string> = {
-  working: 'Working', asks: 'Needs your answer', ready: 'Result ready', failed: 'Failed', ended: 'Ended', shell: 'Shell',
+  working: 'Working', asks: 'Asks', ready: 'Result ready', failed: 'Failed', ended: 'Ended', shell: 'Shell',
 };
 export const said = (s: State, bg = false) => `${WORDS[s]}${bg ? ', in background' : ''}`;
 
@@ -61,7 +89,7 @@ export function Mark({ s, bg = false, label }: { s: State; bg?: boolean; label?:
   const words = label ?? said(s, bg);
   const named = words ? { role: 'img' as const, 'aria-label': words, title: words } : { 'aria-hidden': true };
   if (s === 'shell') return <i class="st" data-s="shell" {...named}><I n="term" /></i>;
-  if (s === 'asks') return <i class="st" data-s={s} {...named}><NeedsYou /></i>;
+  if (s === 'asks') return <i class="st" data-s={s} {...named}><I n="term" /></i>;
   // A terminal at work that no agent's mark stands for: the nine dots of a run that is nobody's.
   if (s === 'working') return <i class="st" data-s={s} {...named}><Dots /></i>;
   return (
@@ -105,8 +133,7 @@ export function Level({ l, size = 24 }: { l: number; size?: MarkSize }) {
  *  (tokens.css --f-key), so none is smaller than another; Return is the icon set's own arrow, as large as the
  *  letters beside it. */
 export function Key({ k, cap = false }: { k: string; cap?: boolean }) {
-  const s = spell(k), at = s.indexOf('↩');
-  return <kbd class={cap ? 'keycap' : undefined}>{at < 0 ? s : <>{s.slice(0, at)}<I n="ret" />{s.slice(at + 1)}</>}</kbd>;
+  return <kbd class={cap ? 'keycap' : undefined}>{spell(k)}</kbd>;
 }
 
 /** An agent's own mark, on a 24 px grid; older entries without a named product use a neutral dot (way.ts: `letters`, and
@@ -115,8 +142,8 @@ export { letters };
 /** What a ring says about its agent: nothing (it can run), it is not signed in, its sessions work, one of them asks. */
 export type RingState = '' | 'off' | 'working' | 'asks';
 /** An agent's ring: its mark in a fine circle on a 24 px grid. The circle is whole when the agent can run and open
- *  when it is not signed in; a second arc turns on it while its sessions work. The circle is `--arc` of a turn, so it
- *  can show a share of something later.
+ *  when it is not signed in; a second arc turns on it while its sessions work. With `used`, a share of a limit from 0
+ *  to 100, a brighter arc lies on the circle from its top, that share of a turn long (the sidebar's foot).
  *  What stands around a ring gives it these and reaches for nothing inside it: `size`, its width in px (22 where none
  *  is given; a place may also set `--ring-px`), at which its circle is drawn at the icons' weight; `tone`, what its
  *  circle says of a session (it asks, its result is new, it failed); and whether its mark is `one` letter, which a
@@ -156,13 +183,14 @@ function glyph(agent: string, one: boolean) {
   const lettered = [...records.agents.keys()].filter((id) => !hasMark(productOf(id))).map(word);
   return MARKS[product] ? <path style={paint} d={MARKS[product]} transform="translate(5.5 5.5) scale(.542)" /> : <text style={paint} class={one ? 'one' : undefined} x="12" y={one ? 17 : 15.6} text-anchor="middle">{lettersOf(lettered, one).get(word(agent)) ?? letters(word(agent)).slice(0, one ? 1 : 2)}</text>;
 }
-export function Ring({ agent, s, turns = s === 'working', size, tone, one = (size ?? 22) < 20 }: {
-  agent: string; s: RingState; turns?: boolean; size?: number; tone?: RingTone; one?: boolean;
+export function Ring({ agent, s, turns = s === 'working', size, tone, one = (size ?? 22) < 20, used }: {
+  agent: string; s: RingState; turns?: boolean; size?: number; tone?: RingTone; one?: boolean; used?: number | null;
 }) {
   return (
     <svg class="ring-o" viewBox="0 0 24 24" aria-hidden="true" data-tone={tone} data-sign={turns && s !== 'asks' ? 'working' : undefined} style={size ? { '--ring-px': size } : undefined}>
       {lit()}
       <circle cx="12" cy="12" r="11" pathLength="100" />
+      {used != null && used > 0 && <circle class="used" cx="12" cy="12" r="11" pathLength="100" style={{ '--arc': Math.min(1, used / 100) }} />}
       {turns && s !== 'asks' ? <Turning bounds={turnOf(productOf(agent))} draw={() => <g>{glyph(agent, one)}</g>} /> : <g>{glyph(agent, one)}</g>}
     </svg>
   );
@@ -175,17 +203,21 @@ export type GlyphTone = 'asks' | 'fail' | 'quiet';
 export function Glyph({ agent, size = 18, tone, working = false }: { agent: string; size?: number; tone?: GlyphTone; working?: boolean }) {
   if (working && !tone)
     return <TurningSign class="amark craft-sign" size={size} bounds={turnOf(productOf(agent))} draw={() => glyph(agent, size < 16)} />;
+  return plainGlyph(agent,size,tone);
+}
+
+export function plainGlyph(agent:string, size:number, tone?:GlyphTone) {
   return <svg class="amark" viewBox="4 4 16 16" aria-hidden="true" data-tone={tone} style={{ '--g': size }}>{glyph(agent, size < 16)}</svg>;
 }
 
 /** An answer: its key cap and its label; `lead` is the mark of what it is, `more` a few quiet words about it. */
-export function Answer({ k, label, primary = false, danger = false, onClick, cls = 'ans', lead, more, title }: {
-  k: string; label: string; primary?: boolean; danger?: boolean; onClick: () => void; cls?: string; lead?: ComponentChildren; more?: string; title?: string;
+export function Answer({ k, label, primary = false, danger = false, onClick, cls = 'ans', lead, more, title, disabled }: {
+  k: string; label: string; primary?: boolean; danger?: boolean; onClick: () => void; cls?: string; lead?: ComponentChildren; more?: string; title?: string; disabled?: boolean;
 }) {
   return (
-    <button type="button" class={`${cls}${primary ? ' primary' : ''}${danger ? ' danger' : ''}`} title={title} onClick={onClick}>
+    <ActionKey rank={primary ? "ordinary" : "quiet"} type="button" disabled={disabled} class={`${cls}${primary ? ' primary' : ''}${danger ? ' danger' : ''}`} title={title} onClick={onClick}>
       <Key k={k} cap />{lead}<span>{label}</span>{more && <i>{more}</i>}
-    </button>
+    </ActionKey>
   );
 }
 

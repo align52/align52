@@ -11,7 +11,7 @@ import type { ComponentChildren, JSX } from 'preact';
 import { render } from 'preact';
 import { useState } from 'preact/hooks';
 import {
-  PreviewPane, PreviewSplit, DrawingSurface, PieceOutline, CodeOutput, BinCount, ChangedSign, Dither, DitherField, Field, Key, Mark, Name, PageFrame, PageHeader, PlainName, Row, RowList, StateSign,
+  PreviewPane, PreviewSplit, DrawingSurface, CodeOutput, BinCount, ChangedSign, Dither, DitherField, Field, Key, Mark, Name, PageFrame, PageHeader, PlainName, Row, RowList, StateSign,
   Thread, Threads, Thumb, Tile, NotePaper, ToolRail, type KeyRank, type PageFacts, type Tool,
 } from '../index.ts';
 import { FRONTS, GONE } from '../dither.ts';
@@ -178,6 +178,8 @@ function Fields() {
       <Case label="one line, with the keyboard" width={280} fill><Field hint="Name" value="lap-counter" show="focus" /></Case>
       <Case label="several lines, empty" width={280} fill><Field hint="Note" lines /></Case>
       <Case label="several lines, typed" width={280} fill><Field hint="Note" lines value={note} onInput={setNote} /></Case>
+      <Case label="refused" width={280} fill><Field hint="Image" face="code" value="node:" refused="Missing image tag" /></Case>
+      <Case label="read-only" width={280} fill><Field hint="Address" value="https://api.openai.com" readOnly /></Case>
       <Case label="disabled" width={280} fill><Field hint="Name" disabled /></Case>
     </Piece>
   );
@@ -295,14 +297,10 @@ const panFor = (width: number) => (width < 1000 ? 524 : Math.max(0, Math.round((
 
 function DrawingPieces() {
   const [pad, setPad] = useState(blankPad);
-  const [selected, select] = useState(true);
   return <>
     <Piece id="drawing" title="Drawing surface"><Case label="Sketch" width={560} fill>
       <DrawingSurface project="gallery" pad={pad} update={patch => setPad(previous => ({...previous, ...patch}))} />
     </Case></Piece>
-    <Piece id="outline" title="Pointed piece"><Case label="Selected piece"><div class="g-box" style={{width: '180px', height: '96px'}}>
-      <PieceOutline rect={{left:12,top:12,width:156,height:72}} address="start-button/paper" selected={selected} onPoint={() => select(!selected)} />
-    </div></Case></Piece>
   </>;
 }
 

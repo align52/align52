@@ -56,8 +56,6 @@ pub(crate) fn settings(cx: &mut Cx, args: ProjectOptions) -> Result<ProjectSetti
     let level = set.level();
     set.agents_md = level != BoardLevel::Off;
     set.board_level = Some(level);
-    let allow = !effects::read(cx.core, |tx| tx.pref(PrefKey::AgentBoardPermissions))?
-        .is_some_and(|p| p.value == PrefValue::AgentBoardPermissions(false));
     let root = Path::new(&p.folder);
     watch::open(cx.core, p.id, root)?;
     if level == old.level()
@@ -69,33 +67,8 @@ pub(crate) fn settings(cx: &mut Cx, args: ProjectOptions) -> Result<ProjectSetti
         cx.core.plans.signal(p.id);
         return Ok(set);
     }
-    let workers = effects::read(cx.core, |tx| tx.worktrees())?
-        .into_iter()
-        .filter(|t| t.project_id == Some(p.id))
-        .filter_map(|t| t.workdir.map(|w| PathBuf::from(w.path)))
-        .filter(|dir| crate::isolate::Git::worker_project(dir).as_deref() == Some(root))
-        .collect::<std::collections::BTreeSet<_>>();
-    let data = cx.core.terminals.data().to_owned();
-    let apply = |options: &ProjectSettings| {
-        let areas = with_lock(root, |r| {
-            // The offline CLI also recognizes a newly enrolled, empty project,
-            // and installs or refreshes managed guide and kit files on upgrade.
-            crate::project_guide::install(r)?;
-            Ok(if options.agents_md {
-                Some(pages::index(r)?.areas)
-            } else {
-                None
-            })
-        })?;
-        for dir in std::iter::once(root).chain(workers.iter().map(PathBuf::as_path)) {
-            with_lock(dir, |dir| {
-                Plan::write_block(dir, areas.as_deref())?;
-                for agent in ["claude", "codex", "agy", "opencode", "pi"] {
-                    crate::board_permissions::configure(&data, dir, agent, options.level(), allow)?;
-                }
-                Ok(())
-            })?;
-        }
+    let apply = |_options: &ProjectSettings| {
+        with_lock(root, crate::project_guide::install)?;
         Ok(())
     };
     let result = apply(&set).and_then(|()| {
@@ -108,9 +81,7 @@ pub(crate) fn settings(cx: &mut Cx, args: ProjectOptions) -> Result<ProjectSetti
     }
     result?;
     if level != old.level() {
-        for dir in std::iter::once(root).chain(workers.iter().map(PathBuf::as_path)) {
-            cx.core.plan_runs.page_turns.level_changed(dir, level);
-        }
+        super::board::on_board_level_changed(cx.core, p.id);
     }
     cx.core.plans.signal(p.id);
     Ok(set)

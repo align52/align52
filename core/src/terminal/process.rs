@@ -25,8 +25,24 @@ use tokio::sync::mpsc;
 /// Reports a terminal's threads may have waiting for the core's thread
 /// before the reader waits too (design §2).
 pub const QUEUE: usize = 8;
-/// Most bytes one read takes.
-const READ: usize = 16 << 10;
+/// Most bytes one report carries.
+const READ: usize = 32 << 10;
+/// The most a pseudo-terminal hands over at a time while its program still
+/// writes: a read this long is likely the start of something longer.
+#[cfg(target_os = "macos")]
+const PIECE_READ: usize = 1 << 10;
+#[cfg(all(unix, not(target_os = "macos")))]
+const PIECE_READ: usize = 4095;
+/// How long the next piece may take, and all of them together: the program
+/// is woken to write it once the last has been read.
+#[cfg(unix)]
+const NEXT_PIECE: std::time::Duration = std::time::Duration::from_millis(1);
+#[cfg(unix)]
+const ALL_PIECES: std::time::Duration = std::time::Duration::from_millis(4);
+/// The same for a synchronized frame whose end has not come: the window
+/// shows nothing of it before.
+#[cfg(unix)]
+const WHOLE_FRAME: std::time::Duration = std::time::Duration::from_millis(8);
 /// None of the threads keeps a buffer on its stack.
 const STACK: usize = 128 << 10;
 /// What the core types is written this much at a time, so that once it
@@ -75,6 +91,8 @@ pub struct Plan {
     pub argv: Vec<String>,
     pub cwd: PathBuf,
     pub env: Vec<(String, OsString)>,
+    #[cfg(unix)]
+    pub child_env: Vec<(String, OsString)>,
     pub size: Size,
 }
 
@@ -144,11 +162,19 @@ impl Process {
     /// [`Report::Failed`] before any output.
     pub fn start(plan: Plan) -> io::Result<Started> {
         let (master, slave, reader, writer, line) = open(plan.size)?;
+        #[cfg(unix)]
+        let reader = Pieces {
+            more: sys::PtyMore::new(master.as_raw_fd()),
+            frame: Frame::default(),
+            reader,
+        };
         let (tx, rx) = mpsc::channel(QUEUE);
         let (input, inputs) = plain::channel();
         let wrote = tx.clone();
         thread("terminal-input", move || write(writer, line, inputs, wrote))?;
-        thread("terminal-output", move || read(slave, plan, reader, tx))?;
+        thread("terminal-output", move || {
+            read(slave, plan, Box::new(reader), tx)
+        })?;
         let process = Process {
             master: Some(master),
             group: None,
@@ -332,6 +358,80 @@ fn open(size: Size) -> io::Result<Ends> {
 fn thread(name: &str, run: impl FnOnce() + Send + 'static) -> io::Result<()> {
     let builder = std::thread::Builder::new().name(name.into());
     builder.stack_size(STACK).spawn(run).map(drop)
+}
+
+/// A pseudo-terminal's output, with what a program wrote at once read at
+/// once. A full-screen agent writes its whole picture with one write, several
+/// thousand bytes, and a Mac hands them over 1,024 at a time: each piece
+/// would travel to the window by itself, and be drawn by itself. A read
+/// shorter than a piece is the end of what was written and is passed on as
+/// it is, without a look at the clock: a key's echo waits for nothing.
+#[cfg(unix)]
+struct Pieces {
+    reader: Box<dyn Read + Send>,
+    more: sys::PtyMore,
+    frame: Frame,
+}
+
+#[cfg(unix)]
+impl Read for Pieces {
+    fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+        let mut n = self.reader.read(to)?;
+        self.frame.scan(&to[..n]);
+        let (mut last, mut since) = (n, None);
+        while (self.frame.open || last >= PIECE_READ) && n < to.len() {
+            let since = *since.get_or_insert_with(std::time::Instant::now);
+            let (all, next) = match self.frame.open {
+                true => (WHOLE_FRAME, WHOLE_FRAME),
+                false => (ALL_PIECES, NEXT_PIECE),
+            };
+            let left = all.saturating_sub(since.elapsed());
+            if left.is_zero() || !self.more.comes(left.min(next)) {
+                break;
+            }
+            last = match self.reader.read(&mut to[n..]) {
+                // Its end, or an error: the next read finds the same again.
+                Ok(0) => break,
+                Ok(more) => more,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            };
+            self.frame.scan(&to[n..n + last]);
+            n += last;
+        }
+        Ok(n)
+    }
+}
+
+/// Whether output stands within a synchronized frame (mode 2026).
+#[cfg(unix)]
+#[derive(Default)]
+struct Frame {
+    open: bool,
+    /// How much of `ESC [ ? 2 0 2 6` the output ends with.
+    at: usize,
+}
+
+#[cfg(unix)]
+impl Frame {
+    fn scan(&mut self, bytes: &[u8]) {
+        const MODE: &[u8] = b"\x1b[?2026";
+        for &b in bytes {
+            if self.at == MODE.len() {
+                match b {
+                    b'h' => self.open = true,
+                    b'l' => self.open = false,
+                    _ => {}
+                }
+                self.at = 0;
+            }
+            // Only an escape begins it, and none is within it.
+            self.at = match MODE.get(self.at) {
+                Some(&want) if want == b => self.at + 1,
+                _ => usize::from(b == MODE[0]),
+            };
+        }
+    }
 }
 
 /// The reader thread: starts the child and its waiter, then reads until the
@@ -639,6 +739,9 @@ pub fn fixed(path: OsString) -> Vec<(String, OsString)> {
     put("TERM", "xterm-256color".into());
     put("COLORTERM", "truecolor".into());
     put("TERM_PROGRAM", "Align52".into());
+    for (key, value) in crate::sandbox::container::workspace_environment() {
+        put(key, value);
+    }
     for (key, value) in declared() {
         put(key, value.clone());
     }
@@ -691,6 +794,10 @@ pub fn shell() -> String {
     } else {
         ("SHELL", "/bin/sh")
     };
+    #[cfg(target_os = "linux")]
+    if crate::secrets::remote() {
+        return portable_pty::CommandBuilder::new_default_prog().get_shell();
+    }
     let shell = std::env::var(key).ok().filter(|s| !s.is_empty());
     shell.unwrap_or_else(|| default.into())
 }
@@ -699,4 +806,76 @@ pub fn shell() -> String {
 pub fn home() -> PathBuf {
     let key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(key).map(PathBuf::from).unwrap_or_default()
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// Hands over its pieces one read at a time, as a pseudo-terminal does.
+    struct Told(std::collections::VecDeque<Vec<u8>>);
+    impl Read for Told {
+        fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+            let Some(piece) = self.0.pop_front() else {
+                return Ok(0);
+            };
+            to[..piece.len()].copy_from_slice(&piece);
+            Ok(piece.len())
+        }
+    }
+
+    #[test]
+    fn a_frame_is_open_from_its_start_to_its_end_wherever_the_pieces_part() {
+        let mut frame = Frame::default();
+        for (bytes, open) in [
+            (&b"plain \x1b[2J"[..], false),
+            (b"\x1b[?20", false),
+            (b"26h\x1b[1;1Htext\x1b[?25l", true),
+            (b"\x1b[?2026", true),
+            (b"l", false),
+            (b"\x1b[?2026$p", false),
+            (b"\x1b[?2026h\x1b[?2026l\x1b[?2026h", true),
+            (b"\x1b\x1b[?2026l", false),
+        ] {
+            frame.scan(bytes);
+            assert_eq!(frame.open, open, "{:?}", bytes.escape_ascii().to_string());
+        }
+    }
+
+    /// What a program writes at once is one read; a short answer is passed
+    /// on by itself, without waiting for what follows it.
+    #[test]
+    fn one_write_is_one_read_and_a_key_waits_for_nothing() {
+        let (master, slave) = std::os::unix::net::UnixStream::pair().unwrap();
+        // Something is always there to read, so only the length decides.
+        (&slave).write_all(b".").unwrap();
+        let more = || sys::PtyMore::new(Some(std::os::fd::AsRawFd::as_raw_fd(&master)));
+        let read = |pieces: Vec<Vec<u8>>| {
+            let mut from = Pieces {
+                reader: Box::new(Told(pieces.into())),
+                more: more(),
+                frame: Frame::default(),
+            };
+            let mut to = vec![0; READ];
+            let mut reads = Vec::new();
+            loop {
+                match from.read(&mut to).unwrap() {
+                    0 => return reads,
+                    n => reads.push(n),
+                }
+            }
+        };
+        let full = || vec![b'x'; PIECE_READ];
+        assert_eq!(
+            read(vec![full(), full(), full(), vec![b'x'; 9], b"k".to_vec()]),
+            [3 * PIECE_READ + 9, 1]
+        );
+        assert_eq!(read(vec![b"a".to_vec(), b"b".to_vec()]), [1, 1]);
+        let frame = [
+            b"\x1b[?2026h".to_vec(),
+            b"short".to_vec(),
+            b"\x1b[?2026l".to_vec(),
+        ];
+        assert_eq!(read(frame.to_vec()), [21]);
+    }
 }

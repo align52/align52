@@ -1,0 +1,103 @@
+/* Package R6: active sandbox bar, and diff Keep/Discard review.
+   All colour, type, spacing and hairline tokens come from tokens.css. */
+
+.sb-image-name{font:var(--f-code);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sb-image-err{font:var(--f-small);color:var(--fail)}
+
+/* ── New session sandbox image menu ─────────────────────────────────────────────────────────────────────────────── */
+/* Whole rows between fixed insets, like the other lists of the composer. What a sandbox can reach is the project's
+   setting, said here where one is about to start, below the rows in every place of theirs. */
+.surface-menu.sb-image-menu{box-sizing:border-box;width:min(400px,calc(100vw - 2 * var(--sp4)));min-width:0;border-block-width:var(--pad-menu);padding-block:0;mask-image:none;border-block-color:var(--pane);scroll-padding:0 0 32px;scroll-snap-type:y mandatory;overscroll-behavior:contain}
+.sb-image-menu.surface-menu>button{box-sizing:border-box;height:32px;min-height:32px;padding:0 var(--sp3);border-top:0;scroll-snap-align:start}
+.sb-image-menu>button[aria-checked]{padding-right:var(--sp3)}
+.sb-image-menu>button[aria-checked=true]::after{display:none}
+.sb-image-reach{position:sticky;bottom:0;z-index:var(--layer-row);display:flex;justify-content:space-between;align-items:center;gap:var(--sp3);flex:none;box-sizing:border-box;height:32px;padding:0 var(--sp3);border-top:var(--hairline) solid var(--line2);background:var(--pane);font:var(--f-small);color:var(--fg2);white-space:nowrap}
+.sb-image-row{display:grid;grid-template-columns:14px minmax(0,1fr) max-content;align-items:center;column-gap:var(--sp2);width:100%;white-space:nowrap}
+.sb-image-check{display:grid;place-items:center;width:14px;height:14px;color:var(--fg)}
+.sb-image-check>.i{width:14px;height:14px}
+.sb-image-note{font:var(--f-small);color:var(--fg2);justify-self:end;white-space:nowrap}
+.sb-image-other-label{font:var(--f-key);color:var(--fg);white-space:nowrap}
+.sb-image-menu.surface-menu>.sb-image-edit{box-sizing:border-box;flex:none;border-top:0;height:32px;min-height:32px;padding:0 var(--sp3);scroll-snap-align:start}
+.sb-image-edit-row{box-sizing:border-box;display:flex;align-items:center;gap:var(--sp2);height:32px;white-space:nowrap;min-width:0}
+.sb-image-label{font:var(--f-small);color:var(--fg2);flex:none;white-space:nowrap}
+.sb-image-field{flex:1 1 0;min-width:0;height:var(--action-h)}
+/* An error borrows row padding from the choices above the pinned editor. */
+.sb-image-menu:popover-open:has(.sb-image-validation){display:flex;flex-direction:column}
+.sb-image-menu:has(.sb-image-validation)>button{flex:1 1 32px;min-height:var(--ctl-h)}
+.sb-image-validation{flex:none;font:var(--f-small);height:var(--ctl-h);padding-inline:var(--sp3);overflow:auto;white-space:nowrap}
+.sb-image-validation .sb-image-err{margin:var(--sp1) 0}
+
+/* ── Remote/opening pane network cue ────────────────────────────────────────────────────────────────────────────── */
+.sb-bar-net{flex:none;font:var(--f-small);color:var(--fg2)}
+
+/* ── Sandbox diff review pane ───────────────────────────────────────────────────────────────────────────────────── */
+.result-pane.sb-diff-pane{display:flex;flex-direction:column}
+.sb-diff-pane>.review{min-height:0;overflow:auto}
+.result-pane>header.sb-diff-head{flex:none;display:flex;align-items:center;min-width:0;width:100%}
+.sb-diff-title-row{display:flex;align-items:center;gap:var(--sp3);min-width:0;width:100%;white-space:nowrap}
+.sb-machine{display:flex;align-items:center;gap:var(--sp2);flex:none;font:var(--f-label);color:var(--fg2)}
+.sb-diff-title-row h1{margin:0;min-width:0;overflow:hidden;text-overflow:ellipsis;font:var(--f-title);color:var(--fg)}
+.sb-diff-meta{min-width:0;overflow:hidden;text-overflow:ellipsis;font:var(--f-num);color:var(--fg2)}
+.sb-diff-net{flex:none;font:var(--f-small);color:var(--fg2)}
+.sb-diff-title-row .diff{margin-left:auto;flex:none}
+.sb-diff-actions{flex:none;display:flex;align-items:center;justify-content:flex-end;gap:var(--sp2);flex-wrap:wrap}
+.sb-diff-actions>.kit-key{flex:none}
+.sb-diff-actions>[data-tone=gone]{margin-right:auto}
+
+@container result (width <= 790px){
+  .sb-action-full{display:none}
+}
+@container result (width > 790px){
+  .sb-action-short{display:none}
+}
+@container result (max-width:560px){
+  .sb-diff-meta{display:none}
+}
+
+/* ── New session Sandbox option cue ─────────────────────────────────────────────────────────────────────────────── */
+.session-env-net{margin-left:auto;font:var(--f-num);color:var(--fg3);flex:none}
+.session-env-option.chosen .session-env-net{margin-right:var(--sp2)}
+
+.sb-diff-pane .sb-review-notices .file{grid-template-columns:26ch minmax(0,1fr);column-gap:var(--sp3);border-bottom:var(--hairline) solid var(--line);white-space:nowrap}
+.sb-diff-pane .file .path{direction:ltr}
+
+.sb-size-row{display:flex;align-items:center;gap:var(--sp2);min-width:0;min-height:var(--settings-row);border-bottom:var(--hairline) solid var(--line);white-space:nowrap;font:var(--f-small)}
+.sb-size-row strong{color:var(--fail);font:var(--f-label);margin-right:var(--sp2)}
+.sb-size-row span{color:var(--fg2)}
+.sb-size-row bdi{min-width:0;overflow:hidden;text-overflow:ellipsis;font:var(--f-code)}
+
+.sb-refused{margin:var(--sp2) 0 0;min-width:0;max-width:100%;overflow:auto;white-space:nowrap}
+.sb-refused dt{font:var(--f-small);color:var(--fg3);margin-bottom:var(--sp1)}
+.sb-refused dd{margin:0;width:max-content;font:var(--f-code);color:var(--fg);-webkit-user-select:text;user-select:text}
+.sb-diff-pane .sb-refused{margin:0 0 var(--sp3)}
+.surface-menu.tab-notice-menu:has(.sb-refused){width:max-content;min-width:min(420px,calc(100vw - 2 * var(--sp2)));max-width:min(640px,calc(100vw - 2 * var(--sp2)))}
+
+.sb-removed-row{display:flex;align-items:center;gap:var(--sp2);min-width:0;min-height:var(--settings-row);white-space:nowrap;font:var(--f-small)}
+.sb-removed-row+.sb-removed-row{border-top:var(--hairline) solid var(--line)}
+.sb-removed-row code{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;font:var(--f-code)}
+
+/* ── Sandbox session rows in sidebar ────────────────────────────────────────────────────────────────────────────── */
+.sb-srow{container:sandbox-row / inline-size}
+.sb-srow>.row.s.told:not(:has(>.told-time)),
+.sb-srow>.row.s.told{padding-right:var(--sp2)}
+.sb-srow>.row.s.told>.lbl{min-width:0;margin-left:0}
+.sb-srow>.row.s.told .sb-head{display:flex;align-items:baseline;justify-content:space-between;gap:var(--sp2);min-width:0}
+.sb-srow>.row.s.told .sb-head .task{flex:1 1 auto;min-width:0;display:block;white-space:nowrap;text-wrap:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--fg);-webkit-line-clamp:unset}
+.sb-srow .sb-ended{flex:none;font:var(--f-cap);color:var(--fg3);white-space:nowrap}
+.sb-srow .sb-facts{display:flex;align-items:center;justify-content:space-between;gap:var(--sp1);min-width:0;margin:0;white-space:nowrap;font:var(--f-cap);color:var(--fg2)}
+.sb-srow .row.s.sel .sb-facts{color:var(--fg2)}
+.sb-srow .sb-kind{display:inline-flex;align-items:center;gap:var(--sp1);flex:none;white-space:nowrap}
+.sb-srow .sb-state{flex:none;white-space:nowrap;text-align:right}
+.sb-srow .sb-state[data-tint=waits]{color:var(--craft-waits)}
+.sb-srow .sb-state[data-tint=failed]{color:var(--craft-failed)}
+.sb-srow:has(>.x):is(:hover,:focus-within)>.row.s .sb-state,
+.sb-srow:has(>.x):is(:hover,:focus-within)>.row.s .sb-ended{visibility:hidden}
+.sb-srow>.row.s.compact>.compact-state{min-width:max-content}
+.sb-srow:not(:has(>.x))>.row.s.compact>.compact-state{visibility:visible}
+@container sandbox-row (max-width:210px){
+  .sb-srow>.row.s.compact{gap:var(--sp1)}
+  .sb-srow>.row.s.compact>.compact-state{width:auto}
+  .sb-srow>.row.s.compact .sb-kind .env-docker{display:none}
+  .sb-srow>.row.s.bg>.bgi{position:absolute;left:var(--side-indent);bottom:1px}
+}
+.sb-srow>.row.s.compact .sb-kind{display:inline-flex;align-items:center;gap:var(--sp1);flex:none;font:var(--f-cap);color:var(--fg2);white-space:nowrap}

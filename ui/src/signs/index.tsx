@@ -1,3 +1,4 @@
+import { Key as ActionKey } from '../kit/key.tsx';
 // “Signs”. Keep the content and its accessible name when the person chooses
 // still motion. A timer belongs to the pending read and dies with it.
 import type { ComponentChildren } from 'preact';
@@ -54,15 +55,11 @@ export function Loading({
           </span>
         </>
       )}
-      <button type="button" class="btn danger" onClick={transfer.stop}>
+      <ActionKey type="button" class="btn danger" onClick={transfer.stop}>
         Stop
-      </button>
+      </ActionKey>
     </>
   );
-}
-
-export function NeedsYou() {
-  return <svg data-sign="needs-you" aria-hidden="true" viewBox="0 0 8 8"><circle cx="4" cy="4" r="4" /></svg>;
 }
 
 interface Message {
@@ -81,7 +78,10 @@ export function Failed({ as: Tag = 'p', class: cls, children, hasMark = false }:
 export function Refused({ children, class: cls, id }: Message & { id?: string }) {
   return (
     <p id={id} role="alert" class={cls} data-sign="refused">
-      {children}
+      <svg class="kit-refused-mark" width="12" height="12" viewBox="0 0 16 16" aria-hidden="true">
+        <path fill="currentColor" d="M2 2h2v2h-2ZM12 2h2v2h-2ZM4 4h2v2h-2ZM10 4h2v2h-2ZM6 6h2v2h-2ZM8 6h2v2h-2ZM6 8h2v2h-2ZM8 8h2v2h-2ZM4 10h2v2h-2ZM10 10h2v2h-2ZM2 12h2v2h-2ZM12 12h2v2h-2Z" />
+      </svg>
+      <span>{children}</span>
     </p>
   );
 }

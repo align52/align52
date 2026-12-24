@@ -5,9 +5,8 @@
 //!
 //! | Exit | Meaning |
 //! | --- | --- |
-//! | 0 | done; for a hook that waited, answered |
+//! | 0 | done |
 //! | 1 | the core refused the call, or the connection ended |
-//! | 3 | no answer: the question was withdrawn, or its session has ended |
 //! | 64 | wrong arguments |
 //! | 65 | a hook payload its agent's adapter cannot read; nothing was sent |
 //! | 69 | no core could be reached or started, or it did not answer in time |
@@ -17,10 +16,13 @@
 //! None is 2, which Claude Code reads as a hook blocking its tool.
 
 pub mod pages;
+pub mod sandbox;
 
 mod folder;
 
 pub mod shim;
+
+pub mod opener;
 
 #[cfg(feature = "fixtures")]
 pub mod fixture;
@@ -32,17 +34,14 @@ use std::process::ExitCode;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
-use align52_proto::call::{self, Code};
-use align52_proto::{
-    Answer, AskKey, Auth, Hello, Response, Role, Secret, SessionEvent, Uuid, VERSION, Versions,
-};
+use align52_proto::call;
+use align52_proto::{Auth, Hello, Role, Secret, SessionEvent, Uuid, VERSION, Versions};
 use serde_json::{Value, json};
 
 use crate::agents::{self, Heard};
 use crate::client::{self, Client};
 
 pub const FAILED: u8 = 1;
-pub const WITHDRAWN: u8 = 3;
 pub const USAGE: u8 = 64;
 pub const MALFORMED: u8 = 65;
 pub const UNREACHABLE: u8 = 69;
@@ -90,8 +89,7 @@ pub fn exit(result: Result<(), Fail>) -> ExitCode {
     }
 }
 
-/// `align52 event <kind> [TEXT] [--id ID] [--turn N] [--subagent]`, with
-/// `continued`'s text is the key of the waited question it settles.
+/// `align52 event <kind> [TEXT] [--id ID] [--turn N] [--subagent]`.
 pub fn event(args: Vec<OsString>) -> ExitCode {
     exit(described(args).and_then(|event| {
         let _bound = Bound::new(UNREACHABLE.into());
@@ -110,7 +108,7 @@ pub fn hook(args: Vec<OsString>) -> ExitCode {
             .ok_or_else(|| Fail(USAGE, format!("no agent is called {agent}")))?;
         // Its agent writes the payload and closes the pipe; one that does
         // not is bounded like everything else.
-        let bound = Bound::new(UNREACHABLE.into());
+        let _bound = Bound::new(UNREACHABLE.into());
         let mut payload = Vec::new();
         let read = io::stdin().take(MAX_PAYLOAD + 1).read_to_end(&mut payload);
         let malformed = |why: String| Fail(MALFORMED, format!("{} hook: {why}", agent.id()));
@@ -154,7 +152,7 @@ pub fn hook(args: Vec<OsString>) -> ExitCode {
             "claude" | "codex" => {
                 event["hook_event_name"] == "SessionStart" && event["agent_id"].is_null()
             }
-            "pi" => event["event"] == "before_agent_start",
+            "pi" => event["event"] == "before_agent_start" && event["first"] != Value::Bool(false),
             "opencode" => event["type"] == "board.context",
             _ => false,
         };
@@ -165,6 +163,7 @@ pub fn hook(args: Vec<OsString>) -> ExitCode {
             connected = Some(client);
             if let Ok(reply) = reply
                 && let Some(text) = reply.context
+                && !text.is_empty()
             {
                 let out = if matches!(agent.id(), "claude" | "codex") {
                     serde_json::json!({"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":text}})
@@ -178,10 +177,8 @@ pub fn hook(args: Vec<OsString>) -> ExitCode {
         // A refused direct write never becomes activity.
         // The core being unavailable cannot veto a tool ("How agents use the surface").
         if matches!(agent.id(), "claude" | "codex")
-            && std::env::var_os("ALIGN52_PAGES_EXE").is_some()
+            && std::env::var_os(agents::instructions::RUN_PAGES_EXE_ENV).is_some()
             && let Some(hook) = agents::page_turn::boundary(agent.id(), &event)
-            && std::env::current_dir()
-                .is_ok_and(|cwd| agents::page_hooks::registered(&cwd, agent.id()))
             && let Ok(mut client) = connected.take().map_or_else(|| running_session("hook"), Ok)
             && let Ok(reply) = client.call::<call::SessionPageHook>(&hook)
         {
@@ -254,14 +251,6 @@ pub fn hook(args: Vec<OsString>) -> ExitCode {
                 }
                 report(&mut connect()?, &filled.unwrap_or(event))
             }
-            Some(Heard::Wait(ask)) => {
-                let mut c = connect()?;
-                drop(bound);
-                let native = std::str::from_utf8(&payload).map_err(|e| malformed(e.to_string()))?;
-                let answer = waited(&mut c, native.to_owned())?;
-                let reply = agent.reply(args, &payload, &answer);
-                deliver(&mut c, &ask.request, reply.as_deref())
-            }
         }
     })())
 }
@@ -283,20 +272,6 @@ pub(crate) fn end_of(file: &Path) -> Option<String> {
     Some(whole.to_owned())
 }
 
-/// An answer as an agent reads it: `yes` or `no`, the choice's text, or the
-/// text given.
-pub fn said(answer: &Answer, choices: &[String]) -> String {
-    match &answer.response {
-        Response::Affirm => "yes".into(),
-        Response::Deny => "no".into(),
-        Response::Choice { choice } => {
-            (choices.get(*choice as usize).cloned()).unwrap_or_else(|| choice.to_string())
-        }
-        Response::Text { text } => text.clone(),
-        Response::Terminal => "answered in the terminal".into(),
-    }
-}
-
 fn session_hello(role: &str, abilities: Vec<String>) -> Result<(PathBuf, Hello), Fail> {
     let outside = |name| {
         Fail(
@@ -313,6 +288,8 @@ fn session_hello(role: &str, abilities: Vec<String>) -> Result<(PathBuf, Hello),
         )
     };
     let token = token.into_string().map_err(|_| not_token())?;
+    #[cfg(unix)]
+    let token = crate::terminal_owner::proof::resolve(token).map_err(|_| not_token())?;
     let token: Secret = serde_json::from_value(Value::String(token)).map_err(|_| not_token())?;
     let data = Path::new(&socket)
         .parent()
@@ -427,45 +404,6 @@ pub fn report(c: &mut Client, event: &SessionEvent) -> Result<(), Fail> {
     }
 }
 
-/// Asks and waits for the answer, for as long as the connection lasts: the
-/// core withdraws the question when this process ends.
-fn waited(c: &mut Client, payload: String) -> Result<Answer, Fail> {
-    match c.call::<call::SessionHookPrompt>(&payload) {
-        Ok(Ok(answer)) => Ok(answer),
-        Ok(Err(e)) if e.code == Code::Gone => Err(Fail(WITHDRAWN, e.message)),
-        Ok(Err(e)) => Err(Fail(
-            FAILED,
-            format!("the core refused the question: {}", e.message),
-        )),
-        Err(e) => Err(ended(e)),
-    }
-}
-
-/// Prints the answer and then confirms it arrived; an answer that could not
-/// be printed is not confirmed.
-fn deliver(c: &mut Client, request: &str, text: Option<&str>) -> Result<(), Fail> {
-    if let Some(text) = text {
-        let mut out = io::stdout().lock();
-        let printed = writeln!(out, "{text}").and_then(|()| out.flush());
-        printed.map_err(|e| Fail(FAILED, format!("the answer could not be printed: {e}")))?;
-    }
-    // The answer is out: a receipt that does not come back changes nothing for the agent.
-    let _bound = Bound::new(0);
-    // Nothing printed: the agent's form takes nothing of the answer's kind.
-    let key = AskKey {
-        request: request.into(),
-        undelivered: text.is_none(),
-    };
-    if let Ok(Err(e)) = c.call::<call::SessionHookReceipt>(&key) {
-        let _ = writeln!(
-            io::stderr(),
-            "align52: the answer's receipt was refused: {}",
-            e.message
-        );
-    }
-    Ok(())
-}
-
 fn ended(e: io::Error) -> Fail {
     Fail(FAILED, format!("the connection to the core ended: {e}"))
 }
@@ -507,7 +445,6 @@ fn described(args: Vec<OsString>) -> Result<SessionEvent, Fail> {
         "turn_finished" => "answer",
         "turn_failed" => "error",
         "question" => return Err(usage("event <session lifecycle event>")),
-        "continued" => "request",
         "exited" => "code",
         _ => "",
     };
@@ -583,10 +520,14 @@ pub struct Bound(#[allow(dead_code)] mpsc::Sender<()>);
 
 impl Bound {
     pub fn new(code: i32) -> Bound {
+        Self::for_duration(WAIT, code)
+    }
+
+    pub fn for_duration(limit: Duration, code: i32) -> Bound {
         let (armed, disarmed) = mpsc::channel::<()>();
         std::thread::spawn(move || {
-            if disarmed.recv_timeout(WAIT) == Err(RecvTimeoutError::Timeout) {
-                let secs = WAIT.as_secs();
+            if disarmed.recv_timeout(limit) == Err(RecvTimeoutError::Timeout) {
+                let secs = limit.as_secs();
                 let _ = writeln!(
                     io::stderr(),
                     "align52: the core did not answer within {secs} s"

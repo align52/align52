@@ -1,0 +1,120 @@
+/* One sheet. Additional sign-in lines borrow from the bottom of the paper. */
+.session-sheet[open] {
+  --paper:300px;
+  --strip:calc(2 * var(--action-h) + var(--sp2) + 2 * var(--sp4));
+  display:flex; flex-direction:column; overflow:auto;
+  /* The deck below the strip (sandbox-start.css): one line of keys and 7 px on both sides. */
+  height:calc(var(--paper) + var(--strip) + var(--action-h) + 14px + 2 * var(--edge-box));
+  max-height:calc(100vh - 2 * var(--sp4));
+}
+/* Chromium rounds a half-pixel border up to one CSS pixel. */
+@supports not (-webkit-app-region:drag) {
+  .session-sheet { --edge-box:var(--edge-w); }
+}
+.session-sheet.kit-compose > .kit-field-box[data-lines] {
+  flex:1 0 96px; height:auto; max-height:none;
+  background:radial-gradient(ellipse at 60% 50%, #ffffff0b, transparent 76%);
+}
+.session-sheet.kit-compose > .kit-field-box[data-lines]::before { content:none; }
+.session-sheet.kit-compose > .kit-field-box[data-lines] > .kit-field-remaining { visibility:hidden; }
+.session-sheet.kit-compose > .kit-field-box[data-lines] > textarea { padding:var(--sp4); font:var(--f-reading); }
+.session-sheet.kit-compose > .kit-field-box[data-lines] > textarea:not(:read-only) { caret-color:var(--fg); }
+.session-strip, .session-where, .session-sheet .kit-destination, .session-sheet footer {
+  display:flex; align-items:center; gap:var(--sp2); flex-wrap:wrap; min-width:0;
+}
+.session-strip { flex:none; padding:var(--sp4); box-shadow:inset 0 var(--hairline) var(--line2); }
+.session-where { width:100%; }
+.session-options { flex:1 0 auto; max-width:100%; min-width:0; }
+.session-sheet .kit-destination { padding:0; min-height:var(--action-h); }
+.session-sheet footer { border:0; padding:0; margin-left:auto; }
+.session-sheet footer > :first-child { margin-right:0; }
+.session-sheet .surface-chip {
+  --key-ink-pad:6px; color:var(--fg); background:var(--track); box-shadow:none;
+  flex:none; width:fit-content;
+}
+.session-sheet .surface-chip:enabled:hover { background:var(--hover); }
+.session-sheet .surface-chip:enabled:is(:active,[aria-expanded=true]) { background:var(--sel); transform:none; }
+.session-sheet .surface-chip[aria-expanded=true] > .i { transform:rotate(180deg); }
+.session-sheet .surface-chip .choice-name { font:inherit; }
+.session-sheet .surface-chip > .i, .session-sheet .surface-chip > .kit-mark, .session-sheet .env-mark {
+  position:relative; top:.75px;
+}
+/* Centre the mark, both text boxes and the chevron in the same 28px key. */
+.session-sheet .surface-chip:has(.machine) {
+  --text-lift:0px;
+  flex:1 0 auto; justify-content:flex-start;
+}
+.session-sheet .surface-chip:has(.machine) :is(.env-mark,.i) { position:static; }
+.session-sheet .machine .env-mark:has([data-icon=computer]) { margin-inline:-1.4px; }
+.session-sheet .machine .env-mark:has([data-icon=host]) { margin-inline:-1.65px; }
+.session-sheet .machine { display:flex; flex:none; align-items:center; gap:var(--key-gap); }
+.session-sheet .machine .env-mark { color:var(--fg2); }
+.session-sheet .surface-chip[data-optical]:has(.machine) .choice-name {
+  font:var(--f-code); color:var(--fg2); margin-right:auto;
+}
+.session-sheet footer kbd { position:relative; top:.375px; }
+@supports (-webkit-app-region:drag) {
+  .session-sheet .surface-chip > .i, .session-sheet .surface-chip > .kit-mark, .session-sheet .env-mark { top:.42px; }
+  .session-sheet footer kbd { top:1px; }
+}
+
+.session-entry, .session-folders .kit-menu-group, .session-folder > span {
+  display:flex; align-items:center; gap:var(--sp2); min-width:0;
+}
+.session-entry > small { color:var(--fg2); font:var(--f-small); }
+.session-folders.surface-menu { width:424px; }
+.session-folders .kit-menu-group, .session-folders.surface-menu > button[aria-checked] {
+  padding:0 var(--sp3); height:32px; font:var(--f-label); color:var(--fg);
+}
+.session-folders.surface-menu > button[aria-checked] { border:0; box-shadow:none; }
+.session-folders button + .kit-menu-group { box-shadow:inset 0 var(--hairline) var(--line); }
+.session-folders.surface-menu > button[aria-checked=true] { background:var(--sel); }
+.session-folders.surface-menu > button[aria-checked=true]::after { display:none; }
+.session-folder { display:grid; grid-template-columns:1fr 16px minmax(48px,max-content); gap:var(--sp3); font:var(--f-code); }
+[aria-checked=false]:not(:focus,:hover) > .session-folder { color:var(--fg2); }
+.session-running { justify-content:flex-end; }
+.session-sheet .session-levels { width:320px; padding:calc(var(--sp4) - var(--edge-box)); }
+.session-sheet .surface-menu { max-width:min(598px, calc(100vw - 2 * var(--sp4))); }
+
+/* The prompt stays mounted above connection, error and authorization controls. */
+.session-sheet:has(.session-signin-state, .session-detail, .rt-pane) :is(.session-options, footer) { width:100%; }
+.session-sheet:has(.session-signin-state, .session-detail, .rt-pane) footer { justify-content:space-between; }
+.session-sheet:has(.rt-pane) footer { justify-content:end; }
+.session-sheet[data-signin] .surface-chip:disabled { opacity:.6; }
+.session-sheet[data-signin] .surface-chip:disabled > .i { display:block; }
+.session-detail { width:100%; min-height:44px; display:grid; grid-template-columns:minmax(0,1fr); align-items:center; }
+.session-status > .rt-pane { background:none; }
+.session-status [data-rollout] .rt-stage { height:var(--row-h); }
+.session-status [data-rollout] .rt-pane-foot { padding-block:var(--sp1); }
+.session-status [data-rollout][data-phase=failed] .rt-stages { display:none; }
+.session-status, .session-detail > .session-error { max-height:100%; overflow:auto; white-space:normal; }
+.session-status form.rt-prompt-body { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:var(--sp2); max-width:none; padding:0; }
+.session-status form :is(.rt-prompt-field,.rt-actions) { margin-top:0; }
+.session-status form .rt-prompt-err { grid-column:1/-1; grid-row:2; margin:0; }
+.session-sheet .session-message { margin:0; }
+.session-sheet .session-message:not([role=alert]) { color:var(--fg2); }
+.session-signin-state { display:flex; align-items:center; gap:var(--sp1); flex:none; margin-left:auto; padding-right:var(--sp1); font:var(--f-small); color:var(--fg); }
+.session-signin-state[data-tone=done] { color:var(--ice); }
+.session-signin-state > .i { width:14px; height:14px; }
+.session-detail .rt-stage { height:var(--ctl-h); border:0; grid-template-columns:24px minmax(0,1fr) minmax(0,2fr) 16px; }
+.session-signin-rows { margin:0; }
+.kit-compose .session-signin-rows > p { display:flex; gap:var(--sp3); margin:0; font:var(--f-small); line-height:16px; white-space:nowrap; overflow-x:auto; scrollbar-width:none; }
+.session-signin-rows > p > span { flex:none; width:80px; color:var(--fg2); }
+.kit-compose .session-signin-line, .session-signin-code { display:flex; align-items:center; gap:var(--sp2); min-height:44px; margin:0; border-top:var(--hairline) solid var(--line2); font:var(--f-label); white-space:nowrap; }
+.kit-compose .session-signin-line { display:block; height:44px; line-height:44px; overflow-x:auto; scrollbar-width:none; }
+.session-device { display:flex; align-items:center; justify-content:space-between; gap:var(--sp1); }
+.session-device .session-signin-rows { margin:0; }
+.session-device-prompt { display:grid; justify-items:end; gap:var(--sp1); white-space:nowrap; user-select:text; -webkit-user-select:text; }
+.session-device-prompt > span { font:var(--f-small); color:var(--fg2); }
+.session-device-prompt > code { font:var(--f-code); letter-spacing:.12em; color:var(--fg); }
+.session-signin-code > span { flex:none; }
+.session-signin-code > .kit-field-box { flex:1; }
+.session-signin-progress { display:flex; align-items:center; gap:var(--sp2); min-width:0; height:var(--action-h); font:var(--f-label); white-space:nowrap; }
+.session-signin-progress > :is(svg, .kit-mark) { flex:none; width:16px; height:16px; }
+.session-signin-progress > span { overflow-x:auto; scrollbar-width:none; }
+.session-signin-progress > code { flex:none; margin-left:var(--sp1); font:var(--f-code); color:var(--fg2); }
+
+.session-options[data-changed] .kit-destination > .surface-chip > .kit-mark { animation:session-agent var(--t-settle-short) var(--ease); }
+.session-options[data-changed=effort] .session-effort { animation:session-effort var(--t-settle-short) var(--ease); }
+@keyframes session-agent { from { opacity:.5; } to { opacity:1; } }
+@keyframes session-effort { from { opacity:.5; } to { opacity:1; } }

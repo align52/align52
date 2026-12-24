@@ -17,6 +17,8 @@ export interface PieceBox {
   fullName: string;
   /** Bounding box relative to the PagePointer overlay container (CSS pixels). */
   rect: PieceRect;
+  /** Bounding box of the part's primary inline `<svg>` illustration, if any. */
+  pictureRect?: PieceRect;
 }
 
 const HEADING_RE = /^h[1-6]$/i;
@@ -31,7 +33,7 @@ export function piecesForStill(page: BoardPage, opened: string) {
   return { name, pieces: page.pieces.filter(p => !p.source || p.source.file.digest === digest) };
 }
 
-/** Only the service can assign an address, including aliases and names retained from older revisions. */
+/** Only the service can assign an address, including alternate and original names retained from older revisions. */
 export function resolvePieceName(
   rawSelector: string,
   declared: readonly Pick<PagePiece, 'name' | 'source'>[],
@@ -109,7 +111,16 @@ export function measurePieces(
       if (!piece) continue;
       const rect = relativeRect(el.getBoundingClientRect(), origin);
       if (rect.width <= 0 && rect.height <= 0) continue;
-      out.push({ piece, fullName: fullPieceAddress(pageAddress, piece), rect });
+      let pictureRect: PieceRect | undefined;
+      const svg = el.localName === 'svg' ? el : [...el.querySelectorAll('svg')].find((s) => {
+        const sr = s.getBoundingClientRect();
+        return sr.width >= 24 && sr.height >= 16;
+      });
+      if (svg) {
+        const pr = relativeRect(svg.getBoundingClientRect(), origin);
+        if (pr.width > 0 && pr.height > 0) pictureRect = pr;
+      }
+      out.push({ piece, fullName: fullPieceAddress(pageAddress, piece), rect, ...(pictureRect ? { pictureRect } : {}) });
     }
     return out;
   }
@@ -135,4 +146,128 @@ export function measurePieces(
     out.push({ piece, fullName: fullPieceAddress(pageAddress, piece), rect });
   }
   return out;
+}
+
+export type RemarkEditorPlacement =
+  | { mode: 'rail' }
+  | { mode: 'bottom' }
+  | { mode: 'snap'; rect: PieceRect };
+
+const COMPACT_ROW_LIMIT = 96;
+const RAIL_MIN_HEIGHT = 40;
+const RAIL_MIN_WIDTH = 360;
+const BOTTOM_MIN_WIDTH = 320;
+const SNAP_MIN_HEIGHT = 44;
+const SNAP_MIN_WIDTH = 340;
+
+/** Choose where the inline remark editor stands so it rests in the part's own remark slot
+ *  (right rail on a compact row, bottom strip on a tall row) without covering or slicing any sibling row.
+ *  When a part is too small to hold the editor inside itself, snap the editor to whole sibling row hairlines. */
+export function computeRemarkEditorPlacement(
+  target: PieceRect,
+  siblings: readonly PieceRect[],
+  hostSize: { width: number; height: number },
+): RemarkEditorPlacement {
+  if (target.height >= COMPACT_ROW_LIMIT && target.width >= BOTTOM_MIN_WIDTH) {
+    return { mode: 'bottom' };
+  }
+  if (target.height >= RAIL_MIN_HEIGHT && target.height < COMPACT_ROW_LIMIT && target.width >= RAIL_MIN_WIDTH) {
+    return { mode: 'rail' };
+  }
+
+  // Part is too small to fit the editor inside its own box: snap strictly to whole sibling row boundaries.
+  const hostW = Math.max(hostSize.width, target.left + target.width);
+  const hostH = Math.max(hostSize.height, target.top + target.height);
+  const width = Math.min(hostW, Math.max(target.width, SNAP_MIN_WIDTH));
+  const left = Math.max(0, Math.min(target.left, hostW - width));
+  const right = left + width;
+
+  const overlapsX = (s: PieceRect) => s.left < right - 1 && s.left + s.width > left + 1;
+  const peers = siblings.filter(overlapsX);
+
+  const expandDown = (startTop: number, initialBottom: number): number => {
+    let bottom = initialBottom;
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const s of peers) {
+        const sBottom = s.top + s.height;
+        if (s.top < bottom - 1 && sBottom > bottom + 1 && sBottom > startTop + 1) {
+          bottom = sBottom;
+          changed = true;
+        }
+      }
+    }
+    return bottom;
+  };
+
+  const expandUp = (initialTop: number, endBottom: number): number => {
+    let top = initialTop;
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const s of peers) {
+        const sBottom = s.top + s.height;
+        if (s.top < top - 1 && sBottom > top + 1 && s.top < endBottom - 1) {
+          top = s.top;
+          changed = true;
+        }
+      }
+    }
+    return top;
+  };
+
+  const downTop = target.top;
+  const downBottom = expandDown(downTop, downTop + Math.max(target.height, SNAP_MIN_HEIGHT));
+  if (downBottom <= hostH + 1) {
+    return {
+      mode: 'snap',
+      rect: { left, top: downTop, width, height: downBottom - downTop },
+    };
+  }
+
+  const upBottom = target.top + target.height;
+  const upTop = Math.max(0, expandUp(Math.max(0, upBottom - Math.max(target.height, SNAP_MIN_HEIGHT)), upBottom));
+  return {
+    mode: 'snap',
+    rect: { left, top: upTop, width, height: Math.max(SNAP_MIN_HEIGHT, upBottom - upTop) },
+  };
+}
+
+/** Cut a saved remark at the last whole-word boundary that fits in `maxWidth`, appending `…`
+ *  when shortened. Leaves the full text intact when it fits without cutting. */
+export function truncateAtWord(
+  text: string,
+  maxWidth: number,
+  measure: (candidate: string) => number,
+): string {
+  const trimmed = text.trim();
+  if (!trimmed) return '';
+  if (maxWidth <= 0) return `“${trimmed}”`;
+  const full = `“${trimmed}”`;
+  if (measure(full) <= maxWidth) return full;
+
+  const words = trimmed.split(/\s+/);
+  let lo = 0;
+  let hi = words.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    const prefix = words.slice(0, mid).join(' ').replace(/[,;:—–-]+$/, '');
+    if (prefix && measure(`“${prefix}…”`) <= maxWidth) lo = mid;
+    else hi = mid - 1;
+  }
+  if (lo > 0) {
+    const prefix = words.slice(0, lo).join(' ').replace(/[,;:—–-]+$/, '');
+    return `“${prefix}…”`;
+  }
+
+  const chars = [...trimmed];
+  let clo = 1;
+  let chi = Math.max(1, chars.length - 1);
+  while (clo < chi) {
+    const mid = (clo + chi + 1) >> 1;
+    if (measure(`“${chars.slice(0, mid).join('')}…”`) <= maxWidth) clo = mid;
+    else chi = mid - 1;
+  }
+  return `“${chars.slice(0, clo).join('')}…”`;
 }

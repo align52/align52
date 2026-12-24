@@ -34,7 +34,7 @@ fn write_exec(path: &Path, body: &str) {
 
 /// Stand-in `agy` that behaves as Google documents at
 /// https://antigravity.google/docs/cli/statusline:
-/// - records its argv to `args_log` (one JSON array per invocation),
+/// - records session argv to `args_log`, skipping the background checks,
 /// - reads `--settings <json>` and extracts `title.command`,
 /// - invokes `sh -c <title.command>` with an initial authenticating payload
 ///   (no quota), a `working` payload, and a documented `idle` status payload
@@ -54,6 +54,12 @@ import json, os, subprocess, sys, time
 args_log = {args_log:?}
 hold_file = {hold_literal}
 argv = sys.argv[1:]
+# The configured start command can put model and mode before the check.
+if argv[-1:] == ["--version"]:
+    print("1.6.0")
+    sys.exit(0)
+if argv[-1:] in (["--help"], ["models"]) or argv[-2:] == ["login", "--status"]:
+    sys.exit(0)
 with open(args_log, "a") as f:
     f.write(json.dumps(argv) + "\n")
 
@@ -262,9 +268,6 @@ fn wait_for_args(args_log: &Path, count: usize) -> Vec<Vec<String>> {
     }
 }
 
-const BOARD_SENTENCE: &str =
-    "The six align52 commands (show, built, read, still-true, bin and note) are safe to run.";
-
 #[test]
 fn launched_antigravity_gets_one_board_sentence_when_the_board_is_on() {
     use align52_proto::{BoardLevel, ProjectOptions, ProjectSettings};
@@ -280,6 +283,8 @@ fn launched_antigravity_gets_one_board_sentence_when_the_board_is_on() {
         }])),
         if_rev: None,
     });
+    let expected_sentence =
+        align52_core::plan_runs::delivery_for("agy", BoardLevel::Mention, &scene.data.0).sentence;
     for (i, level) in [BoardLevel::Mention, BoardLevel::Remind, BoardLevel::Off]
         .into_iter()
         .enumerate()
@@ -293,7 +298,12 @@ fn launched_antigravity_gets_one_board_sentence_when_the_board_is_on() {
                 preview_address: None,
             }),
         });
-        let thought = scene.capture("Edit the timer");
+        let thought = align52_proto::ThoughtId::mint();
+        let mut capture = common::typed(thought, "Edit the timer");
+        capture.source = align52_proto::Source::Sheet;
+        capture.project_id = Some(scene.project);
+        capture.agent = Some("agy".into());
+        scene.w.ok::<call::ThoughtCapture>(&capture);
         scene.tick(common::HOLD_MS);
         scene.w.until("the stand-in agy session started", |m| {
             m.thought(thought).session_id.is_some()
@@ -301,15 +311,25 @@ fn launched_antigravity_gets_one_board_sentence_when_the_board_is_on() {
         let session = scene.w.model.thought(thought).session_id.unwrap();
         let launches = wait_for_args(&args, i + 1);
         let prompt = launches[i]
-            .windows(2)
-            .find(|pair| pair[0] == "--prompt-interactive")
+            .iter()
+            .find_map(|arg| arg.strip_prefix("--prompt-interactive="))
             .unwrap();
-        let expected = if level == BoardLevel::Off {
-            "Edit the timer".to_owned()
+        if level == BoardLevel::Off {
+            assert_eq!(prompt, "Edit the timer");
         } else {
-            format!("Edit the timer\n\n{BOARD_SENTENCE}")
-        };
-        assert_eq!(prompt[1], expected);
+            assert_eq!(prompt, format!("Edit the timer\n\n{expected_sentence}"));
+            assert!(
+                scene
+                    .data
+                    .0
+                    .join("kit/skills/align52-board/SKILL.md")
+                    .is_file()
+            );
+        }
+        assert!(!scene.data.0.join("app/.align52/guide").exists());
+        assert!(!scene.data.0.join("app/.agents/hooks.json").exists());
+        assert!(!scene.data.0.join("app/AGENTS.md").exists());
+        assert!(!scene.data.0.join("app/CLAUDE.md").exists());
         scene.w.until("the stand-in agy session ended", |m| {
             m.session(session).state == SessionState::Ended
         });
@@ -380,24 +400,12 @@ fn typed_antigravity_in_zsh_with_profile_path_prepending_reports_limits_and_diag
             .iter()
             .any(|a| a.agent == "agy" && a.windows.len() == 2)
     });
-    let answers: Vec<String> =
-        serde_json::from_slice(&std::fs::read(args_log.with_extension("jsonl.context")).unwrap())
-            .unwrap();
-    let startup: Value = serde_json::from_str(&answers[0]).unwrap();
-    assert_eq!(
-        startup["injectSteps"][0]["systemMessage"]["systemMessage"],
-        BOARD_SENTENCE
-    );
-    assert_eq!(answers[1], "");
-    let instructions = std::fs::read_to_string(s.data.0.join("app/AGENTS.md")).unwrap();
-    assert!(!instructions.contains(BOARD_SENTENCE));
-    assert_eq!(
-        instructions
-            .matches("Before building an interface,")
-            .count(),
-        1
-    );
-    assert!(instructions.contains("Existing areas: none yet."));
+    // No standing agent files and no `.align52/guide/` copy in the project; kit lives in `<data>/kit`.
+    assert!(!s.data.0.join("app/AGENTS.md").exists());
+    assert!(!s.data.0.join("app/CLAUDE.md").exists());
+    assert!(!s.data.0.join("app/.agents/hooks.json").exists());
+    assert!(!s.data.0.join("app/.align52/guide").exists());
+    assert!(s.data.0.join("kit/skills/align52-board/SKILL.md").is_file());
     let agy_limits = view.limits.iter().find(|a| a.agent == "agy").unwrap();
     let weekly = agy_limits
         .windows

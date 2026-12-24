@@ -190,6 +190,7 @@ fn a_large_project_leaves_room_for_the_board_and_terminals() {
     let index = ok::<call::PagesList>(
         &mut reader,
         &ListPages {
+            canvas: None,
             project_id: Some(id),
             since: None,
             cursor: None,
@@ -286,6 +287,7 @@ fn a_board_reader_observes_external_changes_and_can_move_its_project() {
     let core = Core::start_command(serve, &data.0, &[], &[], Duration::from_secs(30));
     let mut s = Scene::in_folder(core, data, &root, "fixture");
     let mut list = ListPages {
+        canvas: None,
         project_id: Some(s.project),
         since: None,
         cursor: None,

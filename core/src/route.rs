@@ -9,11 +9,9 @@ pub fn named(projects: &[Project], text: &str) -> Option<ProjectId> {
         .iter()
         .filter(|p| p.open && p.available && p.kind == ProjectKind::Folder)
     {
-        for name in std::iter::once(&project.name).chain(&project.aliases) {
-            for hit in names::said(&words, name) {
-                if hit.how >= names::How::Sounds {
-                    matches.push((project.id, hit));
-                }
+        for hit in names::said(&words, &project.name) {
+            if hit.how >= names::How::Sounds {
+                matches.push((project.id, hit));
             }
         }
     }
@@ -35,11 +33,7 @@ pub fn named(projects: &[Project], text: &str) -> Option<ProjectId> {
 
 pub fn alone(project: &Project, text: &str) -> bool {
     let words = names::words(text);
-    std::iter::once(&project.name)
-        .chain(&project.aliases)
-        .any(|n| {
-            names::said(&words, n)
-                .iter()
-                .any(|h| h.how >= names::How::Sounds && h.at == (0..words.words.len()))
-        })
+    names::said(&words, &project.name)
+        .iter()
+        .any(|h| h.how >= names::How::Sounds && h.at == (0..words.words.len()))
 }

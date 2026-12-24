@@ -7,7 +7,7 @@ import type { RefObject } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { duration } from '../motion/timing.ts';
 import { Key } from '../kit/key.tsx';
-import { ZOOM } from './board-view.ts';
+import { BAR, barStop, fromBar, percent, toBar } from './board-scale.ts';
 
 const lastSurface = new WeakMap<Element, Element>();
 const surfaceAt = (target: Element) => target.closest('.person-sketch,.pb-workspace,.scratch-paper');
@@ -32,11 +32,6 @@ export function historySurface(target: Element | null) {
   if (surface instanceof Element && surface.isConnected && surface.getClientRects().length &&
       !surface.closest('[inert],[hidden]')) return surface;
 }
-
-/** The bar's place for a zoom, on a logarithmic scale between ZOOM.min and ZOOM.max: 0 to 1000. */
-const toBar = (z: number) => Math.round((1000 * Math.log(Math.min(ZOOM.max, Math.max(ZOOM.min, z)) / ZOOM.min)) / Math.log(ZOOM.max / ZOOM.min));
-const fromBar = (v: number) => ZOOM.min * Math.pow(ZOOM.max / ZOOM.min, v / 1000);
-export const percent = (z: number) => Math.round(z * 100) + '%';
 
 /** Shows a situational control while its gesture runs and `--t-linger` after it, and for as long as the pointer or
  *  the keyboard is on the control. Hidden, the control takes no pointer events and no keyboard. */
@@ -85,7 +80,7 @@ export function ZoomControl({ port, camera, zoomTo, fit }: {
       last = zoom;
       const bar = toBar(zoom), label = percent(zoom);
       slider.current!.value = String(bar);
-      slider.current!.style.setProperty('--stop', bar / 10 + '%');
+      slider.current!.style.setProperty('--stop', barStop(bar));
       slider.current!.setAttribute('aria-valuetext', label);
       value.current!.value = label;
     };
@@ -99,8 +94,8 @@ export function ZoomControl({ port, camera, zoomTo, fit }: {
       onPointerEnter={() => hold('pointer', true)} onPointerLeave={() => hold('pointer', false)}
       onFocusIn={() => hold('focus', true)}
       onFocusOut={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && hold('focus', false)}>
-      <input ref={slider} class="zoom-bar" type="range" min={0} max={1000} step={1} value={toBar(z)} aria-label="Zoom"
-        aria-valuetext={percent(z)} style={{ '--stop': toBar(z) / 10 + '%' }}
+      <input ref={slider} class="zoom-bar" type="range" min={BAR.min} max={BAR.max} step={1} value={toBar(z)} aria-label="Zoom"
+        aria-valuetext={percent(z)} style={{ '--stop': barStop(toBar(z)) }}
         onInput={(e) => zoomTo(fromBar(Number(e.currentTarget.value)))} />
       <output ref={value} class="zoom-value"/>
       <Key cap="F" title="Fit board (F)" aria-label="Fit board" aria-keyshortcuts="F" onClick={fit}>Fit</Key>

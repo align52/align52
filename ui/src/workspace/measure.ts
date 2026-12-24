@@ -1,5 +1,6 @@
 // Measurements the debug channel runs in a live terminal (host/scripts/measure.sh): the time
 // from a key's bytes leaving the page to its echo drawn, and the rate of a burst of output.
+import { options } from 'preact';
 import { engines } from './terminal.ts';
 
 const frame = () => new Promise<number>((ok) => requestAnimationFrame(() => ok(performance.now())));
@@ -57,3 +58,7 @@ export async function burst(id: string, bytes = 1_300_000) {
   const ms = (await frame()) - t0;
   return { ms: Math.round(ms), mbps: Math.round((bytes / 1e6 / (ms / 1000)) * 10) / 10, lines: Math.round(bytes / 77), gaps: e.gaps };
 }
+
+// Let a fixture count actual Preact render calls, including components whose
+// output did not change. No hook or instrumentation in ordinary windows.
+(window as Window & { __measureRenders?: (hooks: typeof options) => void }).__measureRenders?.(options);

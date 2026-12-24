@@ -1,0 +1,6 @@
+Usage: pi [options] [prompt]
+
+Options:
+  --model <provider/id>     Model to use for this session
+  --thinking <level>        Thinking level (off, minimal, low, medium, high, xhigh)
+  --list-models             List available models

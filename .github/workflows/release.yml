@@ -91,12 +91,11 @@ jobs:
             echo "::error::Nothing was built, because TEAM_ID in site/install.sh is empty, so this release's Mac line would install nothing; set it to the team that signs Align52."
             exit 1
           }
-      # The site published with this release shows the app it is: its pictures are made from these sources.
-      - name: The site's pictures show this app
+      - name: The site assets and UI inputs match the reviewed snapshot
         if: (github.event_name == 'push' && github.ref_type == 'tag')
         run: |
           node scripts/verify-pages.cjs --fresh --stamp || {
-            echo "::error::Nothing was built, because the site's pictures of the app are older than the app; run scripts/render-site.cjs on a Mac, commit the pictures, and tag again."
+            echo "::error::Nothing was built, because the UI or site assets changed. Review the scenes, run node scripts/render-site.cjs, commit the updates and tag again."
             exit 1
           }
       - id: plan
@@ -130,9 +129,15 @@ jobs:
           echo "pub=$(cat "$RUNNER_TEMP/dry.key.pub")" >> "$GITHUB_OUTPUT"
           rm "$RUNNER_TEMP/dry.key" "$RUNNER_TEMP/dry.key.pub"
 
+  linux:
+    needs: plan
+    uses: ./.github/workflows/remote-linux.yml
+    with:
+      version: ${{ needs.plan.outputs.version }}
+
   mac:
     name: Mac (Apple silicon)
-    needs: plan
+    needs: [plan, linux]
     runs-on: macos-26
     timeout-minutes: 120
     env:
@@ -142,6 +147,10 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: remote-linux
+          path: build/remote-linux
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -275,7 +284,7 @@ jobs:
 
   windows:
     name: Windows (x64, not code-signed)
-    needs: plan
+    needs: [plan, linux]
     runs-on: windows-latest
     timeout-minutes: 90
     env:
@@ -284,6 +293,10 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: remote-linux
+          path: build/remote-linux
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -303,7 +316,7 @@ jobs:
           $setup = Get-ChildItem host/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe | Select-Object -First 1
           $listing = & 7z l $setup.FullName
           $listing | Out-String | Write-Host
-          foreach ($want in @('align52-app.exe', 'align52.exe', 'conpty.dll', 'OpenConsole.exe', 'Align52-LICENSE.txt')) {
+          foreach ($want in @('align52-app.exe', 'align52.exe', 'conpty.dll', 'OpenConsole.exe', 'Align52-LICENSE.txt', 'align52-aarch64-unknown-linux-musl.gz', 'align52-x86_64-unknown-linux-musl.gz', 'remote-linux\manifest.json')) {
             if (-not ($listing | Select-String -SimpleMatch $want)) { throw "the installer has no $want" }
           }
       - name: Sign the installer for the updater, and gather what is published
@@ -348,6 +361,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
+          pattern: '{mac,windows}'
           path: release
           merge-multiple: true
       - name: The updater's feed, every signature checked against the key the app is built with

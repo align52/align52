@@ -10,6 +10,7 @@ use std::process::ExitCode;
 
 const COMMAND_HELP: &[(&str, &str)] = &[
     ("show", roles::pages::SHOW),
+    ("chosen", roles::pages::CHOSEN),
     ("built", roles::pages::BUILT),
     ("read", roles::pages::READ),
     ("still-true", roles::pages::STILL),
@@ -23,6 +24,10 @@ fn main() -> ExitCode {
     #[cfg(feature = "fixtures")]
     if program.as_deref().is_some_and(roles::fixture::named) {
         return roles::fixture::run(args.collect());
+    }
+    // A stand-in opener is this file named `xdg-open`, `wslview`, …: only an environment has them.
+    if let Some(standin) = program.as_deref().and_then(roles::opener::named) {
+        return roles::opener::run(standin, args.collect());
     }
     // A shim is this file named `claude`, `codex`, …
     if let Some(rules) = program.as_deref().and_then(shim::named) {
@@ -40,7 +45,31 @@ fn main() -> ExitCode {
             println!("{help}");
         }
         println!("{}", roles::pages::HELP_NOTE);
+        // After the page commands' note, which is theirs alone.
+        println!("{}", roles::sandbox::HELP);
+        println!("{}", roles::sandbox::DIFF_HELP);
+        if roles::pages::should_teach()
+            && let Some(line) = roles::pages::teach_help_line()
+        {
+            eprintln!("{line}");
+        }
         return ExitCode::SUCCESS;
+    }
+    if role == Some("help") && args.len() == 1 {
+        let topic = args
+            .next()
+            .and_then(|arg| arg.into_string().ok())
+            .unwrap_or_default();
+        if let Some(text) = align52_core::project_guide::help_topic(&topic) {
+            print!("{text}");
+            return ExitCode::SUCCESS;
+        }
+        let _ = writeln!(
+            io::stderr(),
+            "align52: unknown help topic. Choose one of: {}",
+            align52_core::project_guide::HELP_TOPICS.join(", ")
+        );
+        return ExitCode::from(roles::USAGE);
     }
     if args.len() == 1
         && args.peek().is_some_and(|arg| arg == "--help")
@@ -52,22 +81,46 @@ fn main() -> ExitCode {
     let result = match role {
         #[cfg(unix)]
         Some("terminal-owner") => return align52_core::terminal_owner::run(args),
+        #[cfg(unix)]
+        Some("open") => match args.collect::<Vec<_>>().as_slice() {
+            [] => align52_core::remote::open_cli(".".into()),
+            [folder] => align52_core::remote::open_cli(folder.into()),
+            _ => Err("Choose one remote folder to open.".into()),
+        },
         Some("serve") => serve(args),
+        Some("sandbox-watch-v5") => match args.collect::<Vec<_>>().as_slice() {
+            [data, id] => id
+                .to_str()
+                .and_then(|v| v.parse().ok())
+                .ok_or_else(|| "Choose a sandbox.".to_owned())
+                .and_then(|id| align52_core::sandbox::watch(std::path::Path::new(data), id)),
+            _ => Err("Choose a sandbox and its data folder.".into()),
+        },
+        #[cfg(unix)]
+        Some("proxy") => match args.collect::<Vec<_>>().as_slice() {
+            [flag, data, mux] if flag == "--data" && mux == "--mux" => {
+                align52_core::proxy::run(data.into()).map_err(|e| e.to_string())
+            }
+            _ => Err("proxy needs --data <folder> --mux".into()),
+        },
+        #[cfg(unix)]
+        Some("sandbox-proxy") => align52_core::sandbox::proxy::run_cli(args.collect()),
         #[cfg(feature = "fixtures")]
         Some("fixture-terminal") => align52_core::fixture_terminal(args),
         Some("event") => return roles::event(args.collect()),
         Some("hook") => return roles::hook(args.collect()),
-        Some(role @ ("show" | "built" | "read" | "still-true" | "bin" | "note")) => {
+        Some(role @ ("show" | "chosen" | "built" | "read" | "still-true" | "bin" | "note")) => {
             return roles::pages::run(role, args.collect());
         }
         Some("preview") => return roles::preview(args.collect()),
+        Some("sandbox") => return roles::sandbox::run(args.collect()),
         Some("move-data") => return move_data(args),
         #[cfg(feature = "fixtures")]
         Some("fixture-agent") => return roles::fixture::run(args.collect()),
         _ => {
             let _ = writeln!(
                 io::stderr(),
-                "align52: Choose show, built, read, still-true, bin or note."
+                "align52: Choose show, chosen, built, read, still-true, bin or note."
             );
             return ExitCode::from(roles::USAGE);
         }

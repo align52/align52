@@ -9,7 +9,7 @@ Add-Type -Namespace Align52 -Name Sound -MemberDefinition @'
 public static bool Beep() { int on = 0; SystemParametersInfo(1, 0, ref on, 0); return on != 0; }
 public static void Beep(bool on) { int none = 0; SystemParametersInfo(2, on ? 1u : 0u, ref none, 0); }
 '@
-$soundsRoot = if ($Root) { $Root } elseif ($env:ALIGN52_WIN_ROOT) { $env:ALIGN52_WIN_ROOT } else { 'C:\align52' }
+$soundsRoot = if ($Root) { $Root } elseif ($env:ALIGN52_WIN_ROOT) { $env:ALIGN52_WIN_ROOT } else { 'C:\test-work' }
 $sounds = "$soundsRoot\desktop-rounds\sounds-off.json"
 function Sounds-Off {
     if (Test-Path $sounds) { $null = Sounds-On }

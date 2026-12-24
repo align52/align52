@@ -8,10 +8,10 @@ mod common;
 use align52_core::client::Client;
 use align52_proto::call::{self, Call, Code, Error};
 use align52_proto::{
-    AnswerQuestion, Ask, Capture, Change, Control, DeviceId, Empty, Event as Said, FixtureRecords,
-    Frame, HEADER, Identity, Layout, LayoutPatch, MAX_FRAME, MAX_LINE, MAX_POINTS, MAX_TEXT, Place,
-    Project, ProjectId, ProjectKind, ProjectPatch, Put, PutTarget, QuestionKind, Response,
-    ResultId, Route, Rows, Set, Stroke, Subscribe, Thought, ThoughtId, encode_control, json_len,
+    Ask, Capture, Change, Control, DeviceId, Empty, Event as Said, FixtureRecords, Frame, HEADER,
+    Identity, Layout, LayoutPatch, MAX_FRAME, MAX_LINE, MAX_POINTS, MAX_TEXT, Place, Project,
+    ProjectId, ProjectKind, ProjectPatch, Put, PutTarget, ResultId, Route, Rows, Set, Stroke,
+    Subscribe, Thought, ThoughtId, encode_control, json_len,
 };
 use common::*;
 use serde_json::Value;
@@ -33,11 +33,6 @@ fn escaped(n: usize) -> String {
     "\u{1}".repeat(control) + &"x".repeat(n - 2 - control * 6)
 }
 
-/// Choices of exactly `n` bytes of JSON together.
-fn choices(n: usize) -> Vec<String> {
-    vec!["Yes".into(), text(n - 8)]
-}
-
 /// The most points, each its own stroke at the longest a number is written.
 fn strokes() -> Vec<Stroke> {
     vec![vec![[-2.2250738585072014e-308; 2]]; MAX_POINTS]
@@ -46,11 +41,7 @@ fn strokes() -> Vec<Stroke> {
 fn largest_ask(request: &str) -> Ask {
     Ask {
         request: request.into(),
-        kind: QuestionKind::Choice {
-            choices: choices(MAX_LINE),
-        },
         prompt: escaped(MAX_LINE),
-        detail: Some(escaped(MAX_TEXT)),
         source: None,
     }
 }
@@ -144,58 +135,27 @@ fn no_write_stores_a_row_larger_than_a_chunk_as_it_would_be_sent() {
 }
 
 #[test]
-fn the_largest_question_and_answer_are_taken_whole_and_larger_ones_refused() {
+fn the_largest_question_is_taken_whole_and_larger_ones_refused() {
     let mut s = Scene::new("limit-question");
     let (_, _, mut agent) = s.launch("Fix the failing build");
     let mut other = s.core.watch();
     let largest = largest_ask("largest");
-    let overs = [
-        Ask {
-            prompt: text(MAX_LINE + 1),
-            ..largest.clone()
-        },
-        Ask {
-            detail: Some(text(MAX_TEXT + 1)),
-            ..largest.clone()
-        },
-        Ask {
-            kind: QuestionKind::Choice {
-                choices: choices(MAX_LINE + 1),
-            },
-            ..largest.clone()
-        },
-    ];
-    // Asked to wait on the core, or reported as asked in the terminal.
-    for over in overs {
-        refused(&mut s, &mut other, |_| {
-            agent.ask_now(over.clone()).unwrap_err()
-        });
-        let said = Said::Question { question: over };
-        refused(&mut s, &mut other, |_| agent.try_say(said).unwrap_err());
-    }
+    let over = Ask {
+        prompt: text(MAX_LINE + 1),
+        ..largest.clone()
+    };
+    let said = Said::Question { question: over };
+    refused(&mut s, &mut other, |_| agent.try_say(said).unwrap_err());
 
     agent.ask_with(largest.clone());
     let q = s.shown();
     other.sync();
     let row = other.model.question(q);
-    assert_eq!((&row.kind, &row.prompt), (&largest.kind, &largest.prompt));
-    assert_eq!(row.detail, largest.detail);
+    assert_eq!(row.prompt, largest.prompt);
 
-    let answer = |text| AnswerQuestion {
-        id: q,
-        response: Response::Text { text },
-    };
-    let over = answer(text(MAX_TEXT + 1));
-    refused(&mut s, &mut other, |s| {
-        s.w.refused::<call::QuestionAnswer>(&over)
-    });
-
-    let at = answer(escaped(MAX_TEXT));
-    s.w.ok::<call::QuestionAnswer>(&at);
-    assert_eq!(agent.reply("largest").unwrap().response, at.response);
+    agent.say(Said::Continued);
     other.sync();
-    let stored = other.model.question(q).answer.as_ref().unwrap();
-    assert_eq!(stored.response, at.response);
+    assert!(other.model.question(q).answered.is_some());
     let fresh = s.core.watch();
     other.sync();
     assert_eq!(fresh.model, other.model);
@@ -285,9 +245,10 @@ fn the_largest_row_of_every_collection_goes_out_in_a_snapshot_and_a_change() {
         folder: escaped(MAX_LINE),
         kind: ProjectKind::Folder,
         color: String::new(),
-        aliases: Vec::new(),
         git: false,
         isolate: align52_proto::Isolate::Never,
+        sandbox_images: Vec::new(),
+        sandbox_network: None,
         open: true,
         available: true,
     };
@@ -302,8 +263,8 @@ fn the_largest_row_of_every_collection_goes_out_in_a_snapshot_and_a_change() {
     let patch = ProjectPatch {
         name: Some(escaped(MAX_LINE)),
         color: Some(escaped(MAX_LINE)),
-        aliases: Some(vec![escaped(MAX_LINE - 2)]),
         isolate: None,
+        ..ProjectPatch::default()
     };
     put(&mut s, PutTarget::Projects { id: p, patch }).unwrap();
     // The largest layout `put` takes; its last accepted write stays.
@@ -358,7 +319,7 @@ fn the_largest_row_of_every_collection_goes_out_in_a_snapshot_and_a_change() {
     drain(&mut first, &mut seen);
 
     // The largest session: the longest folder, every activity line at its
-    // longest, the longest error; the largest question, answer and result.
+    // longest, the longest error; the largest question and result.
     let session = s.w.model.thought(a).session_id.unwrap();
     let mut agent = s.agent(session);
     agent.ready();
@@ -371,14 +332,7 @@ fn the_largest_row_of_every_collection_goes_out_in_a_snapshot_and_a_change() {
     drain(&mut first, &mut seen);
     agent.ask_with(largest_ask("largest"));
     let q = s.shown();
-    let answer = AnswerQuestion {
-        id: q,
-        response: Response::Text {
-            text: escaped(MAX_TEXT),
-        },
-    };
-    s.w.ok::<call::QuestionAnswer>(&answer);
-    agent.reply("largest").unwrap();
+    agent.say(Said::Continued);
     agent.finish(&("\u{1}".repeat(300) + "\nand the rest"));
     agent.say(Said::TurnStarted {
         prompt: Some(escaped(MAX_TEXT)),

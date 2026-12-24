@@ -8,6 +8,8 @@ import { nextFrame } from '../frame.ts';
 import { duration } from '../motion/timing.ts';
 import { middle } from '../way.ts';
 import { Mark } from './mark.tsx';
+import { Key } from './key.tsx';
+import { I } from '../ui.tsx';
 import { Name } from './name.tsx';
 import { ChangedSign, StateSign, type PageState } from './state.tsx';
 
@@ -24,6 +26,10 @@ export interface PageFacts {
   dateTime?: string;
   changed?: boolean;
   fileCount?: number;
+  /** Optional live count of marked and open parts (only when a page has answerable parts). */
+  tally?: ComponentChildren;
+  /** String key whose change triggers head layout re-measurement when `tally` updates. */
+  tallyKey?: string;
   actions?: ComponentChildren;
 }
 
@@ -35,6 +41,8 @@ export interface PageSection {
 }
 
 export interface PageTabFacts {
+  publishing?: boolean;
+  readOnly?: boolean;
   title: string;
   /** Full copyable qualified address (`area/page`, `page`, or `…/piece`). */
   name: string;
@@ -54,6 +62,10 @@ export interface PageTabFacts {
   dateTime?: string;
   changed?: boolean;
   fileCount?: number;
+  /** Optional live count of marked and open parts (only when a page has answerable parts). */
+  tally?: ComponentChildren;
+  /** String key whose change triggers head layout re-measurement when `tally` updates. */
+  tallyKey?: string;
   actions?: ComponentChildren;
   onArea?: (area: string) => void;
   onJump?: (piece: string) => void;
@@ -115,12 +127,6 @@ const Chevron = () => (
   </svg>
 );
 
-const DownChevron = () => (
-  <svg class="kit-crumb-down" viewBox="0 0 16 16" aria-hidden="true">
-    <path d="M4.25 6.25L8 10l3.75-3.75" />
-  </svg>
-);
-
 export function PageHeader({ title, name, state, maker, by, date, dateTime, changed, fileCount, actions, onCopy }: PageFacts & { onCopy?: (name: string) => void | Promise<void> }) {
   return (
     <header class="kit-head kit-pane-head">
@@ -136,7 +142,7 @@ export function PageHeader({ title, name, state, maker, by, date, dateTime, chan
 
 /** Quiet one-line header for a page opened inside a workspace tab (the tab already holds the title and close control). */
 export function PageTabHead({
-  name, pageAddress, area: explicitArea, piece, pieceLabel, sections = [], state, by, date, dateTime, changed, fileCount, actions, onArea, onJump, onCopy,
+  name, title, publishing, readOnly, pageAddress, area: explicitArea, piece, pieceLabel, sections = [], state, by, date, dateTime, changed, fileCount, tally, tallyKey, actions, onArea, onJump, onCopy,
 }: PageTabFacts) {
   const headRef = useRef<HTMLElement>(null);
   const factsRef = useRef<HTMLDivElement>(null);
@@ -181,8 +187,9 @@ export function PageTabHead({
     const sync = nextFrame(measure);
     const observer = new ResizeObserver(sync);
     observer.observe(head);
+    if (actionsRef.current) observer.observe(actionsRef.current);
     return () => { sync.cancel(); observer.disconnect(); };
-  }, [split.area, split.page, rawPiece, Boolean(actions), changed, fileCount, by, date]);
+  }, [split.area, split.page, rawPiece, Boolean(actions), changed, fileCount, by, date, tallyKey, publishing, readOnly, title]);
 
   const closeMenu = () => {
     const menu = menuRef.current;
@@ -240,7 +247,7 @@ export function PageTabHead({
   };
 
   const shown = fitBreadcrumb(
-    { area: split.area, page: split.page, piece: rawPiece },
+    { area: split.area, page: publishing ? title : split.page, piece: rawPiece },
     fit.crumbRoom,
     hasSectionMenu,
   );
@@ -248,7 +255,7 @@ export function PageTabHead({
   return (
     <header
       ref={headRef}
-      class="kit-tab-head"
+      class="kit-tab-head" data-publishing={publishing || undefined}
       data-wrap-actions={fit.wrapActions ? '' : undefined}
       data-wrap-facts={fit.wrapFacts ? '' : undefined}
     >
@@ -257,16 +264,16 @@ export function PageTabHead({
           {split.area && (
             <>
               {onArea ? (
-                <button type="button" class="kit-crumb-link" aria-label={`Show ${split.area} on board`} onClick={() => onArea(split.area!)}>
+                <Key rank="quiet" type="button" class="kit-crumb-link" aria-label={`Show ${split.area} on board`} onClick={() => onArea(split.area!)}>
                   <span>{shown.area}</span>
-                </button>
+                </Key>
               ) : (
                 <span class="kit-crumb-area">{shown.area}</span>
               )}
               <Chevron />
             </>
           )}
-          <button
+          <Key rank="quiet"
             type="button"
             class="kit-crumb-copy"
             data-copied={copied ? '' : undefined}
@@ -274,17 +281,13 @@ export function PageTabHead({
             onClick={() => void copy()}
           >
             <span class="kit-crumb-page">{shown.page}</span>
-            <svg viewBox="0 0 16 16" aria-hidden="true">
-              {copied
-                ? <path d="M3.25 8.25l3 3 6.5-6.5" />
-                : <><rect x="5.75" y="5.75" width="7.5" height="7.5" rx="1.75" /><path d="M10.25 3.25v-.5h-7.5v7.5h.5" /></>}
-            </svg>
-          </button>
+            <I n={copied ? "check" : "copy"}/>
+          </Key>
           {rawPiece && (
             <>
               <Chevron />
               {hasSectionMenu ? (
-                <button
+                <Key rank="quiet"
                   ref={triggerRef}
                   type="button"
                   class="kit-crumb-section"
@@ -294,8 +297,8 @@ export function PageTabHead({
                   onClick={toggleMenu}
                 >
                   <span>{shown.piece}</span>
-                  <DownChevron />
-                </button>
+                  <I n="chev-down" />
+                </Key>
               ) : (
                 <span class="kit-crumb-piece">{shown.piece}</span>
               )}
@@ -303,10 +306,10 @@ export function PageTabHead({
           )}
         </nav>
         <div ref={factsRef} class="kit-head-facts">
-          <StateSign state={state} word />
+          {readOnly ? <span>Read only</span> : <StateSign state={state} word />}
           {changed && <ChangedSign count={fileCount} />}
-          <span>{by}</span>
-          <time dateTime={dateTime}>{date}</time>
+          {!publishing && <><span>{by}</span><time dateTime={dateTime}>{date}</time></>}
+          {tally}
         </div>
       </div>
       {actions && <div ref={actionsRef} class="kit-pane-actions">{actions}</div>}
@@ -318,7 +321,8 @@ export function PageTabHead({
               <button
                 key={section.piece}
                 type="button"
-                role="menuitem"
+                role="menuitemradio"
+                aria-checked={active}
                 class="kit-section-item"
                 data-active={active ? '' : undefined}
                 onClick={() => {

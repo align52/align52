@@ -1,6 +1,6 @@
 import { h } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { DitherField, Key } from '../../kit/index.ts';
+import { DitherField, Field, Key } from '../../kit/index.ts';
 import { keepStep } from '../../workspace/pad-store.ts';
 import { DrawingBar } from '../../workspace/drawing-bar.tsx';
 import { clickShape, dragShape, penShortcut, strokeWidth, type PenTool } from '../../workspace/shapes.tsx';
@@ -122,11 +122,11 @@ export function SketchDialog({project,paper,caller,close}: {project:string;paper
     <div class="kit-sketch-edits"><Key rank={tool==='Eraser'?'ordinary':'quiet'} aria-pressed={tool==='Eraser'} onClick={()=>choose('Eraser')}>Eraser</Key>
       <Key disabled={!history.current.length || busy} onClick={undo}>Undo</Key>
       <Key rank="quiet" disabled={!marks.length || busy} onClick={()=>{keepStep(history.current,marks);replace([]);}}>Clear</Key></div>
-    {label && <form class="kit-sketch-label" onSubmit={e=>{e.preventDefault();addLabel();}}><input autoFocus aria-label="Sketch text" value={label.text}
-      onInput={e=>setLabel({...label,text:e.currentTarget.value})}/><Key type="submit">Add text</Key></form>}
+    {label && <form class="kit-sketch-label" onSubmit={e=>{e.preventDefault();addLabel();}}><Field autoFocus hint="Sketch text" placeholder="Text" value={label.text}
+      onInput={text=>setLabel({...label,text})}/><Key type="submit">Add text</Key></form>}
     <svg ref={svg} aria-label="Drawing canvas" viewBox={[bounds.x,bounds.y,bounds.w,bounds.h].join(' ')}
       fill="none" stroke-linecap="round" stroke-linejoin="round"
-      onPointerDown={e=>{if (busy || e.button || ink.current) return; e.currentTarget.setPointerCapture(e.pointerId);
+      onPointerDown={e=>{if (busy || e.button || ink.current) return; if (tool==='text') e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId);
         ink.current={id:e.pointerId,points:[],before:current.current};trace(e); if (tool==='text') ink.current=null;}}
       onPointerMove={trace} onPointerUp={e=>{const held=ink.current;if (held?.id!==e.pointerId) return;
         if (held.before!==current.current) keepStep(history.current,held.before); ink.current=null;draw([...current.current]);}}

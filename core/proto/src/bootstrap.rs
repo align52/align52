@@ -112,6 +112,11 @@ pub struct Welcome {
     pub identity: Identity,
     /// Names rather than typed calls: a newer core lists calls this crate does not know.
     pub calls: Vec<String>,
+    /// Set when the core could not unpack its data-folder board kit at startup;
+    /// omitted in the normal case so wire frames stay unchanged.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub kit_unavailable: bool,
 }
 
 /// Who the core took the connection to be.

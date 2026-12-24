@@ -13,7 +13,7 @@ use super::*;
 use align52_proto::{
     Change, Collection, Joined, LinesFrom, NowState, ProjectUsage, QuestionSource, QuestionState,
     SessionId, SessionState, Set, SubAgentSpent, TurnWrite, UsageLines, UsageNow, UsagePart,
-    UsageShare, UsageSpent, WaitSource, WriteCoverage,
+    UsageShare, UsageSpan, UsageSpent, WaitSource, WriteCoverage,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
@@ -318,11 +318,28 @@ fn gathered(root: &Path, head: Option<String>, now: u64) -> (Facts, Git) {
         ..Facts::default()
     };
     let cutoff = now.saturating_sub(KEEP);
-    if let Ok(index) = crate::plan::with_lock(root, crate::plan::pages::index) {
-        for area in index.areas {
-            facts.parts.push((area.clone(), area));
+    if let Ok((pages, lines)) = crate::plan::with_lock(root, crate::plan::pages::statistics) {
+        let areas: BTreeSet<_> = pages.iter().filter_map(|p| p.area.as_ref()).collect();
+        for area in areas {
+            facts.parts.push((area.clone(), area.clone()));
         }
-        for page in index.pages {
+        // Retention moves even on a quiet project. Use filename time to
+        // select records as before, and the recorded time for their order.
+        facts.writes = lines
+            .into_iter()
+            .filter(|l| l.time >= cutoff)
+            .map(|line| Write {
+                when: line.when.unwrap_or(line.time),
+                page: line.tool == "Page",
+                who: line.who,
+                session: line.session,
+                terminal: line.terminal,
+                agent_session: None,
+                place: line.place,
+            })
+            .collect();
+        facts.writes.sort_by_key(|w| w.when);
+        for page in pages {
             let at = crate::plan::pages::key(&page);
             for anchor in &page.anchors {
                 facts.owners.insert(anchor.path.clone(), at.clone());
@@ -333,7 +350,6 @@ fn gathered(root: &Path, head: Option<String>, now: u64) -> (Facts, Git) {
             facts.names.insert(at, page.title);
         }
     }
-    facts.writes = record(root, cutoff);
 
     let git = git(
         root,
@@ -344,70 +360,6 @@ fn gathered(root: &Path, head: Option<String>, now: u64) -> (Facts, Git) {
         facts.no_lines = Some(why.clone());
     }
     (facts, git)
-}
-
-/// The lines of agents in the project's record since `cutoff`. Only the
-/// time, the writer, its session and terminal and the place are read.
-fn record(root: &Path, cutoff: u64) -> Vec<Write> {
-    #[derive(Deserialize)]
-    struct Line {
-        #[serde(default)]
-        when: Option<u64>,
-        #[serde(default)]
-        who: String,
-        #[serde(default)]
-        session: Option<SessionId>,
-        #[serde(default)]
-        terminal: Option<TerminalId>,
-        #[serde(default)]
-        place: String,
-        #[serde(default)]
-        tool: String,
-    }
-    let Ok(dir) = std::fs::read_dir(root.join(".align52/project/record")) else {
-        return vec![];
-    };
-    let mut out = vec![];
-    for e in dir.flatten() {
-        let name = e.file_name();
-        let Some(stem) = name.to_str().and_then(|n| n.strip_suffix(".jsonl")) else {
-            continue;
-        };
-        // A line's file is named by its time.
-        let Some(ms) = stem.split('-').next().and_then(|t| t.parse::<u64>().ok()) else {
-            continue;
-        };
-        if ms < cutoff {
-            continue;
-        }
-        let Ok(raw) = std::fs::read_to_string(e.path()) else {
-            continue;
-        };
-        let Ok(line) = serde_json::from_str::<Line>(raw.lines().next().unwrap_or_default()) else {
-            continue;
-        };
-        // The person's, the helper's and an unnamed writer's lines are no
-        // agent's; a run's line says that a run ended, not what it wrote.
-        if matches!(
-            line.who.as_str(),
-            "" | "you" | "helper" | "outside" | "external"
-        ) || line.tool == "Run"
-            || line.place.is_empty()
-        {
-            continue;
-        }
-        out.push(Write {
-            when: line.when.unwrap_or(ms),
-            page: line.tool == "Page",
-            who: line.who,
-            session: line.session,
-            terminal: line.terminal,
-            agent_session: None,
-            place: line.place,
-        });
-    }
-    out.sort_by_key(|w| w.when);
-    out
 }
 
 fn run_git(root: &Path, args: &[&str]) -> Result<std::process::Output, String> {
@@ -703,9 +655,74 @@ pub(crate) struct Read<'a> {
     pub now: Time,
     pub period: (u64, u64),
     pub day: (u64, u64),
+    pub today: (u64, u64),
     pub project: Option<ProjectId>,
     pub turns: &'a [crate::store::UsageTurnRow],
     pub sessions: &'a HashMap<(String, String), UsageSession>,
+}
+
+/// Today's working spans of one live session from its turns; `open_start`
+/// begins an in-progress turn whose `end` is `None`.
+fn live_spans(
+    turns: &[(String, UsageTurn)],
+    today: (u64, u64),
+    open_start: Option<u64>,
+) -> Vec<UsageSpan> {
+    let mut joined: HashMap<&str, (u64, u64)> = HashMap::new();
+    for (key, t) in turns {
+        let whole = key.rsplit_once('@').map_or(key.as_str(), |(k, _)| k);
+        let (start, end) = (t.time.get(), t.end.get().max(t.time.get()));
+        joined
+            .entry(whole)
+            .and_modify(|(s, e)| {
+                *s = (*s).min(start);
+                *e = (*e).max(end);
+            })
+            .or_insert((start, end));
+    }
+    let mut clipped: Vec<(u64, u64)> = joined
+        .into_values()
+        .filter(|(s, e)| *e >= today.0 && *s < today.1)
+        .map(|(s, e)| (s.max(today.0), e.min(today.1)))
+        .collect();
+    clipped.sort_unstable();
+    let mut merged: Vec<(u64, u64)> = Vec::new();
+    for (s, e) in clipped {
+        if let Some(last) = merged.last_mut()
+            && s <= last.1
+        {
+            last.1 = last.1.max(e);
+        } else {
+            merged.push((s, e));
+        }
+    }
+    let mut spans: Vec<UsageSpan> = merged
+        .into_iter()
+        .map(|(s, e)| UsageSpan {
+            start: Time::new(s).unwrap_or(Time::ZERO),
+            end: Some(Time::new(e).unwrap_or(Time::ZERO)),
+        })
+        .collect();
+    if let Some(open) = open_start {
+        let open = open.max(today.0);
+        if let Some(idx) = spans
+            .iter()
+            .position(|sp| sp.end.is_some_and(|e| e.get() >= open))
+        {
+            let start = spans[idx].start.get().min(open);
+            spans.truncate(idx);
+            spans.push(UsageSpan {
+                start: Time::new(start).unwrap_or(Time::ZERO),
+                end: None,
+            });
+        } else {
+            spans.push(UsageSpan {
+                start: Time::new(open).unwrap_or(Time::ZERO),
+                end: None,
+            });
+        }
+    }
+    spans
 }
 
 pub(crate) struct Found {
@@ -850,7 +867,41 @@ pub(crate) fn read(
         };
         let usage = match &s.resume {
             Some(own) => tx.usage_session(&s.agent, own).map_err(stored)?,
-            None => None,
+            None => s.terminal_id.and_then(|tid| {
+                r.sessions
+                    .values()
+                    .find(|u| u.agent == s.agent && u.terminal == Some(tid))
+                    .cloned()
+            }),
+        };
+        let own_id = s
+            .resume
+            .as_deref()
+            .or_else(|| usage.as_ref().map(|u| u.session.as_str()));
+        let mut session_turns = match own_id {
+            Some(own) => tx.usage_session_turns(&s.agent, own).map_err(stored)?,
+            None => vec![],
+        };
+        let any_excluded = session_turns
+            .iter()
+            .any(|(_, t)| super::models::excluded_turn(&s.agent, t.model.as_deref()));
+        if any_excluded {
+            session_turns
+                .retain(|(_, t)| !super::models::excluded_turn(&s.agent, t.model.as_deref()));
+        }
+        let (now_tokens, tokens_at) = if any_excluded {
+            let mut total = Tokens::default();
+            let mut last: Option<Time> = None;
+            for (_, t) in &session_turns {
+                total.add(&t.tokens);
+                last = Some(last.map_or(t.end, |l| l.max(t.end)));
+            }
+            (total, last)
+        } else {
+            (
+                usage.as_ref().map(|u| u.tokens.clone()).unwrap_or_default(),
+                usage.as_ref().map(|u| u.last),
+            )
         };
         let seen = (stats.states.get(&s.id))
             .filter(|(state, _)| *state == s.state)
@@ -860,8 +911,15 @@ pub(crate) fn read(
                 .filter(|w| w.session == Some(s.id) && w.end.is_none())
                 .map(|w| w.start)
                 .min(),
-            NowState::Prompt => seen.or(usage.as_ref().map(|u| u.last)),
+            NowState::Prompt => seen.or(tokens_at),
             _ => seen,
+        };
+        let open_start = match state {
+            NowState::Working => Some(seen.unwrap_or(r.now).get()),
+            NowState::Waiting if s.state == SessionState::Working => {
+                Some(seen.or(since).unwrap_or(r.now).get())
+            }
+            _ => None,
         };
 
         now.push(UsageNow {
@@ -873,8 +931,9 @@ pub(crate) fn read(
             state,
 
             since,
-            tokens: usage.as_ref().map(|u| u.tokens.total),
-            tokens_at: usage.as_ref().map(|u| u.last),
+            tokens: now_tokens,
+            tokens_at,
+            spans: live_spans(&session_turns, r.today, open_start),
             worker: s.terminal_id.is_some_and(|t| workers.contains(&t)),
         });
     }
@@ -1356,6 +1415,26 @@ pub(crate) fn fixture(cx: &mut Cx, args: align52_proto::FixtureUsage) -> Result<
         }
         for l in &args.limits {
             tx.usage_put_limits(l).map_err(stored)?;
+            // An account given as signed in now is the one its agent's
+            // folder was last answered to be signed in as.
+            if let Some(account) = l.account.as_ref().filter(|_| l.current) {
+                tx.usage_put_account(&l.agent, &super::folder_key(&l.agent), account)
+                    .map_err(stored)?;
+            }
+            for w in &l.windows {
+                if let LimitState::Used { percent, resets } = w.state {
+                    tx.usage_record_limit_reading(
+                        &l.agent,
+                        l.account.as_ref().map_or("", |a| a.key.as_str()),
+                        w.kind,
+                        &w.name,
+                        w.read.get(),
+                        percent,
+                        resets.map(Time::get),
+                    )
+                    .map_err(stored)?;
+                }
+            }
         }
         for (i, w) in args.waits.iter().enumerate() {
             let wait = Wait {
@@ -1455,6 +1534,7 @@ mod tests {
             tokens: Tokens::default(),
             sub_agents: Tokens::default(),
             agent_cost_usd: None,
+            value_usd: None,
             known: Known::Measured,
             note: None,
             unread: 0,
@@ -1514,5 +1594,74 @@ mod tests {
         drop(tx);
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn live_spans_clips_to_today_merges_overlaps_and_keeps_open_turn_unclosed() {
+        let day0 = 10_000_000u64;
+        let day1 = day0 + DAY;
+        let t = |ms: u64| Time::new(ms).unwrap();
+        let make = |key: &str, start: u64, end: u64| {
+            (
+                key.to_owned(),
+                UsageTurn {
+                    time: t(start),
+                    end: t(end),
+                    model: None,
+                    sub_agent: false,
+                    tokens: Tokens::default(),
+                    writes: vec![],
+                },
+            )
+        };
+        let turns = vec![
+            // Yesterday only: excluded.
+            make("old|m@0", day0 - 50_000, day0 - 10_000),
+            // Spans midnight into today: clipped to day0.
+            make("cross|m@1", day0 - 5_000, day0 + 3_000),
+            // Two 15-min parts of one turn + overlapping sub-agent turn: merged into one span.
+            make("p1|m@2", day0 + 20_000, day0 + 30_000),
+            make("p1|m@3", day0 + 31_000, day0 + 40_000),
+            make("sub:p1|m@2", day0 + 25_000, day0 + 35_000),
+        ];
+        let closed = live_spans(&turns, (day0, day1), None);
+        assert_eq!(
+            closed,
+            vec![
+                UsageSpan {
+                    start: t(day0),
+                    end: Some(t(day0 + 3_000)),
+                },
+                UsageSpan {
+                    start: t(day0 + 20_000),
+                    end: Some(t(day0 + 40_000)),
+                },
+            ]
+        );
+        // Open turn starting after the last finished turn appends an unclosed span.
+        let open = live_spans(&turns, (day0, day1), Some(day0 + 60_000));
+        assert_eq!(open.len(), 3);
+        assert_eq!(
+            open[2],
+            UsageSpan {
+                start: t(day0 + 60_000),
+                end: None,
+            }
+        );
+        // Open turn overlapping an already-recorded in-progress turn uncloses it cleanly.
+        let in_progress = live_spans(&turns, (day0, day1), Some(day0 + 18_000));
+        assert_eq!(
+            in_progress,
+            vec![
+                UsageSpan {
+                    start: t(day0),
+                    end: Some(t(day0 + 3_000)),
+                },
+                UsageSpan {
+                    start: t(day0 + 18_000),
+                    end: None,
+                },
+            ]
+        );
     }
 }

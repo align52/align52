@@ -54,6 +54,8 @@ pub const APP_KEYS: &[AppKey] = &[
         "Open the plan beside the terminal",
         true,
     ),
+    app("next-machine", "⌘J", "Next machine", true),
+    app("previous-machine", "⇧⌘J", "Previous machine", true),
     app("preview", "⌘P", "Switch between terminal and preview", true),
     app("reload-preview", "⌘R", "Reload preview", true),
     app("bigger", "⌘=", "Increase terminal text size", true),
@@ -61,19 +63,22 @@ pub const APP_KEYS: &[AppKey] = &[
     app("reset", "⌘0", "Reset terminal text size", true),
     app("settings", "⌘,", "Settings", true),
     app("session", "⌘I", "Session details", true),
-    app("section-thoughts", "⌘1", "Tasks in Settings", false),
+    app("section-general", "⌘1", "General in Settings", false),
     app("section-agents", "⌘2", "Agents in Settings", false),
-    app("section-models", "⌘3", "Models in Settings", false),
-    app("section-projects", "⌘4", "Projects in Settings", false),
+    app(
+        "section-environments",
+        "⌘3",
+        "Environments in Settings",
+        false,
+    ),
+    app("section-appearance", "⌘4", "Appearance in Settings", false),
     app("section-voice", "⌘5", "Voice in Settings", false),
-    app("section-appearance", "⌘6", "Appearance in Settings", false),
-    app("section-terminal", "⌘7", "Terminal in Settings", false),
-    app("section-about", "⌘8", "About in Settings", false),
     app("undo", "⌘Z", "Undo", false),
     app("copy", "⌘C", "Copy", false),
     app("paste", "⌘V", "Paste", false),
     app("stop", "⌘⌫", "Stop session", false),
     app("end", "⌘↓", "Go to end of terminal", false),
+    app("start-in-sandbox", "⇧⌘↩", "Start in new sandbox", false),
 ];
 
 /// A key a text field keeps for itself, on each system.
@@ -110,10 +115,12 @@ pub const FIELD_KEYS: &[FieldKey] = &[
 pub const WINDOWS_KEYS: &[(&str, &str)] = &[
     // ⌘D is Ctrl+Shift+D already: the split below it takes the key beside it.
     ("⇧⌘D", "⌃⇧E"),
+    // Control-Shift-J already goes forward. H is the key immediately to its left.
+    ("⇧⌘J", "⌃⇧H"),
     // Start a session with Control-N. Keep the existing pop-out shortcut.
     ("⌘N", "⌃N"),
     ("⇧⌘N", "⌃⇧M"),
-    // ⌘T is Ctrl+Shift+T already: moving a tab to a new window takes L on Windows, leaving B and H free.
+    // ⌘T is Ctrl+Shift+T already: moving a tab to a new window takes L on Windows.
     ("⇧⌘T", "⌃⇧L"),
     // ⌘U is Ctrl+Shift+U already: the plan beside the terminal takes Y, beside U. No command, no text field and no
     // key a person records has Ctrl+Shift+Y, and a terminal's program never receives Control and Shift with a letter.

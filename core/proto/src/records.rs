@@ -88,9 +88,10 @@ pub struct Thought {
     #[serde(default)]
     pub placed: Option<Placed>,
     pub agent: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub local_server: Option<String>,
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub effort: Option<String>,
     pub workdir: Option<Workdir>,
     pub hold_until: Option<Time>,
     pub read: bool,
@@ -186,7 +187,7 @@ words! {
 pub type Stroke = Vec<[f64; 2]>;
 
 words! {
-    pub enum Source { Typed, Voice, Terminal, Generated }
+    pub enum Source { Typed, Voice, Terminal, Generated, Sheet }
 }
 
 words! {
@@ -288,11 +289,25 @@ pub struct Project {
     pub folder: String,
     pub kind: ProjectKind,
     pub color: String,
-    pub aliases: Vec<String>,
     pub git: bool,
     pub isolate: Isolate,
+    /// Container images remembered for this project's sandboxes, most recently used first
+    /// (at most [`crate::MAX_SANDBOX_IMAGES`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
+    pub sandbox_images: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub sandbox_network: Option<crate::SandboxNetwork>,
     pub open: bool,
     pub available: bool,
+}
+
+impl Project {
+    /// Preselected sandbox image for this project: last used, else `debian:bookworm`.
+    pub fn sandbox_image(&self) -> &str {
+        crate::preferred_sandbox_image(&self.sandbox_images)
+    }
 }
 
 words! {
@@ -461,8 +476,6 @@ pub struct Session {
     pub resume: Option<String>,
     pub name: Option<String>,
     pub named_at: Option<Time>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub local_server: Option<String>,
     pub model: Option<String>,
     pub cwd: String,
     pub exit: Option<u32>,
@@ -474,6 +487,11 @@ pub struct Session {
     pub lost: bool,
     /// The last 40 activity lines, oldest first; kept in memory only.
     pub activity: Vec<String>,
+    /// Its agent asked for a sandbox (`session.sandbox`): on the row in the
+    /// one change that says so, never stored and not on the row again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub sandbox_ask: Option<crate::SandboxAsk>,
 }
 
 words! {
@@ -514,7 +532,7 @@ words! {
     pub enum TerminalState { Running, Exited, Lost }
 }
 
-/// Everything except `state` and `answer` is written once.
+/// Everything except `state` and `answered` is written once.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Question {
@@ -524,102 +542,20 @@ pub struct Question {
     pub session_id: Option<SessionId>,
     pub turn: Option<u32>,
     pub source: QuestionSource,
-    #[serde(flatten)]
-    pub kind: QuestionKind,
-    /// Of a router's question (`source: router`): where each of its
-    /// `choices` sends the thought, in their order, a folder or a session
-    /// by its id. None for every other question, and in a row older than
-    /// the field.
-    #[serde(default)]
-    pub places: Option<Vec<crate::args::Place>>,
-    /// Of a router's question: why each of its `choices` is there, in a
-    /// few words ("named in it", "invoices, export"), or empty. None for
-    /// every other question, and in a row older than the field.
-    #[serde(default)]
-    pub notes: Option<Vec<String>>,
-    /// Of a router's question: the new project a model proposed for the
-    /// thought, which the question offers first; none for every other.
-    #[serde(default)]
-    pub create: Option<NewProject>,
-    /// Of a router's question about a follow-up whose session's agent asks
-    /// as it was to start: that question, where it is the agent's own and
-    /// takes free words, which the question offers first to answer with the
-    /// thought's words (`affirm`); none for every other.
+    pub prompt: String,
+    pub state: QuestionState,
+    /// When the agent went on after this question was answered in its terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
-    pub answers: Option<QuestionId>,
-    pub prompt: String,
-    pub detail: Option<String>,
-    pub reply_via: ReplyVia,
-    pub state: QuestionState,
-    pub answer: Option<Answer>,
+    pub answered: Option<Time>,
 }
 
 words! {
     pub enum QuestionSource { Agent, Permission }
 }
 
-/// A new project a model proposed: a folder `name` in `place`, the folder
-/// where most of the person's projects are, as the person writes it (`~`
-/// for their home); `folder`, the whole path. Where that folder is there
-/// already (`exists`), it is offered as the folder it is.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct NewProject {
-    pub name: String,
-    pub place: String,
-    pub folder: String,
-    pub exists: bool,
-}
-
-/// The kind of a question, with the choices only a `choice` question has.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub enum QuestionKind {
-    Confirm,
-    Choice { choices: Vec<String> },
-    Text,
-}
-
-words! {
-    /// `core`: a waiting caller receives the answer. `terminal`: the person
-    /// answers in the agent's terminal.
-    pub enum ReplyVia { Core, Terminal }
-}
-
 words! {
     pub enum QuestionState { Open, Answered, Withdrawn }
-}
-
-/// The receipt of an answer, stored before it is sent.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct Answer {
-    #[serde(flatten)]
-    pub response: Response,
-    pub device_id: Option<DeviceId>,
-    pub created: Time,
-    /// When the waiter confirmed it with `session.hook_receipt`.
-    pub delivered: Option<Time>,
-}
-
-/// What the answer says. A device sends any but `terminal`, which the core
-/// records when the agent continues after a question answered in its terminal.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub enum Response {
-    Affirm,
-    Deny,
-    /// An index into the question's choices.
-    Choice {
-        choice: u32,
-    },
-    Text {
-        text: String,
-    },
-    Terminal,
 }
 
 /// A result of a turn.
@@ -720,9 +656,6 @@ pub struct Pref {
 pub enum PrefValue {
     /// Seconds a routed thought waits before it launches; 0 launches at once.
     Hold(u32),
-    /// The agent a new run uses when its capture names none; none: the
-    /// first agent the core has.
-    Agent(Option<String>),
     /// The light in the window's black: none, held still, or breathing while something happens.
     MotionAmbient(MotionAmbient),
     /// The terminals' font family; empty: the look's own.
@@ -753,10 +686,6 @@ pub enum PrefValue {
     /// registers only while a question waits (design §12). None: the
     /// system's own, [`Shortcut::answer`].
     QuestionKey(Option<Shortcut>),
-    /// The key that answers Yes from any app, as `question_key` is.
-    YesKey(Option<Shortcut>),
-    /// The key that answers No from any app, as `question_key` is.
-    NoKey(Option<Shortcut>),
     /// Days a finished thought is kept after it last changed, with its
     /// questions and results and what its session left (design §5,
     /// "pruned"). 0: forever.
@@ -767,12 +696,14 @@ pub enum PrefValue {
     /// The terminals lift a colour a program painted until it reads on what
     /// is behind it (4.5 : 1). False: colours are drawn as painted.
     TerminalContrast(bool),
+    Theme(WindowTheme),
     /// The size of the interface's text: a scale the pages apply to their
     /// type roles.
     TextSize(TextSize),
     /// Whether each agent session row in the sidebar takes two lines (name
     /// and state, with duration) or one compact line.
     SessionRows(SessionRows),
+    SessionDefaults(Vec<SessionDefault>),
     /// Deprecated. A and C remove the Before ending a running session preference.
     /// What the person lets an agent do beyond its default, each as
     /// `<agent>.<option>`, an option its row of the `agents` collection
@@ -795,57 +726,6 @@ pub enum PrefValue {
     /// when About is shown and at the first capture of a day. False: never
     /// unless the person asks for one check (`host.update {look, now}`).
     UpdateChecks(bool),
-    /// The sign-in with ChatGPT as a page sees it (design §8): only the core
-    /// writes it, with `chatgpt.sign_in` and `chatgpt.sign_out` and as a
-    /// placing finds the sign-in ended. The sign-in itself is in the
-    /// system's credential store and in no record. None: never signed in,
-    /// or signed out by the person.
-    Chatgpt(Option<ChatGpt>),
-    /// The model at an address the person names, which places tasks as
-    /// ChatGPT and the agents do (design §8): only the core writes it, with
-    /// `own_model.set` and `own_model.remove`. Its key, where there is one,
-    /// is in the system's credential store under the address, and `keys`
-    /// lists the address. None: no own model is set up.
-    OwnModel(Option<OwnModel>),
-    ModelChoices(Option<crate::ModelChoices>),
-}
-
-/// The model placing asks at an address of the person's choosing, in the
-/// form OpenAI's chat completions have (Ollama, LM Studio, llama.cpp, vLLM
-/// and most hosted services speak it).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct OwnModel {
-    /// The server's address up to its `/chat/completions` and `/models`,
-    /// for example `http://127.0.0.1:11434/v1`.
-    pub address: String,
-    /// The model's name as that server lists it.
-    pub model: String,
-}
-
-/// Where the sign-in with ChatGPT stands, and the model placing asks for.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct ChatGpt {
-    pub state: SignIn,
-    /// While signed in: the model placing asks for, as the account's list
-    /// names it, and the name the list shows for it.
-    pub model: Option<String>,
-    pub name: Option<String>,
-    /// Why the last sign-in did not finish, in OpenAI's or the system's own
-    /// words (`failed`).
-    pub error: Option<String>,
-}
-
-words! {
-    /// `waiting`: for the person, in their browser. `no_plan`: signed in,
-    /// but the use of the person's ChatGPT plan was not allowed, so nothing
-    /// was kept. `no_model`: signed in, but the account is not offered the
-    /// model placing asks for, so the sign-in was ended. `signed_out`:
-    /// OpenAI refused to renew the sign-in.
-    pub enum SignIn { Waiting, SignedIn, Failed, NoPlan, NoModel, SignedOut }
 }
 
 /// An agent the person added (design §7): any program that takes what it is
@@ -870,12 +750,26 @@ pub struct OwnAgent {
     pub removed: bool,
 }
 
+/// Overrides for new sessions; omitted fields follow the installed agent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct SessionDefault {
+    pub agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub effort: Option<String>,
+}
+
 /// How the person starts one of the core's agents (design §7): what they
 /// would type in a terminal up to where the task goes. The words before the
 /// agent's program are a program of theirs that runs it, the words after it
 /// their own arguments, and Align52's arguments for a run follow. No shell
 /// reads it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct AgentCommand {
     /// The agent, by the id `agents.detect` lists: one Align52 brings.
@@ -883,6 +777,14 @@ pub struct AgentCommand {
     /// Its command line, apart by spaces, with quotes around a word that
     /// has spaces: `caffeinate -i claude --model opus`.
     pub command: String,
+}
+
+impl std::fmt::Debug for AgentCommand {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.debug_struct("AgentCommand")
+            .field("agent", &self.agent)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A key combination in a portable form: the modifiers held, and the key
@@ -1037,12 +939,10 @@ impl Shortcut {
     /// the sentence that refuses another key preference the same key.
     pub fn taken(id: PrefKey) -> Option<&'static str> {
         Some(match id {
-            PrefKey::CaptureKey => "Align52 already uses that combination to start a task",
+            PrefKey::CaptureKey => "Align52 already uses that combination to start a session",
             PrefKey::QuestionKey => {
                 "Align52 already uses that combination to go to an agent’s question"
             }
-            PrefKey::YesKey => "Align52 already uses that combination to answer Yes",
-            PrefKey::NoKey => "Align52 already uses that combination to answer No",
             PrefKey::TalkKey => {
                 "Align52 already uses that combination as the key to hold while you talk"
             }
@@ -1053,13 +953,7 @@ impl Shortcut {
 
 /// Every key preference: the capture key, the three answer keys and the
 /// talk key, the keys a person records.
-pub const KEY_PREFS: [PrefKey; 5] = [
-    PrefKey::CaptureKey,
-    PrefKey::QuestionKey,
-    PrefKey::YesKey,
-    PrefKey::NoKey,
-    PrefKey::TalkKey,
-];
+pub const KEY_PREFS: [PrefKey; 3] = [PrefKey::CaptureKey, PrefKey::QuestionKey, PrefKey::TalkKey];
 
 /// The keys that answer a waiting question from any app, which the host
 /// registers only while one waits (design §12), in the order of its table.
@@ -1068,19 +962,15 @@ pub enum AnswerKey {
     /// Goes to the question in its window, with the keyboard
     /// on its answers.
     Question,
-    Yes,
-    No,
 }
 
 impl AnswerKey {
-    pub const ALL: [AnswerKey; 3] = [AnswerKey::Question, AnswerKey::Yes, AnswerKey::No];
+    pub const ALL: [AnswerKey; 1] = [AnswerKey::Question];
 
     /// The preference that holds it.
     pub fn pref(self) -> PrefKey {
         match self {
             AnswerKey::Question => PrefKey::QuestionKey,
-            AnswerKey::Yes => PrefKey::YesKey,
-            AnswerKey::No => PrefKey::NoKey,
         }
     }
 
@@ -1093,8 +983,6 @@ impl AnswerKey {
     fn code(self) -> &'static str {
         match self {
             AnswerKey::Question => "KeyJ",
-            AnswerKey::Yes => "KeyY",
-            AnswerKey::No => "KeyN",
         }
     }
 }
@@ -1104,11 +992,9 @@ impl PrefValue {
     /// preference that is unset `Some(None)`.
     pub fn shortcut(&self) -> Option<Option<&Shortcut>> {
         match self {
-            PrefValue::CaptureKey(k)
-            | PrefValue::TalkKey(k)
-            | PrefValue::QuestionKey(k)
-            | PrefValue::YesKey(k)
-            | PrefValue::NoKey(k) => Some(k.as_ref()),
+            PrefValue::CaptureKey(k) | PrefValue::TalkKey(k) | PrefValue::QuestionKey(k) => {
+                Some(k.as_ref())
+            }
             _ => None,
         }
     }
@@ -1175,13 +1061,17 @@ words! {
 
 words! {
     pub enum PrefKey {
-        Hold, Agent, MotionAmbient,
+        Hold, MotionAmbient,
         TerminalFont, TerminalSize, TerminalLineHeight, SpeechBy, SpeechLanguages, Keys,
-        CaptureKey, TalkKey, KeepDays, TerminalBoldBright, TerminalContrast, TextSize,
-        SessionRows,
-        AgentFullPermissions, AgentBoardPermissions, AgentOptions, OwnAgents, SetupHidden, UpdateChecks, QuestionKey, YesKey, NoKey,
-        AgentCommands, Chatgpt, OwnModel, ModelChoices,
+        CaptureKey, TalkKey, KeepDays, TerminalBoldBright, TerminalContrast, Theme, TextSize,
+        SessionRows, SessionDefaults,
+        AgentFullPermissions, AgentBoardPermissions, AgentOptions, OwnAgents, SetupHidden, UpdateChecks, QuestionKey,
+        AgentCommands,
     }
+}
+
+words! {
+    pub enum WindowTheme { Graphite, Black, Slate, Umber }
 }
 
 words! {
@@ -1218,7 +1108,6 @@ impl PrefKey {
     pub fn default(self) -> PrefValue {
         match self {
             PrefKey::Hold => PrefValue::Hold(DEFAULT_HOLD),
-            PrefKey::Agent => PrefValue::Agent(None),
             PrefKey::MotionAmbient => PrefValue::MotionAmbient(MotionAmbient::Breathing),
             PrefKey::TerminalFont => PrefValue::TerminalFont(String::new()),
             PrefKey::TerminalSize => PrefValue::TerminalSize(14),
@@ -1231,7 +1120,9 @@ impl PrefKey {
             PrefKey::KeepDays => PrefValue::KeepDays(0),
             PrefKey::TerminalBoldBright => PrefValue::TerminalBoldBright(true),
             PrefKey::TerminalContrast => PrefValue::TerminalContrast(true),
+            PrefKey::Theme => PrefValue::Theme(WindowTheme::Graphite),
             PrefKey::TextSize => PrefValue::TextSize(TextSize::Default),
+            PrefKey::SessionDefaults => PrefValue::SessionDefaults(Vec::new()),
             PrefKey::SessionRows => PrefValue::SessionRows(SessionRows::TwoLines),
             PrefKey::AgentFullPermissions => PrefValue::AgentFullPermissions(false),
             PrefKey::AgentBoardPermissions => PrefValue::AgentBoardPermissions(true),
@@ -1240,12 +1131,7 @@ impl PrefKey {
             PrefKey::SetupHidden => PrefValue::SetupHidden(false),
             PrefKey::UpdateChecks => PrefValue::UpdateChecks(true),
             PrefKey::QuestionKey => PrefValue::QuestionKey(None),
-            PrefKey::YesKey => PrefValue::YesKey(None),
-            PrefKey::NoKey => PrefValue::NoKey(None),
             PrefKey::AgentCommands => PrefValue::AgentCommands(Vec::new()),
-            PrefKey::Chatgpt => PrefValue::Chatgpt(None),
-            PrefKey::ModelChoices => PrefValue::ModelChoices(None),
-            PrefKey::OwnModel => PrefValue::OwnModel(None),
         }
     }
 }
@@ -1254,7 +1140,6 @@ impl PrefValue {
     pub fn key(&self) -> PrefKey {
         match self {
             PrefValue::Hold(_) => PrefKey::Hold,
-            PrefValue::Agent(_) => PrefKey::Agent,
             PrefValue::MotionAmbient(_) => PrefKey::MotionAmbient,
             PrefValue::TerminalFont(_) => PrefKey::TerminalFont,
             PrefValue::TerminalSize(_) => PrefKey::TerminalSize,
@@ -1267,7 +1152,9 @@ impl PrefValue {
             PrefValue::KeepDays(_) => PrefKey::KeepDays,
             PrefValue::TerminalBoldBright(_) => PrefKey::TerminalBoldBright,
             PrefValue::TerminalContrast(_) => PrefKey::TerminalContrast,
+            PrefValue::Theme(_) => PrefKey::Theme,
             PrefValue::TextSize(_) => PrefKey::TextSize,
+            PrefValue::SessionDefaults(_) => PrefKey::SessionDefaults,
             PrefValue::SessionRows(_) => PrefKey::SessionRows,
             PrefValue::AgentFullPermissions(_) => PrefKey::AgentFullPermissions,
             PrefValue::AgentBoardPermissions(_) => PrefKey::AgentBoardPermissions,
@@ -1276,12 +1163,7 @@ impl PrefValue {
             PrefValue::SetupHidden(_) => PrefKey::SetupHidden,
             PrefValue::UpdateChecks(_) => PrefKey::UpdateChecks,
             PrefValue::QuestionKey(_) => PrefKey::QuestionKey,
-            PrefValue::YesKey(_) => PrefKey::YesKey,
-            PrefValue::NoKey(_) => PrefKey::NoKey,
             PrefValue::AgentCommands(_) => PrefKey::AgentCommands,
-            PrefValue::Chatgpt(_) => PrefKey::Chatgpt,
-            PrefValue::ModelChoices(_) => PrefKey::ModelChoices,
-            PrefValue::OwnModel(_) => PrefKey::OwnModel,
         }
     }
 }
@@ -1308,8 +1190,7 @@ pub struct Glance {
     /// Failed and not read yet: stopped, refused, interrupted or ended
     /// without an answer, and not yet seen (`thought.read`) or retried.
     pub failed: u32,
-    /// The question affirm and deny act on: the oldest open one unless
-    /// `question.focus` chose another.
+    /// The oldest open question, which the waiting-terminal shortcut jumps to.
     pub question: Option<QuestionId>,
     /// `core.retire {when: idle}` was called: the core exits when its last terminal ends.
     pub retiring: bool,

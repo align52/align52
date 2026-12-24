@@ -11,3 +11,14 @@ export function nextFrame(work: () => void) {
   ask.cancel = () => (cancelAnimationFrame(frame), (frame = 0));
   return ask;
 }
+
+/** One small, cancellable piece of non-interactive work. Give input and
+ * the next paint priority, including on engines without idle callbacks. */
+export function idle(work: () => void) {
+  if (typeof requestIdleCallback === 'function') {
+    const id = requestIdleCallback(work, {timeout: 1000});
+    return () => cancelIdleCallback(id);
+  }
+  const id = setTimeout(work, 32);
+  return () => clearTimeout(id);
+}

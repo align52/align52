@@ -30,7 +30,7 @@ export interface TokenBundle {
 function extractRootBlocks(css: string): string {
   const noComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
   const blocks: string[] = [];
-  const re = /:root(?:\[[^\]]+\])?\s*\{/g;
+  const re = /(?::root:is\([^{}]+\)|:root(?:\[[^\]]+\])?|\[data-theme="[a-z]+"\])\s*\{/g;
   let match: RegExpExecArray | null;
   while ((match = re.exec(noComments)) !== null) {
     const start = match.index;
@@ -212,7 +212,7 @@ export const SHARED_TABLE_CSS = [
   '.ft-cell-value{min-width:0;overflow-wrap:break-word;hyphens:none}',
 ].join('\n');
 
-/** Wrap presentational body HTML with the real `:root` tokens and scoped `<style>` for the closed frame. */
+/** Wrap presentational body HTML with the real `:root` tokens and scoped `<style class="align52-window-tokens">` for the closed frame. */
 function wrapPageWithTokens(
   rootCss: string,
   formClass: string,
@@ -220,7 +220,7 @@ function wrapPageWithTokens(
   body: string,
 ): string {
   const safeCss = `${rootCss}\n${FRAME_RESET_CSS}\n${formCss}`.replaceAll('</style', '<\\/style');
-  return `<style>${safeCss}</style><article class="ft-page ${formClass}">${body}</article>`;
+  return `<style class="align52-window-tokens">${safeCss}</style><article class="ft-page ${formClass}">${body}</article>`;
 }
 
 /** Async helper wrapping body HTML using Align52's real token files. */

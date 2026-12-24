@@ -3,19 +3,23 @@
 // (its stream closes, the process runs on); reopened, it continues from the offset it has, so
 // nothing is redrawn when nothing was missed. xterm.js follows the size marks, so the screen and
 // the process agree at every byte; the page only asks for a size (terminal.resize).
+import type { Places, PlaceRef } from './places.ts';
 import type { Mark, StartTerminal } from '../../../core/proto/protocol.ts';
 import { FitAddon } from '@xterm/addon-fit';
-import { SearchAddon } from '@xterm/addon-search';
 import { type ILink, Terminal } from '@xterm/xterm';
-import type { Stream } from '../client.ts';
+import { LOCAL_TARGET, type Stream } from '../client.ts';
 import { call, client, fail, records, redraw } from '../page.ts';
+import { tabTargetOf, terminalId } from './environments-live.ts';
+import { pageClient } from './target-pages.ts';
 import { type Look, look as ownLook, snap, terminalOptions } from './appearance.ts';
 import { type Found, find, lineAt, pointsAt, range } from './links.ts';
 import { LINK, links, ours, spell } from '../keys.ts';
 import { FILES, shownPath } from '../system.ts';
 
-import { sessionOf } from './model.ts';
+import { current, sessionOf, ui } from './model.ts';
 import { dragWords } from './board-drag.ts';
+import { TerminalRows } from './terminal-rows.ts';
+import { forwardWheel, parseAtOnce } from './terminal-wheel.ts';
 
 /** The fewest columns and rows a terminal is ever asked to have. A pane that cannot be measured is no size: one not
  *  laid out yet, hidden, or squeezed to nothing on its way somewhere has no room at all, and xterm.js's fit answers
@@ -40,7 +44,8 @@ addEventListener('keyup', (e) => e.key === LINK && held(false), true);
 addEventListener('blur', () => held(false));
 /** What the host says a path is, asked once for a few seconds: null when it does not exist or may not be opened. */
 const probes = new Map<string, { at: number; found: Promise<string | null> }>();
-function probe(target: string, cwd: string) {
+function probe(target: string, cwd: string, envTarget = LOCAL_TARGET) {
+  if (envTarget !== LOCAL_TARGET) return Promise.resolve(null);
   const key = `${cwd}\n${target}`, had = probes.get(key);
   if (had && Date.now() - had.at < 5000) return had.found;
   if (probes.size > 400) probes.clear();
@@ -52,8 +57,15 @@ function probe(target: string, cwd: string) {
 /** What the previews take part in (preview.tsx): a link followed with ⌘, which is shown beside the terminal where it
  *  can be and handed to the host otherwise; and output arriving, after which a preview asks whether its file changed. */
 export const hooks = {
-  follow: (_terminal: string, to: Pick<Found, 'kind' | 'target'>, cwd: string, e: Pick<MouseEvent, 'shiftKey' | 'altKey'>) =>
-    void call('host.open', { target: to.target, cwd, reveal: e.shiftKey }).catch(fail),
+  follow: (terminal: string, to: Pick<Found, 'kind' | 'target'>, cwd: string, e: Pick<MouseEvent, 'shiftKey' | 'altKey'>) => {
+    const envTarget = tabTargetOf(terminal);
+    return void call('host.open', {
+      target: to.target,
+      cwd,
+      reveal: e.shiftKey,
+      ...(envTarget !== LOCAL_TARGET && to.kind === 'path' ? { environment: envTarget, terminal } : {}),
+    }).catch(fail);
+  },
   output: (_terminal: string) => {},
 };
 
@@ -63,7 +75,8 @@ export class Engine {
   readonly element = document.createElement('div');
   readonly term: Terminal;
   readonly fit = new FitAddon();
-  readonly search = new SearchAddon();
+  /** Its rows on screen, and how they scroll; null where xterm.js draws them itself. */
+  readonly rows: TerminalRows | null;
   private stream: Stream | null = null;
   private opening = false;
   private ended = false;
@@ -102,8 +115,8 @@ export class Engine {
     this.element.append(viewport);
     this.term = new Terminal({ ...terminalOptions(look, size), scrollback: 10000, allowTransparency: true, allowProposedApi: true });
     this.term.loadAddon(this.fit);
-    this.term.loadAddon(this.search);
     this.term.open(viewport);
+    this.rows = TerminalRows.on(this.term);
     // xterm paints its selection. Let the browser drag the selected cells
     // without xterm starting a fresh selection on that same mouse press.
     viewport.addEventListener('mousedown', e => {
@@ -112,7 +125,7 @@ export class Engine {
       if (!selection || e.button || e.shiftKey) return;
       const box = viewport.querySelector('.xterm-screen')!.getBoundingClientRect();
       const x = Math.floor((e.clientX - box.left) * this.term.cols / box.width);
-      const y = this.term.buffer.active.viewportY + Math.floor((e.clientY - box.top) * this.term.rows / box.height);
+      const y = this.term.buffer.active.viewportY + Math.floor((e.clientY - box.top + (this.rows?.into ?? 0)) * this.term.rows / box.height);
       if (y < selection.start.y || y > selection.end.y || (y === selection.start.y && x < selection.start.x) ||
           (y === selection.end.y && x >= selection.end.x)) return;
       viewport.draggable = true;
@@ -123,17 +136,42 @@ export class Engine {
       dragWords(e, this.term.getSelection(), session?.agent);
     });
     viewport.addEventListener('dragend', () => { viewport.draggable = false; });
-    // The DOM renderer: measured against WebGL on a 5 MB burst it was as fast (23.6 MB/s both),
-    // used 7 % more processor time and 12 to 25 MB less memory, with no context to lose.
+    // The rows stay the browser's own text (terminal-rows.ts), not a picture drawn with WebGL: that sets the letters on
+    // another grid, a page may have 16 of them, and one that is lost is a blank pane.
     this.mute();
     // The pane can take the keyboard while its history is still being parsed.
     // Queue those keys with the launch text. Replies to queries in history stay muted.
-    this.term.onData((data) => {
-      if (!this.reply && (this.stream || this.opening)) this.type(data);
+    const typed = (data: string) => {
+      if (!this.reply && (this.stream || this.opening)) {
+        // Covers IME, paste and programmatic input as well as a physical key.
+        this.dismissPeek();
+        this.type(data);
+        if (pending.has(this)) queueFit(this);
+      }
+      // A strip that only tells at the foot of this session's pane leaves when the person types (page-strips.tsx).
+      if (!this.reply) dispatchEvent(new CustomEvent('align52-typed', { detail: this.id }));
+    };
+    // A turn of the wheel is one message, however many lines it is for a program that scrolls itself.
+    let turn: string | null = null;
+    this.term.onData((data) => void (turn === null ? typed(data) : (turn += data)));
+    forwardWheel(this.term, (tell) => {
+      turn = '';
+      try {
+        tell();
+      } finally {
+        const all = turn;
+        turn = null;
+        if (all) typed(all);
+      }
+      this.rows?.wheeled();
     });
     this.term.onBinary((data) => this.write(Uint8Array.from(data, (c) => c.charCodeAt(0))));
     // The app's keys are the application menu's and the page's, never input (keys.ts `ours`).
-    this.term.attachCustomKeyEventHandler((e) => !ours(e));
+    this.term.attachCustomKeyEventHandler((e) => {
+      if (ours(e)) return false;
+      if (e.type === 'keydown') this.dismissPeek();
+      return true;
+    });
     // No bar: while it is scrolled back a pill says how many lines are below and returns to the end (⌘↓ too), and
     // the hair-thin mark of where the person is shows only while they scroll.
     this.more.type = 'button';
@@ -173,19 +211,25 @@ export class Engine {
     });
   }
 
+  private recordTarget() {
+    return tabTargetOf(this.id);
+  }
+
   /** The folder a path this terminal prints is taken from: where its shell says it is, else where its session runs
    *  (a copy of the project, for a run in one), else where the terminal started. */
   private folder() {
-    const runs = [...records.sessions.values()].filter((s) => s.terminal_id === this.id && s.cwd).sort((a, b) => (a.id < b.id ? 1 : -1))[0];
-    return this.cwd || runs?.cwd || records.terminals.get(this.id)?.cwd || '';
+    const slice = records.forTarget(this.recordTarget());
+    const runs = [...slice.sessions.values()].filter((s) => s.terminal_id === terminalId(this.id) && s.cwd).sort((a, b) => (a.id < b.id ? 1 : -1))[0];
+    return this.cwd || runs?.cwd || slice.terminals.get(terminalId(this.id))?.cwd || '';
   }
 
   /** The links in the line that screen row `y` (from 1) is part of: every web address, and every path the host says
    *  exists where it may be opened. */
   async links(y: number): Promise<ILink[]> {
     const { text, cells } = lineAt(this.term.buffer.active, y - 1, this.term.cols), cwd = this.folder();
+    const envTarget = tabTargetOf(this.id);
     const all = await Promise.all(find(text).map(async (f): Promise<ILink | null> => {
-      const real = f.kind === 'web' ? f.target : await probe(f.target, cwd);
+      const real = f.kind === 'web' ? f.target : await probe(f.target, cwd, envTarget);
       return real === null ? null : {
         range: range(cells, f.start, f.end), text: text.slice(f.start, f.end),
         activate: (e) => this.follow(e, f), hover: () => this.point(f, f.target, real), leave: () => this.point(null),
@@ -206,7 +250,7 @@ export class Engine {
     const at = (this.tip.dataset.at = to ? to.target : '');
     this.tip.hidden = true;
     if (!to) return;
-    void (real !== undefined ? Promise.resolve(real) : to.kind === 'web' ? Promise.resolve(to.target) : probe(to.target, this.folder())).then((real) => {
+    void (real !== undefined ? Promise.resolve(real) : to.kind === 'web' ? Promise.resolve(to.target) : probe(to.target, this.folder(), tabTargetOf(this.id))).then((real) => {
       if (this.tip.dataset.at !== at || !real || real === shown.trim()) return;
       const path = document.createElement('b'), how = document.createElement('i');
       path.textContent = to.kind === 'web' ? real : shownPath(real);
@@ -243,11 +287,17 @@ export class Engine {
 
   /** Opens the stream: from where this engine left off, else from the start of the ring; with
    *  `start`, the terminal is started first (the id is the attempt, so a repeat only attaches). */
-  async attach(start?: StartTerminal) {
+  async attach(start?: StartTerminal, destination?: { places: Places; ref: PlaceRef }) {
     if (this.stream || this.opening) return;
     this.opening = true;
     this.ended = false;
-    const row = records.terminals.get(this.id);
+    const target = this.recordTarget();
+    const conn = pageClient(target);
+    if (!conn) {
+      this.opening = false;
+      throw new Error('The environment is offline.');
+    }
+    const row = records.forTarget(target).terminals.get(terminalId(this.id));
     const dims = this.measure();
     const cols = dims?.cols ?? row?.cols ?? this.term.cols;
     const rows = dims?.rows ?? row?.rows ?? this.term.rows;
@@ -257,10 +307,12 @@ export class Engine {
     try {
       const from = this.resume;
       this.resumed = from;
-      this.stream = await client.open('terminal.open', { id: this.id, ...(start ? { start } : {}), cols, rows, credit: WINDOW, ...(from !== null ? { from } : {}) }, {
+      const size = { id: terminalId(this.id), cols, rows, credit: WINDOW, ...(from !== null ? { from } : {}) };
+      const on: Pick<Stream, 'ondata' | 'onmark' | 'onclose'> = {
         ondata: (bytes) => {
           const n = bytes.length;
           this.received += n;
+          parseAtOnce(this.term);
           this.term.write(bytes, () => this.stream?.consumed(n));
           hooks.output(this.id);
         },
@@ -271,7 +323,10 @@ export class Engine {
           this.queued = '';
           redraw();
         },
-      });
+      };
+      this.stream = destination && start
+        ? (await destination.places.startTerminal(destination.ref, size, start, on)).stream
+        : await conn.open('terminal.open', { ...size, ...(start ? { start } : {}) }, on);
       this.base = { offset: this.stream.from ?? 0, at: 0 };
     } finally {
       this.opening = false;
@@ -322,6 +377,16 @@ export class Engine {
     if (this.stream && !this.replaying) this.stream.write(bytes);
   }
 
+  private dismissPeek() {
+    if (!ui.peek || ui.sheet || current()?.id !== this.id) return;
+    ui.peek = false;
+    // Remove the covering surface synchronously, before xterm takes the input.
+    const overlay = document.querySelector<HTMLElement>('.win.peek>.side');
+    if (overlay) overlay.hidden = true;
+    this.term.focus();
+    redraw();
+  }
+
   /** Text as if typed, once the terminal is live. */
   type(text: string) {
     if (this.stream && !this.replaying) this.write(encoder.encode(text));
@@ -341,22 +406,26 @@ export class Engine {
   }
 
   /** Asks for the size the pane has room for; xterm.js takes it when the mark comes back. A
-   *  terminal that ended has no process to ask, so its screen is sized here. */
-  fitNow() {
+   *  terminal that ended has no process to ask, so its screen is sized here. True when a size was asked or taken. */
+  fitNow(): boolean {
     const d = this.measure();
     // While its stream opens the terminal has the size it was opened at; attach asks again once it is open.
-    if (!d || this.opening) return;
+    if (!d || this.opening) return false;
     const want = `${d.cols}x${d.rows}`;
-    if (records.terminals.get(this.id)?.state !== 'running' || !this.stream) {
-      if (this.term.cols !== d.cols || this.term.rows !== d.rows) this.term.resize(d.cols, d.rows);
-      return;
+    const target = this.recordTarget();
+    const has = records.forTarget(target).terminals.get(terminalId(this.id));
+    if (has?.state !== 'running' || !this.stream) {
+      if (this.term.cols === d.cols && this.term.rows === d.rows) return false;
+      this.term.resize(d.cols, d.rows);
+      return true;
     }
     // Another window may have asked for a size since (the workspace's own window, once it closes): what this one asked
     // last is only the size it wants if the process still has it.
-    const has = records.terminals.get(this.id);
-    if (want === this.asked && has?.cols === d.cols && has.rows === d.rows) return;
+    if (want === this.asked && has?.cols === d.cols && has.rows === d.rows) return false;
     this.asked = want;
-    void call('terminal.resize', { id: this.id, cols: d.cols, rows: d.rows }).catch(() => {});
+    const conn = pageClient(target);
+    if (conn) void conn.call('terminal.resize', { id: terminalId(this.id), cols: d.cols, rows: d.rows }).catch(() => {});
+    return true;
   }
 
   setLook(l: Look, size: number) {
@@ -378,8 +447,10 @@ export class Engine {
   }
 
   dispose() {
+    pending.delete(this);
     this.detach();
     clearTimeout(this.scrollTimer);
+    this.rows?.dispose();
     this.term.dispose();
     this.element.remove();
   }
@@ -388,13 +459,71 @@ export class Engine {
 // Reflow once the pointer pauses rather than on every frame of a drag (1.2's queueFit).
 const pending = new Set<Engine>();
 let fitTimer = 0;
+// While the person drags the sidebar's edge the terminals keep their size, however long the pointer pauses, and take the
+// new one once when the edge is let go (sidebar.tsx SideEdge).
+let fitsHeld = false;
+// While a divider is held its terminals follow it (deck.tsx Divider). The pane clips or reveals its terminal at once; a
+// size told costs the frame it comes back in its budget (xterm.js reflows the history and the browser lays the screen
+// out again, 8 to 25 ms in WebKit), so a program is told in a frame in which the pointer did not move, one program per
+// frame, each no sooner than LIVE_MS after it was told last; the size the divider is let go at is told at once.
+const LIVE_MS = 50;
+let live = false, liveFrame = 0, liveTimer = 0, moved = false;
+const toldAt = new Map<Engine, number>();
+const told = (e: Engine) => toldAt.get(e) ?? -Infinity;
+const stir = () => void (moved = true);
 export function queueFit(e: Engine) {
   pending.add(e);
   clearTimeout(fitTimer);
-  fitTimer = window.setTimeout(flushFits, 100);
+  if (fitsHeld || ui.slide) return;
+  if (live) followSoon();
+  else fitTimer = window.setTimeout(flushFits, 100);
+}
+function followSoon() {
+  if (liveFrame || liveTimer || !pending.size) return;
+  const wait = Math.min(...[...pending].map(told)) + LIVE_MS - performance.now();
+  if (wait > 0) liveTimer = window.setTimeout(() => ((liveTimer = 0), followSoon()), wait);
+  else liveFrame = requestAnimationFrame(follow);
+}
+function follow() {
+  liveFrame = 0;
+  // The pointer moved since the frame before: this frame draws the divider there, and the next one is asked.
+  if (moved) {
+    moved = false;
+    liveFrame = requestAnimationFrame(follow);
+    return;
+  }
+  const now = performance.now();
+  // The one told longest ago first; one whose size did not change gives its turn to the next.
+  for (const e of [...pending].sort((a, b) => told(a) - told(b))) {
+    if (told(e) + LIVE_MS > now) break;
+    pending.delete(e);
+    if (e.fitNow()) {
+      toldAt.set(e, now);
+      break;
+    }
+  }
+  followSoon();
+}
+/** A divider held (on) and let go (off): the terminals follow it while held and take its final size when let go. */
+export function followFits(on: boolean) {
+  live = on;
+  moved = false;
+  if (on) return void addEventListener('pointermove', stir, true);
+  removeEventListener('pointermove', stir, true);
+  cancelAnimationFrame(liveFrame);
+  clearTimeout(liveTimer);
+  liveFrame = liveTimer = 0;
+  toldAt.clear();
+  flushFits();
+}
+export function holdFits(on: boolean) {
+  fitsHeld = on;
+  if (!on) flushFits();
 }
 export function flushFits() {
   clearTimeout(fitTimer);
+  // The pane queues its final measurement when the disclosure settles.
+  if (ui.slide || fitsHeld) return;
   const all = [...pending];
   pending.clear();
   for (const e of all) e.fitNow();

@@ -95,16 +95,9 @@
   height: 12px;
   border-radius: var(--r-round);
 }
-.colour-hex {
-  width: 9ch;
-  min-height: var(--ctl-h);
-  padding: 0 var(--sp1);
-  border: 0;
-  border-bottom: 1px solid var(--line2);
-  border-radius: 0;
-  background: transparent;
-  color: var(--fg);
-  font: var(--f-num);
+.colour-field .colour-hex-field {
+  width: 12ch;
 }
-.colour-hex:focus-visible { outline: 0; border-bottom-color: var(--fg2); }
-.colour-field .btn { box-shadow: none; }
+.colour-field .colour-hex-field > .colour-hex {
+  padding: 0 var(--field-run) 0 var(--sp1);
+}

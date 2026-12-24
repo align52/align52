@@ -1,0 +1,5 @@
+iu/claude-opus-4-8
+iu/gdpr.deepseek-ai/DeepSeek-V3.2
+iu/gpt-4o
+opencode/muse-ember-1.1-free
+opencode/x-preview-f-free

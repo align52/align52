@@ -5,6 +5,7 @@ export {
   copyPageName,
   copyPagePrompt,
   defaultGiveDestination,
+  formatSandboxReviewPrompt,
   giveDestinations,
   giveToNewSession,
   giveToResumedSession,

@@ -20,7 +20,6 @@ pub fn time(after: u64) -> Time {
 
 pub fn thought() -> Thought {
     Thought {
-        local_server: None,
         id: id(1),
         rev: rev(7),
         text: "Fix the login redirect".into(),
@@ -38,6 +37,7 @@ pub fn thought() -> Thought {
         brief: Some("Make the login page return to the page that sent the person there".into()),
         agent: Some("claude".into()),
         model: None,
+        effort: None,
         workdir: Some(Workdir {
             conflict_files: None,
             path: "/data/worktrees/login".into(),
@@ -67,27 +67,9 @@ pub fn question() -> Question {
         session_id: Some(id(3)),
         turn: Some(1),
         source: QuestionSource::Agent,
-        kind: QuestionKind::Choice {
-            choices: vec!["Keep the cookie".into(), "Use a header".into()],
-        },
-        places: None,
-        notes: None,
         prompt: "How should the redirect be remembered?".into(),
-        detail: None,
-        reply_via: ReplyVia::Core,
         state: QuestionState::Answered,
-        answer: Some(answer()),
-        create: None,
-        answers: None,
-    }
-}
-
-pub fn answer() -> Answer {
-    Answer {
-        response: Response::Choice { choice: 1 },
-        device_id: Some(id(9)),
-        created: time(2000),
-        delivered: None,
+        answered: Some(time(2000)),
     }
 }
 
@@ -112,14 +94,14 @@ pub fn change() -> Change {
         folder: "/Users/someone/align52".into(),
         kind: ProjectKind::Folder,
         color: "#a8c3ae".into(),
-        aliases: vec!["tt".into()],
         git: true,
         isolate: Isolate::Busy,
+        sandbox_images: Vec::new(),
+        sandbox_network: None,
         open: true,
         available: true,
     };
     let session = Session {
-        local_server: None,
         id: id(3),
         rev: rev(5),
         project_id: id(2),
@@ -139,6 +121,7 @@ pub fn change() -> Change {
         lost: false,
 
         activity: vec!["Reading src/login.ts".into()],
+        sandbox_ask: None,
     };
     let terminal = Terminal {
         agent: None,
@@ -346,6 +329,7 @@ pub fn samples() -> Vec<(&'static str, Frame)> {
                 calls: [call::CoreStatus::NAME, call::CoreRetire::NAME]
                     .map(|name| name.as_str().to_owned())
                     .to_vec(),
+                kit_unavailable: false,
             })),
         ),
         (
@@ -413,7 +397,6 @@ pub fn samples() -> Vec<(&'static str, Frame)> {
             control(call::ThoughtCapture::request(
                 CallId(3),
                 &Capture {
-                    local_server: None,
                     id: id(1),
                     text: "Fix the login redirect".into(),
                     strokes: vec![],
@@ -424,6 +407,7 @@ pub fn samples() -> Vec<(&'static str, Frame)> {
                     session_id: None,
                     agent: Some("claude".into()),
                     model: None,
+                    effort: None,
                     current: None,
                     view: None,
                     auto: false,
@@ -438,27 +422,6 @@ pub fn samples() -> Vec<(&'static str, Frame)> {
                 &Put {
                     target: PutTarget::Prefs(PrefPatch::Hold(5)),
                     if_rev: Some(rev(1)),
-                },
-            )),
-        ),
-        (
-            "call-session.hook_prompt.json",
-            control(call::SessionHookPrompt::request(
-                CallId(5),
-                &serde_json::json!({"hook_event_name":"PermissionRequest","tool_name":"Read","tool_input":{"file_path":"notes.md"}}).to_string(),
-            )),
-        ),
-        (
-            "reply-session.hook_prompt.json",
-            control(call::SessionHookPrompt::reply(CallId(5), Ok(answer()))),
-        ),
-        (
-            "call-question.answer.json",
-            control(call::QuestionAnswer::request(
-                CallId(6),
-                &AnswerQuestion {
-                    id: id(5),
-                    response: Response::Choice { choice: 1 },
                 },
             )),
         ),

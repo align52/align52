@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  REST_LINES, breakLine, joinBackward, joinForward, noteLines, noteText, noteTie, noteTitle, restCap, toggleCheck,
+  breakLine, joinBackward, joinForward, noteLines, noteText, noteTitle, toggleCheck,
 } from './note-text.ts';
 
 const kinds = (text: string) => noteLines(text).map(l => l.kind);
@@ -44,26 +44,4 @@ test('Enter keeps a list going and ends it on an empty item; Backspace drops a m
   assert.equal(joinBackward('Plan\nLast', 6), undefined);
   assert.deepEqual(joinForward('Plan\n[ ] Box', 4), {text:'PlanBox', caret:4});
   assert.equal(joinForward('Plan\nBox', 2), undefined);
-});
-
-test('a note shows whole up to fourteen lines; a longer one stops at the fourteenth, which fades', () => {
-  const rows = (n: number) => Array.from({length:n}, (_, i) => ({top:i * 22, bottom:i * 22 + 22}));
-  assert.equal(REST_LINES, 14);
-  assert.equal(restCap(rows(14)), undefined);
-  assert.equal(restCap(rows(15)), 14 * 22);
-  // Fragments of one wrapped line count once, and gaps between blocks do not count as lines.
-  const wrapped = rows(14).flatMap(r => [r, {top:r.top + 1, bottom:r.bottom - 1}]);
-  assert.equal(restCap(wrapped), undefined);
-  const spaced = Array.from({length:20}, (_, i) => ({top:i * 32, bottom:i * 32 + 22}));
-  assert.equal(restCap(spaced), 13 * 32 + 22);
-});
-
-test('a tie runs straight from the note to the tile, into it on a piece', () => {
-  const tile = {x:406, y:24, w:264, h:237};
-  assert.deepEqual(noteTie({x:718, y:24, w:264, h:120}, tile, false), {x:718, y:48, length:48, angle:Math.PI, end:false});
-  assert.deepEqual(noteTie({x:94, y:86, w:264, h:96}, tile, true), {x:358, y:110, length:66, angle:0, end:true});
-  const below = noteTie({x:406, y:400, w:264, h:80}, tile, false)!;
-  assert.equal(Math.round(below.angle * 180 / Math.PI), -90);
-  assert.equal(Math.round(below.length), 400 - 261);
-  assert.equal(noteTie({x:420, y:40, w:264, h:80}, tile, false), undefined);
 });

@@ -9,9 +9,7 @@
 .board-zoom {
   position: absolute;
   z-index: var(--layer-menu);
-  background: var(--craft-fill);
-  border-radius: var(--craft-radius);
-  box-shadow: var(--tray-depth);
+  border-radius:var(--r-tray); border:var(--edge-w) solid transparent; background:linear-gradient(var(--pane),var(--pane)) padding-box,var(--action-surface-edge) border-box; box-shadow:var(--surface-shadow);
   color: var(--fg);
 }
 /* The zoom control: the zoom as a bar to drag, the percentage, and Fit with its key. It appears while the person

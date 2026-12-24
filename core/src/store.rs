@@ -22,6 +22,10 @@
 //! and a document a newer build wrote reads here with the fields it does not
 //! know ignored.
 
+mod commands;
+mod launch_commands;
+pub use launch_commands::LaunchCommand;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
@@ -29,11 +33,11 @@ use std::path::Path;
 use crate::records::MAX_ROW;
 
 use align52_proto::{
-    Answer, AttemptId, Card, CardId, Change, Collection, CoreId, Device, DeviceId, HistoryPage,
-    Isolate, Layout, Limit, Look, LookId, Outcome, Phase, Pref, PrefKey, PrefValue, Preview,
-    PreviewId, Project, ProjectId, ProjectKind, Question, QuestionId, QuestionState, Reason,
-    ResultId, Rev, Rows, Session, SessionId, SessionState, Set, Status, Terminal, TerminalId,
-    TerminalState, Thought, ThoughtId, Time, TurnResult, Uuid, json_len,
+    AttemptId, Card, CardId, Change, Collection, CoreId, Device, DeviceId, HistoryPage, Isolate,
+    Layout, Limit, Look, LookId, Outcome, Phase, Pref, PrefKey, PrefValue, Preview, PreviewId,
+    Project, ProjectId, ProjectKind, Question, QuestionId, QuestionState, Reason, ResultId, Rev,
+    Rows, Session, SessionId, SessionState, Set, Status, Terminal, TerminalId, TerminalState,
+    Thought, ThoughtId, Time, TurnResult, Uuid, json_len,
 };
 use rusqlite::types::{FromSql, Type};
 use rusqlite::{
@@ -81,6 +85,69 @@ pub const MIGRATIONS: &[&str] = &[
     "ALTER TABLE plan_options ADD COLUMN board_remind INTEGER NOT NULL DEFAULT 0;",
     // What Return did in the retired Composer.
     "DELETE FROM prefs WHERE id='return_sends';",
+    SCHEMA_USAGE_LIMIT_HISTORY,
+    "CREATE TABLE start_commands (agent TEXT PRIMARY KEY, program TEXT NOT NULL, private TEXT) STRICT;
+     CREATE TABLE retired_credentials (name TEXT PRIMARY KEY) STRICT;
+     INSERT INTO retired_credentials SELECT 'chatgpt' FROM prefs WHERE id='chatgpt';
+     INSERT INTO retired_credentials
+       SELECT m.data->>'$.value.address' FROM prefs m, prefs k, json_each(k.data,'$.value') key
+       WHERE m.id='own_model' AND k.id='keys' AND key.value=m.data->>'$.value.address'
+         AND (key.value LIKE 'https://%' OR key.value LIKE 'http://%')
+         AND NOT EXISTS (SELECT 1 FROM prefs WHERE id='speech_by' AND data->>'$.value.server'=key.value);
+     UPDATE prefs SET data=json_set(data,'$.value',json((SELECT json_group_array(value)
+       FROM json_each(prefs.data,'$.value') WHERE value NOT IN (SELECT name FROM retired_credentials))))
+       WHERE id='keys' AND EXISTS (SELECT 1 FROM json_each(prefs.data,'$.value')
+         WHERE value IN (SELECT name FROM retired_credentials));",
+    "CREATE TABLE launch_commands (kind TEXT NOT NULL, subject TEXT NOT NULL, agent TEXT NOT NULL,
+       program TEXT NOT NULL, private TEXT, omitted INTEGER NOT NULL, PRIMARY KEY(kind,subject,agent)) STRICT;
+     CREATE TRIGGER forget_terminal_command AFTER DELETE ON terminals BEGIN
+       DELETE FROM launch_commands WHERE kind='terminal' AND subject=OLD.id; END;
+     CREATE TRIGGER forget_thought_command AFTER DELETE ON thoughts BEGIN
+       DELETE FROM launch_commands WHERE kind='thought' AND subject=OLD.id; END;",
+    // Final 7 stored the initial sheet argument in agent terminals. Match
+    // its actual input so a configured option on an empty launch stays intact.
+    "UPDATE terminals AS term SET data=json_set(data,'$.argv[#-1]','[prompt]'),
+       rev=(SELECT rev+1 FROM meta)
+     WHERE data->>'kind'='agent' AND EXISTS (
+       SELECT 1 FROM thoughts AS t
+       WHERE t.session_id=term.id AND t.data->>'source'='sheet' AND length(t.data->>'text')>0
+         AND term.data->>'$.argv[#-1]' IN (t.data->>'text',' '||(t.data->>'text'),'--prompt='||(t.data->>'text'))
+     );
+     UPDATE meta SET rev=rev+1 WHERE changes()>0;",
+    SCHEMA_USAGE_ACCOUNTS,
+    // “Drafts outlive their session”: the spans time cleans the board by, and when it first did.
+    "ALTER TABLE plan_options ADD COLUMN draft_days INTEGER; ALTER TABLE plan_options ADD COLUMN bin_days INTEGER;
+     CREATE TABLE board_tidy (project TEXT PRIMARY KEY, since INTEGER NOT NULL) STRICT;",
+    // Remembered sandbox images replace the single `sandbox_image`: an existing image becomes remembered and last used.
+    "UPDATE projects
+       SET data=json_set(json_remove(data,'$.sandbox_image'),'$.sandbox_images',json_array(trim(data->>'$.sandbox_image'))),
+           rev=(SELECT rev+1 FROM meta)
+       WHERE data->>'$.sandbox_image' IS NOT NULL
+         AND trim(data->>'$.sandbox_image')!=''
+         AND json_type(data,'$.sandbox_images') IS NULL;
+     UPDATE meta SET rev=rev+1 WHERE changes()>0;
+     UPDATE projects
+       SET data=json_remove(data,'$.sandbox_image'),
+           rev=(SELECT rev+1 FROM meta)
+       WHERE json_type(data,'$.sandbox_image') IS NOT NULL;
+     UPDATE meta SET rev=rev+1 WHERE changes()>0;",
+    // The host's bindings determine which folders share the same policy.
+    // Keep an unlinked folder's original board options for when it leaves.
+    "CREATE TABLE folder_options (project TEXT PRIMARY KEY, dev_command TEXT, preview_address TEXT) STRICT;
+     INSERT INTO folder_options SELECT project,dev_command,preview_address FROM plan_options;
+     ALTER TABLE plan_options DROP COLUMN dev_command;
+     ALTER TABLE plan_options DROP COLUMN preview_address;
+     ALTER TABLE plan_options ADD COLUMN network TEXT;
+     CREATE TABLE place_policy (folder TEXT PRIMARY KEY, policy TEXT NOT NULL) STRICT;",
+    // Retention is fixed. Keep the tidy start time and the ordered image history.
+    "ALTER TABLE plan_options DROP COLUMN draft_days;
+     ALTER TABLE plan_options DROP COLUMN bin_days;
+     UPDATE projects
+       SET data=json_remove(data,'$.aliases','$.sandbox_default'),
+           rev=(SELECT rev+1 FROM meta)
+       WHERE json_type(data,'$.aliases') IS NOT NULL
+          OR json_type(data,'$.sandbox_default') IS NOT NULL;
+     UPDATE meta SET rev=rev+1 WHERE changes()>0;",
 ];
 
 /// A SHA-256 digest: of a device key, a session token or a call's arguments.
@@ -215,6 +282,67 @@ pub struct Store {
 }
 
 impl Store {
+    pub(crate) fn collect_start_values(&self) -> Result<()> {
+        commands::collect(&self.db)
+    }
+
+    pub(crate) fn retire_credentials(
+        &self,
+        data: &Path,
+        vault: &dyn crate::secrets::Vault,
+    ) -> Result<()> {
+        let registration = data.join("chatgpt.json");
+        let mut stmt = self.db.prepare("SELECT name FROM retired_credentials")?;
+        let names = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        if names.is_empty() && !registration.exists() {
+            return Ok(());
+        }
+        if !crate::secrets::remote() {
+            if names.iter().any(|name| name == "chatgpt") || registration.exists() {
+                for part in 0..16 {
+                    vault
+                        .remove(&format!("chatgpt.{part}"))
+                        .map_err(|why| Error::Io(std::io::Error::other(why)))?;
+                }
+            }
+            for address in names.iter().filter(|name| *name != "chatgpt") {
+                vault
+                    .remove(address)
+                    .map_err(|why| Error::Io(std::io::Error::other(why)))?;
+            }
+        }
+        match std::fs::remove_file(registration) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(Error::Io(e)),
+            _ => {}
+        }
+        self.db.execute("DELETE FROM retired_credentials", [])?;
+        Ok(())
+    }
+
+    /// Read only the window theme before the host creates its first webview.
+    /// The service's ordinary preference subscription supplies later changes.
+    pub fn window_theme(db: &Path) -> Result<align52_proto::WindowTheme> {
+        use align52_proto::WindowTheme;
+        if !db.try_exists().map_err(Error::Io)? {
+            return Ok(WindowTheme::Graphite);
+        }
+        let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let value: Option<String> = conn
+            .query_row("SELECT data FROM prefs WHERE id = 'theme'", [], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        match value
+            .map(|row| serde_json::from_str::<PrefValue>(&row))
+            .transpose()?
+        {
+            Some(PrefValue::Theme(theme)) => Ok(theme),
+            _ => Ok(WindowTheme::Graphite),
+        }
+    }
+
     /// An outside command in a worker can find the main project even when
     /// that project is itself a linked checkout. Read the existing record
     /// without booting the service or running its recovery or migrations.
@@ -297,7 +425,16 @@ impl Store {
         if tx.db.table_exists(None, "record_runs")? {
             tx.interrupt_recorded_runs(now)?;
         }
+        if crate::secrets::remote()
+            && crate::agents::omits_environment()
+            && tx.db.table_exists(None, "launch_commands")?
+        {
+            commands::retire_remote_prefixes(&mut tx)?;
+        }
         let change = tx.commit()?;
+        if store.db.table_exists(None, "start_commands")? {
+            commands::collect(&store.db)?;
+        }
         Ok((store, change))
     }
 
@@ -353,9 +490,10 @@ fn scratch(path: &Path, now: Time) -> Result<Project> {
         folder: folder.into(),
         kind: ProjectKind::Scratch,
         color: String::new(),
-        aliases: Vec::new(),
         git: false,
         isolate: Isolate::Never,
+        sandbox_images: Vec::new(),
+        sandbox_network: None,
         open: true,
         available: true,
     })
@@ -699,6 +837,25 @@ impl<'s> Tx<'s> {
     /// The recovery pass (design §3): nothing of an earlier boot still runs,
     /// so it closes what was left open and never opens or starts anything.
     fn recover(&mut self, now: Time) -> Result<()> {
+        let keys = self
+            .db
+            .prepare("SELECT id FROM prefs")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for key in keys {
+            if serde_json::from_value::<PrefKey>(Value::String(key.clone())).is_err() {
+                self.db.execute("DELETE FROM prefs WHERE id=?1", [key])?;
+            }
+        }
+        if let Some(Pref {
+            value: PrefValue::AgentCommands(list),
+            ..
+        }) = self.pref(PrefKey::AgentCommands)?
+            && self.start_commands()?.is_empty()
+            && !list.is_empty()
+        {
+            self.put_pref(&PrefValue::AgentCommands(list))?;
+        }
         let running = "WHERE state = 'running' AND boot < ?1";
         for t in self.all::<Terminal>(Table::Terminals, running, [self.boot as i64])? {
             self.update_terminal(&Terminal {
@@ -743,7 +900,7 @@ impl<'s> Tx<'s> {
                 || ended
                 || interrupted.iter().any(|t| Some(t.id) == q.thought_id)
             {
-                self.set_question_state(q.id, QuestionState::Withdrawn)?;
+                self.set_question_state(q.id, QuestionState::Withdrawn, None)?;
             }
         }
         // Every open question of these was just withdrawn, so none needs you.
@@ -794,17 +951,7 @@ impl<'s> Tx<'s> {
         clause: &'static str,
         params: impl Params,
     ) -> Result<Vec<(R, bool)>> {
-        let sql = match table {
-            // Clients see the answer inside the question.
-            Table::Questions => format!(
-                "SELECT q.data, rev, live, a.data \
-                 FROM questions q LEFT JOIN answers a ON a.question_id = q.id {clause}"
-            ),
-            _ => format!(
-                "SELECT data, rev, live, NULL FROM {} {clause}",
-                table.name()
-            ),
-        };
+        let sql = format!("SELECT data, rev, live FROM {} {clause}", table.name());
         let mut stmt = self.db.prepare_cached(&sql)?;
         let rows = stmt.query_map(params, record)?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -917,14 +1064,78 @@ impl<'s> Tx<'s> {
         self.one(Table::Projects, "WHERE folder = ?1", [folder])
     }
 
-    /// The two local switches in “The project's folder”. Neither switch
-    /// belongs to a branch or to the projects of another machine.
+    /// Rebuildable index over board-bindings-v1. One offline policy cache per
+    /// board on each runner, never one editable set per environment.
+    pub(crate) fn index_places(
+        &self,
+        bindings: &BTreeMap<ProjectId, crate::plan::board::Saved>,
+    ) -> Result<()> {
+        self.db.execute("DELETE FROM place_policy", [])?;
+        for (id, saved) in bindings {
+            let b = &saved.bind;
+            let policy = if b.member_target == b.board.owner {
+                key(&b.owner_project_id)?
+            } else {
+                format!("board:{}", b.board.project)
+            };
+            self.db
+                .execute("INSERT INTO place_policy VALUES(?1,?2)", [key(id)?, policy])?;
+        }
+        Ok(())
+    }
+
+    fn policy(&self, id: ProjectId) -> Result<String> {
+        let folder = key(&id)?;
+        Ok(self
+            .db
+            .query_row(
+                "SELECT policy FROM place_policy WHERE folder=?1",
+                [&folder],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(folder))
+    }
+
+    pub(crate) fn network(&self, id: ProjectId) -> Result<align52_proto::SandboxNetwork> {
+        let policy = self.policy(id)?;
+        let value: Option<String> = self.db.query_row(
+            "SELECT coalesce(
+                (SELECT data ->> 'sandbox_network' FROM projects WHERE id=?1),
+                (SELECT network FROM plan_options WHERE project=?1))",
+            [policy],
+            |r| r.get(0),
+        )?;
+        Ok(value.map(|s| parse(&s)).transpose()?.unwrap_or_default())
+    }
+
+    pub(crate) fn cache_network(
+        &self,
+        id: ProjectId,
+        network: align52_proto::SandboxNetwork,
+    ) -> Result<()> {
+        self.db.execute(
+            "UPDATE plan_options SET network=?2 WHERE project=?1",
+            [self.policy(id)?, key(&network)?],
+        )?;
+        Ok(())
+    }
+
+    pub(crate) fn has_runs(&self, id: ProjectId) -> Result<bool> {
+        let sql = "SELECT EXISTS(SELECT 1 FROM sessions WHERE project_id=?1 AND state <> 'ended')
+                     OR EXISTS(SELECT 1 FROM terminals WHERE project_id=?1 AND state='running')";
+        Ok(self.value(sql, &id)?.unwrap_or(false))
+    }
+
+    /// The legacy window reads a joined view of shared and folder settings.
     pub fn plan_settings(&self, id: ProjectId) -> Result<align52_proto::ProjectSettings> {
         Ok(self
             .db
             .query_row(
-                "SELECT agents_md,dev_command,preview_address,board_remind FROM plan_options WHERE project = ?1",
-                [key(&id)?],
+                "SELECT coalesce(agents_md,1),dev_command,preview_address,coalesce(board_remind,0)
+                 FROM (SELECT ?1 AS folder, ?2 AS policy) LEFT JOIN folder_options f ON f.project=folder
+                 LEFT JOIN plan_options p ON p.project=policy",
+                [key(&id)?, self.policy(id)?],
                 |r| {
                     use align52_proto::BoardLevel;
                     let enabled = r.get(0)?;
@@ -955,11 +1166,59 @@ impl<'s> Tx<'s> {
         id: ProjectId,
         set: &align52_proto::ProjectSettings,
     ) -> Result<()> {
+        self.put_folder_settings(id, set)?;
         self.db.execute(
-            "INSERT INTO plan_options(project,in_git,agents_md,dev_command,preview_address,board_remind) VALUES (?1,1,?2,?3,?4,?5) ON CONFLICT(project) DO UPDATE SET agents_md=excluded.agents_md,dev_command=excluded.dev_command,preview_address=excluded.preview_address,board_remind=excluded.board_remind",
-            rusqlite::params![key(&id)?, set.agents_md, set.dev_command, set.preview_address, set.level() == align52_proto::BoardLevel::Remind],
+            "INSERT INTO plan_options(project,in_git,agents_md,board_remind) VALUES (?1,1,?2,?3) ON CONFLICT(project) DO UPDATE SET agents_md=excluded.agents_md,board_remind=excluded.board_remind",
+            rusqlite::params![self.policy(id)?, set.agents_md, set.level() == align52_proto::BoardLevel::Remind],
         )?;
         Ok(())
+    }
+
+    pub(crate) fn put_folder_settings(
+        &self,
+        id: ProjectId,
+        set: &align52_proto::ProjectSettings,
+    ) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO folder_options VALUES (?1,?2,?3) ON CONFLICT(project) DO UPDATE SET dev_command=excluded.dev_command,preview_address=excluded.preview_address",
+            rusqlite::params![key(&id)?,set.dev_command,set.preview_address],
+        )?;
+        Ok(())
+    }
+
+    /// When time first cleaned this project's board on this device: nothing that was on the board
+    /// or in the idea bin before then counts as idle before then.
+    pub fn tidy_since(&self, id: ProjectId) -> Result<Option<Time>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT since FROM board_tidy WHERE project = ?1",
+                [key(&id)?],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .and_then(|ms| Time::new(u64::try_from(ms).ok()?)))
+    }
+
+    /// Remembers the first time once; a later call keeps the first.
+    pub fn start_tidy(&self, id: ProjectId, now: Time) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO board_tidy(project,since) VALUES (?1,?2) ON CONFLICT(project) DO NOTHING",
+            rusqlite::params![key(&id)?, i64::try_from(now.get()).unwrap_or(i64::MAX)],
+        )?;
+        Ok(())
+    }
+
+    /// The sessions on this device that have not ended.
+    pub(crate) fn running_sessions(&self) -> Result<std::collections::BTreeSet<SessionId>> {
+        let sessions: Vec<Session> = self.all(Table::Sessions, "WHERE state <> 'ended'", [])?;
+        Ok(sessions.into_iter().map(|s| s.id).collect())
+    }
+
+    /// How many sessions of `agent` on this device have not ended.
+    pub(crate) fn running_sessions_of(&self, agent: &str) -> Result<usize> {
+        let sessions: Vec<Session> = self.all(Table::Sessions, "WHERE state <> 'ended'", [])?;
+        Ok(sessions.iter().filter(|s| s.agent == agent).count())
     }
 
     pub fn session(&self, id: SessionId) -> Result<Option<Session>> {
@@ -999,13 +1258,6 @@ impl<'s> Tx<'s> {
         self.value("SELECT request_key FROM questions WHERE id = ?1", &question)
     }
 
-    /// The router's question that offered to answer `question`, an agent's,
-    /// with its thought's words (`Question::answers`).
-    pub fn answering(&self, question: QuestionId) -> Result<Option<Question>> {
-        let id = key(&question)?;
-        self.one(Table::Questions, "WHERE q.data ->> 'answers' = ?1", [id])
-    }
-
     /// “Home” keeps only the latest observation of each period on this machine.
     pub fn put_usage(&self, usage: &align52_proto::PlanUsage) -> Result<bool> {
         let data = serde_json::to_string(usage)?;
@@ -1030,6 +1282,14 @@ impl<'s> Tx<'s> {
     /// Every open question, oldest first.
     pub fn open_questions(&self) -> Result<Vec<Question>> {
         self.all(Table::Questions, "WHERE state = 'open' ORDER BY id", [])
+    }
+
+    /// An adopted session can share a shell terminal with another agent.
+    pub fn prompt_question_open(&self, session: SessionId) -> Result<bool> {
+        let sql = "SELECT EXISTS (SELECT 1 FROM questions q JOIN sessions s ON s.id = q.session_id
+            WHERE q.state = 'open' AND (s.id = ?1 OR s.terminal_id =
+                (SELECT terminal_id FROM sessions WHERE id = ?1)))";
+        Ok(self.value(sql, &session)?.unwrap_or(false))
     }
 
     /// Whether a thought has an open question, read without loading one.
@@ -1299,16 +1559,15 @@ impl Tx<'_> {
         fits: &mut impl FnMut(usize) -> bool,
     ) -> Result<bool> {
         let mut rows = self.db.prepare_cached(
-            "SELECT q.data, rev, live, a.data, id, 1 \
-             FROM questions q LEFT JOIN answers a ON a.question_id = q.id \
+            "SELECT data, rev, live, id, 1 FROM questions \
              WHERE thought_id = ?1 AND id > ?2 \
-             UNION ALL SELECT data, rev, live, NULL, id, 0 FROM results \
-             WHERE thought_id = ?1 AND id > ?2 ORDER BY 5",
+             UNION ALL SELECT data, rev, live, id, 0 FROM results \
+             WHERE thought_id = ?1 AND id > ?2 ORDER BY 4",
         )?;
         let mut rows = rows.query([thought, after])?;
         let mut last = None;
         while let Some(r) = rows.next()? {
-            let taken = if r.get(5)? {
+            let taken = if r.get(4)? {
                 take(record(r)?.0, &mut page.questions, fits)
             } else {
                 take(record(r)?.0, &mut page.results, fits)
@@ -1317,7 +1576,7 @@ impl Tx<'_> {
                 page.after = Some(last.unwrap_or_default());
                 return Ok(false);
             }
-            last = Some(parse(&r.get::<_, String>(4)?)?);
+            last = Some(parse(&r.get::<_, String>(3)?)?);
         }
         Ok(true)
     }
@@ -1627,49 +1886,31 @@ impl Tx<'_> {
             .map(drop)
     }
 
-    /// A question's state is the only part of it that changes.
-    pub fn set_question_state(&mut self, id: QuestionId, state: QuestionState) -> Result<()> {
+    /// Updates a question's state, and records `answered` when the agent went on.
+    pub fn set_question_state(
+        &mut self,
+        id: QuestionId,
+        state: QuestionState,
+        answered: Option<Time>,
+    ) -> Result<()> {
         let (rev, id) = (self.rev as i64, key(&id)?);
-        found(self.write(
-            Table::Questions,
-            &id,
-            "UPDATE questions SET rev = ?1, data = json_set(data, '$.state', ?2) \
-             WHERE id = ?3 RETURNING live",
-            params![rev, key(&state)?, id],
-        )?)
-    }
-
-    /// Stores the answer to a question. A second answer to it is `Duplicate`.
-    pub fn insert_answer(&mut self, question: QuestionId, a: &Answer) -> Result<()> {
-        self.db
-            .prepare_cached("INSERT INTO answers (question_id, data) VALUES (?1, ?2)")?
-            .execute([key(&question)?, serde_json::to_string(a)?])?;
-        self.touch_question(question)
-    }
-
-    /// Records when the waiter confirmed it received the answer.
-    pub fn set_delivered(&mut self, question: QuestionId, at: Time) -> Result<()> {
-        let n = self
-            .db
-            .prepare_cached(
-                "UPDATE answers SET data = json_set(data, '$.delivered', ?1) WHERE question_id = ?2",
-            )?
-            .execute(params![at.get() as i64, key(&question)?])?;
-        if n == 0 {
-            return Err(Error::NotFound);
-        }
-        self.touch_question(question)
-    }
-
-    /// Stamps a question whose answer changed, since clients see the answer inside it.
-    fn touch_question(&mut self, id: QuestionId) -> Result<()> {
-        let (rev, id) = (self.rev as i64, key(&id)?);
-        found(self.write(
-            Table::Questions,
-            &id,
-            "UPDATE questions SET rev = ?1 WHERE id = ?2 RETURNING live",
-            params![rev, id],
-        )?)
+        let written = match answered {
+            Some(at) => self.write(
+                Table::Questions,
+                &id,
+                "UPDATE questions SET rev = ?1, data = json_set(data, '$.state', ?2, '$.answered', ?3) \
+                 WHERE id = ?4 RETURNING live",
+                params![rev, key(&state)?, at.get() as i64, id],
+            )?,
+            None => self.write(
+                Table::Questions,
+                &id,
+                "UPDATE questions SET rev = ?1, data = json_set(data, '$.state', ?2) \
+                 WHERE id = ?3 RETURNING live",
+                params![rev, key(&state)?, id],
+            )?,
+        };
+        found(written)
     }
 
     /// Stores a result; results never change.
@@ -1686,11 +1927,53 @@ impl Tx<'_> {
         self.delete(Table::Layouts, &project)
     }
 
+    pub(crate) fn last_agent(&self) -> Result<Option<String>> {
+        Ok(self
+            .db
+            .query_row(
+                "SELECT data->>'agent' FROM sessions ORDER BY rowid DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    pub(crate) fn start_commands(&self) -> Result<Vec<align52_proto::AgentCommand>> {
+        commands::list(&self.db)
+    }
+
     pub fn put_pref(&mut self, value: &PrefValue) -> Result<()> {
+        if let PrefValue::AgentCommands(list) = value {
+            let previous = self.start_commands()?;
+            if crate::secrets::remote() && crate::agents::omits_environment() {
+                for entry in &previous {
+                    if !list.contains(entry) {
+                        self.db.execute(
+                            "DELETE FROM launch_commands WHERE kind='legacy' AND agent=?1",
+                            [&entry.agent],
+                        )?;
+                    }
+                }
+            }
+            self.db.execute("DELETE FROM start_commands", [])?;
+            let mut visible = list.clone();
+            for entry in &mut visible {
+                let old = previous.iter().find(|c| c.agent == entry.agent);
+                let full =
+                    crate::agents::restore_command(&entry.command, old.map(|c| c.command.as_str()));
+                entry.command = commands::save(&self.db, &entry.agent, &full)?;
+            }
+            return self.upsert(Table::Prefs, &PrefValue::AgentCommands(visible));
+        }
         self.upsert(Table::Prefs, value)
     }
 
     pub fn delete_pref(&mut self, pref: PrefKey) -> Result<bool> {
+        if pref == PrefKey::AgentCommands {
+            self.db
+                .execute("DELETE FROM launch_commands WHERE kind='legacy'", [])?;
+            self.db.execute("DELETE FROM start_commands", [])?;
+        }
         self.delete(Table::Prefs, &pref)
     }
 
@@ -1796,13 +2079,13 @@ fn follow(table: Table) -> Option<&'static str> {
 // the protocol.
 
 /// A record's id, and its serde document without the fields the store keeps
-/// as columns (`rev`, a thought's `live`) or beside it (a question's
-/// `answer`), and with a session's memory-only `activity` empty.
+/// as columns (`rev`, a thought's `live`), and with a session's memory-only
+/// `activity` empty.
 fn document(record: &impl Serialize) -> Result<(String, String)> {
     let Value::Object(mut doc) = serde_json::to_value(record)? else {
         return Err(Error::Corrupt("a record that is not an object".into()));
     };
-    for field in ["rev", "live", "answer"] {
+    for field in ["rev", "live"] {
         doc.remove(field);
     }
     if let Some(activity) = doc.get_mut("activity") {
@@ -1814,21 +2097,16 @@ fn document(record: &impl Serialize) -> Result<(String, String)> {
     Ok((id.clone(), serde_json::to_string(&doc)?))
 }
 
-/// Reads a row selected as `data, rev, live, answer` into its record and
-/// whether a client can see it. The fields [`document`] took out are written
-/// in front of the document's own, so serde reads the record in one pass; it
-/// ignores `live` on a record without one, as it does fields a newer build
-/// added.
+/// Reads a row selected as `data, rev, live` into its record and whether a
+/// client can see it. The fields [`document`] took out are written in front
+/// of the document's own, so serde reads the record in one pass; it ignores
+/// `live` on a record without one, as it does fields a newer build added.
 fn record<R: DeserializeOwned>(r: &Row) -> rusqlite::Result<(R, bool)> {
     let (rev, live): (i64, bool) = (r.get(1)?, r.get(2)?);
-    let answer = match r.get_ref(3)?.as_str_or_null()? {
-        Some(answer) => format!(r#""answer":{answer},"#),
-        None => String::new(),
-    };
     // A document is an object with at least an id; anything else fails to parse.
     let fields = r.get_ref(0)?.as_str()?.strip_prefix('{');
     let text = format!(
-        r#"{{"rev":{rev},"live":{live},{answer}{}"#,
+        r#"{{"rev":{rev},"live":{live},{}"#,
         fields.unwrap_or_default()
     );
     let record = serde_json::from_str(&text)
@@ -2180,6 +2458,47 @@ CREATE INDEX IF NOT EXISTS usage_commit_time ON usage_commits(project, time);
 CREATE TABLE IF NOT EXISTS usage_heads (project TEXT PRIMARY KEY, head TEXT NOT NULL, read INTEGER NOT NULL) STRICT;
 ";
 
+/// “Statistics” (`usage/limits.rs`): bounded history of limit readings per
+/// agent and window, to measure how much of a window's used share happened
+/// elsewhere.
+const SCHEMA_USAGE_LIMIT_HISTORY: &str = "
+CREATE TABLE IF NOT EXISTS usage_limit_history (
+  agent TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  read INTEGER NOT NULL,
+  percent REAL NOT NULL,
+  resets INTEGER,
+  PRIMARY KEY(agent, kind, name, read)
+) STRICT;
+";
+
+/// “Usage” (`usage.rs`): limits and their readings by agent and account,
+/// `''` where the agent named no account; and whom each agent's folder was
+/// last signed in as, its key and name only.
+pub(crate) const SCHEMA_USAGE_ACCOUNTS: &str = "
+CREATE TABLE usage_limits_new (agent TEXT NOT NULL, account TEXT NOT NULL, data TEXT NOT NULL,
+  PRIMARY KEY(agent, account)) STRICT;
+INSERT INTO usage_limits_new SELECT agent, '', data FROM usage_limits;
+DROP TABLE usage_limits;
+ALTER TABLE usage_limits_new RENAME TO usage_limits;
+CREATE TABLE usage_limit_history_new (
+  agent TEXT NOT NULL,
+  account TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  name TEXT NOT NULL,
+  read INTEGER NOT NULL,
+  percent REAL NOT NULL,
+  resets INTEGER,
+  PRIMARY KEY(agent, account, kind, name, read)
+) STRICT;
+INSERT INTO usage_limit_history_new SELECT agent, '', kind, name, read, percent, resets FROM usage_limit_history;
+DROP TABLE usage_limit_history;
+ALTER TABLE usage_limit_history_new RENAME TO usage_limit_history;
+CREATE TABLE usage_accounts (agent TEXT NOT NULL, folder TEXT NOT NULL, key TEXT NOT NULL, name TEXT NOT NULL,
+  PRIMARY KEY(agent, folder)) STRICT;
+";
+
 type Follows = std::collections::HashMap<String, crate::usage::read::Follow>;
 type MessagesSeen = std::collections::HashMap<String, crate::usage::read::Count>;
 /// A turn's part: its agent, session, key and figures.
@@ -2333,6 +2652,15 @@ impl Tx<'_> {
         Ok(())
     }
 
+    /// Forgets every turn of a session, which is about to be kept anew (`usage.keep`).
+    pub(crate) fn usage_forget_turns(&self, agent: &str, session: &str) -> Result<()> {
+        self.db.execute(
+            "DELETE FROM usage_turns WHERE agent=?1 AND session=?2",
+            [agent, session],
+        )?;
+        Ok(())
+    }
+
     /// Every part of a turn that began in `[from, to)`, with its agent,
     /// session and turn.
     pub(crate) fn usage_turns(&self, from: u64, to: u64) -> Result<Vec<UsageTurnRow>> {
@@ -2354,21 +2682,213 @@ impl Tx<'_> {
         .collect()
     }
 
+    /// Every part of every turn of one session, ordered by start time.
+    pub(crate) fn usage_session_turns(
+        &self,
+        agent: &str,
+        session: &str,
+    ) -> Result<Vec<(String, align52_proto::UsageTurn)>> {
+        let mut q = self.db.prepare_cached(
+            "SELECT turn, data FROM usage_turns WHERE agent=?1 AND session=?2 ORDER BY time",
+        )?;
+        let rows = q.query_map([agent, session], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        rows.map(|r| {
+            let (turn, data) = r?;
+            Ok((turn, serde_json::from_str(&data)?))
+        })
+        .collect()
+    }
+
+    /// Every agent's limits, one row per account; an agent that named no
+    /// account has one row.
     pub(crate) fn usage_limits(&self) -> Result<Vec<align52_proto::AgentLimits>> {
         let mut q = self
             .db
-            .prepare_cached("SELECT data FROM usage_limits ORDER BY agent")?;
+            .prepare_cached("SELECT data FROM usage_limits ORDER BY agent, account")?;
         let rows = q.query_map([], |r| r.get::<_, String>(0))?;
         rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
     }
 
     pub(crate) fn usage_put_limits(&self, l: &align52_proto::AgentLimits) -> Result<()> {
+        let account = l.account.as_ref().map_or("", |a| a.key.as_str());
         self.db.execute(
-            "INSERT INTO usage_limits(agent, data) VALUES (?1, ?2)
-             ON CONFLICT(agent) DO UPDATE SET data=excluded.data",
-            params![l.agent, serde_json::to_string(l)?],
+            "INSERT INTO usage_limits(agent, account, data) VALUES (?1, ?2, ?3)
+             ON CONFLICT(agent, account) DO UPDATE SET data=excluded.data",
+            params![l.agent, account, serde_json::to_string(l)?],
         )?;
         Ok(())
+    }
+
+    /// The account `key` takes the agent's limits that named no account,
+    /// with their readings: they were its own, read before it was named.
+    pub(crate) fn usage_adopt_limits(&self, agent: &str, key: &str) -> Result<()> {
+        self.db.execute(
+            "DELETE FROM usage_limits WHERE agent=?1 AND account=''",
+            [agent],
+        )?;
+        self.db.execute(
+            "UPDATE OR IGNORE usage_limit_history SET account=?2 WHERE agent=?1 AND account=''",
+            [agent, key],
+        )?;
+        self.db.execute(
+            "DELETE FROM usage_limit_history WHERE agent=?1 AND account=''",
+            [agent],
+        )?;
+        Ok(())
+    }
+
+    /// Whom `agent` was last signed in as in `folder`.
+    pub(crate) fn usage_account(
+        &self,
+        agent: &str,
+        folder: &str,
+    ) -> Result<Option<align52_proto::UsageAccount>> {
+        let mut q = self
+            .db
+            .prepare_cached("SELECT key, name FROM usage_accounts WHERE agent=?1 AND folder=?2")?;
+        let mut rows = q.query_map([agent, folder], |r| {
+            Ok(align52_proto::UsageAccount {
+                key: r.get(0)?,
+                name: r.get(1)?,
+            })
+        })?;
+        Ok(rows.next().transpose()?)
+    }
+
+    pub(crate) fn usage_put_account(
+        &self,
+        agent: &str,
+        folder: &str,
+        a: &align52_proto::UsageAccount,
+    ) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO usage_accounts(agent, folder, key, name) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(agent, folder) DO UPDATE SET key=excluded.key, name=excluded.name",
+            params![agent, folder, a.key, a.name],
+        )?;
+        Ok(())
+    }
+
+    /// Persists one limit reading for `(agent, account, kind, name)` and
+    /// keeps at most [`crate::usage::limits::HISTORY_CAP`] newest readings
+    /// for that window.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn usage_record_limit_reading(
+        &self,
+        agent: &str,
+        account: &str,
+        kind: align52_proto::LimitKind,
+        name: &str,
+        read: u64,
+        percent: f64,
+        resets: Option<u64>,
+    ) -> Result<()> {
+        let kind = crate::usage::limits::kind_key(kind);
+        self.db.execute(
+            "INSERT INTO usage_limit_history(agent, account, kind, name, read, percent, resets)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(agent, account, kind, name, read)
+             DO UPDATE SET percent=excluded.percent, resets=excluded.resets",
+            params![
+                agent,
+                account,
+                kind,
+                name,
+                read as i64,
+                percent,
+                resets.map(|r| r as i64)
+            ],
+        )?;
+        self.db.execute(
+            "DELETE FROM usage_limit_history
+             WHERE agent=?1 AND account=?2 AND kind=?3 AND name=?4
+               AND read NOT IN (
+                 SELECT read FROM usage_limit_history
+                 WHERE agent=?1 AND account=?2 AND kind=?3 AND name=?4
+                 ORDER BY read DESC
+                 LIMIT ?5
+               )",
+            params![
+                agent,
+                account,
+                kind,
+                name,
+                crate::usage::limits::HISTORY_CAP as i64
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Seeds a pre-existing limit reading into history if that timestamp is
+    /// not yet present.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn usage_seed_limit_reading(
+        &self,
+        agent: &str,
+        account: &str,
+        kind: align52_proto::LimitKind,
+        name: &str,
+        read: u64,
+        percent: f64,
+        resets: Option<u64>,
+    ) -> Result<()> {
+        let kind = crate::usage::limits::kind_key(kind);
+        self.db.execute(
+            "INSERT OR IGNORE INTO usage_limit_history(agent, account, kind, name, read, percent, resets)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                agent,
+                account,
+                kind,
+                name,
+                read as i64,
+                percent,
+                resets.map(|r| r as i64)
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// When the agent's other accounts than `account` were read, oldest
+    /// first: a reading of one between two of `account`'s means the person
+    /// switched accounts in between.
+    pub(crate) fn usage_other_accounts_read(&self, agent: &str, account: &str) -> Result<Vec<u64>> {
+        let mut q = self.db.prepare_cached(
+            "SELECT DISTINCT read FROM usage_limit_history
+             WHERE agent=?1 AND account<>?2 ORDER BY read ASC",
+        )?;
+        let rows = q.query_map([agent, account], |r| r.get::<_, i64>(0))?;
+        rows.map(|r| Ok(r?.max(0) as u64)).collect()
+    }
+
+    /// Persisted readings of one limit window, oldest first.
+    pub(crate) fn usage_limit_history(
+        &self,
+        agent: &str,
+        account: &str,
+        kind: align52_proto::LimitKind,
+        name: &str,
+    ) -> Result<Vec<crate::usage::limits::LimitReading>> {
+        let kind = crate::usage::limits::kind_key(kind);
+        let mut q = self.db.prepare_cached(
+            "SELECT read, percent, resets FROM usage_limit_history
+             WHERE agent=?1 AND account=?2 AND kind=?3 AND name=?4
+             ORDER BY read ASC",
+        )?;
+        let rows = q.query_map([agent, account, kind, name], |r| {
+            let read: i64 = r.get(0)?;
+            let percent: f64 = r.get(1)?;
+            let resets: Option<i64> = r.get(2)?;
+            Ok(crate::usage::limits::LimitReading {
+                read: read.max(0) as u64,
+                percent,
+                resets: resets.map(|v| v.max(0) as u64),
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
     }
 
     /// Forgets turns and sessions that ended before `turns`, and the files
@@ -2393,6 +2913,10 @@ impl Tx<'_> {
         )?;
         self.db
             .execute("DELETE FROM usage_commits WHERE time < ?1", [turns as i64])?;
+        self.db.execute(
+            "DELETE FROM usage_limit_history WHERE read < ?1",
+            [turns as i64],
+        )?;
         Ok(())
     }
 

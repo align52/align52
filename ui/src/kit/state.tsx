@@ -18,11 +18,12 @@ const signPath = (state: PageState) => {
 };
 
 /** The sign alone, or with its word beside it (`word`). Alone, it carries the word as its name. */
-export function StateSign({ state, word = false }: { state: PageState; word?: boolean }) {
+export function StateSign({ state, word = false, label }: { state: PageState; word?: boolean; label?: string }) {
+  const text = label ?? STATE_WORDS[state];
   return (
-    <span class="kit-state" data-state={state} role={word ? undefined : 'img'} aria-label={word ? undefined : STATE_WORDS[state]} title={word ? undefined : STATE_WORDS[state]}>
+    <span class="kit-state" data-state={state} role={word ? undefined : 'img'} aria-label={word ? undefined : text} title={word ? undefined : text}>
       <svg viewBox="0 0 12 12" aria-hidden="true" shape-rendering="crispEdges">{state === 'truth' ? <rect x=".5" y=".5" width="11" height="11" rx="2" shape-rendering="geometricPrecision"/> : <path d={signPath(state)} />}</svg>
-      {word && <span>{STATE_WORDS[state]}</span>}
+      {word && <span>{text}</span>}
     </span>
   );
 }

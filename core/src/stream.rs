@@ -45,6 +45,8 @@ pub const TURN: usize = 128 << 10;
 /// must not block. `write` runs while the connection holds `Core`, so an
 /// endpoint keeps what it needs itself, a terminal's ring behind an `Rc`.
 pub trait Endpoint {
+    fn closed(&mut self, _why: Option<CloseWhy>) {}
+
     /// Puts the next bytes for the client in `room`, as many as it has up to
     /// [`Room::left`], and says what follows them. Asked again after `More`
     /// with bytes put, once the client grants credit, or after
@@ -228,8 +230,21 @@ pub fn bytes(
     bytes: Vec<u8>,
     held: &Rc<Cell<usize>>,
 ) -> Result<Opened, Error> {
+    bytes_with_handle(link, credit, bytes, held, |_| {})
+}
+
+/// Request-bound transfers also retain the handle to revoke unread bytes
+/// when the operation expires or its broker disconnects.
+pub(crate) fn bytes_with_handle(
+    link: &Rc<Link>,
+    credit: u32,
+    bytes: Vec<u8>,
+    held: &Rc<Cell<usize>>,
+    remember: impl FnOnce(Handle),
+) -> Result<Opened, Error> {
     let held = held.clone();
-    open(link, credit, 0, |_| {
+    open(link, credit, 0, |handle| {
+        remember(handle);
         held.set(held.get() + 1);
         Box::new(Bytes {
             bytes,
@@ -416,7 +431,11 @@ pub(crate) fn receive(link: &Link, frame: Frame) -> bool {
             st.parked = false;
         }
         // The client closed it: nothing more either way.
-        _ => drop(streams.open.remove(i)),
+        Frame::Control(Control::Close(close)) => {
+            st.end.closed(close.why);
+            drop(streams.open.remove(i));
+        }
+        _ => return false,
     }
     true
 }

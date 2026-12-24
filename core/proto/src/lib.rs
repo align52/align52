@@ -23,6 +23,7 @@ macro_rules! words {
 }
 
 mod args;
+pub mod board;
 mod bootstrap;
 pub mod call;
 mod codec;
@@ -31,7 +32,13 @@ mod host_update;
 mod ids;
 pub mod install;
 pub mod keys;
+pub mod mux;
 mod pages;
+pub mod remote;
+pub mod rollout;
+pub mod sandbox;
+pub mod setup;
+pub mod target;
 pub use pages::*;
 mod project;
 mod records;
@@ -53,6 +60,7 @@ pub use keys::{APP_KEYS, AppKey, FIELD_KEYS, FieldKey, WINDOWS_KEYS, every_app, 
 pub use project::*;
 pub use records::*;
 pub use rules::*;
+pub use sandbox::*;
 pub use usage::*;
 pub use uuid::Uuid;
 
@@ -86,11 +94,11 @@ pub const MAX_TERMINAL_SIZE: u16 = 1000;
 // can be too large to send.
 
 /// A long text: a thought's text (captured, typed into an agent's terminal
-/// or edited as a note), a question's detail, and a text answer.
+/// or edited as a note).
 pub const MAX_TEXT: usize = 64 << 10;
-/// A short text: a question's prompt and its choices together, a router's
-/// brief, a session's error, a project's name, color and folder and its
-/// aliases together, and a device's name.
+/// A short text: a question's prompt, a router's brief, a session's error,
+/// a project's name, color and folder together, and a
+/// device's name.
 pub const MAX_LINE: usize = 8 << 10;
 /// Points in a thought's strokes, an empty stroke counting as one.
 pub const MAX_POINTS: usize = 2048;
@@ -133,25 +141,6 @@ where
 {
     let value = T::deserialize(d)?;
     bounded::<N, _>(&value).map(|()| value)
-}
-
-/// For `deserialize_with`: a question's kind, its choices at most
-/// [`MAX_LINE`] bytes of JSON together.
-fn asked<'de, D: serde::Deserializer<'de>>(d: D) -> Result<QuestionKind, D::Error> {
-    let kind: QuestionKind = serde::Deserialize::deserialize(d)?;
-    if let QuestionKind::Choice { choices } = &kind {
-        bounded::<MAX_LINE, _>(choices)?;
-    }
-    Ok(kind)
-}
-
-/// For `deserialize_with`: an answer, its text at most [`MAX_TEXT`] bytes of JSON.
-fn answered<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Response, D::Error> {
-    let response: Response = serde::Deserialize::deserialize(d)?;
-    if let Response::Text { text } = &response {
-        bounded::<MAX_TEXT, _>(text)?;
-    }
-    Ok(response)
 }
 
 /// For `deserialize_with`: strokes of at most [`MAX_POINTS`] points.

@@ -15,6 +15,195 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 /// The id the control request is sent under.
 const REQUEST_ID: &str = "align52-usage";
+/// Maximum persisted readings retained per agent and window.
+pub const HISTORY_CAP: usize = 2048;
+/// Tolerance for small clock/rounding jitter in a window's reported reset time.
+const RESET_JITTER_MS: u64 = 5 * 60_000;
+
+/// One persisted reading of a limit window's used share.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LimitReading {
+    pub read: u64,
+    pub percent: f64,
+    pub resets: Option<u64>,
+}
+
+/// Stable database key for a [`LimitKind`].
+pub fn kind_key(kind: LimitKind) -> &'static str {
+    match kind {
+        LimitKind::FiveHour => "five_hour",
+        LimitKind::Weekly => "weekly",
+        LimitKind::Model => "model",
+        LimitKind::Spend => "spend",
+        LimitKind::Other => "other",
+    }
+}
+
+fn window_reset(prev: LimitReading, window_resets: Option<u64>, next: LimitReading) -> bool {
+    if window_resets.is_some_and(|r| r <= next.read) {
+        return true;
+    }
+    if let (Some(r1), Some(r2)) = (window_resets, next.resets)
+        && r2.abs_diff(r1) > RESET_JITTER_MS
+    {
+        return true;
+    }
+    window_resets.is_none() && next.resets.is_none() && next.percent < prev.percent
+}
+
+/// Whether `next`, a reading of the same window as `prev`, can be the same
+/// account's window going on: not when its reset time moved by more than a
+/// few minutes or its share fell. A reading that cannot is read with whom
+/// the agent is signed in as before it is kept.
+pub fn continues(prev: &UsageLimit, next: &UsageLimit) -> bool {
+    let (
+        LimitState::Used {
+            percent: p1,
+            resets: r1,
+        },
+        LimitState::Used {
+            percent: p2,
+            resets: r2,
+        },
+    ) = (&prev.state, &next.state)
+    else {
+        return true;
+    };
+    let reading = |percent: f64, resets: Option<Time>, read: Time| LimitReading {
+        read: read.get(),
+        percent,
+        resets: resets.map(Time::get),
+    };
+    let a = reading(*p1, *r1, prev.read);
+    let b = reading(*p2, *r2, next.read);
+    // A status line rounds the share `get_usage` gives to the whole point.
+    !window_reset(a, a.resets, b) && *p2 + 1. >= *p1
+}
+
+/// Whether `email` is a well-formed single-line account address with no whitespace,
+/// control characters, or Unicode format/bidi characters (`\p{Cf}`).
+fn valid_account_email(email: &str) -> bool {
+    static BAD: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let bad = BAD.get_or_init(|| regex::Regex::new(r"[\s\p{Cc}\p{Cf}]").unwrap());
+    if email.is_empty() || email.len() > 320 || bad.is_match(email) {
+        return false;
+    }
+    let Some((local, domain)) = email.split_once('@') else {
+        return false;
+    };
+    !local.is_empty() && !domain.is_empty() && !domain.contains('@')
+}
+
+/// Whom Claude Code's `auth status --json` says it is signed in as: an
+/// account with an email. Signed in with a key or through another provider,
+/// or not at all, it names none. The key is made from the maker and the
+/// email, never from a secret.
+pub fn claude_account(status: &str) -> Option<align52_proto::UsageAccount> {
+    let v: Value = serde_json::from_str(status.trim()).ok()?;
+    if v.get("loggedIn").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    let email = v.get("email")?.as_str()?;
+    if !valid_account_email(email) {
+        return None;
+    }
+    let lower = email.to_lowercase();
+    Some(align52_proto::UsageAccount {
+        key: crate::agents::digest(&[b"claude", lower.as_bytes()]),
+        name: email.to_owned(),
+    })
+}
+
+/// The plans a tool signs in to whose use counts toward an agent with a
+/// ring here: `(tool, provider, agent)`. OpenCode 2.5 signs in to a ChatGPT
+/// plan under the provider `openai`, which an API key uses too
+/// (`packages/core/src/plugin/provider/chatgpt.ts`), so its use counts only
+/// where OpenCode says that provider is signed in by plan alone. Its other
+/// plans have no ring (`github-copilot`, `google-ai-plan`), and its Claude
+/// (`claude-agent`) runs Claude Code, whose own transcript the Claude reader
+/// counts already. Pi's turns are not recorded.
+const PLANS: &[(&str, &str, &str)] = &[("opencode", "openai", "codex")];
+
+/// The agent whose limits a turn of `agent` on `model` counts toward in
+/// "This device": its own; for a tool that runs on other makers' plans
+/// (Pi, OpenCode), the agent of the plan that paid for it ([`PLANS`]), where
+/// the tool itself reports that provider as signed in by plan (`plans`, as
+/// `(tool, provider)`). Else none: a key paid, or it is not known. `model`
+/// is `provider/model`, as the tool records it.
+pub fn paid_by(agent: &str, model: Option<&str>, plans: &[(String, String)]) -> Option<String> {
+    if !matches!(agent, "opencode" | "pi") {
+        return Some(agent.to_owned());
+    }
+    let (provider, _) = model?.trim().split_once('/')?;
+    let by_plan = (plans.iter()).any(|(tool, p)| tool == agent && p == provider);
+    (PLANS.iter())
+        .find(|(tool, p, _)| by_plan && *tool == agent && *p == provider)
+        .map(|(_, _, to)| (*to).to_owned())
+}
+
+/// Slices `readings` (sorted by `read ASC`) to the contiguous suffix belonging
+/// to the current window up to `current_read`.
+pub fn current_window(readings: &[LimitReading], current_read: u64) -> &[LimitReading] {
+    let end = readings.partition_point(|r| r.read <= current_read);
+    let up_to = &readings[..end];
+    if up_to.is_empty() {
+        return up_to;
+    }
+    let mut start = 0;
+    let mut window_resets = up_to[0].resets;
+    for i in 1..up_to.len() {
+        if window_reset(up_to[i - 1], window_resets, up_to[i]) {
+            start = i;
+            window_resets = up_to[i].resets;
+        } else {
+            window_resets = up_to[i].resets.or(window_resets);
+        }
+    }
+    &up_to[start..]
+}
+
+/// Percentage points of the window's used share that this device's own turns
+/// do not explain. Counts an increase between two consecutive readings as
+/// elsewhere only when this device recorded no turn of that agent overlapping
+/// `(prev.read, next.read]`, summed within the current window. `None` until at
+/// least two readings exist in the window.
+///
+/// A turn does not say which account it was made on. Where the agent has
+/// more than one, `others` holds when its other accounts were read: two
+/// readings with one of another account between them are not compared,
+/// since the turns between them may be the other account's, and the later
+/// one starts the comparison again.
+pub fn elsewhere(
+    readings: &[LimitReading],
+    current_read: u64,
+    current_percent: f64,
+    turns: &[(u64, u64)],
+    others: &[u64],
+) -> Option<f64> {
+    let window = current_window(readings, current_read);
+    if window.len() < 2 {
+        return None;
+    }
+    let mut total = 0.0;
+    for pair in window.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let delta = b.percent - a.percent;
+        if delta <= 0.0 || b.read <= a.read {
+            continue;
+        }
+        let switched = others.iter().any(|&o| o > a.read && o < b.read);
+        if switched {
+            continue;
+        }
+        let local_turn = turns
+            .iter()
+            .any(|&(start, end)| end.max(start) > a.read && start <= b.read);
+        if !local_turn {
+            total += delta;
+        }
+    }
+    Some(total.clamp(0.0, current_percent.max(0.0)))
+}
 
 /// Claude Code's arguments for a process that takes control requests on
 /// standard input. Without session persistence its answer is empty.
@@ -114,6 +303,7 @@ fn window(kind: LimitKind, name: &str, w: &Value, read: Time, source: LimitSourc
         state,
         read,
         source,
+        elsewhere: None,
     }
 }
 
@@ -159,6 +349,7 @@ pub fn claude_reading(v: &Value, read: Time) -> Result<Reading, String> {
                 },
                 read,
                 source,
+                elsewhere: None,
             },
         });
     }
@@ -431,6 +622,7 @@ pub fn agy_quota(p: &Value, read: Time) -> Vec<UsageLimit> {
             state,
             read,
             source: LimitSource::StatusPayload,
+            elsewhere: None,
         });
     }
     out
@@ -440,6 +632,54 @@ pub fn agy_quota(p: &Value, read: Time) -> Vec<UsageLimit> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_turn_of_pi_or_opencode_counts_toward_a_plan_only_where_a_plan_is_known_to_have_paid() {
+        let none: &[(String, String)] = &[];
+        let plan = |tool: &str, provider: &str| (tool.to_owned(), provider.to_owned());
+        // On a key, as far as the app can tell: never, whatever the maker.
+        for model in [
+            "openai/gpt-made-up",
+            "anthropic/claude-made-up",
+            "openai-codex/gpt-made-up",
+        ] {
+            assert_eq!(paid_by("opencode", Some(model), none), None, "{model}");
+            assert_eq!(paid_by("pi", Some(model), none), None, "{model}");
+        }
+        // OpenCode signed in to ChatGPT by plan, by its own word: Codex's.
+        let chatgpt = [plan("opencode", "openai")];
+        assert_eq!(
+            paid_by("opencode", Some("openai/gpt-made-up"), &chatgpt),
+            Some("codex".into())
+        );
+        // OpenCode's word is not Pi's; Pi's turns are not recorded at all.
+        assert_eq!(paid_by("pi", Some("openai/gpt-made-up"), &chatgpt), None);
+        // A plan without a ring here (GitHub Copilot, Google AI Ultra), or
+        // no provider named: nothing.
+        let others = [
+            plan("opencode", "github-copilot"),
+            plan("opencode", "google-ai-plan"),
+        ];
+        for model in [
+            "github-copilot/gpt-made-up",
+            "google-ai-plan/gemini-made-up",
+            "gpt-made-up",
+        ] {
+            assert_eq!(paid_by("opencode", Some(model), &others), None, "{model}");
+        }
+        // Claude through OpenCode runs Claude Code, whose own transcript the
+        // Claude reader already counts: nothing more.
+        let agent = [plan("opencode", "claude-agent")];
+        let claude = Some("claude-agent/opus#high");
+        assert_eq!(paid_by("opencode", claude, &agent), None);
+        assert_eq!(paid_by("opencode", None, &chatgpt), None);
+        // An agent's own turns stay its own, with every account.
+        assert_eq!(
+            paid_by("codex", Some("gpt-made-up"), none),
+            Some("codex".into())
+        );
+        assert_eq!(paid_by("claude", None, none), Some("claude".into()));
+    }
 
     fn t(ms: u64) -> Time {
         Time::new(ms).unwrap()
@@ -804,5 +1044,111 @@ mod tests {
                 resets: Some(t(read.get() + 12_500)),
             }
         );
+    }
+
+    #[test]
+    fn elsewhere_accumulates_unexplained_jumps_respects_turns_and_resets_at_window_reset() {
+        let r = |read, percent, resets| LimitReading {
+            read,
+            percent,
+            resets,
+        };
+        // Fewer than two readings in the window gives None.
+        assert_eq!(elsewhere(&[], 1_000, 10.0, &[], &[]), None);
+        assert_eq!(
+            elsewhere(&[r(1_000, 10.0, Some(50_000))], 1_000, 10.0, &[], &[]),
+            None
+        );
+
+        // Two readings with no increase gives Some(0.0).
+        let flat = [r(1_000, 10.0, Some(50_000)), r(2_000, 10.0, Some(50_000))];
+        assert_eq!(elsewhere(&flat, 2_000, 10.0, &[], &[]), Some(0.0));
+
+        // Consecutive readings with and without overlapping local turns, plus minor reset jitter.
+        let readings = [
+            r(1_000, 10.0, Some(50_000)),
+            r(2_000, 18.0, Some(52_000)), // +8, no local turn (turn ending at 1_000 does not count)
+            r(3_000, 28.0, Some(50_500)), // +10, explained by turn [2_200, 2_500]
+            r(4_000, 33.0, Some(50_000)), // +5, explained by turn [2_900, 3_100] overlapping (3_000, 4_000]
+            r(5_000, 39.0, Some(50_000)), // +6, no local turn (turn starting at 5_100 is after)
+        ];
+        let turns = [(500, 1_000), (2_200, 2_500), (2_900, 3_100), (5_100, 5_400)];
+        let got = elsewhere(&readings, 5_000, 39.0, &turns, &[]).unwrap();
+        assert!((got - 14.0).abs() < 1e-9, "got {got}");
+
+        // After the window resets at 50_000, first reading yields None, second starts fresh.
+        let after_reset = [
+            r(1_000, 10.0, Some(50_000)),
+            r(2_000, 25.0, Some(50_000)),
+            r(55_000, 3.0, Some(105_000)),
+        ];
+        assert_eq!(elsewhere(&after_reset, 55_000, 3.0, &[], &[]), None);
+
+        let two_after_reset = [
+            r(1_000, 10.0, Some(50_000)),
+            r(2_000, 25.0, Some(50_000)),
+            r(55_000, 3.0, Some(105_000)),
+            r(60_000, 9.5, Some(105_000)),
+        ];
+        let got = elsewhere(&two_after_reset, 60_000, 9.5, &[], &[]).unwrap();
+        assert!((got - 6.5).abs() < 1e-9, "got {got}");
+    }
+
+    #[test]
+    fn limit_history_persists_in_store_and_bounds_entries_per_window() {
+        let dir = std::env::temp_dir().join(format!("tt-limhist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("core.db");
+        {
+            let (mut store, _) = crate::store::Store::open(&db, t(1)).unwrap();
+            let tx = store.begin().unwrap();
+            for i in 0..(HISTORY_CAP as u64 + 12) {
+                tx.usage_record_limit_reading(
+                    "claude",
+                    "",
+                    LimitKind::Weekly,
+                    "seven_day",
+                    10_000 + i * 1_000,
+                    (i % 100) as f64,
+                    Some(999_999_999),
+                )
+                .unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        // Reopen the store: history survives and stays capped at HISTORY_CAP newest readings.
+        let (mut store, _) = crate::store::Store::open(&db, t(2)).unwrap();
+        let hist = store
+            .begin()
+            .unwrap()
+            .usage_limit_history("claude", "", LimitKind::Weekly, "seven_day")
+            .unwrap();
+        assert_eq!(hist.len(), HISTORY_CAP);
+        assert_eq!(hist.first().unwrap().read, 10_000 + 12 * 1_000);
+        assert_eq!(
+            hist.last().unwrap().read,
+            10_000 + (HISTORY_CAP as u64 + 11) * 1_000
+        );
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn claude_account_refuses_whitespace_control_format_and_malformed_emails() {
+        assert!(claude_account(r#"{"loggedIn":true,"email":"ada@example.com"}"#).is_some());
+        for bad in [
+            "{\"loggedIn\":true,\"email\":\"evil\u{202e}moc.elpmaxe@a\"}",
+            "{\"loggedIn\":true,\"email\":\"bad\\nline@example.com\"}",
+            "{\"loggedIn\":true,\"email\":\"ada lovelace@example.com\"}",
+            "{\"loggedIn\":true,\"email\":\" ada@example.com\"}",
+            "{\"loggedIn\":true,\"email\":\"ada\u{200b}@example.com\"}",
+            "{\"loggedIn\":true,\"email\":\"ada\\u001b[31m@example.com\"}",
+            "{\"loggedIn\":true,\"email\":\"@example.com\"}",
+            "{\"loggedIn\":true,\"email\":\"ada@\"}",
+            "{\"loggedIn\":true,\"email\":\"a@b@c.com\"}",
+        ] {
+            assert_eq!(claude_account(bad), None, "expected None for {bad}");
+        }
     }
 }

@@ -1,7 +1,10 @@
+import type { SessionPick } from '../../workspace/session-choice.ts';
 // Device writes and prompt delivery use the workspace's existing connection and terminal engines.
 import type { Session, Terminal, Thought } from '../../../../core/proto/protocol.ts';
-import { uuid7 } from '../../client.ts';
-import { isSupportedAgent, sanitizePaste, toGiveSessions, type SendableThing, type SessionPromptBridge, type SupportedAgentId } from './give.ts';
+import { envStore } from '../../workspace/environments.ts';
+import { sandboxStore } from '../../workspace/sandbox.ts';
+import { targetOf, LOCAL_TARGET, recordKey, uuid7 } from '../../client.ts';
+import { isSupportedAgent, sanitizePaste, supportedAgentName, toGiveSessions, type SendableThing, type SessionPromptBridge, type SupportedAgentId } from './give.ts';
 import type { PagesCaller } from './store.ts';
 
 export function createWorkspacePagesCaller(): PagesCaller {
@@ -11,10 +14,10 @@ export function createWorkspacePagesCaller(): PagesCaller {
   };
 }
 
-type Destination = { session: string } | { resume: string } | { agent: SupportedAgentId };
+type Destination = { session: string } | { resume: string } | { agent: SupportedAgentId; pick?: SessionPick };
 type GiveRequest = { project: string; to: Destination; text: string };
 type Target = { project: string; text: string } & ({ session: string } | { launch: string; agent: SupportedAgentId });
-type SessionRow = Pick<Session, 'id' | 'project_id' | 'terminal_id' | 'state' | 'agent'>;
+type SessionRow = Pick<Session, 'id' | 'project_id' | 'terminal_id' | 'state' | 'agent' | 'resume'>;
 type Snapshot = {
   sessions: ReadonlyMap<string, SessionRow>;
   thoughts: ReadonlyMap<string, Pick<Thought, 'session_id' | 'phase'>>;
@@ -32,7 +35,7 @@ export function promptTarget(target: Target, records: Snapshot): SessionRow | un
     !isSupportedAgent(session.agent) || ('agent' in target && session.agent !== target.agent)) {
     throw Error('That session is no longer available.');
   }
-  if (!session.terminal_id || session.state === 'starting') return;
+  if (!session.terminal_id) return;
   const terminal = records.terminals.get(session.terminal_id);
   if (!terminal) return;
   if (terminal.state !== 'running') throw Error('The session’s terminal has closed.');
@@ -45,7 +48,12 @@ type Model = typeof import('../../workspace/model.ts');
 
 /** The terminal a request goes to, when it names a session that has one. */
 function terminalOf(model: Model, request: GiveRequest) {
-  return 'session' in request.to ? model.records.sessions.get(request.to.session)?.terminal_id ?? undefined : undefined;
+  if (!('session' in request.to)) return undefined;
+  const [target, sid] = request.to.session.split('\0');
+  if (sid && envStore.isSandboxTarget(target)) {
+    return model.records.forTarget(target).sessions.get(sid)?.terminal_id ?? undefined;
+  }
+  return model.records.sessions.get(request.to.session)?.terminal_id ?? undefined;
 }
 /** Whether the window that shows the request's terminal, or the project's main window for a new session, is another. */
 function elsewhere(model: Model, request: GiveRequest) {
@@ -82,6 +90,7 @@ async function drain(direct?: Target) {
   const model = await import('../../workspace/model.ts');
   const { engines } = await import('../../workspace/terminal.ts');
   for (const target of pending) {
+    if (envStore.isTargetOffline(targetOf(model.records.projects.get(target.project)))) continue;
     try {
       if (!model.records.projects.get(target.project)?.open) throw Error('The project has closed.');
       const session = promptTarget(target, model.records);
@@ -95,7 +104,7 @@ async function drain(direct?: Target) {
         void model.attach(terminal);
         continue;
       }
-      pending.delete(target);
+      if (!pending.delete(target)) continue;
       model.focusSession(session.id);
       await model.call('pages.give', {
         project_id: target.project, session_id: session.id, text: target.text,
@@ -121,6 +130,29 @@ async function deliverRequest(request: GiveRequest): Promise<'queued' | 'pasted'
   const text = sanitizePaste(request.text);
   let target: Target;
   if ('session' in to) {
+    const [sbTarget, sbSessionId] = to.session.split('\0');
+    if (sbTarget && sbSessionId && envStore.isSandboxTarget(sbTarget)) {
+      const { pageClient, pageLive } = await import('../../workspace/target-pages.ts');
+      const { engines } = await import('../../workspace/terminal.ts');
+      const conn = pageClient(sbTarget);
+      if (!conn || !pageLive(sbTarget)) throw Error('The sandbox is no longer connected.');
+      const slice = model.records.forTarget(sbTarget);
+      const session = slice.sessions.get(sbSessionId);
+      const terminal = session?.terminal_id ? slice.terminals.get(session.terminal_id) : undefined;
+      if (!session || session.state === 'ended' || !isSupportedAgent(session.agent) || !session.terminal_id || terminal?.state !== 'running') {
+        throw Error('That session is no longer available.');
+      }
+      model.openSandboxSession(project, sbTarget, session.terminal_id);
+      const engine = engines.get(session.terminal_id);
+      await conn.call('pages.give', {
+        project_id: session.project_id,
+        session_id: session.id,
+        text,
+        bracketed: Boolean(engine?.term.modes.bracketedPasteMode),
+      });
+      model.focusTerminal(session.terminal_id);
+      return 'pasted';
+    }
     target = { project, session: to.session, text };
     promptTarget(target, model.records);
     model.focusSession(to.session);
@@ -151,7 +183,7 @@ async function deliverRequest(request: GiveRequest): Promise<'queued' | 'pasted'
     const cancel = model.awaitAgentTab(launch, project);
     try {
       // The same empty capture as the workspace's managed New session. Never put the draft into a task.
-      await model.call('thought.capture', { id: launch, project_id: project, agent: to.agent, source: 'typed', text: '', strokes: [] });
+      await model.call('thought.capture', { id: launch, project_id: project, ...to.pick, agent: to.agent, source: 'typed', text: '', strokes: [] });
     } catch (error) {
       cancel();
       throw error;
@@ -167,7 +199,7 @@ export function createWorkspacePromptBridge(project: string): SessionPromptBridg
   return {
     pasteIntoSession: (session, text) => deliverRequest({ project, to: { session }, text }),
     resumeSession: (projectId, session, text) => deliverRequest({ project: projectId, to: { resume: session }, text }),
-    startSessionWithPaste: (projectId, agent, text) => deliverRequest({ project: projectId, to: { agent }, text }),
+    startSessionWithPaste: (projectId, agent, text, pick) => deliverRequest({ project: projectId, to: { agent, pick }, text }),
     async writeClipboard(text) {
       await (await import('../../page.ts')).call('host.clipboard', { text });
     },
@@ -176,8 +208,37 @@ export function createWorkspacePromptBridge(project: string): SessionPromptBridg
 
 export async function readWorkspaceSessions(project: string, thing?: SendableThing) {
   const { records, ui } = await import('../../workspace/model.ts');
-  return toGiveSessions(project, records.sessions.values(), records.terminals, records.thoughts, ui.stopping, {
+  const { pageLive } = await import('../../workspace/target-pages.ts');
+  const local = toGiveSessions(project, records.sessions.values(), records.terminals, records.thoughts, ui.stopping, {
     thing,
     agents: records.agents,
   });
+  if (targetOf(records.projects.get(project)) !== LOCAL_TARGET) return local;
+  const sandboxIds = new Set<string>();
+  for (const sb of sandboxStore.forProject(project)) if (sb.state === 'running') sandboxIds.add(sb.id);
+  for (const env of envStore.environments) if (env.sandbox && env.sandbox_project_id === project) sandboxIds.add(env.id);
+  const sandboxRows: ReturnType<typeof toGiveSessions> = [];
+  for (const sbId of sandboxIds) {
+    if (!pageLive(sbId)) continue;
+    const slice = records.forTarget(sbId);
+    const sb = sandboxStore.byId(sbId);
+    for (const s of slice.sessions.values()) {
+      const agent = s.agent.trim().toLowerCase();
+      if (!isSupportedAgent(agent) || s.state === 'ended' || !s.terminal_id || ui.stopping.has(s.terminal_id)) continue;
+      if (slice.terminals.get(s.terminal_id)?.state !== 'running') continue;
+      const by = supportedAgentName(agent);
+      const thought = s.thought_id ? slice.thoughts.get(s.thought_id) : undefined;
+      const firstLine = thought?.text.trim().split(/\r?\n/, 1)[0]?.trim();
+      const rawWorks = s.name?.trim() || firstLine || sb?.title?.trim();
+      const works = rawWorks && rawWorks !== by ? rawWorks : undefined;
+      sandboxRows.push({
+        id: recordKey(sbId, s.id),
+        maker: agent,
+        by,
+        works,
+        state: 'Sandbox',
+      });
+    }
+  }
+  return [...local, ...sandboxRows];
 }

@@ -38,13 +38,15 @@ while (($#)); do
 done
 stamp=$(date +%Y%m%d-%H%M%S)
 out=${out:-${TMPDIR:-/tmp}/align52-gpu-round}
-win_host=${ALIGN52_WIN_HOST:-align52-win}
-tower_host=${ALIGN52_TOWER_HOST:-align52-tower}
-win_root=${ALIGN52_WIN_ROOT:-'C:\align52'}
+win_root=${ALIGN52_WIN_ROOT:-'C:\test-work'}
 win_root_posix=${win_root//\\//}
 script="${win_root}\checkout\scripts\winvm\gpu.ps1"
 run="pwsh -NoProfile -File $script -Root $win_root -Out ${win_root}\gpu-rounds\$stamp$args"
-host=$tower_host
+if ((rehearse && !dry)); then
+  host=${ALIGN52_WIN_HOST:?Set ALIGN52_WIN_HOST to the VM SSH alias}
+else
+  host=${ALIGN52_TOWER_HOST:?Set ALIGN52_TOWER_HOST to the hardware SSH alias}
+fi
 status=0
 if ((dry)); then
   # This worktree's copy, beside the checkout (which may be at a commit that has none, and is not changed for this),
@@ -56,7 +58,6 @@ if ((dry)); then
 elif ((rehearse)); then
   # The VM: nobody uses it and it has no desktop for a script. Its x64 build, run emulated: its ARM64 host does not
   # build there (ring wants clang for aarch64-pc-windows-msvc, which the VM lacks; seen 2026-11-19).
-  host=$win_host
   "$here/host.sh" ${ref:+"$ref"} --vm --x64 --gpu "$stamp" --gpu-args "$args -Target x86_64 -Rehearse" || status=$?
 elif ((build)); then
   # One job builds and then runs the round, holding the checkout throughout: other worktrees send jobs there too.

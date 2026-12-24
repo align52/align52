@@ -24,8 +24,8 @@ while (($#)); do
   esac
   shift
 done
-tower_host=${ALIGN52_TOWER_HOST:-align52-tower}
-win_root=${ALIGN52_WIN_ROOT:-'C:\align52'}
+tower_host=${ALIGN52_TOWER_HOST:?Set ALIGN52_TOWER_HOST to the hardware SSH alias}
+win_root=${ALIGN52_WIN_ROOT:-'C:\test-work'}
 win_root_posix=${win_root//\\//}
 script="${win_root}\checkout\scripts\winvm\desktop.ps1"
 stamp=$(date +%Y%m%d-%H%M%S)

@@ -25,7 +25,7 @@
 # for a few seconds with no desktop and no card (the VM, over SSH): it proves the round's mechanics, never its figures.
 param(
     [string]$Out = '',
-    [string]$Root = $(if ($env:ALIGN52_WIN_ROOT) { $env:ALIGN52_WIN_ROOT } else { 'C:\align52' }),
+    [string]$Root = $(if ($env:ALIGN52_WIN_ROOT) { $env:ALIGN52_WIN_ROOT } else { 'C:\test-work' }),
     [string]$Target = $(if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'aarch64' } else { 'x86_64' }),
     # `window`: the window at the size it opens at; `full`: over the whole display, as `fullscreen on` puts it.
     [ValidateSet('window', 'full')] [string]$Size = 'window',

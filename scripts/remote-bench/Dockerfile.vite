@@ -1,0 +1,3 @@
+FROM node:22.22.3-bookworm-slim
+WORKDIR /opt/a52rt-vite
+RUN npm install --no-audit --no-fund --save-exact vite@8.3.8

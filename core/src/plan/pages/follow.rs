@@ -187,6 +187,7 @@ mod tests {
         let root = folder.path().canonicalize().unwrap();
         fs::create_dir(root.join("src")).unwrap();
         let maker = PageMaker {
+            target: None,
             agent: "fixture".into(),
             session: None,
         };
@@ -195,6 +196,7 @@ mod tests {
             let path = root.join(&relative);
             fs::write(&path, first).unwrap();
             let submit = ShowPage {
+                run_reason: None,
                 fresh_name: None,
                 files: vec![file.into()],
                 source_path: Some(path.to_str().unwrap().into()),
@@ -204,6 +206,9 @@ mod tests {
                 threads: vec![],
                 anchors: vec![],
                 pieces: vec![],
+                answer: None,
+                marks: None,
+                pick_one: None,
             };
             locked(&root, |p| {
                 p.edit_pages(

@@ -1,0 +1,2 @@
+{"step_index":0,"source":"USER","type":"USER_INPUT","status":"DONE","created_at":"2026-08-26T10:00:00Z"}
+{"step_index":1,"source":"PLANNER","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-08-26T10:00:02Z","tool_calls":[]}

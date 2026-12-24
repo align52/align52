@@ -6,17 +6,74 @@
 .pb-line .kit-view-switch { margin-left:auto; }
 /* The port is a layer of its own at 100 %, so marks animating elsewhere in the window (a working agent's sign in a tab)
    never make the zoomed plane in it a composited layer through overlap; the plane is painted into the port at its zoom. */
-.pb-port { flex:1; position:relative; overflow:clip; isolation:isolate; will-change:opacity; touch-action:none; overscroll-behavior:contain; background-size:var(--grid-size,var(--sp5)) var(--grid-size,var(--sp5)); }
-.pb-tile,.pb-region,.pb-cell,.pb-selection { position:absolute; }
+.pb-port.kit-ground { flex:1; position:relative; overflow:clip; isolation:isolate; will-change:opacity; touch-action:none; overscroll-behavior:contain; background-image:none; }
+/* Zoom changes only this paint and the plane transform. Keep the grid variables off the cards. */
+.pb-grid { position:absolute; inset:0; pointer-events:none; --grid-size:var(--sp5); --grid-blend:0;
+  --dot:color-mix(in srgb,var(--fg3) 38%,transparent);
+  --mid:color-mix(in srgb,var(--dot) calc(100% * var(--grid-blend)),transparent);
+  background-size:var(--grid-size) var(--grid-size);
+  background-image:radial-gradient(circle at 25% 25%,var(--dot) .8px,transparent 1px),
+    radial-gradient(circle at 75% 25%,var(--mid) .8px,transparent 1px),
+    radial-gradient(circle at 25% 75%,var(--mid) .8px,transparent 1px),
+    radial-gradient(circle at 75% 75%,var(--mid) .8px,transparent 1px); }
+.pb-tile,.pb-region,.pb-selection { position:absolute; }
+/* The tile needs its own width left of the plane's origin. Its one column also needs a zero
+   minimum so the closed byline can give space back to the card at large text sizes. */
+.pb-tile { width:var(--kit-tile-w); display:grid; grid-template-columns:minmax(0,1fr); }
 .pb-region { border-radius:var(--craft-radius); background:var(--flow-fill); box-shadow:var(--ring-plane); }
 .pb-region[data-selected] { box-shadow:var(--craft-selection); }
 .pb-region h2 { display:flex; align-items:baseline; gap:var(--sp2); width:max-content; margin:var(--sp2) var(--sp3); font:var(--f-label); color:var(--fg2); transform:scale(var(--connection-scale)); transform-origin:top left; }
 .pb-region[data-selected] h2 button { color:var(--craft-active); }
 .pb-region small { font:var(--f-num); }
-[data-overview] .pb-region h2 { flex-direction:column; gap:0; }
-.pb-cell { overflow:hidden; transform:translate(-50%,-50%); border-radius:var(--craft-radius-in); box-shadow:var(--depth-plane); }
-.pb-mini-ink { height:100%; background:var(--page-ink,var(--draw-line)); }
-.pb-cell[data-state=draft] .pb-mini-ink { background:repeating-conic-gradient(var(--page-ink,var(--draw-line)) 0 25%,transparent 0 50%) 0 0 / var(--sp5) var(--sp5); }
+/* The board's order. Buckets are set apart by space and their heading alone, never a rule; a lone bucket has none. */
+.pb-bucket { position:absolute; display:flex; align-items:baseline; gap:var(--sp2); height:24px; margin:0; font:var(--f-label); line-height:24px;
+  color:var(--fg2); white-space:nowrap; pointer-events:none; }
+.pb-bucket[data-bucket=wait] { color:var(--fg); }
+.pb-bucket small { font:var(--f-num); color:var(--hint); }
+.pb-topic { position:absolute; height:14px; font:var(--f-num); color:var(--fg2); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; pointer-events:none; }
+/* Built's older pages: small stills in one row and the key that unfolds them in place. */
+.pb-fold { display:contents; }
+.pb-mini { position:absolute; width:120px; }
+.pb-mini-face { position:relative; overflow:hidden; height:75px; border-radius:var(--craft-radius-in); background:var(--craft-well); box-shadow:var(--ring-plane); }
+.pb-mini-thumb { width:calc(var(--kit-tile-w) - 2 * var(--craft-well-inset)); transform:scale(.47619); transform-origin:0 0; box-shadow:none; }
+.pb-mini-title { display:grid; grid-template-columns:12px minmax(0,1fr); gap:var(--compact-gap); align-items:center; margin-top:var(--compact-gap); font:var(--f-cap); color:var(--fg2); }
+.pb-mini-title > span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.pb-mini-title .kit-mark { width:12px; height:12px; }
+.pb-fold-key { position:absolute; }
+.pb-fold-key .kit-key { flex-direction:row-reverse; }
+.pb-fold-key .i,.pb-notes-key .i { transform:rotate(90deg); }
+:is(.pb-fold-key,.pb-notes-key)[data-open] .i,.pb-notes-key[aria-expanded=true] .i { transform:rotate(-90deg); }
+/* A card shown on another page names it in one line under its title; a click there goes to that page. */
+.pb-link-mark { display:flex; justify-content:center; align-items:center; height:16px; }
+.pb-link-mark svg { width:12px; height:12px; fill:none; stroke:var(--fg3); stroke-width:1.25; stroke-linecap:round; stroke-linejoin:round; }
+.pb-link { grid-column:2 / -1; display:block; min-width:0; padding:0; border:0; background:none; font:var(--f-small); color:var(--fg2);
+  text-align:start; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; cursor:pointer; }
+.pb-link > span { color:var(--hint); }
+.pb-link > u { text-decoration:underline; text-decoration-color:rgb(var(--light-rgb)/.22); text-underline-offset:3px; }
+.pb-link:hover > u { color:var(--fg); text-decoration-color:rgb(var(--light-rgb)/.4); }
+/* Hovered or selected, a card lights the cards it is linked with, wherever they stand, and the rest step back a little. */
+.pb-tile[data-lit] > .kit-tile { box-shadow:0 0 0 1px color-mix(in srgb,var(--lit-ice) 80%,transparent),
+  0 0 0 4px color-mix(in srgb,var(--lit-ice) 12%,transparent),0 0 32px -6px color-mix(in srgb,var(--lit-ice) 38%,transparent); }
+.pb-mini[data-lit] .pb-mini-face { box-shadow:0 0 0 1px color-mix(in srgb,var(--lit-ice) 80%,transparent),
+  0 0 0 3px color-mix(in srgb,var(--lit-ice) 12%,transparent),0 0 24px -4px color-mix(in srgb,var(--lit-ice) 40%,transparent); }
+.pb-mini[data-lit] .pb-mini-title { color:var(--fg); }
+:is(.pb-tile,.pb-mini)[data-dim] { opacity:.55; }
+/* A dragged card lifts over the gap its bucket opens where it would land; the others slide aside, and only then. */
+.pb-slot { position:absolute; border-radius:var(--craft-radius); background:rgb(var(--light-rgb)/.025); box-shadow:inset 0 0 0 1px rgb(var(--light-rgb)/.08); pointer-events:none; }
+.pb-tile[data-lifted] { z-index:var(--layer-row); }
+.pb-tile[data-lifted] > .kit-tile { box-shadow:0 0 0 1px rgb(var(--light-rgb)/.2),0 30px 60px -18px rgb(var(--shade-rgb)/.95),0 12px 24px -10px rgb(var(--shade-rgb)/.8); }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-effects=still],[data-effects=off]) [data-ordering] :is(.pb-tile:not([data-lifted]),.pb-slot,.pb-bucket,.pb-topic,.pb-mini,.pb-fold-key) {
+    transition:left var(--t-settle-short) var(--ease-out),top var(--t-settle-short) var(--ease-out); }
+  :root:not([data-effects=still],[data-effects=off]) :is(.pb-tile,.pb-mini):not(:hover) { transition:opacity var(--t-landing-mark) var(--ease-out); }
+}
+/* Far out, area and bucket names keep their size and cards shrink to their stills, drafts dimmed. */
+[data-overview] .pb-region h2 { margin-top:var(--sp1); }
+[data-overview] :is(.pb-region h2 button,.pb-bucket) { font:var(--f-cap); font-weight:500; line-height:14px; }
+[data-overview] .pb-bucket { height:14px; margin-top:var(--mark-gap); transform:scale(var(--connection-scale)); transform-origin:0 50%; }
+[data-overview] :is(.pb-topic,.pb-mini-title,.pb-fold-key,.kit-tile-words) { visibility:hidden; }
+[data-overview] .kit-tile { background:none; box-shadow:none; }
+[data-overview] .pb-mini-face { box-shadow:none; }
 .pb-thumbnail,.pb-thumbnail iframe { width:100%; height:100%; border:0; display:block; pointer-events:none; }
 .pb-side { border-inline-start:var(--hairline) solid var(--line2); background:var(--raised); }
 .pb-side > .pb-scroll { flex:1; min-height:0; }
@@ -24,42 +81,94 @@
 .pb-tools { position:absolute; z-index:var(--layer-bar); top:var(--sp3); left:var(--sp3); }
 .pb-selection { z-index:var(--layer-row); }
 .pb-selection { min-width:min-content; max-width:calc(100% - var(--sp3)); }
+/* A card's tray holds three whole keys in the key caps' own type role, with the face of a quiet key no wider than its word needs.
+   A quiet key has only its word, whose 12 px capitals sit 0.65 px above the key's centre in Chromium, so it drops the text lift to centre them in both engines. */
+.pb-selection[data-card] { --key-font:var(--cap-font); --key-ink-pad:var(--sp2); flex-wrap:nowrap; max-width:none; padding:var(--optical-inset); gap:var(--optical-inset); transform-origin:0 0; }
+.pb-selection[data-card] .kit-key[data-rank=quiet] { --key-ink-pad:calc(var(--sp2) - var(--optical-inset)); --text-lift:0px; }
 .pb-selection form,.pb-receipt { display:flex; gap:var(--sp2); align-items:center; }
-.pb-workspace:is(:focus,:focus-visible,:focus-within),.pb-canvas,.pb-port,.pb-port .board-plane { outline:none; }
+.pb-selection .pb-rename-field { width: 180px; }
+.pb-workspace:is(:focus,:focus-visible,:focus-within),.pb-canvas,.pb-port:is(:focus,:focus-visible),.pb-port .board-plane { outline:none; }
 @container (max-width:720px) { .pb-body:has(.pb-side) > .pb-main { flex:0 0 24%; } }
 
-/* A note: text in one tile at the tile column's width, growing line by line. The first line is its title. */
-.pb-note { position:absolute; box-sizing:border-box; width:264px; padding:13px 16px 15px; border-radius:var(--craft-radius);
-  background:var(--craft-fill); box-shadow:var(--ring-plane),var(--shadow-plane); font:var(--f-reading); color:var(--fg);
-  overflow-wrap:anywhere; cursor:default; }
-.pb-note[data-writing] { z-index:1; background:color-mix(in srgb,var(--craft-fill),#fff 3%); box-shadow:0 0 0 1px var(--field-focus),var(--shadow-plane); cursor:text; }
-.pb-note[data-selected] { box-shadow:var(--craft-selection); }
-.pb-note-text { display:block; outline:none; caret-color:var(--accent); white-space:pre-wrap; }
-.pb-note[data-capped] .pb-note-text { max-height:var(--cap); overflow:hidden;
-  mask-image:linear-gradient(#000 calc(var(--cap) - 22px),transparent var(--cap)); }
+/* Row spacing reserves the byline. Only an actual count extends the card's box. */
+.pb-tile:has(.pb-open) { z-index:var(--layer-row); opacity:1; }
+.pb-closed[aria-hidden], [data-overview] .pb-closed { visibility:hidden; }
+/* Keep the folded width measurable, without a hit area under a card whose count is out of sight. */
+[data-overview] .pb-closed, .pb-tile:has(.pb-open[data-up]) .pb-closed[aria-hidden] { position:absolute; inset-inline:0; top:100%; }
+.pb-note-reading { display:inline-flex; align-items:center; gap:var(--sp1); font-variant-numeric:tabular-nums; }
+/* The digits size the key even while hidden. Centre the raster in the space from the
+   label to the key edge, including the normal gap and end inset. */
+.pb-bin-reading { position:relative; display:inline-block; font-variant-numeric:tabular-nums; }
+.pb-bin-reading .pb-cluster { position:absolute; top:50%; left:calc((100% + var(--key-ink-pad) - var(--key-gap)) / 2);
+  transform:translate(-50%,-50%); }
+.pb-cluster { flex:none; overflow:visible; fill:var(--arrived); }
+.pb-leaf { position:relative; border-radius:0 0 var(--r-card) var(--r-card); }
+.pb-open { position:absolute; inset-inline:0; }
+.pb-open[data-up] { bottom:100%; border-radius:var(--r-card) var(--r-card) 0 0; }
+.pb-leaf-scroll { position:relative; isolation:isolate; height:inherit; max-height:inherit; border-radius:inherit; overflow:auto; overflow-anchor:none; overscroll-behavior:contain; }
+.pb-tile:has(.pb-leaf) > .kit-tile { border-bottom-left-radius:0; border-bottom-right-radius:0; }
+.pb-tile:has(.pb-open[data-up]) > .kit-tile { border-radius:0 0 var(--r-card) var(--r-card); }
+.pb-tile:has(.kit-tile[data-selected]) .pb-leaf { --action-surface-edge:var(--selection-edge); box-shadow:var(--selection-glow); }
+.pb-tile[data-lifted] .pb-leaf { box-shadow:var(--sheet-shadow); }
+.pb-tile[data-drop] > .kit-tile { box-shadow:var(--craft-selection); }
+
+/* Woven tab, shared by the card and the project notes: a brighter face that settles into the key's
+   tone, and one woven join of raster cells at the seam above the writer's mark. */
+.pb-leaf,.pb-project-note { --leaf-face:var(--line2); --leaf-rest:var(--key-face); }
+.pb-leaf { background:linear-gradient(var(--leaf-face),var(--leaf-rest) 114px); box-shadow:var(--surface-shadow); }
+.pb-open { box-shadow:var(--sheet-shadow); }
+.pb-leaf::after { content:""; position:absolute; inset:0; border:var(--edge-w) solid transparent; border-radius:inherit;
+  background:var(--action-surface-edge) border-box; pointer-events:none; mask:linear-gradient(currentColor 0 0) padding-box exclude,linear-gradient(currentColor 0 0); }
+.pb-open::before { content:""; position:absolute; top:calc(var(--sp2) + var(--thumb-top)); right:var(--sp1);
+  width:3px; height:var(--thumb-height); z-index:var(--layer-row); border-radius:var(--r-key); background:var(--fg2); opacity:var(--glyph-tone); pointer-events:none; }
+.pb-open[data-up] .pb-leaf-scroll { border-bottom:var(--sp2) solid var(--leaf-rest); }
+.pb-stitches { position:absolute; left:var(--sp3); top:-7px; z-index:var(--layer-row); display:flex; pointer-events:none; }
+.pb-open[data-up] .pb-stitches { top:auto; bottom:-7px; transform:scaleY(-1); }
+.pb-stitches svg { display:block; width:24px; height:12px; fill:var(--fg2); }
+.pb-stitches path + path { fill:var(--diagram-tie); }
+.pb-stitches path + path + path { fill:var(--line2); }
+.pb-entry,.kit-row > .pb-project-note { display:block; min-width:0; padding:0;
+  font:var(--f-reading); color:var(--fg); user-select:none; }
+.pb-entry + .pb-entry { border-top:var(--hairline) solid var(--line2); }
+.pb-entry[data-note-id] { cursor:grab; }
+.pb-project-note { touch-action:pan-y; background:linear-gradient(var(--leaf-face),var(--leaf-rest) 114px); }
+.pb-project-note + .kit-bin-actions { display:flex; margin:0; padding:0 var(--sp3) var(--sp2); }
+.pb-byline { display:flex; align-items:center; gap:var(--theme-label-gap); height:var(--settings-row); padding:var(--optical-inset) 15px 0;
+  white-space:nowrap; }
+.pb-byline .kit-mark { width:18px; height:18px; flex:none; }
+.pb-byline strong { font:var(--f-title); min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.pb-entry[data-selected] .pb-byline strong { color:var(--craft-active); }
+.pb-byline time { margin-left:auto; font:var(--f-small); font-variant-numeric:tabular-nums; color:var(--fg2); }
+.pb-byline .pb-notes-key { margin-left:auto; padding-inline:0; font:var(--f-key); color:var(--fg); }
+/* Let the first byline stay at the top even as the rest of the notes scroll past. */
+.pb-leaf-scroll .pb-entry:first-child:has([aria-expanded=true]) { display:contents; }
+.pb-leaf-scroll .pb-byline:has(.pb-notes-key) { position:sticky; top:0; z-index:var(--layer-row); background:var(--leaf-face); }
+.pb-entry > :is(.pb-note,.pb-note-text,.pb-preview) { margin:var(--compact-gap) 15px 0; padding:0 0 var(--sp3); }
+.pb-entry > .pb-note[data-writing] { margin:0; padding:0; }
+.pb-preview { display:block; text-align:left; font:inherit; color:inherit; cursor:inherit; }
+/* The bound is a height of its own as well: WebKit does not clamp the lines of a key's own text. */
+.pb-preview-text { display:-webkit-box; -webkit-box-orient:vertical; -webkit-box-line-clamp:var(--preview-lines,1);
+  max-height:calc(var(--preview-lines,1) * 1lh); white-space:pre-wrap; overflow:hidden; overflow-wrap:anywhere; }
+.pb-entry > .pb-preview { width:calc(100% - 30px); padding:0; }
+.pb-entry:has(.pb-preview) { padding-bottom:var(--sp3); }
+.pb-note { cursor:text; user-select:text; }
+.pb-note-text { display:block; min-width:0; outline:none; caret-color:var(--field-caret); white-space:pre-wrap; overflow-wrap:anywhere; font:var(--f-reading); color:var(--fg); }
+.pb-note[data-writing] > .pb-note-text { position:relative; z-index:var(--layer-row); width:100%; box-sizing:border-box; padding:var(--compact-gap) var(--sp5) var(--sp3) var(--field-leaf-inset); }
 .pb-note-line { position:relative; }
-.pb-note-line[data-gap="2"] { margin-top:2px; }
-.pb-note-line[data-gap="10"] { margin-top:10px; }
+.pb-note-line[data-gap="2"] { margin-top:var(--optical-inset); }
+.pb-note-line[data-gap="10"] { margin-top:var(--compact-inset); }
 .pb-note-line[data-kind=title] { font-weight:600; }
-.pb-note:not([data-maker=you]) .pb-note-line[data-kind=title] { padding-right:24px; }
-.pb-note-line:is([data-kind=item],[data-kind=check],[data-kind=done]) { padding-left:22px; }
+.pb-entry .pb-note-line[data-kind=title]:only-child { font-weight:inherit; }
+.pb-note-line:is([data-kind=item],[data-kind=check],[data-kind=done]) { padding-left:var(--mark-inset); }
 .pb-note-line[data-kind=item]::before { content:""; position:absolute; left:5px; top:9px; width:4px; height:4px; background:var(--fg2); }
 .pb-note-line[data-kind=done] { color:var(--hint); }
-.pb-note-box { position:absolute; left:0; top:4px; width:14px; height:14px; border-radius:4px; background:rgb(255 255 255/.03);
-  box-shadow:0 0 0 1px rgb(255 255 255/.26),inset 0 .5px 0 rgb(255 255 255/.12); cursor:pointer; user-select:none; }
-.pb-note-line[data-kind=done] .pb-note-box { background:#34353b; box-shadow:0 0 0 1px rgb(255 255 255/.16); }
+.pb-note-box { position:absolute; left:0; top:4px; width:14px; height:14px; border-radius:var(--r-control); background:rgb(var(--light-rgb)/.03);
+  box-shadow:0 0 0 1px rgb(var(--light-rgb)/.26),inset 0 .5px 0 rgb(var(--light-rgb)/.12); cursor:pointer; user-select:none; }
+.pb-note-line[data-kind=done] .pb-note-box { background:var(--diagram-quiet); box-shadow:0 0 0 1px rgb(var(--light-rgb)/.16); }
 .pb-note-box svg { display:block; width:14px; height:14px; fill:none; stroke:var(--fg2); stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; }
-.pb-note-text[data-empty] .pb-note-line[data-kind=title]::before { content:"Title"; position:absolute; left:0; top:0; font-weight:400; color:var(--fg3); pointer-events:none; }
-.pb-note-mark { position:absolute; top:16px; right:14px; width:16px; height:16px; }
-.pb-note-mark .kit-mark { display:block; width:16px; height:16px; }
-/* The tie to the element a note is on: one thin still line; on a piece it ends inside the tile in a small square. */
-.pb-note-tie { position:absolute; height:1px; margin-top:-.5px; background:rgb(255 255 255/.3); transform-origin:0 50%; pointer-events:none; }
-.pb-note-tie b { position:absolute; right:-2px; top:-2px; width:5px; height:5px; background:var(--fg); box-shadow:0 0 0 1px var(--bg); }
-.pb-note-gone { position:absolute; width:264px; border-radius:var(--craft-radius); background:var(--line2); opacity:.75; pointer-events:none;
-  mask:repeating-conic-gradient(#000 0 25%,transparent 0 50%) 0 0/8px 8px; animation:pb-note-gone .9s ease-out forwards; }
-@keyframes pb-note-gone { to { opacity:0; } }
+.pb-note-text[data-empty] .pb-note-line[data-kind=title]::before { content:"Title"; position:absolute; left:0; top:0; font-weight:400; color:var(--fg2); pointer-events:none; }
 /* A binned note in the idea bin: its first lines at the row's small sizes, the title in the row and the next line under it. */
-.pb-note-mini { position:absolute; inset:0; box-sizing:border-box; padding:4px 6px; overflow:hidden; background:var(--craft-fill);
+.pb-note-mini { position:absolute; inset:0; box-sizing:border-box; padding:var(--sp1) var(--compact-gap); overflow:hidden; background:var(--craft-fill);
   font:400 round(11px*var(--ts),1px)/round(14px*var(--ts),1px) var(--ui); color:var(--fg); overflow-wrap:anywhere; }
 .pb-note-mini .pb-note-line:is([data-gap="2"],[data-gap="10"]) { margin-top:0; }
 .pb-note-mini .pb-note-line:is([data-kind=item],[data-kind=check],[data-kind=done]) { padding-left:0; }
@@ -69,5 +178,440 @@
 @container (max-width:760px) {
   .pb-line { gap:var(--sp1); padding-inline:var(--sp2); }
   .pb-line .kit-address-prefix { display:none; }
-  .pb-line .kit-key { padding-inline:var(--sp2); }
 }
+@container (max-width:640px) {
+  .pb-line .kit-view-switch .i { display:none; }
+}
+@container (max-width:575px) {
+  .pb-line .pb-drafts-count { display:none; }
+}
+
+/* ── Arrival glow on a card framed by search or Show on board (opacity-only, --t-selection) ──────────────────── */
+@keyframes pb-arrive-glow {
+  from { opacity:0; }
+  to { opacity:1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-effects=still],[data-effects=off]) .pb-tile[data-arriving] > .kit-tile::after {
+    content:"";
+    position:absolute;
+    inset:-1px;
+    border-radius:inherit;
+    box-shadow:var(--selection-glow);
+    pointer-events:none;
+    animation:pb-arrive-glow var(--t-selection) var(--ease) both;
+  }
+}
+
+/* ── Board search surface (variant B floating over the canvas, opened from variant A's head key or "/") ──────── */
+.pb-find {
+  position:absolute;
+  top:var(--sp3);
+  left:72px;
+  right:var(--sp4);
+  z-index:var(--layer-menu);
+  display:flex;
+  flex-direction:column;
+  max-width:575px;
+  max-height:calc(100% - 2 * var(--sp3));
+  overflow:hidden;
+  padding-block:var(--sp1);
+  border:var(--edge-w) solid transparent;
+  border-radius:var(--r-menu);
+  background:linear-gradient(var(--pane),var(--pane)) padding-box,var(--action-surface-edge) border-box;
+  box-shadow:var(--surface-shadow);
+}
+.pb-find-line {
+  display:flex;
+  flex:none;
+  align-items:center;
+  gap:var(--sp2);
+  height:44px;
+  padding-inline:var(--sp3);
+}
+.pb-find-field { flex:1; min-width:0; }
+.pb-find-tally { flex:none; font:var(--f-num); font-variant-numeric:tabular-nums; color:var(--fg2); white-space:nowrap; }
+.pb-find-close { flex:none; --text-lift:0px; }
+.pb-find-results { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; }
+.pb-find-group {
+  display:flex;
+  align-items:center;
+  gap:var(--sp2);
+  width:100%;
+  height:33px;
+  padding-inline:var(--sp3);
+  border-top:var(--hairline) solid var(--line);
+  font:var(--f-small);
+  color:var(--fg2);
+  white-space:nowrap;
+}
+.pb-find-bin-head { text-align:left; cursor:pointer; }
+.pb-find-bin-head:hover { background:var(--hover); }
+.pb-find-bin-head[data-chosen] { background:var(--sel); }
+.pb-find-bin-head > .i { width:12px; height:12px; flex:none; color:var(--fg2); }
+.pb-find-bin-head[aria-expanded=true] > .i { transform:rotate(90deg); }
+.pb-find-bin-head .kit-state { color:var(--fg); }
+.pb-find-bin-count { font:var(--f-num); font-variant-numeric:tabular-nums; color:var(--fg2); }
+.pb-find-hit {
+  display:flex;
+  align-items:center;
+  gap:var(--sp3);
+  width:100%;
+  height:53px;
+  padding-inline:var(--sp3);
+  border-top:var(--hairline) solid var(--line);
+  text-align:left;
+  white-space:nowrap;
+  cursor:pointer;
+}
+.pb-find-hit:hover { background:var(--hover); }
+.pb-find-hit[data-chosen] { background:var(--sel); }
+.pb-find-hit:focus-visible { outline:2px solid var(--accent); outline-offset:calc(var(--optical-inset) * -1); }
+.pb-find-still {
+  width:60px;
+  height:38px;
+  border-radius:var(--r1);
+  box-shadow:0 0 0 1px var(--line2);
+}
+.pb-find-still .kit-thumb-page { transform:scale(.0625); }
+.pb-find-icon-slot {
+  display:grid;
+  place-items:center;
+  width:60px;
+  height:38px;
+  flex:none;
+  color:var(--fg2);
+}
+.pb-find-icon-slot > .i { width:20px; height:20px; }
+.pb-find-identity {
+  display:grid;
+  flex:1;
+  min-width:0;
+  align-content:center;
+  justify-items:start;
+  gap:1px;
+}
+.pb-find-title {
+  max-width:100%;
+  font:var(--f-label);
+  color:var(--fg);
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+.pb-find-addr {
+  max-width:100%;
+  font:var(--f-code);
+  color:var(--fg2);
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+.pb-find-addr > strong { font:inherit; color:var(--fg); }
+.pb-find-area-counts { font:var(--f-num); font-variant-numeric:tabular-nums; color:var(--fg2); white-space:nowrap; }
+.pb-find-hit > .kit-state,
+.pb-find-hit > .pb-find-kind { margin-left:auto; flex:none; }
+.pb-find-kind { font:var(--f-small); color:var(--fg2); white-space:nowrap; }
+.pb-find-hit > .kit-mark { flex:none; width:16px; height:16px; }
+.pb-find-bin-hit .pb-find-still { opacity:.56; }
+.pb-find-bin-hit .pb-find-title { color:var(--fg2); }
+.pb-match { font:inherit; background:none; color:var(--lit-ice); }
+.pb-find-empty {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:var(--sp3);
+  height:53px;
+  padding-inline:var(--sp3);
+  border-top:var(--hairline) solid var(--line);
+  font:var(--f-text);
+  color:var(--fg2);
+  white-space:nowrap;
+}
+@container (max-width:585px) {
+  .pb-find { left:64px; right:var(--sp3); }
+  .pb-find-hit { gap:var(--sp2); }
+}
+
+/* ── List view (Variant 1: continuous outline, flat rows between hairlines, shared SettingsFold) ─────────────── */
+.pb-list {
+  display:flex;
+  flex:1;
+  flex-direction:column;
+  min-width:0;
+  min-height:0;
+  background:var(--bg);
+}
+.pb-list-find-wrap {
+  flex:none;
+  padding:var(--sp3) 20px var(--sp1);
+}
+.pb-find.pb-find-list {
+  position:static;
+  max-height:none;
+  padding-block:0;
+}
+.pb-list-scroll {
+  flex:1;
+  min-width:0;
+  min-height:0;
+  overflow-y:auto;
+  overflow-x:hidden;
+  overscroll-behavior:contain;
+}
+.pb-list-scroll:focus { outline:none; }
+.pb-list-inside { padding:0 20px var(--sp2); min-width:0; }
+.pb-list-group + .pb-list-group { border-top:var(--hairline) solid var(--line2); }
+.pb-list-area {
+  display:flex;
+  align-items:center;
+  gap:var(--sp3);
+  width:100%;
+  height:42px;
+  padding-inline:0;
+  text-align:left;
+  white-space:nowrap;
+  cursor:pointer;
+}
+.pb-list-area:hover { background:var(--hover); }
+.pb-list-area:focus-visible { outline:2px solid var(--accent); outline-offset:calc(var(--optical-inset) * -1); border-radius:var(--r1); }
+.pb-list-area > .i { width:12px; height:12px; flex:none; margin-inline:2px; color:var(--fg2); }
+.pb-list-area[aria-expanded=true] > .i { transform:rotate(90deg); }
+.pb-list-area > b { font:var(--f-title); color:var(--fg); }
+.pb-list-area > small { font:var(--f-num); font-variant-numeric:tabular-nums; color:var(--fg2); }
+.pb-list-bin-head .kit-state { color:var(--fg); }
+.pb-list-rows { min-width:0; }
+.pb-list-entry-wrap { min-width:0; }
+.pb-list-row {
+  display:grid;
+  grid-template-columns:74px minmax(166px,1fr) minmax(220px,2fr) minmax(210px,max-content) minmax(100px,max-content) 120px minmax(52px,max-content);
+  align-items:center;
+  column-gap:16px;
+  width:100%;
+  min-width:0;
+  min-height:64px;
+  padding:7px var(--sp2);
+  border-top:var(--hairline) solid var(--line);
+  text-align:left;
+  white-space:nowrap;
+  cursor:pointer;
+}
+.pb-list-row:hover { background:var(--hover); }
+.pb-list-row[data-selected] {
+  background:radial-gradient(ellipse 60% 130% at 14% 50%,color-mix(in srgb,var(--lit-ice) 13%,transparent),transparent 70%),var(--sel);
+}
+.pb-list-row:is(:focus-visible,[data-kbd-focus]:focus) {
+  outline:2px solid var(--accent);
+  outline-offset:calc(var(--optical-inset) * -1);
+}
+.pb-list-still {
+  width:74px;
+  height:46px;
+  border-radius:var(--r-control);
+  box-shadow:0 0 0 1px var(--line2);
+}
+.pb-list-still .kit-thumb-page { transform:scale(.0770833); }
+.pb-list-row[data-state=draft] > .pb-list-still { opacity:.64; filter:saturate(.6); }
+.pb-list-row[data-state=bin] > .pb-list-still { opacity:.56; }
+.pb-list-row[data-state=bin] .pb-list-title { color:var(--fg2); text-decoration:line-through; }
+.pb-list-identity {
+  display:grid;
+  min-width:0;
+  align-content:center;
+  justify-items:start;
+  gap:1px;
+}
+.pb-list-title {
+  max-width:100%;
+  font:var(--f-title);
+  color:var(--fg);
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+.pb-list-addr {
+  max-width:100%;
+  font:var(--f-code);
+  color:var(--fg2);
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+.pb-list-desc {
+  min-width:0;
+  font:var(--f-text);
+  color:var(--fg);
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+.pb-list-actions {
+  display:flex;
+  align-items:center;
+  justify-content:flex-end;
+  gap:var(--sp2);
+  min-width:0;
+}
+.pb-list-board-key { visibility:hidden; pointer-events:none; }
+.pb-list-row:is(:hover,:focus-within) .pb-list-board-key,
+.pb-list[data-filtering] .pb-list-row[data-selected] .pb-list-board-key {
+  visibility:visible;
+  pointer-events:auto;
+}
+.pb-list-notes-key[aria-expanded=true] > .i { transform:rotate(180deg); }
+.pb-list-row > .kit-state { color:var(--fg); }
+.pb-list-row[data-state=bin] > .kit-state { color:var(--fg2); }
+.pb-list-made {
+  display:flex;
+  align-items:center;
+  gap:var(--sp2);
+  min-width:0;
+  font:var(--f-small);
+  color:var(--fg2);
+  white-space:nowrap;
+}
+.pb-list-made > .kit-mark { width:16px; height:16px; flex:none; }
+.pb-list-made > span { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.pb-list-date {
+  justify-self:end;
+  font:var(--f-small);
+  font-variant-numeric:tabular-nums;
+  color:var(--fg2);
+  white-space:nowrap;
+}
+.pb-list-notes { min-width:0; }
+.pb-list-leaf {
+  display:flex;
+  align-items:center;
+  gap:var(--sp3);
+  width:100%;
+  min-width:0;
+  min-height:43px;
+  padding:var(--sp1) 10px var(--sp1) 30px;
+  border-top:var(--hairline) solid var(--line2);
+  background:linear-gradient(90deg,var(--key-face),var(--raised));
+  text-align:left;
+  white-space:nowrap;
+}
+button.pb-list-leaf { cursor:pointer; }
+button.pb-list-leaf:hover { background:linear-gradient(90deg,var(--key-face-hover),var(--pane)); }
+.pb-list-leaf > .kit-mark { width:16px; height:16px; flex:none; }
+.pb-list-note-maker { flex:none; font:var(--f-title); color:var(--fg); white-space:nowrap; }
+.pb-list-note-text {
+  flex:1;
+  min-width:0;
+  margin-left:var(--sp3);
+  font:var(--f-reading);
+  color:var(--fg);
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+.pb-list-leaf > time {
+  margin-left:auto;
+  flex:none;
+  font:var(--f-small);
+  font-variant-numeric:tabular-nums;
+  color:var(--fg2);
+  white-space:nowrap;
+}
+.pb-list-empty { border-top:0; max-width:575px; padding-inline:0; }
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-effects=still],[data-effects=off]) :is(.pb-find-bin-head,.pb-list-area,.pb-list-notes-key) > .i {
+    transition:transform var(--t-settle-short) var(--ease);
+  }
+}
+
+@container (max-width:1180px) {
+  .pb-list-find-wrap { padding-inline:14px; }
+  .pb-list-inside { padding-inline:14px; }
+  .pb-list-row {
+    grid-template-columns:74px minmax(145px,1fr) minmax(180px,1.6fr) minmax(206px,max-content) minmax(96px,max-content) 20px minmax(48px,max-content);
+    column-gap:10px;
+    padding-inline:5px;
+  }
+  .pb-list-made > span { display:none; }
+}
+@container (max-width:948px) {
+  .pb-list-row {
+    grid-template-columns:74px minmax(0,1fr) max-content minmax(82px,max-content) 18px minmax(46px,max-content);
+    grid-template-rows:auto auto;
+    column-gap:8px;
+    row-gap:3px;
+    padding:7px var(--sp1);
+  }
+  .pb-list-row > .pb-list-still,
+  .pb-list-row > .pb-find-icon-slot { grid-column:1; grid-row:1 / 3; }
+  .pb-list-row > .pb-list-identity { grid-column:2; grid-row:1; }
+  .pb-list-row > .pb-list-desc { grid-column:2; grid-row:2; font:var(--f-small); color:var(--fg2); }
+  .pb-list-row > .pb-list-actions {
+    grid-column:3;
+    grid-row:1 / 3;
+    flex-direction:row;
+    align-items:center;
+    justify-content:flex-end;
+    gap:var(--sp1);
+  }
+  .pb-list-row > :is(.kit-state,.publication-stamp) { grid-column:4; grid-row:1 / 3; }
+  .pb-list-row > .pb-list-made { grid-column:5; grid-row:1 / 3; justify-content:center; }
+  .pb-list-row > .pb-list-date { grid-column:6; grid-row:1 / 3; }
+}
+@container (max-width:755px) {
+  .pb-list-find-wrap { padding-inline:10px; }
+  .pb-list-inside { padding-inline:10px; }
+  .pb-list-row { column-gap:6px; }
+  .pb-list-row > .pb-list-identity,
+  .pb-list-row > .pb-list-desc { padding-left:4px; }
+  .pb-list-leaf { padding-left:14px; gap:var(--sp2); }
+  .pb-list-note-text { margin-left:var(--sp1); }
+}
+@container (max-width:640px) {
+  .pb-list-find-wrap { padding-inline:8px; }
+  .pb-list-inside { padding-inline:8px; }
+  .pb-list-row {
+    grid-template-columns:60px minmax(0,1fr) max-content minmax(82px,max-content) 18px minmax(44px,max-content);
+    column-gap:5px;
+  }
+  .pb-list-row > .pb-list-still { width:60px; height:38px; }
+  .pb-list-row > .pb-list-still .kit-thumb-page { transform:scale(.0625); }
+  .pb-list-row > .pb-list-identity,
+  .pb-list-row > .pb-list-desc { padding-left:0; }
+}
+
+.pb-anchor { position:absolute; }
+.pb-note-selection { display:contents; }
+.board-plane[data-overview] ~ .pb-note-selection,
+.board-plane[data-overview] ~ .pb-selection[data-card] { display:none; }
+
+/* Repository rows have a path and a publisher in place of the excerpt and agent.
+   A deep path can be scrolled in full without pushing the rest of the list sideways. */
+.pb-list-group[data-list-area="published:"] .pb-list-rows { overflow-x:auto; }
+.pb-list-row[data-read-only] { display:flex; min-width:max-content; }
+.pb-list-row[data-read-only] > .pb-list-identity { margin-inline-end:auto; min-width:max-content; }
+.pb-list-row[data-read-only] > .pb-list-made { display:block; min-width:max-content; }
+
+.pb-public-group {
+  position:absolute; border:var(--hairline) solid var(--line); border-radius:var(--craft-radius);
+  background:rgb(var(--light-rgb)/.024); padding-inline:var(--sp4); pointer-events:none;
+}
+.pb-public-group h2 {
+  display:flex; align-items:center; gap:var(--sp3); margin:0; height:44px;
+  color:var(--fg2); font:var(--f-label); white-space:nowrap;
+}
+.pb-public-group small { font:var(--f-num); }
+.pb-tile:has(.pb-public-caption) { width:max-content; min-width:var(--kit-tile-w); grid-template-columns:max-content; }
+.pb-tile .kit-tile:has(.pb-public-caption) { width:auto; min-width:var(--kit-tile-w); }
+.kit-tile:has(.pb-public-caption) > .kit-tile-face { background:var(--bg); contain:inline-size; }
+.kit-tile:has(.pb-public-caption) .kit-thumb { filter:none; opacity:1; }
+.pb-public-caption {
+  display:grid; grid-template-columns:1fr max-content; align-content:start; align-items:center;
+  gap:var(--sp1) var(--sp2); padding:var(--sp3); white-space:nowrap; color:var(--fg2);
+  font:var(--f-small);
+}
+.pb-public-caption strong { font:var(--f-title); color:var(--fg); }
+.pb-public-caption span { display:flex; align-items:center; gap:var(--sp1); }
+.pb-public-caption .i { width:14px; height:14px; }
+.pb-public-caption code { grid-column:1/-1; font:var(--f-num); }
+.pb-tile[data-grouped] .pb-public-caption { min-height:calc(60px - var(--edge-w)); }
+[data-overview] .pb-public-caption { visibility:hidden; }

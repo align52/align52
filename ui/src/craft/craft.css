@@ -10,19 +10,19 @@
    is still, in amber. Everything here comes from tokens.css and draw/draw.css; the four values none of them had are
    marked “new”. */
 :root {
-  --craft-fill: #1a1a1f;                           /* new: a surface's quiet fill, a step above the ground */
-  --craft-well: #0e0e11;                  /* the inset for the material, a step above the surface */
-  --craft-key: var(--fill-hover);
-  --craft-key-hover: #36363d;                      /* new: a key under the pointer */
-  --craft-pop: #26262b;                            /* new: the whole form of a cut string, over everything */
+  --craft-fill: var(--pane);                           /* new: a surface's quiet fill, a step above the ground */
+  --craft-well: var(--well);                  /* the inset for the material, a step above the surface */
+  --craft-key: var(--key-face);
+  --craft-key-hover: var(--key-hover-face);                      /* new: a key under the pointer */
+  --craft-pop: var(--popover);                            /* new: the whole form of a cut string, over everything */
   --craft-radius: 12px;        /* 12: a surface */
   --craft-radius-in: 8px;      /* 8: a tile, a well, the whole form */
   --craft-radius-key: 7px;                         /* new: the key in a head */
   --craft-selection: 0 0 0 1px rgb(156 196 248/.92),0 0 0 4px rgb(156 196 248/.18),0 0 40px -4px rgb(156 196 248/.48);
   --craft-depth: var(--depth-surface);
-  --craft-tile-ring: 0 0 0 .5px rgb(255 255 255/.12);
-  --craft-well-ring: inset 0 0 0 .5px rgb(255 255 255/.08),inset 0 1px 0 rgb(0 0 0/.35);
-  --craft-pop-depth: 0 0 0 .5px rgb(255 255 255/.14), 0 12px 28px -10px rgb(0 0 0/.7);
+  --craft-tile-ring: 0 0 0 .5px rgb(var(--light-rgb)/.12);
+  --craft-well-ring: inset 0 0 0 .5px rgb(var(--light-rgb)/.08),inset 0 1px 0 rgb(var(--shade-rgb)/.35);
+  --craft-pop-depth: 0 0 0 .5px rgb(var(--light-rgb)/.14), 0 12px 28px -10px rgb(var(--shade-rgb)/.7);
   --craft-pad: 10px;                               /* a head's padding and the gap between its columns */
   --craft-hair: 1px;                               /* the facts under a statement; a writer's mark beside its first line */
   --craft-facts-row: 2px;                          /* between two lines of facts that wrap */

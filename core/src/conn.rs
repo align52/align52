@@ -44,15 +44,31 @@ pub struct Peer {
     pub v: u32,
     /// The client offered `shim.hold` in its hello.
     pub holds: bool,
+    pub role: align52_proto::Role,
 }
+
+type PageBatch = Vec<(
+    CallId,
+    align52_proto::FetchPage,
+    align52_proto::PageTransfer,
+)>;
 
 /// The core's handle on one connection.
 #[derive(Default)]
 pub struct Link {
     peer: Cell<Option<Peer>>,
     pub(crate) notebooks: RefCell<crate::plan::pages::run::Notebooks>,
+    pub(crate) board_group: Cell<Option<align52_proto::Uuid>>,
+    pub(crate) board_chunks: RefCell<Vec<crate::plan::board::PendingOp>>,
     pub(crate) page_uploads: RefCell<HashMap<String, std::fs::File>>,
+    pub(crate) page_reads: RefCell<HashMap<String, PageBatch>>,
+    // Only one page frame may precede a newly runnable terminal. Ready
+    // pages take FIFO turns when that frame has cleared the socket queue.
+    page_end: Cell<usize>,
+    page_turns: RefCell<VecDeque<stream::Handle>>,
     pub streams: RefCell<Streams>,
+    #[cfg(unix)]
+    pub(crate) remote: RefCell<Option<Rc<crate::remote::Binding>>>,
     /// Frames the task has not taken yet.
     out: RefCell<Vec<u8>>,
     /// Bytes queued and not yet written, including those the task took.
@@ -92,6 +108,36 @@ impl Link {
     /// Bytes queued and not yet written.
     pub fn queued(&self) -> usize {
         self.queued.get()
+    }
+
+    // Reserve the turn when a credited reader starts I/O. Otherwise a
+    // faster worker can repeatedly pass one that has already started.
+    pub(crate) fn wait_for_page_turn(&self, handle: &stream::Handle) {
+        let mut turns = self.page_turns.borrow_mut();
+        if !turns.iter().any(|h| h.same(handle)) {
+            turns.push_back(handle.clone());
+        }
+    }
+
+    pub(crate) fn page_turn(&self, handle: &stream::Handle, n: usize) -> bool {
+        self.wait_for_page_turn(handle);
+        let mut turns = self.page_turns.borrow_mut();
+        if self.page_end.get() != 0 || !turns.front().is_some_and(|h| h.same(handle)) {
+            return false;
+        }
+        turns.pop_front();
+        self.page_end.set(self.queued() + 9 + n);
+        true
+    }
+
+    pub(crate) fn resume_page(&self) {
+        let mut turns = self.page_turns.borrow_mut();
+        turns.retain(stream::Handle::is_open);
+        if self.page_end.get() == 0
+            && let Some(h) = turns.front()
+        {
+            h.wake();
+        }
     }
 
     /// Builds frames straight into the queue: stream data, which
@@ -194,7 +240,9 @@ impl Link {
         self.next.set(id.0.wrapping_add(1));
         let (reply, replied) = oneshot::channel();
         if !self.is_closing() && !self.deaf.get() {
-            self.calls.borrow_mut().insert(id, reply);
+            let mut calls = self.calls.borrow_mut();
+            calls.retain(|_, pending| !pending.is_closed());
+            calls.insert(id, reply);
         }
         self.send(&C::request(id, args));
         replied
@@ -258,9 +306,13 @@ async fn run(core: Rc<RefCell<Core>>, link: Rc<Link>, stream: sys::Stream, hello
         if !gone {
             stream::pull(&link);
             if at == out.len() {
-                // Gives back what a burst took before taking more.
+                // A stream reserves room for the next header and body even
+                // when its endpoint parks. Reuse those two frames instead of
+                // shrinking and growing both socket buffers on every turn.
                 out.clear();
-                out.shrink_to(READ);
+                if out.capacity() > 3 * WRITE {
+                    out.shrink_to(WRITE);
+                }
                 at = 0;
                 std::mem::swap(&mut out, &mut *link.out.borrow_mut());
             }
@@ -304,6 +356,16 @@ async fn run(core: Rc<RefCell<Core>>, link: Rc<Link>, stream: sys::Stream, hello
                     at += n;
                     since += n;
                     link.queued.set(link.queued.get() - n);
+                    if link.page_end.get() != 0 {
+                        link.page_end.set(link.page_end.get().saturating_sub(n));
+                        if link.page_end.get() == 0 {
+                            // Poll newly readable sockets and other endpoints
+                            // before a second page frame can be selected.
+                            since = 0;
+                            tokio::task::yield_now().await;
+                            link.resume_page();
+                        }
+                    }
                 }
                 _ => {
                     gone = true;
@@ -323,6 +385,9 @@ async fn run(core: Rc<RefCell<Core>>, link: Rc<Link>, stream: sys::Stream, hello
         sys::hang_up(&rd.unsplit(wr));
     }
     link.notebooks.borrow_mut().clear();
+    #[cfg(unix)]
+    link.remote.take();
+    link.close(false);
     stream::end(&link);
     link.calls.take();
     core.borrow_mut().remove(&link);
@@ -360,7 +425,32 @@ fn frames(core: &RefCell<Core>, link: &Rc<Link>, decoder: &mut Decoder) -> bool 
                     return false;
                 }
                 link.pending.set(link.pending.get() + 1);
-                calls::call(&mut core, link, peer, request);
+                // Only an authenticated window can request a whole-file stream.
+                // CLI/session reads still go through the offset-based call table.
+                if request.name == align52_proto::Name::PagesContent.as_str()
+                    && request.args.get("transfer").is_some()
+                    && peer.role == align52_proto::Role::Page
+                    && peer.v != align52_proto::NO_SHARED_VERSION
+                    && matches!(peer.who, Caller::Device(_))
+                    && align52_proto::Name::PagesContent
+                        .access()
+                        .permits(peer.who.identity())
+                {
+                    let mut cx = calls::Cx {
+                        core: &mut core,
+                        link,
+                        who: peer.who,
+                        id: request.id,
+                    };
+                    if let Err(error) = Link::page_transfer(&mut cx, request.args) {
+                        link.send(&align52_proto::call::PagesContent::reply(
+                            request.id,
+                            Err(error),
+                        ));
+                    }
+                } else {
+                    calls::call(&mut core, link, peer, request);
+                }
             }
             (
                 Some(_),

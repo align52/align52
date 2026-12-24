@@ -10,11 +10,11 @@ use align52_core::store::{
     Attempt, AttemptKind, AttemptOutcome, Error, LIVE_FINISHED, MIGRATIONS, Store, Tx,
 };
 use align52_proto::{
-    Answer, AttemptId, Change, Collection, Device, DeviceId, Isolate, Layout, Limit, Mode, Outcome,
-    Phase, PrefKey, PrefValue, Project, ProjectId, ProjectKind, Question, QuestionId, QuestionKind,
-    QuestionSource, QuestionState, Reason, ReplyVia, Response, ResultId, ResultKind, Rev, Routing,
-    Rows, Session, SessionId, SessionState, Set, Source, Status, Terminal, TerminalId,
-    TerminalKind, TerminalState, Thought, ThoughtId, Time, TurnResult,
+    AttemptId, Change, Collection, Device, DeviceId, Isolate, Layout, Limit, Mode, Outcome, Phase,
+    PrefKey, PrefValue, Project, ProjectId, ProjectKind, Question, QuestionId, QuestionSource,
+    QuestionState, Reason, ResultId, ResultKind, Rev, Routing, Rows, Session, SessionId,
+    SessionState, Set, Source, Status, Terminal, TerminalId, TerminalKind, TerminalState, Thought,
+    ThoughtId, Time, TurnResult,
 };
 use serde_json::json;
 
@@ -73,9 +73,10 @@ fn project(folder: &str) -> Project {
         folder: folder.into(),
         kind: ProjectKind::Folder,
         color: "teal".into(),
-        aliases: vec!["work".into()],
         git: true,
         isolate: Isolate::Busy,
+        sandbox_images: Vec::new(),
+        sandbox_network: None,
         open: true,
         available: true,
     }
@@ -83,7 +84,6 @@ fn project(folder: &str) -> Project {
 
 fn thought(project: Option<ProjectId>, phase: Phase) -> Thought {
     Thought {
-        local_server: None,
         card_id: None,
         id: ThoughtId::mint(),
         rev: Rev::ZERO,
@@ -106,6 +106,7 @@ fn thought(project: Option<ProjectId>, phase: Phase) -> Thought {
         placed: None,
         agent: Some("claude".into()),
         model: None,
+        effort: None,
         workdir: None,
         hold_until: None,
         read: false,
@@ -147,7 +148,6 @@ fn session(
     state: SessionState,
 ) -> Session {
     Session {
-        local_server: None,
         id: SessionId::mint(),
         rev: Rev::ZERO,
         project_id: project,
@@ -167,29 +167,21 @@ fn session(
         lost: false,
 
         activity: Vec::new(),
+        sandbox_ask: None,
     }
 }
 
 fn question(thought: Option<ThoughtId>, session: Option<SessionId>) -> Question {
     Question {
-        notes: None,
         id: QuestionId::mint(),
         rev: Rev::ZERO,
         thought_id: thought,
         session_id: session,
         turn: session.map(|_| 1),
         source: QuestionSource::Agent,
-        kind: QuestionKind::Choice {
-            choices: vec!["yes".into(), "no".into()],
-        },
-        places: None,
         prompt: "Deploy?".into(),
-        detail: None,
-        reply_via: ReplyVia::Terminal,
         state: QuestionState::Open,
-        answer: None,
-        create: None,
-        answers: None,
+        answered: None,
     }
 }
 
@@ -573,6 +565,30 @@ fn a_migration_that_fails_halfway_changes_nothing() {
 }
 
 #[test]
+fn any_open_question_on_a_shared_terminal_blocks_its_prompt() {
+    let dir = Dir::new("prompt-question");
+    let (mut store, _) = open(&dir.db());
+    let p = project("/work/terminal");
+    let term = terminal(Some(p.id), TerminalState::Running);
+    let sibling = session(p.id, Some(term.id), None, SessionState::Idle);
+    let owner = session(p.id, Some(term.id), None, SessionState::Working);
+    let other = session(p.id, None, None, SessionState::Starting);
+    let mut tx = store.begin().unwrap();
+    tx.insert_project(&p).unwrap();
+    tx.insert_terminal(&term, None).unwrap();
+    for session in [&owner, &sibling, &other] {
+        tx.insert_session(session).unwrap();
+    }
+    let question = question(None, Some(owner.id));
+    tx.insert_question(&question, "shared-terminal").unwrap();
+    assert!(tx.prompt_question_open(sibling.id).unwrap());
+    assert!(!tx.prompt_question_open(other.id).unwrap());
+    tx.set_question_state(question.id, QuestionState::Withdrawn, None)
+        .unwrap();
+    assert!(!tx.prompt_question_open(sibling.id).unwrap());
+}
+
+#[test]
 fn a_change_is_exactly_what_the_transaction_wrote() {
     let dir = Dir::new("changes");
     let (mut store, _) = open(&dir.db());
@@ -635,26 +651,15 @@ fn a_change_is_exactly_what_the_transaction_wrote() {
         );
     }
 
-    // An answer is seen inside its question.
-    let answer = Answer {
-        response: Response::Choice { choice: 1 },
-        device_id: Some(device.id),
-        created: at(10),
-        delivered: None,
-    };
+    // Answering stamps the question state and answered time.
     let mut tx = store.begin().unwrap();
-    tx.insert_answer(q.id, &answer).unwrap();
-    tx.set_question_state(q.id, QuestionState::Answered)
+    tx.set_question_state(q.id, QuestionState::Answered, Some(at(11)))
         .unwrap();
-    tx.set_delivered(q.id, at(11)).unwrap();
     let change = tx.commit().unwrap().unwrap();
     let answered = sent(&q, |q| {
         q.rev = rev(2);
         q.state = QuestionState::Answered;
-        q.answer = Some(Answer {
-            delivered: Some(at(11)),
-            ..answer.clone()
-        });
+        q.answered = Some(at(11));
     });
     assert_eq!(
         change.sets,
@@ -923,7 +928,6 @@ fn scene(store: &mut Store) -> Scene {
     let answered = question(Some(interrupted.id), Some(working.id));
     let unattached = Question {
         source: QuestionSource::Agent,
-        reply_via: ReplyVia::Core,
         ..question(Some(captured.id), None)
     };
     let pending = Attempt {
@@ -954,17 +958,7 @@ fn scene(store: &mut Store) -> Scene {
     tx.insert_question(&asked, "asked").unwrap();
     tx.insert_question(&answered, "answered").unwrap();
     tx.insert_question(&unattached, "unattached").unwrap();
-    tx.insert_answer(
-        answered.id,
-        &Answer {
-            response: Response::Affirm,
-            device_id: None,
-            created: at(5),
-            delivered: None,
-        },
-    )
-    .unwrap();
-    tx.set_question_state(answered.id, QuestionState::Answered)
+    tx.set_question_state(answered.id, QuestionState::Answered, Some(at(5)))
         .unwrap();
     tx.insert_attempt(&pending).unwrap();
     tx.insert_attempt(&replied).unwrap();
@@ -1212,31 +1206,6 @@ fn constraint_violations_are_typed() {
         tx.insert_question(&orphan, "orphan"),
         Err(Error::Reference)
     ));
-    let answer = Answer {
-        response: Response::Deny,
-        device_id: None,
-        created: at(1),
-        delivered: None,
-    };
-    assert!(matches!(
-        tx.insert_answer(QuestionId::mint(), &answer),
-        Err(Error::Reference)
-    ));
-    tx.insert_answer(q.id, &answer).unwrap();
-    assert!(matches!(
-        tx.insert_answer(q.id, &answer),
-        Err(Error::Duplicate(_))
-    ));
-    let unknown_device = Answer {
-        device_id: Some(DeviceId::mint()),
-        ..answer.clone()
-    };
-    let other = question(Some(t.id), None);
-    tx.insert_question(&other, "other").unwrap();
-    assert!(matches!(
-        tx.insert_answer(other.id, &unknown_device),
-        Err(Error::Reference)
-    ));
 
     let s = session(p.id, None, Some(t.id), SessionState::Idle);
     tx.insert_session(&s).unwrap();
@@ -1248,11 +1217,7 @@ fn constraint_violations_are_typed() {
 
     assert!(matches!(tx.update_thought(&stray), Err(Error::NotFound)));
     assert!(matches!(
-        tx.set_question_state(QuestionId::mint(), QuestionState::Withdrawn),
-        Err(Error::NotFound)
-    ));
-    assert!(matches!(
-        tx.set_delivered(other.id, at(2)),
+        tx.set_question_state(QuestionId::mint(), QuestionState::Withdrawn, None),
         Err(Error::NotFound)
     ));
 
@@ -1341,27 +1306,20 @@ fn documents_read_across_builds_without_a_migration() {
         ..session(p.id, None, None, SessionState::Idle)
     };
     let q = question(Some(t.id), None);
-    let answer = Answer {
-        response: Response::Choice { choice: 1 },
-        device_id: None,
-        created: at(3),
-        delivered: None,
-    };
     let mut tx = store.begin().unwrap();
     tx.insert_project(&p).unwrap();
     tx.insert_thought(&t).unwrap();
     tx.insert_session(&s).unwrap();
     tx.insert_question(&q, "documents").unwrap();
-    tx.set_question_state(q.id, QuestionState::Answered)
+    tx.set_question_state(q.id, QuestionState::Answered, Some(at(3)))
         .unwrap();
-    tx.insert_answer(q.id, &answer).unwrap();
     tx.commit().unwrap();
     let tx = store.begin().unwrap();
     let (t, q) = (
         tx.thought(t.id).unwrap().unwrap(),
         tx.question(q.id).unwrap().unwrap(),
     );
-    assert_eq!(q.answer.as_ref(), Some(&answer));
+    assert_eq!(q.answered, Some(at(3)));
     let stored = tx.session(s.id).unwrap().unwrap();
     assert!(stored.activity.is_empty(), "activity was stored");
     drop(tx);
@@ -1369,7 +1327,7 @@ fn documents_read_across_builds_without_a_migration() {
 
     let db = rusqlite::Connection::open(dir.db()).unwrap();
     let newer = "json_set(data, '$.routing', json('{\"via\": \"router\"}'))";
-    for table in ["thoughts", "questions", "answers"] {
+    for table in ["thoughts", "questions"] {
         let sql = format!("UPDATE {table} SET data = {newer}");
         assert_eq!(db.execute(&sql, []).unwrap(), 1);
     }
@@ -1658,4 +1616,118 @@ fn stored_weights_are_ignored_and_dropped_on_open() {
         )
         .unwrap();
     assert_eq!(remaining, 0);
+}
+
+#[test]
+fn a_projects_old_sandbox_image_migrates_to_remembered_and_last_used() {
+    let dir = Dir::new("migrate-sandbox-image");
+    let before = &MIGRATIONS[..MIGRATIONS.len() - 3];
+    let (mut store, _) = Store::open_with(&dir.db(), before, at(OPENED)).unwrap();
+    let mut p = project("/work/tidepool");
+    let mut tx = store.begin().unwrap();
+    tx.insert_project(&p).unwrap();
+    tx.commit().unwrap();
+    let id = p.id;
+    let empty_p = project("/work/empty");
+    let mut tx = store.begin().unwrap();
+    tx.insert_project(&empty_p).unwrap();
+    tx.commit().unwrap();
+    let empty_id = empty_p.id;
+    drop(store);
+
+    // Simulate rows written before sandbox_images existed.
+    let db = rusqlite::Connection::open(dir.db()).unwrap();
+    db.execute(
+        "UPDATE projects SET data = json_set(data, '$.sandbox_image', ' ghcr.io/tidepool/web:2 ') WHERE id = ?1",
+        [id.uuid().to_string()],
+    )
+    .unwrap();
+    db.execute(
+        "UPDATE projects SET data = json_set(data, '$.sandbox_image', '   ') WHERE id = ?1",
+        [empty_id.uuid().to_string()],
+    )
+    .unwrap();
+    drop(db);
+
+    let (mut store, _) = open(&dir.db());
+    let tx = store.begin().unwrap();
+    p = tx.project(id).unwrap().unwrap();
+    assert_eq!(p.sandbox_images, vec!["ghcr.io/tidepool/web:2"]);
+    assert_eq!(p.sandbox_image(), "ghcr.io/tidepool/web:2");
+
+    let migrated_empty = tx.project(empty_id).unwrap().unwrap();
+    assert!(migrated_empty.sandbox_images.is_empty());
+    assert_eq!(migrated_empty.sandbox_image(), "debian:bookworm");
+
+    let db = rusqlite::Connection::open(dir.db()).unwrap();
+    let leftover: i64 = db
+        .query_row(
+            "SELECT count(*) FROM projects WHERE json_type(data, '$.sandbox_image') IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(leftover, 0);
+}
+
+#[test]
+fn existing_launch_settings_migrate_by_folder_without_changing_the_board() {
+    let dir = Dir::new("place-settings");
+    let (mut store, _) =
+        Store::open_with(&dir.db(), &MIGRATIONS[..MIGRATIONS.len() - 2], at(OPENED)).unwrap();
+    let mut a = project("/main");
+    a.isolate = Isolate::Always;
+    let b = project("/bench");
+    let mut tx = store.begin().unwrap();
+    tx.insert_project(&a).unwrap();
+    tx.insert_project(&b).unwrap();
+    tx.commit().unwrap();
+    drop(store);
+    let db = rusqlite::Connection::open(dir.db()).unwrap();
+    db.execute(
+        "UPDATE projects SET data=json_set(data,'$.aliases',json_array('tidepool'),
+            '$.sandbox_default','rust:bookworm','$.sandbox_images',json_array('node:22'))",
+        [],
+    )
+    .unwrap();
+    for (id, command) in [(a.id, "npm run dev"), (b.id, "make serve")] {
+        db.execute(
+            "INSERT INTO plan_options(project,in_git,agents_md,board_remind,dev_command,preview_address,draft_days,bin_days)
+             VALUES(?1,1,1,1,?2,'http://localhost:5173',9,17)",
+            [id.uuid().to_string(), command.into()],
+        ).unwrap();
+    }
+    drop(db);
+    let (mut store, _) = open(&dir.db());
+    let tx = store.begin().unwrap();
+    let saved = tx.project(a.id).unwrap().unwrap();
+    assert_eq!(saved.isolate, Isolate::Always);
+    assert_eq!(saved.sandbox_image(), "node:22");
+    let stored = serde_json::to_value(&saved).unwrap();
+    assert!(stored.get("aliases").is_none() && stored.get("sandbox_default").is_none());
+    use align52_core::route;
+    let projects = std::slice::from_ref(&saved);
+    assert_eq!(route::named(projects, "open tidepool"), None);
+    assert!(!route::alone(&saved, "tidepool"));
+    assert_eq!(route::named(projects, "open main"), Some(a.id));
+    assert!(route::alone(&saved, "main"));
+    let mut settings = tx.plan_settings(a.id).unwrap();
+    assert_eq!(settings.level(), align52_proto::BoardLevel::Remind);
+    let wire = serde_json::to_value(&settings).unwrap();
+    assert!(wire.get("draft_days").is_none() && wire.get("bin_days").is_none());
+    assert_eq!(settings.dev_command.as_deref(), Some("npm run dev"));
+    assert_eq!(
+        settings.preview_address.as_deref(),
+        Some("http://localhost:5173")
+    );
+    settings.dev_command = None;
+    settings.preview_address = None;
+    tx.put_plan_settings(a.id, &settings).unwrap();
+    assert_eq!(tx.plan_settings(a.id).unwrap(), settings);
+    let other = tx.plan_settings(b.id).unwrap();
+    assert_eq!(other.dev_command.as_deref(), Some("make serve"));
+    assert_eq!(
+        other.preview_address.as_deref(),
+        Some("http://localhost:5173")
+    );
 }

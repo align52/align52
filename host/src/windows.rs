@@ -116,14 +116,19 @@ impl Pipe {
 
     /// Starts one operation and waits for it. `None` is the pipe's end: the core closed it, or
     /// `shutdown` ended it.
-    fn run(&mut self, start: impl FnOnce(HANDLE, *mut OVERLAPPED) -> BOOL) -> io::Result<Option<usize>> {
+    fn run(
+        &mut self,
+        end: Option<std::time::Instant>,
+        start: impl FnOnce(HANDLE, *mut OVERLAPPED) -> BOOL,
+    ) -> io::Result<Option<usize>> {
         if self.shared.closed.load(Ordering::SeqCst) {
             return Ok(None);
         }
         // SAFETY: an all-zero OVERLAPPED is valid; the event is this clone's own.
         let mut state: OVERLAPPED = unsafe { std::mem::zeroed() };
         state.hEvent = self.event.0;
-        if start(self.handle(), &mut state) == 0 {
+        let pending = start(self.handle(), &mut state) == 0;
+        if pending {
             // SAFETY: reads this thread's last error.
             match unsafe { GetLastError() } {
                 ERROR_IO_PENDING => {}
@@ -135,6 +140,16 @@ impl Pipe {
         if self.shared.closed.load(Ordering::SeqCst) {
             // SAFETY: cancels this operation only; `state` lives until its result is taken below.
             unsafe { CancelIoEx(self.handle(), &state) };
+        } else if let Some(end) = end.filter(|_| pending) {
+            let remaining = end.saturating_duration_since(std::time::Instant::now());
+            let millis = remaining.as_millis().min(u128::from(u32::MAX - 1)) as u32;
+            // SAFETY: this clone owns the event for this operation. Cancellation
+            // is drained below before its buffer or OVERLAPPED leaves scope.
+            if unsafe { windows_sys::Win32::System::Threading::WaitForSingleObject(self.event.0, millis) }
+                != windows_sys::Win32::Foundation::WAIT_OBJECT_0
+            {
+                unsafe { CancelIoEx(self.handle(), &state) };
+            }
         }
         let mut done = 0;
         // SAFETY: `state` is the operation started above and lives through the wait, which ends
@@ -148,23 +163,31 @@ impl Pipe {
         }
         Ok(Some(done as usize))
     }
+
+    fn write_until(&mut self, buf: &[u8], end: Option<std::time::Instant>) -> io::Result<usize> {
+        let len = buf.len().min(u32::MAX as usize) as u32;
+        // SAFETY: the buffer lives until the overlapped write finishes or its cancellation is drained.
+        let wrote = self.run(end, |pipe, state| unsafe { WriteFile(pipe, buf.as_ptr(), len, null_mut(), state) })?;
+        wrote.ok_or_else(|| io::ErrorKind::BrokenPipe.into())
+    }
+
+    pub fn write_before(&mut self, buf: &[u8], end: std::time::Instant) -> io::Result<usize> {
+        self.write_until(buf, Some(end))
+    }
 }
 
 impl Read for Pipe {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let len = buf.len().min(u32::MAX as usize) as u32;
         // SAFETY: `buf` is valid for `len` bytes until `run` has the operation's result.
-        let read = self.run(|pipe, state| unsafe { ReadFile(pipe, buf.as_mut_ptr(), len, null_mut(), state) })?;
+        let read = self.run(None, |pipe, state| unsafe { ReadFile(pipe, buf.as_mut_ptr(), len, null_mut(), state) })?;
         Ok(read.unwrap_or(0))
     }
 }
 
 impl Write for Pipe {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let len = buf.len().min(u32::MAX as usize) as u32;
-        // SAFETY: `buf` is valid for `len` bytes until `run` has the operation's result.
-        let wrote = self.run(|pipe, state| unsafe { WriteFile(pipe, buf.as_ptr(), len, null_mut(), state) })?;
-        wrote.ok_or_else(|| io::ErrorKind::BrokenPipe.into())
+        self.write_until(buf, None)
     }
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
@@ -492,6 +515,198 @@ pub fn snapshot(view: &tauri::webview::PlatformWebview, path: &Path, done: impl 
     }
 }
 
+/// WebView2 keeps its profile locked until the browser process exits.
+pub fn remove_preview_profile_on_exit(view: &wry::WebView, profile: tempfile::TempDir) -> webview2_com::Result<()> {
+    use webview2_com::{BrowserProcessExitedEventHandler, Microsoft::Web::WebView2::Win32::ICoreWebView2Environment5};
+    use windows_core::Interface;
+    use wry::WebViewExtWindows;
+    let profile = std::cell::RefCell::new(Some(profile));
+    unsafe {
+        view.environment().cast::<ICoreWebView2Environment5>()?.add_BrowserProcessExited(
+            &BrowserProcessExitedEventHandler::create(Box::new(move |_, _| {
+                profile.borrow_mut().take();
+                Ok(())
+            })),
+            &mut 0,
+        )?;
+    }
+    Ok(())
+}
+
+/// Install the network and message gates while the private child is blank.
+pub fn close_live_page_network(
+    view: &wry::WebView,
+    server: Option<tauri::Url>,
+    remote: bool,
+    proxy: Option<&crate::targets::preview_proxy::PreviewProxy>,
+    report: Option<Box<dyn Fn()>>,
+) -> webview2_com::Result<()> {
+    use webview2_com::Microsoft::Web::WebView2::Win32::{
+        ICoreWebView2_22, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+    };
+    use webview2_com::{take_pwstr, NavigationStartingEventHandler, WebResourceRequestedEventHandler};
+    use windows_core::{Interface, HSTRING, PWSTR};
+    use wry::WebViewExtWindows;
+    let core = view.webview();
+    let env = view.environment();
+    unsafe {
+        if server.is_some() {
+            use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_13;
+            let mut private = windows_core::BOOL::default();
+            core.cast::<ICoreWebView2_13>()?.Profile()?.IsInPrivateModeEnabled(&mut private)?;
+            if !private.as_bool() {
+                return Err(webview2_com::Error::CallbackError("WebView2 could not create a private preview.".into()));
+            }
+        }
+        let settings = core.Settings()?;
+        settings.SetIsWebMessageEnabled(false)?;
+        settings.SetAreHostObjectsAllowed(false)?;
+        settings.SetAreDefaultScriptDialogsEnabled(false)?;
+        let mut token = 0;
+        if let Some(proxy) = proxy {
+            use webview2_com::{
+                BasicAuthenticationRequestedEventHandler, Microsoft::Web::WebView2::Win32::ICoreWebView2_10,
+            };
+            let proxy = proxy.clone();
+            core.cast::<ICoreWebView2_10>()?.add_BasicAuthenticationRequested(
+                &BasicAuthenticationRequestedEventHandler::create(Box::new(move |_, args| {
+                    let Some(args) = args else { return Ok(()) };
+                    let mut uri = PWSTR::null();
+                    args.Uri(&mut uri)?;
+                    let url = tauri::Url::parse(&take_pwstr(uri)).ok();
+                    if url.as_ref().is_some_and(|u| {
+                        u.scheme() == "http" && u.host_str() == Some("127.0.0.1") && u.port() == Some(proxy.port)
+                    }) {
+                        let response = args.Response()?;
+                        response.SetUserName(&HSTRING::from("preview"))?;
+                        response.SetPassword(&HSTRING::from(&proxy.password))?;
+                    } else {
+                        args.SetCancel(true)?;
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+        }
+        if let Some(report) = report {
+            core.add_NavigationCompleted(
+                &webview2_com::NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+                    if let Some(args) = args {
+                        let mut success = windows_core::BOOL::default();
+                        args.IsSuccess(&mut success)?;
+                        use webview2_com::Microsoft::Web::WebView2::Win32::{
+                            COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED, COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN,
+                        };
+                        let mut error = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+                        args.WebErrorStatus(&mut error)?;
+                        if !success.as_bool() && error != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
+                            report();
+                        }
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+        }
+        if let Some(origin) = server.clone() {
+            core.add_NavigationStarting(
+                &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                    if let Some(args) = args {
+                        let mut uri = PWSTR::null();
+                        let mut user = windows_core::BOOL::default();
+                        args.Uri(&mut uri)?;
+                        args.IsUserInitiated(&mut user)?;
+                        if !crate::live_page::server_navigation(&origin, &take_pwstr(uri), !remote && user.as_bool()) {
+                            args.SetCancel(true)?;
+                        }
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+            core.add_NewWindowRequested(
+                &webview2_com::NewWindowRequestedEventHandler::create(Box::new(move |_, args| {
+                    if let Some(args) = args {
+                        args.SetHandled(true)?;
+                        let mut user = windows_core::BOOL::default();
+                        args.IsUserInitiated(&mut user)?;
+                        if !remote && user.as_bool() {
+                            let mut uri = PWSTR::null();
+                            args.Uri(&mut uri)?;
+                            crate::live_page::external_link(&take_pwstr(uri));
+                        }
+                    }
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+        }
+        let origin = server.clone();
+        core.add_FrameNavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let mut uri = PWSTR::null();
+                    args.Uri(&mut uri)?;
+                    let uri = take_pwstr(uri);
+                    if !origin.as_ref().map_or_else(
+                        || matches!(uri.as_str(), "about:blank" | "about:srcdoc"),
+                        |o| crate::live_page::same_origin(o, &uri),
+                    ) {
+                        args.SetCancel(true)?;
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        core.cast::<ICoreWebView2_22>()?.AddWebResourceRequestedFilterWithRequestSourceKinds(
+            &HSTRING::from("*"),
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+            COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+        )?;
+        core.add_WebResourceRequested(
+            &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
+                if let Some(args) = args {
+                    let mut uri = PWSTR::null();
+                    args.Request()?.Uri(&mut uri)?;
+                    let uri = take_pwstr(uri);
+                    if !(matches!(uri.as_str(), "about:blank" | "about:srcdoc")
+                        || server.as_ref().is_some_and(|origin| {
+                            if remote {
+                                crate::frames::preview_loads(origin, &uri)
+                            } else {
+                                tauri::Url::parse(&uri)
+                                    .is_ok_and(|u| matches!(u.scheme(), "http" | "https" | "ws" | "wss"))
+                            }
+                        })
+                        || uri.starts_with("data:")
+                        || uri.starts_with("blob:"))
+                    {
+                        let denied =
+                            env.CreateWebResourceResponse(None, 403, &HSTRING::from("Forbidden"), &HSTRING::new())?;
+                        args.SetResponse(&denied)?;
+                    }
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+    }
+    webview2_com::CallDevToolsProtocolMethodCompletedHandler::wait_for_async_operation(
+        Box::new(move |handler| unsafe {
+            core.CallDevToolsProtocolMethod(
+                &HSTRING::from("Page.setInterceptFileChooserDialog"),
+                &HSTRING::from(r#"{"enabled":true}"#),
+                &handler,
+            )
+            .map_err(Into::into)
+        }),
+        Box::new(|result, _| result),
+    )?;
+    let _ = view.set_memory_usage_level(wry::MemoryUsageLevel::Low);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -554,122 +769,4 @@ mod tests {
         assert_eq!(client.read(&mut got).unwrap(), 0);
         assert!(client.write(b"more").is_err());
     }
-}
-
-/// Install the network and message gates while the private child is blank.
-pub fn close_live_page_network(view: &wry::WebView, server: Option<tauri::Url>) -> webview2_com::Result<()> {
-    use webview2_com::Microsoft::Web::WebView2::Win32::{
-        ICoreWebView2_22, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
-    };
-    use webview2_com::{take_pwstr, NavigationStartingEventHandler, WebResourceRequestedEventHandler};
-    use windows_core::{Interface, HSTRING, PWSTR};
-    use wry::WebViewExtWindows;
-    let core = view.webview();
-    let env = view.environment();
-    unsafe {
-        if server.is_some() {
-            use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2_13;
-            let mut private = windows_core::BOOL::default();
-            core.cast::<ICoreWebView2_13>()?.Profile()?.IsInPrivateModeEnabled(&mut private)?;
-            if !private.as_bool() {
-                return Err(webview2_com::Error::CallbackError("WebView2 could not create a private preview.".into()));
-            }
-        }
-        let settings = core.Settings()?;
-        settings.SetIsWebMessageEnabled(false)?;
-        settings.SetAreHostObjectsAllowed(false)?;
-        settings.SetAreDefaultScriptDialogsEnabled(false)?;
-        let mut token = 0;
-        if let Some(origin) = server.clone() {
-            core.add_NavigationStarting(
-                &NavigationStartingEventHandler::create(Box::new(move |_, args| {
-                    if let Some(args) = args {
-                        let mut uri = PWSTR::null();
-                        let mut user = windows_core::BOOL::default();
-                        args.Uri(&mut uri)?;
-                        args.IsUserInitiated(&mut user)?;
-                        if !crate::live_page::server_navigation(&origin, &take_pwstr(uri), user.as_bool()) {
-                            args.SetCancel(true)?;
-                        }
-                    }
-                    Ok(())
-                })),
-                &mut token,
-            )?;
-            core.add_NewWindowRequested(
-                &webview2_com::NewWindowRequestedEventHandler::create(Box::new(|_, args| {
-                    if let Some(args) = args {
-                        args.SetHandled(true)?;
-                        let mut user = windows_core::BOOL::default();
-                        args.IsUserInitiated(&mut user)?;
-                        if user.as_bool() {
-                            let mut uri = PWSTR::null();
-                            args.Uri(&mut uri)?;
-                            crate::live_page::external_link(&take_pwstr(uri));
-                        }
-                    }
-                    Ok(())
-                })),
-                &mut token,
-            )?;
-        }
-        let origin = server.clone();
-        core.add_FrameNavigationStarting(
-            &NavigationStartingEventHandler::create(Box::new(move |_, args| {
-                if let Some(args) = args {
-                    let mut uri = PWSTR::null();
-                    args.Uri(&mut uri)?;
-                    let uri = take_pwstr(uri);
-                    if !origin.as_ref().map_or_else(
-                        || matches!(uri.as_str(), "about:blank" | "about:srcdoc"),
-                        |o| crate::live_page::same_origin(o, &uri),
-                    ) {
-                        args.SetCancel(true)?;
-                    }
-                }
-                Ok(())
-            })),
-            &mut token,
-        )?;
-        core.cast::<ICoreWebView2_22>()?.AddWebResourceRequestedFilterWithRequestSourceKinds(
-            &HSTRING::from("*"),
-            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
-            COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
-        )?;
-        core.add_WebResourceRequested(
-            &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
-                if let Some(args) = args {
-                    let mut uri = PWSTR::null();
-                    args.Request()?.Uri(&mut uri)?;
-                    let uri = take_pwstr(uri);
-                    if !(matches!(uri.as_str(), "about:blank" | "about:srcdoc")
-                        || (server.is_some()
-                            && tauri::Url::parse(&uri)
-                                .is_ok_and(|u| matches!(u.scheme(), "http" | "https" | "ws" | "wss")))
-                        || uri.starts_with("data:")
-                        || uri.starts_with("blob:"))
-                    {
-                        let denied =
-                            env.CreateWebResourceResponse(None, 403, &HSTRING::from("Forbidden"), &HSTRING::new())?;
-                        args.SetResponse(&denied)?;
-                    }
-                }
-                Ok(())
-            })),
-            &mut token,
-        )?;
-    }
-    webview2_com::CallDevToolsProtocolMethodCompletedHandler::wait_for_async_operation(
-        Box::new(move |handler| unsafe {
-            core.CallDevToolsProtocolMethod(
-                &HSTRING::from("Page.setInterceptFileChooserDialog"),
-                &HSTRING::from(r#"{"enabled":true}"#),
-                &handler,
-            )
-            .map_err(Into::into)
-        }),
-        Box::new(|result, _| result),
-    )?;
-    let _ = view.set_memory_usage_level(wry::MemoryUsageLevel::Low);
-    Ok(())
 }

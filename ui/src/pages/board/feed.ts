@@ -3,6 +3,7 @@
 import type {
   BinDisk,
   BoardNote,
+  BoardTidy,
   BoardPage,
   ListPages,
   PageIndex,
@@ -13,12 +14,16 @@ export interface PagesTransport {
 }
 
 export interface PageSnapshot {
+  canvasOnly?: boolean;
+  project?: PageIndex['project'];
+  epoch?: PageIndex['epoch'];
   preview?: PageIndex['preview'];
   version: string;
   areas: string[];
   pages: BoardPage[];
   notes: BoardNote[];
   bin_disk?: BinDisk | null;
+  tidy?: BoardTidy | null;
 }
 
 export interface WatchHandlers {
@@ -55,9 +60,11 @@ export async function fetchPageSnapshot(
       }
       throw error;
     }
+    const { project, epoch, version } = index;
     const pages: BoardPage[] = [...index.pages];
     const notes: BoardNote[] = [...(index.notes ?? [])];
     const binDisk = index.bin_disk;
+    const tidy = index.tidy;
     let conflicted = false;
     while (isActive() && index.next) {
       try {
@@ -69,6 +76,10 @@ export async function fetchPageSnapshot(
         }
         throw error;
       }
+      if (project !== index.project || epoch !== index.epoch || version !== index.version) {
+        conflicted = true;
+        break;
+      }
       pages.push(...index.pages);
     }
     if (!isActive()) return null;
@@ -79,7 +90,9 @@ export async function fetchPageSnapshot(
     return {
       ...(index.preview ? { preview: index.preview } : {}),
       ...(binDisk !== undefined ? { bin_disk: binDisk } : {}),
-      version: index.version,
+      ...(tidy ? { tidy } : {}),
+      ...(project != null ? { project, epoch } : {}),
+      version,
       areas: [...index.areas],
       pages,
       notes,
@@ -94,6 +107,7 @@ export function watchPageIndex(
   transport: PagesTransport,
   projectId: string,
   handlers: WatchHandlers,
+  shouldRelease: () => boolean = () => true,
 ): () => void {
   let active = true;
   let waitingSince = false;
@@ -118,8 +132,8 @@ export function watchPageIndex(
   return () => {
     if (!active) return;
     active = false;
-    if (waitingSince) {
-      // A replacement `pages.list` on the same link releases the outstanding `since` wait.
+    if (waitingSince && shouldRelease()) {
+      // A replacement `pages.list` on the same link releases the outstanding `since` wait while the project is open.
       void transport.list({ project_id: projectId }).catch(() => {});
     }
   };

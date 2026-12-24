@@ -138,6 +138,40 @@ pub struct UsageWait {
     pub source: WaitSource,
 }
 
+/// One session's usage as a core keeps it, with every turn under its own key: only numbers, ids, model names and
+/// times, never what was said. A sandbox's core gives them up (`usage.export`) before its container goes, and this
+/// computer's core keeps them under the sandbox's real project (`usage.keep`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct UsageKept {
+    pub session: UsageSession,
+    pub turns: Vec<UsageKeptTurn>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct UsageKeptTurn {
+    pub turn: String,
+    pub usage: UsageTurn,
+}
+
+/// Every session a core has usage of (`usage.export`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct UsageExport {
+    pub sessions: Vec<UsageKept>,
+}
+
+/// A sandbox's usage, kept by this computer's core under the sandbox's real project once its container goes
+/// (`usage.keep`). `source` names the sandbox: keeping it again replaces what was kept, so nothing counts twice.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct KeepUsage {
+    pub project: ProjectId,
+    pub source: String,
+    pub sessions: Vec<UsageKept>,
+}
+
 /// One session of an agent on this machine, with its sub-agents.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -166,6 +200,11 @@ pub struct UsageSession {
     /// its own estimate, never a bill. Absent where the agent records none.
     #[serde(default)]
     pub agent_cost_usd: Option<f64>,
+    /// API value at list prices in US dollars; absent where any counted model
+    /// has no price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub value_usd: Option<f64>,
     pub known: Known,
     /// Why its figures can be short.
     #[serde(default)]
@@ -206,6 +245,11 @@ pub struct UsageDay {
     /// The part of `tokens` sub-agents used.
     pub sub_agents: Tokens,
     pub known: Known,
+    /// API value at list prices in US dollars; absent where the model has no
+    /// price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub value_usd: Option<f64>,
 }
 
 /// The window a limit counts over.
@@ -262,6 +306,11 @@ pub struct UsageLimit {
     /// When the provider said it.
     pub read: Time,
     pub source: LimitSource,
+    /// Percentage points of the window's used share that this device's own use
+    /// does not explain; absent until two readings exist in the window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub elsewhere: Option<f64>,
 }
 
 /// An agent's limits.
@@ -285,6 +334,26 @@ pub struct AgentLimits {
     /// words; absent where the provider gave none.
     #[serde(default)]
     pub provider: Option<ProviderReading>,
+    /// Whose limits these are, where the agent says who is signed in; absent while not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub account: Option<UsageAccount>,
+    /// The account this machine's agent is signed in to now. Only meaningful with `account`.
+    #[serde(default)]
+    pub current: bool,
+}
+
+/// An account of an agent's, as the agent names who is signed in. The
+/// limits list holds one entry per account of an agent; an entry without
+/// one is the only one of its agent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct UsageAccount {
+    /// Opaque and stable: the same on every machine for the same account;
+    /// never a secret and never made from one.
+    pub key: String,
+    /// What a person knows the account by: for Claude Code its email.
+    pub name: String,
 }
 
 /// What `get_usage` says of the week beyond its windows, read by field name;
@@ -427,9 +496,9 @@ pub struct ReadUsage {
     /// Narrows `sessions` to this project and adds its view (`project`).
     #[serde(default)]
     pub project: Option<ProjectId>,
-    /// The first and last day `projects` and `project` count, `YYYY-MM-DD` in
-    /// `zone`, inclusive, up to 31 days or a complete retained calendar month; the seven days ending
-    /// today when absent.
+    /// The first and last day `days`, `projects`, `project` and (when `day` is
+    /// absent) `sessions` count, `YYYY-MM-DD` in `zone`, inclusive, within the
+    /// retained months; the seven days ending today when absent.
     #[serde(default)]
     pub from: Option<String>,
     #[serde(default)]
@@ -457,6 +526,16 @@ pub enum NowState {
     Prompt,
 }
 
+/// One working span of a live session today.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct UsageSpan {
+    pub start: Time,
+    /// Absent for the open turn.
+    #[serde(default)]
+    pub end: Option<Time>,
+}
+
 /// One live session of Align52's.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -472,12 +551,15 @@ pub struct UsageNow {
     /// it start working, or when its last turn ended; absent where the
     /// service did not see the change.
     pub since: Option<Time>,
-    /// Its tokens with its sub-agents as of its last turn read; absent
-    /// before one was read.
-    #[cfg_attr(test, ts(type = "number | null"))]
-    pub tokens: Option<u64>,
+    /// Its tokens with its sub-agents so far in this session.
+    #[serde(default)]
+    pub tokens: Tokens,
     /// When that turn ended.
     pub tokens_at: Option<Time>,
+    /// Today's working spans of this session from its turns; `end` is absent
+    /// for the open turn.
+    #[serde(default)]
+    pub spans: Vec<UsageSpan>,
     /// It runs as a worker in a pane of Align52's.
     pub worker: bool,
 }
@@ -637,11 +719,17 @@ pub struct UsageView {
     pub reading: bool,
     pub sources: Vec<UsageSource>,
     pub limits: Vec<AgentLimits>,
-    /// Daily totals, oldest first. The default read includes the last 30 days.
+    /// Daily totals, oldest first. Honours `from`..=`to` when given; the
+    /// default read includes the last 30 days.
     pub days: Vec<UsageDay>,
-    /// The sessions with turns on the day asked for; of the project asked
+    /// The sessions with turns on `day` when given, in `from`..=`to` when a
+    /// range is given without `day`, or today otherwise; of the project asked
     /// for only, where one is.
     pub sessions: Vec<UsageSession>,
+    /// Session details omitted from a range. Daily totals and shares are complete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub more_sessions: Option<u32>,
     /// The days `projects` and `project` count.
     pub period: UsagePeriod,
     /// Every live session of Align52's, across projects.

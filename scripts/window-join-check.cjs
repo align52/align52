@@ -60,7 +60,7 @@ async function run(browser, url) {
     const end=button(p,'Restart now (ends 2 sessions)'), wait=button(p,'Wait for sessions to end');
     const restartBox=await end.boundingBox();
     const color=key=>key.evaluate(el=>getComputedStyle(el).color);
-    const fill=key=>key.evaluate(el=>getComputedStyle(el).backgroundColor);
+    const fill=key=>key.evaluate(el=>getComputedStyle(el).backgroundImage);
     const red=await color(end);
     assert.notEqual(red,await color(wait));
     assert.equal(Math.round((await end.boundingBox()).y),Math.round((await wait.boundingBox()).y));
@@ -82,9 +82,14 @@ async function run(browser, url) {
     await p.evaluate(()=>__fake.records.coreStatus.terminals=1);
     await button(p,'Restart now (ends 2 sessions)').click();
     assert.deepEqual(await p.evaluate(()=>__fake.retirements),['idle']);
-    await button(p,'Restart now (ends 1 session)').click();
+    const finalRestart=button(p,'Restart now (ends 1 session)');
+    assert.equal(await color(finalRestart),red);
+    await finalRestart.click();
     await p.getByText('Restarting the core…').waitFor();
-    assert.equal(await color(button(p,'Restart now (ends 1 session)')),red);
+    assert(await finalRestart.isDisabled());
+    await p.mouse.move(0,0);
+    await p.waitForFunction(()=>!document.querySelector('.core-actions button:hover'));
+    assert.equal(await color(finalRestart),await color(wait));
     assert.deepEqual(await p.evaluate(()=>__fake.retirements),['idle','now']);
     console.log('passed incompatible welcome, wait, changed count and explicit restart');
   } finally {await p.context().close();}
@@ -104,24 +109,24 @@ async function run(browser, url) {
   } finally {await p.context().close();}
   await screen('startup','many',async p => {
     await p.setViewportSize({width:1100,height:760});
-    assert.equal(await p.locator('.tree > :last-child .name .lbl').innerText(),'My loose sessions');
+    assert.equal(await p.locator('.ws.scratch.dock .name .lbl').innerText(),'My loose sessions');
     assert.equal(await p.getByRole('button',{name:'For later',exact:true}).count(),0);
-  },({records})=>{records.projects.find(r=>r.kind==='scratch').name='My loose sessions';});
+  },({records})=>{
+    const scratch=records.projects.find(r=>r.kind==='scratch');
+    scratch.name='My loose sessions';
+    records.terminals.push({id:'019a8b6c-7d10-7000-8000-000000009876',rev:1,project_id:scratch.id,title:'zsh',kind:'shell',agent:null,state:'running',cols:80,rows:24,exit:null});
+  });
   await screen('terminal','longest',async page=>{
-    const question=page.locator('.question-toggle').first();
-    const collapsed=await question.evaluate(el=>el.offsetHeight/parseFloat(getComputedStyle(el).lineHeight));
-    assert.equal(collapsed,3,'A long terminal question occupies three lines until opened');
-    await question.press('Enter');
-    assert(await question.evaluate(el=>el.offsetHeight>3*parseFloat(getComputedStyle(el).lineHeight)));
-    await question.press('Enter');
-    const answer=page.locator('.ask-pane .ans').first();
-    const fits=()=>answer.evaluate(el=>el.lastElementChild.getBoundingClientRect().right<=el.getBoundingClientRect().right);
-    assert(await fits(),'The short answer label stays inside the pane');
-    await answer.focus();
-    await page.keyboard.press('ArrowDown');
-    await page.keyboard.press('ArrowUp');
-    assert(await fits(),'The focused answer wraps inside its pane');
-    assert(await answer.locator('span').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    const ring=page.locator('.pane-attn').first();
+    await ring.waitFor();
+    assert.equal(await ring.locator('.pane-attn-c').count(),4,'An asking pane draws all four pixel corners');
+    assert.equal(await page.locator('.strip.attn,[data-question],.question-toggle,.reply').count(),0,'No question strip renders for an agent request');
+    const boxes=await ring.evaluate(el=>{
+      const r=el.getBoundingClientRect(), s=el.closest('.pane').querySelector('.surface').getBoundingClientRect();
+      return {ring:{x:r.x,y:r.y,w:r.width,h:r.height},surface:{x:s.x,y:s.y,w:s.width,h:s.height}};
+    });
+    assert.deepEqual(boxes.ring,boxes.surface,'The attention ring sits directly on the surface edge without moving it');
+    assert.equal(await page.locator('.tab-state').first().innerText(),'Asks');
   });
   for (const [route,state,selector] of [['session','longest','.tn-t']]) {
     await screen(route,state,async page=>{
@@ -140,7 +145,7 @@ async function run(browser, url) {
       records.prefs=records.prefs.filter(p=>p.id!=='text_size').concat({id:'text_size',value:'large',rev:100});
     });
   }
-  await screen('settings-about','one',async p=>{
+  await screen('settings-general','one',async p=>{
     await p.getByText('Align52 could not check for updates.').waitFor();
     await p.evaluate(()=>{delete __fake.records.faults['host.update'];__fake.records.checked={state:'current',version:'4.1'};});
     await button(p,'Check again').click();
@@ -156,8 +161,8 @@ async function run(browser, url) {
       __fake.records.faults['host.restart']='This host has no restart operation';
       __fake.emit({do:'update',state:'restart_failed',operation:'restart',version:'4.2',details:'Could not start the installed app.',why:'The update was installed, but Align52 could not restart.'});
     });
-    // About says what the sidebar says: its key opens the same restart window, whose key restarts the core with its
-    // terminals remembered and then asks the host again; a host that cannot start the new version says so in About.
+    // General says what the sidebar says: its key opens the same restart window, whose key restarts the core with its
+    // terminals remembered and then asks the host again; a host that cannot start the new version says so in General.
     await button(p,'Restart Align52 4.2').click();
     const restart=p.getByRole('dialog',{name:'Align52 4.2'});
     await restart.getByRole('button',{name:'Restart Align52 4.2'}).click();
@@ -166,11 +171,20 @@ async function run(browser, url) {
     assert.equal(await p.evaluate(()=>__fake.updates.filter(a=>a.install).length),0);
   },({records})=>{records.faults={'host.update':'Update service unavailable'};});
   await screen('capture','empty',async p=>{
-    const menu=p.getByRole('menu',{name:'New session'});
-    assert.equal(await menu.innerText(),'No agent command found on this machine');
-    assert.equal(await menu.locator('button').count(),0);
-    await picture(p,'session-menu');
+    const sheet=p.getByRole('dialog',{name:'New session'});
+    assert.equal(await sheet.locator('.session-message').innerText(),'No agent command found on this machine');
+    assert.deepEqual(await sheet.getByRole('button').evaluateAll(bs=>bs.map(b=>b.ariaLabel || b.textContent)),['Project','Machine and folder','Closeesc','Start in new sandbox']);
+    assert.equal(await sheet.getByRole('button',{name:'Project'}).innerText(),'Cuegrid');
+    await picture(p,'session-sheet');
   });
+  // With a container runtime, Sandbox is a second environment: the menu still says this computer has no agent.
+  await screen('capture','empty',async p=>{
+    const sheet=p.getByRole('dialog',{name:'New session'});
+    await sheet.getByRole('button',{name:'Machine and folder',exact:true}).waitFor();
+    assert.equal(await sheet.locator('.session-message').innerText(),'No agent command found on this machine');
+    assert.deepEqual(await sheet.getByRole('button').evaluateAll(bs=>bs.map(b=>b.ariaLabel || b.textContent)),['Project','Machine and folder','Closeesc','Start in new sandbox']);
+    assert.equal(await sheet.getByRole('button',{name:'Project'}).innerText(),'Cuegrid');
+  },({records})=>{records.sandboxRuntime='docker';});
   await screen('preview','longest',async p=>{
     await p.evaluate(()=>__ws.menu.dry=true);
     await p.locator('.tab[data-id="cue-preview"]').click();
@@ -206,15 +220,15 @@ async function run(browser, url) {
     await key.waitFor();
     await picture(p,'startup');
     assert(await key.isDisabled());
-    assert.equal(await p.locator('.empty-window,.side .new-project').count(),0);
+    assert.equal(await p.locator('.empty-window,.side-top .side-add').count(),0);
     await p.keyboard.press('Meta+n');
-    assert.equal(await p.locator('#session-menu:popover-open').count(),0);
+    assert.equal(await p.locator('#session-sheet,.new-composer').count(),0);
     await p.evaluate(()=>__fake.welcome());
     await p.waitForFunction(()=>__ws.ui.ready);
     await ground(p);
     await key.click();
-    await p.getByRole('menu',{name:'New session'}).waitFor();
-    console.log('passed delayed startup and first connected session menu');
+    await p.locator('.new-composer textarea').waitFor();
+    console.log('passed delayed startup and first connected New tab');
 
   } finally {await p.context().close();}
   await screen('welcome-projects','empty',async p=>{
@@ -226,6 +240,29 @@ async function run(browser, url) {
     const name=p.locator('.wc-r .t').first();
     await name.click();
     assert.equal(await p.locator('.wc-agent-detail').innerText(),await name.getAttribute('title'));
+  });
+  // Crossing the sidebar breakpoint must fit all panes before the first
+  // paint, even if the Result diff or the next terminal update is still due.
+  await screen('result','many',async p=>{
+    for (const width of [1100,360]) {
+      await p.evaluate(w=>{
+        window.firstSplit = new Promise(resolve=>{
+          const resized = () => {
+            if (innerWidth !== w) return;
+            removeEventListener('resize',resized);
+            requestAnimationFrame(()=>{
+              const deck=document.querySelector('.deck').getBoundingClientRect();
+              const panes=[...document.querySelectorAll('.pane:not([hidden])')].map(e=>e.getBoundingClientRect());
+              resolve({width:deck.width,span:Math.max(...panes.map(r=>r.right))-deck.left,count:panes.length});
+            });
+          };
+          addEventListener('resize',resized);
+        });
+      },width);
+      await p.setViewportSize({width,height:760});
+      const split=await p.evaluate(()=>window.firstSplit);
+      assert(split.count>1 && Math.abs(split.width-split.span)<=1,'First split frame '+JSON.stringify(split));
+    }
   });
   // A refused Stop must retain both the terminal and its original place.
   for (const background of [false,true]) await screen('terminal','many',async p=>{
@@ -241,20 +278,41 @@ async function run(browser, url) {
     if (background) {
       await tab.click({button:'right'}); assert(await p.evaluate(()=>__ws.choose('Move to sidebar')));
       await tab.waitFor({state:'detached'});
+    }
+    const boxes = () => p.evaluate(() => [...document.querySelectorAll('.deck,.term-view')]
+      .filter(el=>el.getClientRects().length).map(el=>{
+        const {x,y,width,height}=el.getBoundingClientRect();
+        return [x,y,width,height];
+      }));
+    const before = await boxes();
+    assert(before.length > 1, 'Expected a deck with visible terminal views '+JSON.stringify(before));
+    const unchanged = async stage => {
+      const now = await boxes();
+      assert(now.length===before.length && now.every((r,i)=>r.every((v,k)=>Math.abs(v-before[i][k])<=.5)),
+        'Terminal geometry '+JSON.stringify({background,stage,before,now}));
+    };
+    if (background) {
       await side.click({button:'right'}); assert(await p.evaluate(()=>__ws.choose('Stop session')));
     } else await tab.locator('..').locator('.x').click();
     const row=p.locator('[data-ending="'+id+'"]');
+    await row.waitFor();
+    await unchanged('countdown');
     const readOrder=()=>p.locator(background?'.srow':'.tab').evaluateAll(all=>all.map(el=>el.dataset.id));
     const order=await readOrder();
-    for (const key of await row.locator('[role=timer],button').all()) {
-      assert(await key.evaluate(el=>{
+    const controls=await row.locator('[role=timer],button').all();
+    assert.equal(controls.length,3,'Expected both ending keys and the timer');
+    for (const key of controls) {
+      const miss=await key.evaluate(el=>{
         const r=el.getBoundingClientRect();
-        return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
-      }),'The split leaves the timer and both ending keys uncovered');
+        const hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);
+        return el.contains(hit) ? null : {key:el.outerHTML.slice(0,160),rect:r.toJSON(),hit:hit?.outerHTML.slice(0,160)};
+      });
+      assert.equal(miss,null,'The split leaves the timer and both ending keys uncovered '+JSON.stringify({background,miss}));
     }
     await p.evaluate(()=>__fake.records.faults={'terminal.stop':'Stop refused','thought.stop':'Stop refused'});
     await row.getByRole('button',{name:background?'Stop now':'Close now'}).click();
     await row.getByText(/Stop refused/).waitFor();
+    await unchanged('refusal');
     assert.deepEqual(await readOrder(),order);
     assert.equal(await p.getByRole('dialog').count(),0);
     const retry=row.getByRole('button',{name:background?'Stop again':'Close again'});
@@ -267,10 +325,11 @@ async function run(browser, url) {
     await p.evaluate(()=>__fake.records.faults={});
     await retry.click(); await row.waitFor({state:'detached'});
     if (!background) await tab.waitFor({state:'detached'});
+    else await unchanged('background session stopped');
   });
 }
 /** The update notice at the sidebar's foot (update.tsx) and the restart window behind its key (restart.tsx), in a
- *  window wide enough for the sidebar: each state of a new version as drawn (.align52/drafts/update-notice.html, B), what
+ *  window wide enough for the sidebar: each state of a new version, what
  *  stops and what comes back, Escape, and the restart's calls. `ALIGN52_JOIN_PICTURES` keeps a picture of each. */
 async function updateNotice(browser, url) {
   const scene=fixture('many','startup'), r=scene.records;
@@ -289,7 +348,7 @@ async function updateNotice(browser, url) {
   r.update={state:'available',version:'4.0.2',notes:'Statistics for every agent\n\nUsage and tokens of every agent in one view.'};
   const shots=process.env.ALIGN52_JOIN_PICTURES;
   const page=await open(browser,{label:'workspace',records:r,url,dpr:2,fixed:new Date(now),viewport:{width:1100,height:760}});
-  /** The sidebar's lower part with its foot and the rail under it. */
+  /** The sidebar's lower part with its foot. */
   const foot=async name=>{
     if (!shots) return;
     fs.mkdirSync(shots,{recursive:true});
@@ -304,41 +363,51 @@ async function updateNotice(browser, url) {
   try {
     await page.emulateMedia({reducedMotion:'reduce'});
     const notice=page.locator('.side-update');
-    // Ready: the version and its notes one press away, the release's first line, the key that installs.
-    await button(page,'Install Align52 4.0.2').waitFor();
+    // Ready: one row the foot's height above the foot, the version, and the key whose word says what pressing does
+    // (on Windows installing closes Align52 and opens it again: "Install and restart"); its name says the whole of it.
+    const installKey=notice.getByRole('button',{name:/^Install( and restart)?\. Installs Align52 4\.0\.2\. .*Your sessions keep running\.$/});
+    await installKey.waitFor();
     assert.equal(await notice.locator('.un-v').innerText(),'4.0.2');
-    assert.equal(await notice.locator('.un-line').innerText(),'Statistics for every agent');
-    assert(await notice.getByRole('button',{name:'Notes'}).isVisible());
-    const side=await page.locator('.side').boundingBox(), box=await notice.boundingBox();
-    assert(Math.abs(box.y+box.height-(side.y+side.height))<1 && Math.abs(box.x-side.x)<1,'The notice is the foot of the sidebar, bottom left');
-    assert.equal(await page.locator('.rail .newer').count(),0,'The rail keeps no line of its own about a new version');
+    // Notes stands in the row where it fits; at the sidebar's one width "Install and restart" leaves it to Settings › General.
+    assert.equal(await notice.getByRole('button',{name:/^Notes\. Release notes for 4\.0\.2/}).count(),1);
+    const side=await page.locator('.side').boundingBox(), box=await notice.boundingBox(), footBox=await page.locator('.side-foot').boundingBox();
+    assert(Math.abs(box.height-36)<1 && Math.abs(box.y+box.height-footBox.y)<1 && Math.abs(box.x-side.x)<1,'The notice is one row of the foot\'s height, just above the foot');
+    assert(await page.evaluate(()=>{
+      const u=document.querySelector('.side-update'), f=document.querySelector('.side-foot'), su=getComputedStyle(u), sf=getComputedStyle(f);
+      return su.paddingLeft===sf.paddingLeft && su.paddingRight===sf.paddingRight && [...u.querySelectorAll('button')].filter(b=>getComputedStyle(b).visibility!=='hidden').every(b=>b.scrollWidth<=b.clientWidth+1);
+    }),'The notice and the foot share their insets, and no key is cut');
+    assert.equal(await page.locator('.rail').count(),0,'The rail keeps no line of its own about a new version');
     await oneLine(notice);
     await foot('ready');
-    await button(page,'Install Align52 4.0.2').click();
+    await installKey.click();
     assert.deepEqual(await page.evaluate(()=>__fake.updates.filter(a=>a.install)),[{install:true}]);
-    // Downloading, then installing: the hairline above the foot fills, no key.
+    // Downloading, then installing: the same row says how far, the hairline above it fills, and no key stands there
+    // (the host has no way to stop a download once begun).
     await page.evaluate(()=>__fake.emit({do:'update',state:'downloading',version:'4.0.2',percent:62}));
     await notice.getByText('62%',{exact:true}).waitFor();
-    assert.equal(await notice.locator('.un-bar').evaluate(el=>Math.round(el.offsetWidth/el.parentElement.offsetWidth*100)),62);
+    assert.equal((await notice.locator('.un-say').innerText()).replace(/\s+/g,' '),'Downloading 62%');
+    assert.equal(await notice.locator('.un-mt>.this').evaluate(el=>Math.round(el.offsetWidth/el.parentElement.offsetWidth*100)),62);
     assert.equal(await notice.locator('button').count(),0);
     await foot('installing');
     await page.evaluate(()=>__fake.emit({do:'update',state:'installing',version:'4.0.2'}));
-    await notice.getByText('Installing',{exact:true}).waitFor();
-    // Installed: the version row and one key, nothing about what ends.
+    await notice.getByText('Installing…',{exact:true}).waitFor();
+    // Installed: the version row and one key, "Restart", that first shows what stops and what comes back.
     await page.evaluate(()=>__fake.emit({do:'update',state:'installed',version:'4.0.2'}));
-    await button(page,'Restart Align52 4.0.2').waitFor();
-    assert.equal((await notice.innerText()).replace(/\s+/g,' ').trim(),'Align52 4.0.2 Restart Align52 4.0.2');
+    const restartKey=notice.getByRole('button',{name:/^Restart\. Shows what stops and what comes back first\./});
+    await restartKey.waitFor();
+    await page.mouse.move(0,0);
+    assert.equal((await notice.innerText()).replace(/\s+/g,' ').trim(),'Align52 4.0.2 Restart');
     await foot('restart');
-    // Failed: the step and its short cause, the version that keeps running, the key that tries again.
+    // Failed: one plain sentence in the version's place, its cause in the hint and the key's name, and "Try again".
     await page.evaluate(()=>__fake.emit({do:'update',state:'failed',operation:'download',kind:'GitHub not reached',why:'Align52 could not reach GitHub, where new versions are published',details:'timeout',version:'4.0.2'}));
-    await notice.getByText('GitHub not reached',{exact:true}).waitFor();
-    assert.deepEqual(await notice.locator('.un-kv').evaluateAll(rows=>rows.map(r=>r.innerText.replace(/\s+/g,' '))),['Download GitHub not reached','Running 0.1.0']);
-    assert(await button(page,'Install Align52 4.0.2').isVisible());
+    await notice.getByText('Download failed.',{exact:true}).waitFor();
+    assert.match(await notice.locator('.un-fail').getAttribute('aria-label'),/^Download failed\. Align52 could not reach GitHub/);
+    assert(await notice.getByRole('button',{name:/^Try again\. Installs Align52 4\.0\.2\./}).isVisible());
     await oneLine(notice);
     await foot('failed');
     // The restart window: what stops, the agents that resume in their panes, the shells that reopen in their folder.
     await page.evaluate(()=>__fake.emit({do:'update',state:'installed',version:'4.0.2'}));
-    await button(page,'Restart Align52 4.0.2').click();
+    await restartKey.click();
     const dialog=page.getByRole('dialog',{name:'Align52 4.0.2'});
     await dialog.waitFor();
     const group=name=>dialog.getByRole('region',{name}).locator('.rs-row').evaluateAll(rows=>rows.map(r=>[...r.children].map(c=>c.innerText.trim())));
@@ -359,12 +428,12 @@ async function updateNotice(browser, url) {
     await page.keyboard.press('Escape');
     await dialog.waitFor({state:'detached'});
     assert.deepEqual(await page.evaluate(()=>__fake.retirements ?? []),[]);
-    await button(page,'Restart Align52 4.0.2').click();
+    await restartKey.click();
     await dialog.getByRole('button',{name:'Not now'}).click();
     await dialog.waitFor({state:'detached'});
     assert.deepEqual(await page.evaluate(()=>__fake.retirements ?? []),[]);
     // Restart: the core remembers the terminals shown and ends, then the host starts the installed version.
-    await button(page,'Restart Align52 4.0.2').click();
+    await restartKey.click();
     await dialog.getByRole('button',{name:'Restart Align52 4.0.2'}).click();
     await dialog.waitFor({state:'detached'});
     assert.deepEqual(await page.evaluate(()=>__fake.retireArgs),[{when:'now',relaunch:true,expected_terminal_set:'fixture-set-5'}]);

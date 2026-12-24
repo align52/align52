@@ -1,20 +1,23 @@
 /* The welcome (welcome.tsx): one step in view on the window's own material (the room and its light), centred: a headline,
    at most a sentence, what the step shows, its one key, and at the foot quiet marks for where the person is and Skip.
-   Steps cross by arriving (the sheets' own time and ease); nothing moves at rest. */
+   Only the step content changes. Navigation keeps its row. */
 .welcome{position:relative;z-index:var(--layer-row);min-height:0;overflow:auto}
 .wc{display:flex;flex-direction:column;align-items:center;height:100%;min-height:0;padding:var(--sp6) var(--sp5) var(--sp5);outline:0}
-.wc-i{display:grid;grid-template-rows:auto minmax(0,1fr) auto auto;justify-items:center;align-items:start;height:min(100%,calc(22rem * var(--ts)));gap:var(--sp4);width:min(100%,640px);margin-block:auto;padding:var(--sp5);text-align:center}
-@media(prefers-reduced-motion:no-preference){
-  .wc-i{animation:arrive var(--t-sheet) var(--ease) both}
-}
+.wc-stage{display:grid;grid-template-rows:minmax(0,1fr) auto;justify-items:center;height:min(100%,calc(22rem * var(--ts)));min-height:220px;gap:var(--sp4);width:min(100%,640px);margin-block:auto;padding:var(--sp5);text-align:center}
+.wc-i{display:grid;grid-template-rows:auto minmax(0,1fr) auto;justify-items:center;min-height:0;width:100%;gap:var(--sp4)}
+.wc-i{transition:opacity var(--t-settle-short) var(--ease)}
+@starting-style{.wc-i{opacity:0}}
 .wc-head{display:flex;flex-direction:column;align-items:center;gap:var(--sp3)}
-.wc-mark{color:var(--fg)}
+.welcome:not([data-step=projects]) .wordmark{height:var(--row-h);width:auto}
+.welcome[data-step=projects] .wc-i{grid-template-rows:minmax(0,1fr) auto}
+.welcome[data-step=projects] .wc-b{display:none}
+.welcome[data-step=projects] .wc-head{gap:var(--sp5);align-self:center}
 .wc h1{display:flex;align-items:baseline;justify-content:center;gap:var(--sp3);font:var(--f-thought);letter-spacing:var(--ls-thought);text-wrap:balance}
 .wc-k{font:var(--f-num);letter-spacing:0;color:var(--fg3)}
 .wc-s{max-width:48ch;font:var(--f-text);color:var(--fg2);text-wrap:pretty}
 .wc-b{display:flex;flex-direction:column;align-items:center;gap:var(--sp3);width:100%;min-width:0;max-height:100%;overflow:auto;padding:var(--sp1)}
 .wc-a{display:flex;align-items:center;justify-content:center;gap:var(--sp3);margin-top:var(--sp2)}
-.wc-a .key{height:var(--ctl-l);padding:0 var(--sp4) 0 var(--sp4);border-radius:var(--r-in)}
+
 /* A list of what was found: a row each, its words left, its switch right. */
 .wc-l{display:grid;width:100%;border-block:1px solid var(--line);text-align:left}
 .wc-r{display:grid;grid-template-columns:24px minmax(0,auto) minmax(0,1fr) auto;align-items:center;gap:var(--sp3);min-height:var(--settings-row);padding:0 var(--sp2);border-bottom:1px solid var(--line);font:var(--f-small)}
@@ -53,3 +56,16 @@
 .wc-r button.t{text-align:left;min-width:0;min-height:var(--ctl-h)}
 .wc-agent-detail{grid-column:2/-1;overflow-wrap:anywhere;color:var(--fg);text-align:left}
 @media(max-width:540px){.wc-r{grid-template-columns:24px minmax(0,1fr) auto}.wc-r .x{display:none}}
+
+/* Each dash is three 4px cells on a four-cell pitch. The target never
+   participates in layout or changes the element under the drag. */
+.tide-room[data-drop] .empty-window{opacity:0;pointer-events:none;transition:opacity var(--t-settle-short) var(--ease)}
+.folder-drop{position:absolute;inset:var(--sp4);display:grid;align-content:center;justify-items:center;gap:var(--sp3);pointer-events:none;
+  color:var(--lit-ice);font:var(--f-thought);background:
+    repeating-linear-gradient(90deg,currentColor 0 12px,transparent 12px 16px) top left/100% 4px no-repeat,
+    repeating-linear-gradient(90deg,currentColor 0 12px,transparent 12px 16px) bottom left/100% 4px no-repeat,
+    repeating-linear-gradient(currentColor 0 12px,transparent 12px 16px) top left/4px 100% no-repeat,
+    repeating-linear-gradient(currentColor 0 12px,transparent 12px 16px) top right/4px 100% no-repeat;
+  transition:opacity var(--t-settle-short) var(--ease)}
+.folder-drop span{max-width:90%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font:var(--f-code);color:var(--fg)}
+@starting-style{.folder-drop{opacity:0}}

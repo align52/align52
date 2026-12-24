@@ -4,79 +4,109 @@
 html{background:var(--bg)}
 .win::before{content:"";position:absolute;inset:0 auto 0 0;width:var(--side-w);background:var(--bg)}
 .win.solo::before{content:none}
-.win{--window-lead:92px;position:relative;height:100%;display:grid;grid-template-columns:var(--side-w) minmax(0,1fr);grid-template-rows:minmax(0,1fr) var(--rail-h);isolation:isolate}
+.win{--window-lead:92px;position:relative;height:100%;display:grid;grid-template-columns:var(--side-w) minmax(0,1fr);grid-template-rows:minmax(0,1fr);isolation:isolate}
 .win.solo{grid-template-columns:minmax(0,1fr)}
-.win.lean{grid-template-rows:minmax(0,1fr)}
-.win.peek .side{position:absolute;z-index:var(--layer-menu);top:0;bottom:var(--rail-h);left:0;width:var(--side-w);box-shadow:var(--sheet-shadow)}
-.main{position:relative;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:var(--bar-h) var(--ending-track,) minmax(0,1fr);min-width:0;min-height:0}
-/* Craft rule 10. The pane layout follows the sidebar's transformed edge.
-   Keep one toggle in reach as the edge passes the window controls. */
-.win[data-slide]{grid-template-columns:var(--side-visible,var(--side-w)) minmax(0,1fr)}
-.win[data-slide] .side{position:absolute;inset:0 auto var(--rail-h) 0;width:var(--side-w);z-index:var(--layer-menu);transform:translateX(calc(var(--side-visible,var(--side-w)) - var(--side-w)))}
-.win[data-slide] .main{grid-column:2}
-.win[data-slide] .bar .lead{display:none}
-:root:not(.windows) .win[data-slide] .bar{padding-left:max(var(--sp4),calc(var(--window-lead) + var(--sp4) + var(--sp3) - var(--side-visible,0%)))}
-:root:not(.windows) .win[data-slide] .side-top>.ib{transform:translateX(max(0px,calc(var(--window-lead) + var(--sp4) + var(--sp2) - var(--side-visible,0%))))}
-
+.win.peek .side{position:absolute;z-index:var(--layer-menu);top:0;bottom:0;left:0;width:var(--side-w);box-shadow:var(--sheet-shadow)}
+.main{position:relative;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:var(--bar-h) minmax(0,1fr);min-width:0;min-height:0}
 /* ——— sidebar ——— */
-.side{position:relative;z-index:var(--layer-bar);display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--bg);border-right:1px solid var(--line)}
-.side-top{display:flex;align-items:center;justify-content:flex-end;gap:var(--sp2);flex:none;height:var(--bar-h);padding:0 var(--sp2) 0 var(--window-lead);border-bottom:1px solid var(--line)}
-.side-brand{display:inline-flex;align-items:center;margin-right:auto;color:var(--fg2);pointer-events:none}
-:root.windows .side-top{padding-left:var(--sp2)}
-.tree{flex:0 1 auto;min-height:0;overflow:auto;padding:var(--sp2) 0 var(--sp2);
+.side{position:relative;z-index:var(--layer-menu);display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--bg);border-right:1px solid var(--line);
   --fold-w:20px;
+  --side-mark:calc(2 * var(--sp2) + var(--hairline));
   --side-indent:calc(var(--sp1) + var(--fold-w) + var(--optical-inset));
-  --project-gap:18px;
   --told-mark:26px;
   --compact-state-w:round(48px * var(--ts), 1px)}
+.side-top{display:flex;align-items:center;justify-content:flex-end;gap:var(--sp1);flex:none;height:var(--bar-h);padding:0 var(--sp2) 0 var(--window-lead);border-bottom:1px solid var(--line)}
+.side-brand{display:inline-flex;align-items:center;margin-right:auto;color:var(--fg2);pointer-events:none}
+.side-top>.side-add{opacity:0;pointer-events:none;color:var(--fg2)}
+.side:hover .side-top>.side-add,.side-top>.side-add:is(:focus-visible,[aria-expanded=true]){opacity:1;pointer-events:auto}
+.surface-menu.side-add-menu{box-sizing:border-box;width:min(296px,calc(100vw - 2 * var(--sp2)));min-width:0}
+.surface-menu.side-add-menu hr{border:0;border-top:var(--hairline) solid var(--line);margin:var(--sp1) 0}
+.surface-menu.side-add-menu>button{display:flex;align-items:center;justify-content:space-between;gap:var(--sp3);height:var(--row-h);min-height:var(--row-h)}
+.surface-menu.side-add-menu .add-recent-name{flex:0 0 auto;max-width:55%;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg)}
+.surface-menu.side-add-menu .add-recent-path{flex:1 1 0;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right;font:var(--f-num);color:var(--fg3)}
+:root.windows .side-top{padding-left:var(--sp2)}
+.tree{flex:0 1 auto;min-height:0;overflow:auto;padding:0 0 var(--sp2)}
 .row{position:relative;display:flex;align-items:center;gap:var(--sp2);width:100%;min-width:0;height:var(--row-h);padding:0 var(--sp3) 0 var(--sp4);font:var(--f-small);color:var(--fg2);white-space:nowrap}
 .row .lbl{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .row .meta,.row .bgi{flex:none}
-button.row:hover,.row.w:hover{background:var(--hover);color:var(--fg)}
+button.row:hover,.row.w:hover{background:var(--hover)}
+/* Told rows already paint their task, facts and seat individually. Keep
+   the hover colour off the tree of animated glyphs below the button. */
+button.row:not(.told):hover,.row.w:hover{color:var(--fg)}
+button.row.told:hover>.lbl{color:var(--fg)}
 button.row:active{background:var(--sel)}
 .row.sel{background:var(--sel);color:var(--fg)}
-:is(.row,.tab,.line,.file,.rail button,.tree button,.tabs .tab-add,.tabs .x,.pv-h button,.terminal-find button,.set-nav button):focus-visible{outline-offset:-2px}
+:is(.row,.tab,.tab-key,.line,.file,.tree button,.tabs .tab-add,.tabs .x,.pv-h button,.terminal-find button,.set-nav button):focus-visible{outline-offset:-2px}
 .row.s{align-items:baseline;align-content:center}
 .row.s>:is(.i,.st,.bgi){align-self:center}
-.sec{display:flex;align-items:center;justify-content:space-between;height:30px;margin-top:var(--sp2);padding:0 var(--sp2) 0 var(--sp4);font:var(--f-section);color:var(--fg2)}
-.sec .ib{opacity:0}
-.side:hover .sec .ib,.sec .ib:focus-visible{opacity:1}
-/* The update notice (update.tsx): the sidebar's foot, there only while a new version or a restart waits. Flat rows
-   between hairlines: the version row, a line of the release notes when it is short, the failure in columns, one key. */
-.side-update{position:relative;flex:none;margin-top:auto;border-top:1px solid var(--line);white-space:nowrap;--un-indent:26px}
-.un-bar{position:absolute;left:0;top:-1px;height:1px;background:var(--fg2)}
-.un-h{display:flex;align-items:center;height:32px;padding:0 var(--sp3) 0 var(--sp1)}
-.un-m{flex:none;display:inline-grid;place-items:center;width:20px;margin-right:2px;color:var(--fg)}
-.un-n{font:var(--f-label);color:var(--fg)}
-.un-v{margin-left:6px;font:var(--f-num);color:var(--arrived)}
-.side-update.failed .un-v{color:var(--fail)}
-.un-end{margin-left:auto;font:var(--f-num);color:var(--fg2)}
-.un-q{margin-left:auto;margin-right:calc(-1 * var(--sp1));display:inline-flex;align-items:center;height:var(--ctl-h);padding:0 var(--sp2);border-radius:var(--r1);font:var(--f-small);color:var(--fg2)}
-.un-q:hover{background:var(--hover);color:var(--fg)}
-.un-line{height:24px;margin-top:-4px;padding:0 var(--sp3) 0 var(--un-indent);font:var(--f-small);line-height:20px;color:var(--fg2);overflow:hidden;text-overflow:ellipsis}
-.un-kvs{padding:var(--sp1) 0;border-top:1px solid var(--line)}
-.un-kv{display:flex;align-items:center;justify-content:space-between;gap:var(--sp3);height:24px;padding:0 var(--sp3) 0 var(--un-indent);font:var(--f-small);color:var(--fg2)}
-.un-kv>:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.un-fail{color:var(--fail)}
-.un-t{font:var(--f-num);color:var(--fg)}
-.un-keys{display:flex;padding:var(--sp2) var(--sp3) var(--sp2) var(--sp4);border-top:1px solid var(--line)}
-.un-keys .key{min-width:0;overflow:hidden;text-overflow:ellipsis}
-/* Grouping by nearness only: no vertical guide line and no hairline under a project name. Sessions sit tight under
-   their project name; the next project stands clearly further away. */
+/* The edge between the sidebar and the workspace (sidebar.tsx SideEdge): a band over the sidebar's border that a pane's
+   divider has too (.divider), lit under the pointer and while held; the keyboard's ring when focused. */
+.side-edge{position:absolute;z-index:var(--layer-menu);top:0;bottom:0;right:-5px;width:9px;cursor:col-resize;outline-offset:-2px;touch-action:none;app-region:no-drag}
+.side-edge::after{content:"";position:absolute;inset:0 3px}
+.side-edge:is(:hover,.held)::after{background:color-mix(in srgb,var(--accent) 35%,transparent)}
+.win[data-slide] .side-edge{pointer-events:none}
+/* The update notice (update.tsx): one row the foot's height above the sidebar's foot, there only while a new version or
+   a restart waits, with the foot's insets so the two rows line up. At the left the mark and the version, or a failure's
+   one sentence; at the right Notes and the one key, or how far a download is. Where room is short the word "Align52"
+   gives way first, then the Notes key (data-give): a part given way stands out of the row, unseen and measured. */
+.side-update{position:relative;flex:none;margin-top:auto;display:flex;align-items:center;gap:var(--compact-gap);height:36px;padding:0 var(--compact-gap) 0 var(--sp3);
+  border-top:var(--hairline) solid var(--line);font:var(--f-small);color:var(--fg2);white-space:nowrap}
+/* A download's measured share: Statistics' meter (meter.css), one row of its dot grid along the row's top edge. */
+.side-update>.un-mt{position:absolute;left:0;right:0;top:0;height:4px;--c:var(--fg2)}
+/* The mark centred where the foot's first ring stands (a 28 px key, sidebar-foot.ts RING_KEY). */
+.un-m{flex:none;display:inline-grid;place-items:center;width:var(--action-h);margin-right:calc(var(--optical-inset) - var(--compact-gap));color:var(--fg)}
+.un-t{flex:0 1 auto;min-width:0;display:flex;align-items:baseline;overflow:hidden}
+.un-n{margin-right:var(--sp1);font:var(--f-label);color:var(--fg)}
+.un-v{font:var(--f-num);color:var(--arrived)}
+.side-update[data-give] .un-n,.side-update[data-give=notes] .un-notes,.side-update[data-give=mark] .un-m{position:absolute;left:0;top:0;visibility:hidden}
+/* The keys' hints stand above the row from its left inset, on one line each, and may reach past the sidebar's edge. */
+.un-end{display:flex;align-items:center;gap:var(--sp1);margin-left:auto;flex:none}
+.side-update .foot-hint{left:var(--sp3)}
+.side-update .kit-key[data-rank]{height:var(--ctl-h);min-height:0;padding-inline:var(--sp2);font:var(--f-small)}
+.side-update .kit-key.un-q[data-rank]{padding-inline:var(--sp1);color:var(--fg2)}
+.un-say{padding-right:var(--sp1);color:var(--fg2)}
+.un-pc{font:var(--f-num);color:var(--fg);font-variant-numeric:tabular-nums}
+.un-fail{flex:0 1 auto;min-width:0;display:flex;outline-offset:2px}
+.un-why{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--fail)}
+.un-fail:is(:hover,:focus-visible)>.foot-hint{display:flex}
+/* Flat project rows between hairlines (app/sidebar-head, direction C + C2). Sessions sit inside the fold block so the
+   trailing project follows the chevron smoothly in step (motion-terminal-check m14). */
 .ws{position:relative;padding-bottom:0}
-.ws+.ws,.ws+.row.new-project{margin-top:var(--project-gap)}
-.row.new-project+.ws{margin-top:var(--sp3)}
-.ws>.row.w+.srow{margin-top:var(--optical-inset)}
-.row.w{padding:0 var(--sp3) 0 var(--sp1);gap:0;color:var(--fg)}
-.row.w .fold{flex:none;display:inline-grid;place-items:center;width:var(--fold-w);height:var(--row-h);margin-right:var(--optical-inset);color:var(--fg3)}
-.row.w .fold .i{width:14px;height:14px;transition:transform var(--t-fast) var(--ease)}
+.ws+.ws{margin-top:0;border-top:var(--hairline) solid var(--line)}
+/* Dragging a project opens a landing gap in the list, reusing the board's slot surface and the tab drag's insertion line. */
+.ws.gaprow{height:var(--settings-row)}
+.ws+.ws.gaprow{height:calc(var(--settings-row) + var(--hairline))}
+.gapbox{position:absolute;inset:2px 9px;border-radius:var(--r-key);background:rgb(var(--light-rgb)/.025);box-shadow:inset 0 0 0 1px rgb(var(--light-rgb)/.08);pointer-events:none}
+.ws.gaprow.lands .gapbox::before{content:"";position:absolute;inset:0 0 auto;height:2px;background:var(--accent)}
+/* Scratch appears only while occupied, docked above the sidebar foot under a quiet hairline. */
+.ws.scratch.dock{margin-top:auto;flex:none;max-height:40%;overflow:auto;border-top:var(--hairline) solid var(--line2)}
+.ws.scratch.dock>.row.w:not(.on){color:var(--fg)}
+/* Fold one clipped block. Newly added sessions use the same reveal individually. */
+.session-fold{display:grid;grid-template-rows:1fr;transition:grid-template-rows var(--t-settle-short) var(--ease)}
+.session-fold>*{min-height:0;min-width:0;overflow:clip}
+.session-fold[inert]{grid-template-rows:0fr}
+.ws>.session-fold>div:not(:empty)::before{content:"";display:block;height:var(--compact-gap)}
+.ws>.session-fold>div:not(:empty)::after{content:"";display:block;height:var(--sp2)}
+@starting-style{.session-fold[data-insert]{grid-template-rows:0fr}}
+.row.w{height:var(--settings-row);padding:0 var(--sp2) 0 var(--side-mark);gap:var(--sp1);color:var(--fg2)}
+.row.w.on{color:var(--fg)}
+.row.w .fold{flex:none;display:inline-grid;place-items:center;width:var(--fold-w);height:var(--row-h);color:var(--fg2)}
+.row.w .fold .i{width:14px;height:14px;transition:transform var(--t-settle-short) var(--ease)}
 .row.w .fold[aria-expanded=true] .i{transform:rotate(90deg)}
-.row.w .name{display:grid;grid-template-columns:minmax(0,1fr);grid-auto-flow:column;grid-auto-columns:max-content;column-gap:var(--sp1);align-items:center;align-content:center;flex:1;min-width:0;height:100%;font:var(--f-label);text-align:left}
-.row.w .name>.lbl{display:block;line-height:inherit}
-.row.w.on .name{color:var(--fg)}
-.row.new-project{padding-left:var(--sp1);gap:var(--optical-inset);font:var(--f-label)}
-.row.new-project>.i{margin-inline:var(--optical-inset)}
-/* Sessions start at the left edge of their project's name (not under the fold chevron). */
+.row.w .name{display:flex;align-items:center;gap:var(--sp1);flex:1 1 0;min-width:0;height:100%;font:var(--f-label);color:inherit;text-align:left}
+.row.w[data-draggable] .name{cursor:grab}
+.row.w .name>.lbl{display:block;flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;line-height:inherit}
+.row.w.on .name{font:var(--f-title);color:var(--fg)}
+.row.w .cellmark{display:block;flex:none;margin-left:var(--sp1);width:12px;height:12px;color:var(--fg);shape-rendering:crispEdges}
+/* Situational row actions (open in new window, close ×, or countdown status): revealed on hover, focus, or closing
+   without shifting the project name or fold chevron; × stays a fixed square key and explains itself in a hover hint. */
+.row.w>.actions-here{position:absolute;right:var(--sp2);top:50%;translate:0 -50%;display:flex;align-items:center;gap:var(--sp1);flex:none;min-width:0;opacity:0;pointer-events:none}
+.row.w:is(:hover,:focus-within,[data-closing])>.actions-here{position:static;translate:none;opacity:1;pointer-events:auto}
+.row.w[data-closing]>.project-wait{display:none}
+.actions-here > .kit-key[data-square]{color:var(--fg2)}
+.actions-here .close-project:is(:hover,:focus-visible){color:var(--fail)}
+.actions-here .ends{font:var(--f-small);color:var(--fg2);white-space:nowrap}
+/* Centre the 12px project mark over the active session’s 20px mark. */
 .row.s{display:grid;grid-template-columns:16px minmax(0,1fr);grid-auto-flow:column;grid-auto-columns:max-content;padding-left:var(--side-indent);gap:var(--sp1)}
 .row.s>.st{width:16px;height:16px;--ring-px:16}
 /* “Agents on a local model”: the model and session share the flexible name
@@ -97,21 +127,20 @@ button.row:active{background:var(--sel)}
 /* A session's cross (sidebar.tsx Session): in the row's trailing place while the pointer or keyboard focus is on the
    row, where the time and the background glyph stood, which give way to it. The words end before it, from where
    they start; nothing moves. The row's own target is everything left of it, 8 px off. */
-.srow{position:relative}
-.srow>.x{position:absolute;right:var(--sp2);top:calc((var(--row-h) - var(--ctl-h)) / 2);display:inline-grid;place-items:center;width:var(--ctl-h);height:var(--ctl-h);border-radius:var(--r-small);color:var(--fg2);opacity:0;pointer-events:none}
-.srow:has(>.row[data-local],>.row.s.told,>.row.s.compact)>.x{top:50%;transform:translateY(-50%)}
-.srow>.x .i{width:12px;height:12px}
+.srow{position:relative;contain:layout style}
+.srow>.x{position:absolute;right:var(--sp2);top:50%;translate:0 -50%;opacity:0;pointer-events:none}
 .srow:is(:hover,:focus-within)>.x{opacity:.75;pointer-events:auto}
-.srow>.x:hover{opacity:1;background:var(--line2);color:var(--fg)}
-.srow:is(:hover,:focus-within)>.row.s:not(.told,.compact){padding-right:calc(var(--ctl-h) + 2 * var(--sp2))}
-.srow:is(:hover,:focus-within)>.row.s:not(.told,.compact)>:is(.meta,.bgi){display:none}
+.srow>.x:hover{opacity:1}
+.srow:is(:hover,:focus-within)>.row.s:not(.told,.compact){padding-right:calc(var(--action-h) + 2 * var(--sp2))}
+.srow:is(:hover,:focus-within)>.row.s:not(.told,.compact)>:is(.meta,.bgi,.row-attn){display:none}
+.row.s.shl>.row-attn{flex:0 1 auto;max-width:96px;min-width:0;overflow:hidden;text-overflow:ellipsis;font:var(--f-cap);color:var(--fg2);white-space:nowrap}
 /* Two-line session row (default): 26 px agent mark aligned to the top two lines, name on line 1 and state on line 2,
    time or duration right-aligned and vertically centred across both lines. Under the pointer or keyboard focus the
    cross stands in the trailing slot without moving or re-wrapping anything. */
 .row.s.told{grid-template-columns:var(--told-mark) minmax(0,1fr);max-width:none;height:auto;margin:0;align-items:start;align-content:normal;padding:var(--told-pad) var(--sp2) var(--told-foot) var(--side-indent);column-gap:var(--sp1);white-space:normal;overflow-wrap:normal;text-wrap:wrap;cursor:default;-webkit-user-select:none;user-select:none;
   --told-pad:5px;--told-foot:6px;--told-line:round(16px * var(--ts), 1px);
   --told-mark-top:calc((2 * var(--told-line) + var(--craft-hair) - var(--told-mark)) / 2)}
-.row.s.told:not(:has(>.told-time)){padding-right:calc(var(--ctl-h) + var(--sp2) + var(--sp1))}
+.row.s.told:not(:has(>.told-time)){padding-right:calc(var(--action-h) + 2 * var(--sp2))}
 .row.s.told>.st{align-self:start;width:var(--told-mark);height:var(--told-mark);--ring-px:26;margin-top:var(--told-mark-top)}
 .row.s.told>.lbl{display:grid;margin-left:var(--optical-inset);overflow:visible}
 .row.s.told .task{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;font:var(--f-small);color:var(--fg);text-wrap:wrap;overflow-wrap:normal}
@@ -138,7 +167,12 @@ button.row:active{background:var(--sel)}
 /* The empty window keeps its drag handle. A sheet draws an edge beneath the handle. */
 .bar.bare{border-bottom-color:transparent}
 .win.dimmed .bar.bare{border-bottom-color:var(--line)}
-.main:has(>.bare)::before{content:"";position:absolute;z-index:var(--layer-bar);inset:var(--bar-h) 0 auto;height:var(--fade);background:linear-gradient(var(--bg),#0000);pointer-events:none}
+.main[data-bare]::before{content:"";position:absolute;z-index:var(--layer-bar);inset:var(--bar-h) 0 auto;height:var(--fade);background:linear-gradient(var(--bg),#0000);pointer-events:none}
+/* On the Mac the window's corner is round (16 points from macOS 26). The key at the bar's right end sits in that corner as in a
+   frame: as far from the right edge as it is from the top (the bar's height less the key's, halved), and its own corner is the
+   window's radius less that gap, so both curves have one centre. */
+:root:not(.windows) .bar{--corner-gap:calc((var(--bar-h) - var(--kit-key-h))/2);padding-right:var(--corner-gap)}
+:root:not(.windows) .bar .bar-r>.newt:last-child{--craft-radius-key:calc(16px - var(--corner-gap));border-radius:calc(16px - var(--corner-gap))}
 .bar .lead{display:flex;justify-content:flex-end;flex:none;width:var(--window-lead)}
 /* Where the bar has too little room, the folder's path gives way first: the line that leads to a question, which
    says what needs the person, keeps its words (a window 1024 points wide took them all). */
@@ -151,14 +185,12 @@ button.row:active{background:var(--sel)}
 .pane-focus .focus-count{display:none;font-variant-numeric:tabular-nums}
 .bar-r{display:flex;align-items:center;gap:var(--sp1);margin-left:auto}
 .bar .ib{color:var(--fg2)}
-.newt{display:inline-flex;align-items:center;gap:var(--sp2);height:var(--ctl-h);margin-left:var(--sp2);padding:0 var(--sp2) 0 var(--sp2);border-radius:var(--r1);font:var(--f-small);color:var(--fg)}
-.newt:hover{background:var(--hover)}
 /* “The workspace” links to a waiting terminal from the title bar when its prompt is elsewhere. */
-.asks-line{display:flex;align-items:center;gap:var(--sp2);flex:0 1 auto;min-width:0;max-width:min(560px,56%);height:var(--ctl-h);margin:0 auto;padding:0 var(--sp2) 0 var(--sp2);border-radius:var(--r1);font:var(--f-small);color:var(--fg2);overflow:hidden}
-.asks-line:hover{background:var(--hover);color:var(--fg)}
+.bar .asks-line{flex:0 1 auto;min-width:0;margin:0 auto; max-width:min(560px,50%);}
+.asks-line .ring-o{flex:none}
 .asks-line b{flex:none;font:inherit;color:var(--fg)}
-.asks-line .what{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.asks-line .more{flex:none;color:var(--fg3)}
+.asks-line .what{min-width:0;overflow:hidden}
+.asks-line .more{flex:none;height:auto;padding:0;font:inherit;color:var(--fg3)}
 .asks-line kbd{flex:none}
 /* Windows (chrome.tsx). The top row is the title bar: the window is dragged by it, a double click maximises it and a
    right click opens the window's own menu (WebView2 takes app-region for the system's title bar), and what is pressed
@@ -166,39 +198,43 @@ button.row:active{background:var(--sel)}
    Windows 11's in size and in what they do under the pointer, and run to the window's edge. */
 :root.titled :is(.bar,.side-top){app-region:drag}
 :root.titled :is(.bar,.side-top) :is(button,input,a){app-region:no-drag}
-:root.windows .side-top{justify-content:space-between}
 :root.windows .bar .lead{justify-content:flex-start;gap:var(--sp1);width:auto;margin-left:calc(var(--sp2) - var(--sp4));overflow:visible}
 .wbs{display:flex;flex:none;align-self:stretch;margin:0 calc(-1*var(--sp2)) 0 auto}
 .bar-r~.wbs{margin-left:var(--sp2)}
-.wb{display:grid;place-items:center;width:46px;color:var(--fg2);border-radius:0}
+.window-control{display:grid;place-items:center;width:46px}
 .wb svg{width:10px;height:10px;fill:none;stroke:currentColor;stroke-width:1;overflow:visible}
-.wb:is(:hover,.over){background:rgb(255 255 255/.07);color:var(--fg)}
-.wb.down{background:rgb(255 255 255/.045)}
-.wb.close:is(:hover,.over){background:#c42b1c;color:#fff}
-.wb.close.down{background:#b3271b;color:rgb(255 255 255/.8)}
-.wb:focus-visible{outline-offset:-3px}
+.wb.close:is(:hover,[data-show=hover]){color:var(--fail)}
 :root.inactive .wb:not(:hover,.over){color:var(--fg3)}
 
 /* ——— panes ——— */
 .deck{position:relative;isolation:isolate;min-width:0;min-height:0}
 .deck-empty{position:absolute;inset:0;display:grid;place-items:center;background:var(--bg)}
-.pane{position:absolute;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:var(--tab-h) var(--ending-track,) [content] minmax(0,1fr) fit-content(60%);min-width:0;min-height:0;background:var(--bg)}
-.tabs{position:relative;display:flex;align-items:stretch;min-width:0;overflow-x:auto;background:transparent}
-.tabs::after{content:"";flex:1 0 0;min-width:0;background:var(--tab-bar);box-shadow:inset 0 -1px 0 var(--line);pointer-events:none}
-.tabw{position:relative;display:flex;flex:0 1 auto;min-width:72px;max-width:232px;overflow:hidden;border-right:1px solid var(--line)}
+.pane{position:absolute;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:var(--tab-h) [content content-start] minmax(0,1fr) [content-end];min-width:0;min-height:0;background:var(--bg)}
+.tabs{position:relative;display:flex;align-items:stretch;min-width:0;background:transparent;container:tab-bar/inline-size}
+.tabs[data-attn-more~="left"]::before,
+.tabs[data-attn-more~="right"]::after{content:"";position:absolute;z-index:var(--layer-row);top:0;bottom:1px;width:var(--fade);pointer-events:none}
+.tabs[data-attn-more~="left"]::before{left:0;background:linear-gradient(90deg,color-mix(in srgb,var(--asks) 34%,transparent),transparent)}
+.tabs[data-attn-more~="right"]::after{right:min(30px,50%);background:linear-gradient(270deg,color-mix(in srgb,var(--asks) 34%,transparent),transparent)}
+.tab-strip{position:relative;display:flex;flex:0 1 auto;min-width:0;max-width:calc(100cqi - min(30px,50cqi));overflow-x:auto;overscroll-behavior-x:contain;--fade:var(--sp1)}
+.tab-fill{flex:1 0 0;min-width:0;background:var(--tab-bar);box-shadow:inset 0 -1px 0 var(--line);pointer-events:none}
+.tabw{position:relative;display:flex;flex:0 0 auto;min-width:min(72px,calc(100cqi - min(30px,50cqi)));max-width:min(232px,calc(100cqi - min(30px,50cqi)));overflow:hidden;border-right:1px solid var(--line)}
 .tabw:not(.on){background:var(--tab-bar)}
 .tabw:not(.on)::after{content:"";position:absolute;z-index:var(--layer-row);left:0;right:0;bottom:0;height:1px;background:var(--line);pointer-events:none}
 .tabw.on[data-surface=page]{background:var(--bg)}
 .tabw.on[data-surface=terminal]{background:color-mix(in srgb,var(--deck-bg) calc(var(--window-opacity,1) * 100%),transparent)}
 .tab{display:flex;align-items:center;gap:var(--sp2);width:100%;min-width:0;padding:0 var(--sp4) 0 var(--sp3);font:var(--f-small);color:var(--fg2);white-space:nowrap}
-/* “Twelve rules of craft”. The fixed Result name survives a long terminal title. */
-.tabw.result-tab,.tabw.on{flex-shrink:0}
+/* The same tab owns the same space with either version of its title. */
+.tab .lbl[data-title]{display:grid}
+.tab .lbl[data-title]::after,.tab .lbl>span{grid-area:1/1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.tab .lbl[data-title]::after{content:attr(data-title);visibility:hidden}
 @media(max-width:520px){.tabs .tab{padding-inline:var(--sp2);gap:var(--sp1)}.tabs .project-tab .tab .key{display:none}}
 .tab .lbl{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.tab .tab-state{flex:none;font:var(--f-section);color:var(--asks)}
 .tabw.page-tab .kit-state{flex:none}
 .tabw.page-tab .kit-state svg{width:10px;height:10px}
 .tabw.shl .lbl{font:var(--f-code)}
-.tabw:not(.on):hover .tab{color:var(--fg);background:var(--hover)}
+.tabw:not(.on):hover .tab{background:var(--hover)}
+.tabw:not(.on):hover .tab>.lbl{color:var(--fg)}
 .tabw:not(.on) .tab:active{background:var(--sel)}
 .tabw.on .tab{color:var(--fg2)}
 .pane.focus .tabw.on .tab{color:var(--fg)}
@@ -208,11 +244,37 @@ button.row:active{background:var(--sel)}
 .tabw:is(:hover,:has(:focus-visible)) .x{opacity:.75}
 .tabw .x:hover{opacity:1;background:var(--line2);color:var(--fg)}
 .tabw:is(:hover,:has(:focus-visible)) .tab .st{visibility:hidden}
-.tabs:has(:focus-visible),.pv-do:has(:focus-visible){mask-image:none}
-.tab-add{position:relative;flex:none;width:30px;height:auto;border-radius:0;background:var(--tab-bar)}
+.tabs:has(:focus-visible),.tab-strip:has(:focus-visible,.ending-tab),.pv-do:has(:focus-visible){mask-image:none}
+.tabs>.tab-add{position:relative;flex:none;width:min(30px,50cqi);height:auto;border:0;border-radius:0;background:var(--tab-bar)}
 .tab-add:hover{background:var(--hover)}
+.quick-hint{position:fixed;inset:auto;margin:0;border:0;width:max-content;max-width:calc(100vw - 8px);pointer-events:none;align-items:baseline;gap:var(--sp3);padding:var(--sp1) var(--sp3);border-radius:var(--r1);background:var(--raised);box-shadow:var(--floating-edge),var(--floating-shadow);font:var(--f-num);color:var(--fg);white-space:nowrap;flex-wrap:wrap}
+.quick-hint:popover-open{display:flex}
+.quick-hint b{font-weight:700}
+.quick-hint span{color:var(--fg3)}
+.quick-hint kbd{font:var(--f-small)}
+.tabw[data-machine]{max-width:none}
+.tabw[data-machine]>.tab>.lbl{max-width:174px}
+/* Reserve the longest notice before it arrives, including on the standing Sandbox tab. */
+.tabw[data-machine][data-sandbox-tab]{min-width:min(calc(220px + 8ch),calc(100cqi - min(30px,50cqi)))}
+.tabw[data-machine] .tab-key .machine{color:inherit}
+.tabw[data-machine] .machine{display:inline-flex;align-items:center;flex:none;max-width:none;gap:var(--sp1);padding:0;margin:0;border:0;background:none;font:var(--f-small);color:var(--fg2)}
+.tabw.new-tab>.x{opacity:1}
+.tabs:not(:has(.tab-add)) .tab-strip{max-width:100%}
+.command-menu .command-group>button>span:has(>svg){display:inline-flex;align-items:center;gap:var(--sp2)}
+.command-menu .command-group>button>span>.i{width:16px;height:16px;color:var(--fg2)}
+.command-menu[data-kind=quick-start]{min-width:232px}
+.command-menu[data-kind=hide-board]{min-width:212px}
+.command-menu[data-pointed] .command-group>button:focus:not(:hover){background-color:transparent}
+.system-menu-open .project-tab .tab .st{visibility:visible}
+.system-menu-open .project-tab .x{opacity:0}
 .tab-add::after{content:"";position:absolute;left:0;right:0;bottom:0;height:1px;background:var(--line);pointer-events:none}
 .surface{position:relative;isolation:isolate;min-height:0;overflow:hidden;background:color-mix(in srgb,var(--deck-bg) calc(var(--window-opacity,1) * 100%),transparent)}
+.pane-attn{position:absolute;grid-row:content / content-end;grid-column:1;inset:0;z-index:var(--layer-row);color:var(--asks);pointer-events:none;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--asks) 75%,transparent)}
+.pane-attn-c{position:absolute;display:block;opacity:.92}
+.pane-attn-c:nth-child(1){left:0;top:0}
+.pane-attn-c:nth-child(2){right:0;top:0;transform:scaleX(-1)}
+.pane-attn-c:nth-child(3){right:0;bottom:0;transform:rotate(180deg)}
+.pane-attn-c:nth-child(4){left:0;bottom:0;transform:scaleY(-1)}
 @media(prefers-reduced-transparency:reduce){.surface,.tabw.on[data-surface=terminal]{background:var(--deck-bg)}}
 .pane:not(.focus) .surface{opacity:.84}
 /* The terminal: the person's font, colours and padding; a slim scrollbar that shows while it scrolls. */
@@ -220,6 +282,19 @@ button.row:active{background:var(--sel)}
 .term-view{width:100%;height:100%;min-width:0;min-height:0;overflow:hidden}
 .term .xterm{height:100%;padding:0;font-synthesis:none}
 .term .xterm-screen{position:relative}
+/* The rows on screen (terminal-rows.ts): the history is a page the browser scrolls, each row at its place in it. */
+.term-scroll{position:absolute;inset:0;display:block;overflow:hidden scroll;overscroll-behavior:contain;overflow-anchor:none;scrollbar-width:none;outline:none}
+.term-scroll::-webkit-scrollbar{display:none}
+.term-scroll.still{overflow:hidden}
+.term-scroll>div{position:relative;width:100%}
+.term-scroll .xterm-rows{position:absolute;top:0;left:0;width:100%}
+.term-scroll .xterm-rows div{position:absolute;left:0;width:var(--row-w)}
+.term-scroll .xterm-rows>div:not(.term-block),.term-sheet>div{height:var(--row-h);line-height:var(--row-h);overflow:hidden}
+.term-scroll .xterm-decoration-container{position:absolute;left:0;width:100%}
+/* The part of a full-screen program that moves as one, and the sheet its rows lie on. */
+.term-scroll .xterm-rows>.term-block{overflow:hidden}
+.term-scroll .term-sheet{top:0}
+.term-sheet.moves{will-change:transform}
 .term .xterm-viewport{overscroll-behavior:contain;background-color:transparent!important}
 .term .xterm .xterm-viewport{overflow:hidden}
 .term .xterm-helper-textarea{padding:0;border:0;min-height:0;outline:none}
@@ -239,7 +314,7 @@ button.row:active{background:var(--sel)}
 :root:not([data-cmd]) .xterm .xterm-cursor-pointer{cursor:inherit}
 .term-link{position:absolute;z-index:var(--layer-bar);left:14px;bottom:10px;max-width:calc(100% - 28px);display:flex;align-items:baseline;gap:var(--sp3);padding:var(--sp1) var(--sp3);border-radius:var(--r1);
   flex-wrap:wrap;background:var(--raised);box-shadow:var(--floating-edge),var(--floating-shadow);font:var(--f-num);color:var(--fg);pointer-events:none}
-.term:has(.term-more:not([hidden])) .term-link{bottom:calc(10px + var(--ctl-h) + var(--sp2))}
+.term-more:not([hidden])~.term-link{bottom:calc(10px + var(--ctl-h) + var(--sp2))}
 .term-link b{overflow-wrap:anywhere}
 .term-link i{font-style:normal;color:var(--fg3)}
 .term-link i:empty,.term-link[hidden],:root:not([data-cmd]) .term-link{display:none}
@@ -256,34 +331,19 @@ body[data-resize=x]{cursor:col-resize}body[data-resize=y]{cursor:row-resize}
 body[data-resize] .term,body[data-resize] iframe,body.dragging iframe{pointer-events:none}
 .drag-ghost{position:fixed;z-index:var(--layer-toast);max-width:220px;padding:0 var(--sp3);height:var(--tab-h);display:flex;align-items:center;overflow:hidden;text-overflow:ellipsis;
   white-space:nowrap;font:var(--f-small);color:var(--fg);background:var(--raised);border-radius:var(--r1);box-shadow:var(--floating-edge),var(--floating-shadow);pointer-events:none}
+.drag-ghost.project-ghost{max-width:280px;gap:var(--sp3)}
+.drag-ghost.project-ghost>b{min-width:0;overflow:hidden;text-overflow:ellipsis;font:var(--f-label);color:var(--fg)}
+.drag-ghost.project-ghost>span{flex:none;font:var(--f-small);color:var(--fg2)}
 .drop{position:fixed;z-index:var(--layer-sheet);background:color-mix(in srgb,var(--accent) 12%,transparent);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 45%,transparent);pointer-events:none}
 .drop.at-tab{background:var(--accent);box-shadow:none}
 body.dragging,body.dragging *{cursor:grabbing!important}
-
-/* A question or a result under its terminal. */
-.strip{position:relative;min-width:0;min-height:0;max-height:100%;overflow:auto;padding:var(--sp3) var(--sp4) var(--sp3);background:var(--bg)}
-.strip::before{content:"";position:absolute;left:0;right:0;top:0;height:1px;background:var(--line2)}
-.strip.attn::after{content:"";position:absolute;left:0;right:0;top:-28px;height:28px;pointer-events:none;background:linear-gradient(to top,rgb(234 182 118/.2),rgb(169 192 223/.06) 60%,transparent)}
-.strip .meta{white-space:nowrap;display:flex;align-items:center;gap:var(--sp2);font:var(--f-cap);color:var(--fg3)}
-.strip .meta b,.strip .meta time,.strip .meta .end{overflow:hidden;text-overflow:ellipsis}
-.strip .meta b{color:var(--fg2);flex-shrink:0;max-width:100%}
-.strip .meta time{flex-shrink:2}
-.strip.attn .meta b{color:var(--asks)}
-.strip .meta time{font:var(--f-num)}
-.strip .meta .end{display:flex;gap:var(--sp3);margin-left:auto;min-width:0}
-.strip>.qp,.ask-pane .qp{margin-top:var(--sp1);max-width:62ch}
-.strip>.qa,.ask-pane .qa{margin-top:var(--sp2)}
-.ask-pane:focus-visible{outline-offset:4px}
-.strip .said{font:var(--f-small);color:var(--fg2)}
-.strip .said b{color:var(--fg);overflow-wrap:anywhere}
-.strip>.said{margin-top:var(--sp1);max-width:72ch;text-wrap:pretty}
 
 /* A preview (preview.tsx): beside its terminal, in the terminals' place under the tabs. A line that says what is shown
    and holds what can be done with it; then the thing itself, which scrolls without a bar like everything else. Its
    tab carries the mark of who opened it: the agent's own, or an eye. */
 .st.by .i{width:14px;height:14px}
 .st.by[data-by=person]{color:var(--fg3)}
-.pv{display:grid;grid-template-rows:auto minmax(0,1fr) auto;min-width:0;min-height:0;background:var(--bg)}
+.pv{display:grid;grid-template-rows:auto minmax(0,1fr);min-width:0;min-height:0;background:var(--bg)}
 /* The line under the tabs is one line, as the tabs are, however narrow the pane: who opened it and the path shorten
    with an ellipsis (the path at its start, where a long one says least), and the actions that do not fit go on past
    the edge, which they dissolve at, as the tabs do (scroll.ts), the hint going first. In a narrow pane who opened it
@@ -296,7 +356,7 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 .pv-do{display:flex;flex:0 1 auto;gap:var(--sp1);min-width:0;margin-left:auto;overflow-x:auto}
 @container (width < 480px){.pv-h>.pv-by{display:none}}
 @container (width < 360px){.pv-h>.pv-n{display:none}}
-.pv-h .btn{box-shadow:none;color:var(--fg2)}
+
 .pv-b{min-width:0;min-height:0;overflow:auto;outline:0;-webkit-user-select:text;user-select:text;cursor:auto}
 /* A page in a frame: on the pane's dark ground until its page is there (preview.tsx `drawn`), then on the white a
    page without a ground of its own is given. Its scrollers show no bar: the host gives every frame a style for that
@@ -310,7 +370,7 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 .pv-s .qa{margin:var(--sp2) 0 0}
 /* A picture: fitted, on a ground that shows where it ends; at its real size it scrolls. */
 .pv-p{display:grid;place-items:center;padding:var(--sp4)}
-.pv-p img{display:block;max-width:100%;max-height:100%;object-fit:contain;background:repeating-conic-gradient(#1b1b1e 0 25%,#141416 0 50%) 0 0/16px 16px;cursor:zoom-in}
+.pv-p img{display:block;max-width:100%;max-height:100%;object-fit:contain;background:repeating-conic-gradient(var(--checker-light) 0 25%,var(--checker-dark) 0 50%) 0 0/16px 16px;cursor:zoom-in}
 .pv-p.real{display:block}
 .pv-p.real img{max-width:none;max-height:none;cursor:zoom-out}
 /* Text as it is, and what says it is cut. */
@@ -343,18 +403,72 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 .pv-b.md th{font:var(--f-section);color:var(--fg2);white-space:nowrap}
 .said code,.sheet code{font:var(--f-num);color:var(--fg);-webkit-user-select:text;user-select:text}
 
-/* ——— rail ——— */
-.rail{position:relative;z-index:var(--layer-menu);grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;gap:var(--sp4);min-width:0;padding:0 var(--sp2) 0 var(--sp4);
-  background:var(--bg);border-top:1px solid var(--line);font:var(--f-num);color:var(--fg3);white-space:nowrap}
-.rail-l{display:flex;align-items:center;gap:var(--sp4);min-width:0;overflow:hidden}
-/* Align the mark with the small capitals in the status text. */
-.rail-l .st{margin-right:calc(-1 * var(--sp2));margin-top:calc(-1 * var(--hairline))}
-.rail-l b{color:var(--asks)}
-.rail-l span{color:var(--fg2)}
-.rail-l .err{overflow:hidden;text-overflow:ellipsis;color:var(--fail)}
-.rail-r{display:flex;align-items:center;gap:var(--sp1);flex:none}
-.rail button{height:var(--ctl-h);padding:0 var(--sp2);border-radius:var(--r1);font:var(--f-num);color:var(--fg3)}
-.rail button:hover{background:var(--hover);color:var(--fg)}
+/* The sidebar's foot (sidebar.tsx SidebarFoot): one ring per agent with a known weekly figure, filled to the share used
+   and marked together while Statistics is the page in front; Settings, and a Statistics key while no agent has a known
+   weekly figure, at its end. Always one row of one height, never wrapped and nothing cut off: where room is short
+   (sidebar-foot.ts footFit) the rings stand closer and smaller (`data-close`), then the last rings fold into one "+N"
+   key. A ring's card, or a key's hint, stands above its group while the pointer or the keyboard is on the key. The
+   update notice stands above the foot. */
+.side-foot{position:relative;margin-top:auto;flex:none;display:flex;align-items:center;gap:var(--compact-gap);height:36px;padding:0 var(--compact-gap) 0 var(--sp3);
+  border-top:var(--hairline) solid var(--line);font:var(--f-small);color:var(--fg2);white-space:nowrap}
+.side-update+.side-foot,.ws.scratch.dock+.side-foot,.ws.scratch.dock+.side-update{margin-top:0}
+.foot-limits{position:relative;display:flex;align-items:center;flex:none;border-radius:var(--r-key)}
+/* Closer and smaller: a 20 px ring on a key of the smallest target's width (sidebar-foot.ts CLOSE_KEY). */
+.side-foot[data-close] .foot-limits .kit-key[data-square]{width:var(--ctl-h)}
+.foot-more .kit-key[data-rank]{min-width:var(--action-h);padding-inline:var(--sp1);font:var(--f-small);color:var(--fg2);font-variant-numeric:tabular-nums}
+.foot-limits:has([aria-current=page]){background:var(--sel)}
+.foot-key{display:inline-flex;flex:none}
+.foot-keys{position:relative;display:flex;align-items:center;gap:var(--sp1);margin-left:auto;flex:none}
+.foot-keys .kit-key[data-rank][aria-current=page]{background:var(--sel);color:var(--fg)}
+.foot-hint{position:absolute;z-index:var(--layer-menu);bottom:calc(100% + var(--sp1));left:0;display:none;align-items:center;gap:var(--sp2);
+  padding:var(--sp1) var(--sp2);border-radius:var(--r-hint);border:var(--edge-w) solid transparent; background:linear-gradient(var(--pane),var(--pane)) padding-box,var(--action-surface-edge) border-box; box-shadow:var(--surface-shadow);color:var(--fg);font:var(--f-small);pointer-events:none}
+.foot-hint.row-hint{position:fixed;inset:auto;margin:0;display:flex;white-space:nowrap;opacity:0;transition:opacity var(--t-settle-short) var(--ease)}
+.foot-hint.row-hint[data-open]{opacity:1}
+@starting-style{.foot-hint.row-hint[data-open]{opacity:0}}
+:root:is([data-effects=still],[data-effects=off]) .foot-hint.row-hint{transition:none}
+@media (prefers-reduced-motion:reduce){.foot-hint.row-hint{transition:none}}
+.foot-key:is(:hover,:has(:focus-visible))>.foot-hint{display:flex}
+.foot-keys .foot-hint{left:auto;right:0}
+/* A hint in lines (the update notice's keys): its first line over the rest. */
+.foot-hint.lines{flex-direction:column;align-items:flex-start;gap:0}
+.foot-hint.lines b{font:var(--f-label)}
+.foot-hint.lines span{color:var(--fg2);font-variant-numeric:tabular-nums}
+/* A ring's card (sidebar.tsx RingCard) and the "+N" key's: a floating surface (docs/ui-rules.md Depth) in the top layer
+   (a manual popover, as the app's menus), so it may reach over the workspace beside the sidebar and nothing drawn
+   there covers it. The page sets its place: above the rings at the foot's left inset, never over the ring it tells of,
+   inside the window. It is there only while the pointer or the keyboard is on the key: a click leaves nothing standing.
+   Its rows are the rows of Statistics' Limits panel (statistics.css .st-l3row, .st-ell, .st-num; meter.css), their
+   columns and type scaled with the text size; every card is as wide as those columns, so it does not jump along the
+   rings. A later account's group line stands above its own .fc-rows. */
+.foot-card{position:fixed;inset:auto;margin:0;border:0;overflow:visible;display:flex;flex-direction:column;gap:var(--sp1);
+  padding:var(--sp2) var(--sp3);border-radius:var(--r-menu);background:var(--raised);
+  box-shadow:var(--floating-edge),var(--floating-shadow);color:var(--fg);font:var(--f-small);white-space:nowrap;pointer-events:none;opacity:0;transition:opacity var(--t-settle-short) var(--ease);
+  --fc-name:round(72px*var(--ts),1px);--fc-meter:round(96px*var(--ts),1px);--fc-used:round(46px*var(--ts),1px);--fc-resets:round(92px*var(--ts),1px);
+  width:calc(var(--fc-name) + var(--fc-meter) + var(--fc-used) + var(--fc-resets) + 3 * var(--compact-inset) + 2 * var(--sp3))}
+.foot-card[data-open]{opacity:1}
+@starting-style{.foot-card[data-open]{opacity:0}}
+.fc-who{display:flex;align-items:center;gap:var(--sp2);min-width:0}
+.fc-who b{font:var(--f-label)}
+.fc-who>span{overflow:hidden;text-overflow:ellipsis}
+.fc-rows{display:flex;flex-direction:column;font-variant-numeric:tabular-nums}
+/* Only with more than one account: a quiet line with the account's name over its rows, cut short rather than wider. */
+.fc-group{display:flex;align-items:baseline;gap:var(--sp2);min-width:0;padding-top:var(--sp1);color:var(--fg2)}
+.fc-acct{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.fc-in{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--fg3)}
+.fc-rows+.fc-rows{margin-top:var(--sp1)}
+.foot-card .st-l3row{grid-template-columns:var(--fc-name) var(--fc-meter) var(--fc-used) var(--fc-resets);font:400 round(13px*var(--ts),1px)/round(18px*var(--ts),1px) var(--ui)}
+.foot-card .st-num{font:400 round(12px*var(--ts),1px)/round(16px*var(--ts),1px) var(--mono);color:var(--fg2)}
+/* The week, the row the ring shows: the same form, its words heavier and brighter. */
+.foot-card .fc-week{color:var(--fg)}
+.foot-card .fc-week :is(.st-ell,.st-num){font-weight:600;color:var(--fg)}
+/* The "+N" card names each agent with its mark: a wider name, a shorter meter, the same width. */
+.fc-more{--fc-name:round(116px*var(--ts),1px);--fc-meter:round(52px*var(--ts),1px)}
+.fc-go{margin-top:var(--sp1);padding-top:var(--sp2);border-top:var(--hairline) solid var(--line);color:var(--fg3)}
+.foot-error-wrap{display:flex;align-items:center;gap:var(--sp1);flex:1 1 0;min-width:0}
+.foot-error{display:flex;min-width:0;flex:0 1 auto;outline-offset:2px}
+.foot-error>[data-sign=failed]{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.foot-hint.row-hint.foot-error-hint{max-width:min(360px,calc(100vw - 2 * var(--sp3)));white-space:normal}
+.foot-error-dismiss{flex:none;color:var(--fg2)}
 
 .room{position:relative;min-height:0;display:grid;background:var(--bg);overflow:hidden;container-type:inline-size}
 .sx-m{margin-left:var(--sp3);color:var(--fg3)}
@@ -367,7 +481,7 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 .scrim{position:absolute;inset:0;background:var(--scrim)}
 .popup-layer[inert]{pointer-events:none}
 .sheet{--w:var(--sheet-s);--pad:var(--sp4);position:relative;grid-row:2;display:flex;flex-direction:column;min-height:0;width:min(var(--w),100%);max-height:calc(100dvh - 2 * var(--sp4));
-  background:var(--raised);border-radius:var(--r2);box-shadow:var(--floating-edge),var(--floating-shadow);outline:0}
+  border:var(--edge-w) solid transparent; background:linear-gradient(var(--pane),var(--pane)) padding-box,var(--action-surface-edge) border-box; border-radius:var(--r-sheet); box-shadow:var(--sheet-shadow);outline:0}
 .sheet.md{--w:var(--sheet-m)}
 .sheet.lg{--w:var(--sheet-l)}
 .sh-h{display:flex;align-items:baseline;justify-content:space-between;gap:var(--sp3);flex:none;padding:var(--sp4) var(--pad) var(--sp3)}
@@ -392,13 +506,13 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 /* The room is as tall as the hints take at the width they have, so the keys beside it keep their width while the
    keyboard is between two places (a click moves it through the sheet): a cap not shown then keeps its place. */
 [data-keys]:not([data-held]) .sh-f:has(>.sh-say) kbd.keycap{display:inline-grid;visibility:hidden}
-.sh-f .key{height:var(--row-h);margin-left:var(--sp2)}
+
 /* The restart window (restart.tsx): what stops, what comes back, in columns that never wrap. */
-.rs-title{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.rs-title{display:inline-flex;align-items:center;gap:var(--compact-gap);white-space:nowrap}
 .rs-title .brand-m,.rs-title svg{color:var(--fg)}
 .rs-title .v{font:var(--f-num);color:var(--arrived)}
 .restart-plan{white-space:nowrap}
-.rs-grp{padding-bottom:6px;border-top:1px solid var(--line)}
+.rs-grp{padding-bottom:var(--compact-gap);border-top:1px solid var(--line)}
 .sheet h3.rs-gl{display:flex;align-items:center;justify-content:space-between;height:30px;margin:0;padding:0 var(--pad);font:var(--f-section);color:var(--fg2)}
 .rs-gl>span:last-child{font:var(--f-num)}
 .rs-row{display:grid;grid-template-columns:minmax(0,1fr) 160px 64px;gap:var(--sp3);align-items:center;height:var(--row-h);padding:0 var(--pad);font:var(--f-small)}
@@ -414,7 +528,7 @@ body.dragging,body.dragging *{cursor:grabbing!important}
 .sh-held{min-width:0;padding:0 var(--sp2);font:var(--f-small);color:var(--asks);text-wrap:pretty}
 /* Answers that are a list of their own: where to move, where to send. */
 .choices{display:flex;flex-direction:column;padding:var(--sp1) var(--sp3) var(--sp2)}
-.choices .act{width:100%;height:32px;gap:var(--sp2);color:var(--fg)}
+.choices .act{justify-self:start;max-width:100%}
 .choices .act>span{min-width:0;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
 .choices kbd.keycap{min-width:30px}
 @keyframes arrive{from{opacity:0}}
@@ -495,7 +609,7 @@ button.line.fold-l{grid-template-columns:28px 190px minmax(0,1fr)}
    inside it, dissolving at the edge there is more beyond (scripts/align-check.cjs). The owner froze how its Appearance
    controls look (2026-11-17): the switch, the choices, the swatches, the hue slider and the preview keep the look they
    had, and nothing in them follows a later change to the materials. */
-.sheet:has(>.sh-b>.settings){background:var(--craft-fill);border-radius:var(--craft-radius);box-shadow:var(--dialog-depth);height:min(720px,calc(100dvh - 2 * var(--sp4)))}
+.sheet:has(>.sh-b>.settings){height:min(720px,calc(100dvh - 2 * var(--sp4)))}
 .sh-b:has(>.settings){display:flex;overflow:hidden;border-top:1px solid var(--line)}
 .settings{display:grid;grid-template-columns:176px minmax(0,1fr);flex:1;min-width:0;min-height:0}
 .set-nav{display:flex;flex-direction:column;padding:var(--sp2) 0;border-right:1px solid var(--line)}
@@ -509,20 +623,21 @@ button.line.fold-l{grid-template-columns:28px 190px minmax(0,1fr)}
    a section start on one edge and its answers on another. Where the sheet is narrow there is one column, and every row
    stands its label above its answer (form.tsx Row). */
 .set-pane{display:grid;grid-template-columns:minmax(0,max-content) minmax(min-content,1fr);align-content:start;column-gap:var(--sp3);min-width:0;min-height:0;overflow:auto}
-.set-pane:where(:has(.project-settings)){grid-template-columns:max-content minmax(0,1fr)}
-.set-pane>*,.set-pane :is(.list,.ag-d,section,.project-settings,.model-options)>*{grid-column:1/-1;min-width:0}
-.set-pane .set,.set-pane .list,.set-pane .ag-d,.set-pane section,.set-pane .project-settings,.set-pane .model-options,.set-pane .line.ag,.set-pane .line.fold-l{display:grid;grid-template-columns:subgrid}
+.set-pane>*,.set-pane :is(.list,.ag-d,section)>*{grid-column:1/-1;min-width:0}
+.set-pane .set,.set-pane .list,.set-pane .ag-d,.set-pane section,.set-pane .line.ag,.set-pane .line.fold-l{display:grid;grid-template-columns:subgrid}
+.set-pane:has(.line.ag){grid-template-columns:minmax(0,max-content) minmax(0,1fr)}
+.set-pane:has(.line.ag) .set>.t{display:block;align-content:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .set-pane .line.ag,.set-pane .line.fold-l{column-gap:var(--sp3);row-gap:var(--sp1);height:auto;min-height:calc(var(--ctl-h) + 2 * var(--sp3) + 1px);padding-block:var(--sp3)}
 .set-pane .line>.ag-n{grid-column:1}
 .set-pane .line>:is(.ag-v,.x){grid-column:2}
 .set-pane .set.fail>.c{grid-column:1/-1}
 .set-pane .kit-row-surface{border-bottom:0}
 .set-pane :is(.list,.ag-d){border:0}
-.set-pane .kit-row-surface + :is(section,.list,.ag-d,.project-settings){margin-top:var(--sp3)}
+.set-pane .kit-row-surface + :is(section,.list,.ag-d){margin-top:var(--sp3)}
 .set-pane>.note{margin:var(--sp3) var(--pad) var(--sp4)}
 .about-brand{display:flex;align-items:center;gap:var(--sp5);padding:var(--sp4);}
 .about-brand-name{font:var(--f-thought);letter-spacing:var(--ls-thought);color:var(--fg)}
-.set .btn .i{width:12px;height:12px;margin-right:calc(-1 * var(--sp1));color:var(--fg3)}
+
 .set{display:grid;grid-template-columns:190px minmax(0,1fr);align-items:start;gap:0 var(--sp3);padding:var(--sp3) var(--sp4);}
 .set .t{display:flex;align-items:center;min-height:var(--ctl-h);font:var(--f-label);color:var(--fg)}
 .set .c{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp2) var(--sp3);min-width:0}
@@ -534,25 +649,10 @@ button.line.fold-l{grid-template-columns:28px 190px minmax(0,1fr)}
 .set .c>.to{margin-left:auto}
 /* A key recorded (form.tsx Recorder): the key in use on its cap, and the way to change it; while it listens, the lit
    edge it has the keyboard by, and what to do. */
-.rec{display:inline-flex;align-items:center;gap:var(--sp2);height:var(--ctl-h);padding:0 var(--sp2) 0 var(--sp1);border-radius:var(--r1);background:var(--fill);font:var(--f-small);color:var(--fg2)}
-.rec:hover{background:var(--fill-hover);color:var(--fg)}
-.rec>span:first-child{padding-left:var(--sp2)}
-.rec[aria-pressed=true]{background:var(--sel);color:var(--fg)}
 /* The key on a recorder's cap is the setting's value, not a key to press here: it shows whether the keyboard is in the
    sheet or not (parts.css hides the caps of keys that act only while it is). */
 [data-keys]:not([data-held]) .rec>kbd.keycap{display:inline-grid}
-.seg{display:inline-flex;flex-wrap:wrap;gap:var(--sp1)}
-.seg button{display:inline-flex;align-items:center;gap:var(--sp1);height:var(--ctl-h);padding:0 var(--sp2);border-radius:var(--r1);font:var(--f-small);color:var(--fg2)}
-.seg button:hover{background:var(--hover);color:var(--fg)}
-.seg button:is([aria-checked=true],[aria-pressed=true]){background:var(--sel);color:var(--fg);box-shadow:inset 0 0 0 1px var(--line2)}
 .seg .sw{width:12px;height:12px;border-radius:var(--r-round)}
-.switch{position:relative;width:30px;height:var(--ctl-h);border-radius:var(--r3);background:transparent;flex:none}
-.switch::before{content:"";position:absolute;inset:50% 0 auto;height:18px;transform:translateY(-50%);border-radius:inherit;background:var(--fill-hover)}
-.switch span{position:absolute;top:calc(50% - 7px);left:2px;width:14px;height:14px;border-radius:var(--r-round);background:var(--fg3);transition:transform var(--t-switch) var(--ease)}
-.switch[aria-checked=true]::before{background:var(--key)}
-.switch:enabled:hover::before{box-shadow:inset 0 0 0 1px var(--fg3)}
-.switch:enabled:active::before{box-shadow:inset 0 0 0 1px var(--fg)}
-.switch[aria-checked=true] span{transform:translateX(12px);background:var(--ink)}
 /* Appearance. Draw the chosen portion of the track on both browser engines. */
 .hue{appearance:none;background:transparent;width:100%;height:var(--ctl-h);--chosen:hsl(var(--hue) 90% 62%);--stop:calc(var(--hue) / 359 * 100%)}
 .hue::-webkit-slider-runnable-track{height:var(--sp1);border-radius:var(--r1);background:linear-gradient(to right,var(--chosen) var(--stop),var(--line2) var(--stop))}
@@ -607,15 +707,8 @@ input.hue:focus-visible{outline:1.5px solid var(--accent);outline-offset:1px}
 
 
 
-/* A workspace's own window (sidebar.tsx Workspace): the icon that opens it stands in the row's trailing place while the
-   pointer or keyboard focus is on the row, over the count, which gives way; a workspace that is out shows the same icon
-   always, after its name. Its row brings the window forward: the row is the target, the mark only says it. */
-.row.w>.pop{position:absolute;right:var(--sp2);top:calc((var(--row-h) - var(--ctl-h)) / 2);display:inline-grid;place-items:center;width:var(--ctl-h);height:var(--ctl-h);border-radius:var(--r-small);color:var(--fg2);opacity:0;pointer-events:none}
-.row.w>.pop .i{width:12px;height:12px}
-.row.w:is(:hover,:focus-within)>.pop{opacity:.75;pointer-events:auto}
-.row.w>.pop:hover{opacity:1;background:var(--line2);color:var(--fg)}
-.row.w:not(.out):is(:hover,:focus-within)>.name{padding-right:var(--sp6)}
-.row.w .mark{display:inline-grid;place-items:center;align-self:center;margin-left:var(--sp2);color:var(--fg2)}
+/* A workspace that is out in its own window shows the window mark beside its name. */
+.row.w .mark{display:inline-grid;place-items:center;align-self:center;flex:none;color:var(--fg2)}
 .row.w .mark .i{width:12px;height:12px}
 
 /* The sheet supplies the frame. Its writing surfaces use the same two
@@ -627,9 +720,8 @@ input.hue:focus-visible{outline:1.5px solid var(--accent);outline-offset:1px}
 
 .sheet.lg,.sheet.md:has(.terms){container:settings-sheet/inline-size}
 @container settings-sheet (max-width:780px){
-  .settings{grid-template-columns:minmax(104px,20%) minmax(0,1fr)}
+  .settings{grid-template-columns:minmax(max-content,20%) minmax(0,1fr)}
   .set-nav button{padding:0 var(--sp2) 0 var(--pad)}
-  .set-nav kbd{display:none}
 }
 @container settings-sheet (max-width:660px){
   .set{grid-template-columns:minmax(0,1fr);row-gap:var(--sp1);padding-inline:var(--sp3)}
@@ -654,12 +746,71 @@ input.hue:focus-visible{outline:1.5px solid var(--accent);outline-offset:1px}
 
 /* Craft rule 1. The label has its full name on hover. */
 .set>.t{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:var(--ctl-h)}
-.terminal-find{position:absolute;grid-row:content;z-index:var(--layer-menu);top:var(--sp2);right:var(--sp2);display:flex;align-items:center;gap:var(--sp1);height:28px;max-width:calc(100% - 2 * var(--sp2));padding-inline:var(--sp2);border-radius:var(--r1);background:var(--raised);box-shadow:var(--floating-edge),var(--floating-shadow)}
-.terminal-find input{width:14ch;min-width:0;height:var(--ctl-h);color:var(--fg);border:0;border-bottom:1px solid var(--line2);background:transparent;font:inherit}
-.terminal-find input:focus{outline:0;border-bottom-color:var(--field-focus)}
-.terminal-find span{color:var(--fg2);font:var(--f-small);white-space:nowrap;font-variant-numeric:tabular-nums}
-.terminal-find button{flex:none;width:24px;height:24px}
-
+/* Find in a terminal, “Line list” (terminal-find.tsx): one light surface in the pane's corner. Its head is the field
+   itself, no box in it; under the head, in the same surface, every line that holds the text, the current one lit. */
+.terminal-find{position:absolute;grid-row:content;z-index:var(--layer-menu);top:var(--sp2);right:14px;display:flex;flex-direction:column;
+  container-type:inline-size;width:min(392px,calc(100% - 22px));max-height:min(calc(100% - 2 * var(--sp2)),max(calc(100% / 3 + 40px),126px));
+  border-radius:var(--craft-radius-in);background:var(--craft-fill);box-shadow:var(--tray-depth)}
+/* Keep the input and Close in place even before Aa, the count and navigation exist. */
+.find-head{display:grid;grid-template-columns:14px minmax(0,1fr) 32px calc(104px * var(--ts)) repeat(3,24px);align-items:center;gap:var(--sp1);flex:none;height:32px;padding:0 var(--mark-gap) 0 var(--compact-inset);cursor:text}
+.find-head>.i{width:12px;height:12px;margin-right:var(--optical-inset);color:var(--fg2)}
+.find-head input{flex:1;min-width:0;height:100%;padding:0;border:0;background:none;outline:none;font:var(--f-code);color:var(--fg);caret-color:var(--accent)}
+.find-head input::placeholder{color:var(--hint);opacity:1}
+.find-head [role=status]{grid-column:4;text-align:right;padding-inline:var(--optical-inset);font:var(--f-num);font-variant-numeric:tabular-nums;color:var(--fg2);white-space:nowrap}
+.find-head [role=status]:empty{display:none}
+.find-head [role=status][data-none]{color:var(--fail)}
+.find-head button{display:grid;place-items:center;flex:none;height:22px;border-radius:var(--craft-radius-key);cursor:default}
+.find-head button[data-square]{width:22px}
+.find-head button .i{width:12px;height:12px}
+/* The keys to the match above and below are the kit's ordinary keys; Aa and Close are its quiet ones, flat with a wash
+   under the pointer, Aa lit in the active colour while it matches case (kit.css .kit-key). */
+.find-key{width:22px;background:var(--craft-key);box-shadow:var(--depth-key);color:var(--fg)}
+.find-key:hover{background:var(--craft-key-hover);box-shadow:var(--depth-key-hover)}
+.find-key:active{background:var(--craft-key);box-shadow:var(--depth-key-down);transform:scale(var(--press-scale))}
+.find-case,.find-close{color:var(--fg2)}
+.find-head .find-case{grid-column:3;--key-ink-pad:var(--sp1);padding:0 var(--sp1);font:var(--f-num)}
+.find-close{grid-column:-2;width:22px}
+/* Keep the wide input's 131px where possible. Both "500 of 500" and "No matches"
+   take ten figures, plus one for the insets. Reserve that room even when empty. */
+@container (336px <= width < 392px){
+  .find-head{font:var(--f-num);column-gap:var(--tight-gap);grid-template-columns:14px minmax(0,131px) 28px minmax(11ch,1fr) repeat(3,22px)}
+}
+/* A narrow split keeps the query above the controls, including when empty. */
+@container (width < 336px){
+  .find-head{height:60px;grid-template-columns:14px 10px minmax(0,1fr) repeat(2,22px);grid-template-rows:32px 24px}
+  .find-head .kit-field-box{grid-column:2/-2}
+  .find-head .find-case{grid-area:2/1/3/3}
+  .find-head [role=status]{grid-area:2/3}
+  .find-head .find-key{grid-area:2/4}
+  .find-head .find-key+.find-key{grid-column:5}
+  .find-head .find-hint{top:calc(60px + var(--sp1))}
+  .find-close{grid-row:1}
+}
+:is(.find-case,.find-close):hover{background:var(--hover);color:var(--fg)}
+:is(.find-case,.find-close):active{background:var(--sel);color:var(--fg)}
+.find-case[aria-pressed=true]{background:var(--sel);color:var(--craft-active)}
+/* A key's hint hangs under the head at its right end, over the list, while the key is pointed at: the kit's hint. */
+.find-hint{position:absolute;z-index:var(--layer-row);top:calc(32px + var(--sp1));right:var(--sp1);display:flex;align-items:baseline;gap:var(--sp2);padding:var(--craft-key-pad) var(--entry-row-pad);
+  border-radius:var(--craft-radius-in);background:var(--tray-hint-fill);box-shadow:var(--tray-hint-depth);font:var(--f-small);color:var(--fg);white-space:nowrap;pointer-events:none;visibility:hidden}
+.find-hint kbd{color:var(--fg3)}
+.find-head button:is(:hover,:focus-visible)>.find-hint{visibility:visible}
+.find-list{position:relative;flex:0 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:none;padding:var(--sp1) 0;box-shadow:inset 0 1px 0 var(--line)}
+.find-list::-webkit-scrollbar{display:none}
+.find-list[data-down]{mask-image:linear-gradient(180deg,#000 calc(100% - 14px),transparent)}
+.find-list[data-up]{mask-image:linear-gradient(180deg,transparent,#000 14px)}
+.find-list[data-up][data-down]{mask-image:linear-gradient(180deg,transparent,#000 14px,#000 calc(100% - 14px),transparent)}
+.find-row{position:relative;height:24px;padding:var(--tight-gap) var(--compact-inset);overflow:hidden;text-overflow:ellipsis;white-space:pre;font:var(--f-code);color:var(--find-dim);cursor:default}
+.find-row:hover{background:var(--hover)}
+.find-row b{font-weight:inherit;color:var(--fg)}
+.find-row[aria-selected=true]{color:var(--fg2)}
+.find-row[aria-selected=true] b{color:var(--lit-ice)}
+.find-lit{position:absolute;left:0;right:0;top:var(--sp1);height:24px;background:var(--sel);transform:translateY(calc(var(--at) * 24px));pointer-events:none}
+/* The matches in the terminal: a hairline ring round each, the current one lit; a tick for each on the right edge. */
+.term .xterm-decoration.find-ring{pointer-events:none;border-radius:var(--r-small);box-shadow:inset 0 0 0 1px var(--find-ring)}
+.term .xterm-decoration.find-ring.lit{box-shadow:inset 0 0 0 1px var(--lit-ice)}
+.find-edge{position:absolute;grid-row:content;z-index:var(--layer-row);top:0;bottom:0;right:0;width:14px;pointer-events:none}
+.find-edge i{position:absolute;right:3px;top:calc(var(--sp3) + (100% - 2 * var(--sp3) - 2px) * var(--at));width:5px;height:2px;background:var(--find-tick)}
+.find-edge i.on{right:2px;width:9px;background:var(--lit-ice)}
 @media(max-width:520px){
   .sx .list{grid-template-columns:calc(var(--sp4) + 20px) minmax(0,1fr) minmax(0,1.25fr);column-gap:var(--sp1)}
   .sx .line:has(.sx-turns)>.x:nth-child(3){grid-column:3/-1}
@@ -674,46 +825,54 @@ input.hue:focus-visible{outline:1.5px solid var(--accent);outline-offset:1px}
 @container(max-width:480px){.pv-do .pv-external{display:none}.pv-more:not(.cut){display:inline-flex}.pv-do{flex:none}}
 @container(max-width:280px){.pv-tools{display:none}.pv-more.cut{display:inline-flex}.pv-h>.pv-at{min-width:0}}
 /* Craft rule 1. Clamp prose inside the button. WebKit lays out the button itself at its full text height. */
-.ask-pane .question-toggle{display:block;max-width:100%;font:var(--f-text);letter-spacing:normal;text-align:left;text-wrap:wrap}
-.ask-pane .question-toggle[aria-expanded=false]>span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
-.ask-pane .qa{display:grid;grid-template-columns:minmax(0,1fr);gap:0}
-.ask-pane .qa .ans{justify-self:start;max-width:100%;white-space:nowrap}
-.ask-pane .qa .ans :is(span,i){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ask-pane .qa .ans:is(:focus-visible,:hover){height:auto;min-height:var(--row-h);padding-block:var(--sp1);align-items:baseline}
-.ask-pane .reply kbd.keycap{padding-inline:0;background:transparent}
-.ask-pane .qa .ans:is(:focus-visible,:hover)>span{white-space:normal;overflow-wrap:anywhere}
 
-.ending-rows{container:ending/inline-size;min-width:0}
-
-.ending-row{display:flex;align-items:center;flex:none;gap:var(--sp2);height:var(--ctl-l);padding-inline:var(--sp2);border-block:1px solid var(--line);font:var(--f-small);color:var(--fg)}
-.tabs+.ending-rows .ending-row:first-child{border-top:0}
-.ending-what{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ending-program{min-width:0;flex:1;color:var(--fg2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* Deadlines without a visible tab share the title bar's existing height.
+   Keep the controls on one line, including during failure and retry. */
+.window-endings{container:ending/inline-size;display:flex;flex:1 1 260px;gap:var(--sp3);min-width:0;overflow-x:auto;scrollbar-width:none;app-region:no-drag}
+.window-endings+.crumb{display:none}
+.window-endings>.ending-row{display:flex;align-items:center;gap:var(--sp2);flex:1 0 min(100%,280px);min-width:120px;height:var(--ctl-l);font:var(--f-small);color:var(--fg)}
+.window-endings :is(.ending-what,.ending-program,[data-sign=failed]){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.window-endings .ending-program{flex:1;color:var(--fg2)}
 .ending-time{flex:none;white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--fg2)}
-.ending-row .btn{flex:none;padding-inline:var(--sp2)}
-.ending-row .btn:first-of-type{margin-inline-start:auto}
-.ending-row [data-sign=failed]{display:flex;align-items:baseline;min-width:0;overflow-wrap:anywhere}
-.ending-row [data-sign=failed]::before{flex:none;align-self:flex-start;margin-top:var(--sp1)}
-@container ending (max-width:520px){.ending-program{display:none}}
+.window-endings .btn:first-of-type{margin-inline-start:auto}
+.window-endings .danger>.i{display:none}
 @container ending (max-width:320px){
-  .ending-row{gap:var(--sp1);padding-inline:var(--sp1)}
-  .ending-row .btn{padding-inline:var(--sp1)}
-  .ending-row:has([data-sign=failed]){flex-wrap:wrap}
-  .ending-row [data-sign=failed]{flex-basis:100%}
+  .window-endings>.ending-row{gap:var(--sp1)}
+  .window-endings .ending-program{display:none}
+  .window-endings .danger>span{display:none}
+  .window-endings .danger>.i{display:block;width:12px;height:12px}
+  .window-endings .btn[data-rank]{padding-inline:var(--sp1)}
 }
-
-.main{--ending-track:auto}
-.pane{--ending-track: ;}
-.pane:has(>.ending-rows){--ending-track:auto}
-.ending-row+.ending-row{border-top:0}
 
 .project-label{min-width:clamp(24px,12vw,12ch);min-height:var(--ctl-h);align-self:center}
 .project-label>b{flex:none;max-width:100%}
-/* The full path stands in the title bar's own band, over the shortened path it completes, so it never covers the
-   stage line (Vision, Plan, Build) under the bar (the owner's first try, 2026-11-28). */
-.project-label{position:relative}
-.project-label .full-path{display:none;position:absolute;left:calc(-1 * var(--sp2));top:50%;transform:translateY(-50%);z-index:var(--layer-menu);width:max-content;pointer-events:none;max-width:min(72vw,720px);max-height:calc(var(--bar-h) - 2px);box-sizing:border-box;overflow:hidden;padding:var(--sp1) var(--sp2);border-radius:var(--r2);background:var(--raised);box-shadow:var(--floating-edge),var(--floating-shadow);font:var(--f-code);white-space:normal;overflow-wrap:anywhere}
-.project-label:is(:focus,:hover) .full-path{display:block}
+/* Only the path column can shrink. Keep a complete machine name or its mark. */
+.project-label:where(:has(+.asks-line)) {
+  display:grid; grid-template-columns:max-content minmax(min-content,1fr);
+  flex:1 1 0; min-width:min-content; max-width:max-content;
+}
+/* Ask for a complete ordinary path before filling the question with extra words. */
+.project-label:has(+.asks-line) .place-key .path{flex:none;width:max-content;max-width:22ch}
+.project-label:has(+.asks-line[data-compact]) .path,
+.project-label:has(+.asks-line[data-compact]:not([data-compact=path])) .machine-name{display:none}
+.asks-line[data-compact]:not([data-compact=path],[data-compact=mark]) + .bar-r .newt :is(.new-session-label,kbd){display:none}
+/* An unbroken project name can itself exceed the remaining width. */
+.project-label:has(+.asks-line:is([data-compact=project],[data-compact=short]))>b{display:none}
+.project-label:has(+.asks-line:is([data-compact=project],[data-compact=short])) .machine{margin-left:0}
+.asks-line[data-compact=short] :is(b,kbd){display:none}
+.asks-line[data-compact=short]{min-width:max-content}
+.project-label .path{display:grid;white-space:nowrap}
+.project-label .path::before,.project-label .path bdi{grid-area:1/1;min-width:0}
+.project-label .path::before{content:attr(data-path);visibility:hidden;overflow:hidden}
+.project-label .machine{display:flex;align-items:center;gap:6px;flex:none;margin-left:var(--sp3);font:var(--f-label);color:var(--fg2)}
+.bar-r{flex:none}
+.bar-r .board-key{position:relative;--key-gap:6px;--key-ink-pad:10px}
+.board-key .brand-a{width:16px;height:16px}
+.bar-r .board-key:has(b){background:var(--key-face);color:var(--fg)}
+.board-key b{color:var(--asks);font:var(--f-key)}
+.board-key .pane-attn{inset:calc(0px - var(--edge-box));overflow:hidden;border-radius:inherit}
+.board-key .pane-attn-c{width:18px;height:12.75px}
+@media(max-width:540px){.project-label:not(:has(+.asks-line)) .machine{display:none}}
 @media(max-width:540px){
   .project-label .path,.bar:has(.project-label) .new-session-label,.bar:has(.project-label) .newt kbd{display:none}
   .bar:has(.project-label){gap:var(--sp1)}
@@ -722,20 +881,10 @@ input.hue:focus-visible{outline:1.5px solid var(--accent);outline-offset:1px}
   .pane-focus .focus-count{display:inline}
   .pane-focus .focus-label{display:none}
   .bar:has(.project-label) .newt{min-width:var(--ctl-h);padding-inline:var(--sp1);margin:0}
-  .asks-line .more,.asks-line .what{display:none}
-  .asks-line b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
-  .rail-l>:nth-child(n+3){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 }
 
-.ending-row{position:relative}
-.ending-row:has(.ending-what:is(:focus-visible,:hover))::after{content:attr(data-description);position:absolute;top:100%;left:var(--sp2);right:var(--sp2);z-index:var(--layer-menu);padding:var(--sp2);border-radius:var(--r2);background:var(--raised);box-shadow:var(--floating-edge),var(--floating-shadow);overflow-wrap:anywhere;pointer-events:none}
 .sh-b>p{overflow-wrap:anywhere}
 
-.settings .project-folder{display:flex;max-width:100%;white-space:nowrap}
-.project-folder>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.project-folder>span:first-child{flex:0 1 auto}
-.project-folder>span:last-child{flex:0 0 auto;max-width:100%}
-.settings .project-folder:focus{display:block;white-space:normal;overflow-wrap:anywhere}
 .settings .set .c>.v{min-width:0;overflow-wrap:anywhere}
 
 .main.waiting-core{min-height:100vh;grid-template:minmax(0,1fr) auto minmax(0,2fr)/minmax(0,1fr);justify-items:center;padding:var(--sp4);background:var(--bg)}
@@ -750,21 +899,44 @@ input.hue:focus-visible{outline:1.5px solid var(--accent);outline-offset:1px}
 @media(max-width:520px){.core-impact{display:none}}
 
 .starting-room{padding:var(--sp5) calc(var(--sp6) + var(--sp1))}
-.bar .newt:disabled,.rail button:disabled{color:var(--fg3);cursor:default;background:transparent}
-.ending-row:has([data-sign=failed],[aria-disabled=true]){height:auto;min-height:var(--ctl-l);padding-block:var(--sp2)}
 
 /* Foundry headings follow Vision's text size in the window and its project panes. */
-.win .empty-window h1{font:var(--f-thought);letter-spacing:var(--ls-thought)}
-.rail-l{flex-wrap:wrap;align-content:flex-start;max-height:var(--rail-h);line-height:var(--rail-h);column-gap:var(--sp4);row-gap:var(--sp4)}
-.rail-l>*{flex:none}
 .choices .act:focus-visible>span{white-space:normal;overflow-wrap:anywhere}
 .choices .act:focus-visible{height:auto;min-height:32px;padding-block:var(--sp1)}
 
 .terms code{overflow-wrap:anywhere}
 
-.empty-window{display:flex;flex:1;flex-direction:column;align-items:center;justify-content:center;gap:var(--sp4);padding-bottom:var(--sp6)}
-.empty-mark{color:var(--fg)}
-.empty-window h1{margin:0}
+/* Raster tide. The bottom field is clipped independently of the prompt.
+   A short pane gives up the waves before it gives up the key. */
+.tide-room,.tide,.tide-room .wordmark{isolation:isolate}
+.pane>.tide-room{grid-area:content / 1;container-type:size}
+.empty-pane .wordmark{width:min(224px,90cqw)}
+.launch-state{display:flex;align-items:center;gap:var(--sp2);font:var(--f-label);color:var(--fg2)}
+.launch-keys{display:flex;align-items:center;justify-content:center;gap:var(--sp3)}
+.launch-keys .launch.kit-key{--key-gap:var(--sp2);--key-ink-pad:var(--sp4);height:44px;font:var(--f-label)}
+.launch-keys .launch.kit-key[data-optical]>*{margin-inline:0}
+.launch-keys .launch.kit-key kbd{color:var(--fg2);opacity:1}
+.launch-keys .launch>.i,.launch-keys .launch>.amark{width:20px;height:20px}
+.empty-pane .launch-keys .launch:is(:hover,:focus-visible):enabled{background:linear-gradient(#37373d,#303035) padding-box,linear-gradient(#fff9,#fff4) border-box;box-shadow:var(--key-shadow),0 0 12px #fff2}
+@container (width < 490px){
+  .empty-pane .launch-keys{flex-direction:column;align-items:stretch}
+  .empty-pane .launch{justify-content:flex-start}
+  .pane .tide{height:max(0px,50% - 140px)}
+}
+@container (height < 310px){
+  .empty-pane .wordmark,.pane .tide{display:none}
+  .pane .empty-pane{padding:0;overflow:auto;justify-content:safe center}
+}
+.empty-window{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:var(--sp6);padding-bottom:min(8cqw,96px)}
+.wordmark{display:block;overflow:visible;width:min(90%,clamp(224px,25cqw,296px));height:auto;pointer-events:none}
+.tide{position:absolute;bottom:0;left:0;width:100%;height:max(0px,min(48%,50% - 44px,440px));pointer-events:none;fill:var(--fg);overflow:hidden}
+/* Blend fixed samples inside each wave, preserving common pixels at full
+   intensity. Fractional translations of a checkerboard would soften it. */
+.wave{position:absolute;inset:0;isolation:isolate}
+.wave canvas{position:absolute;bottom:0;left:0;transform-origin:left bottom;transform:scale(4);image-rendering:pixelated;mix-blend-mode:plus-lighter}
+.wave:first-child{fill:var(--fg2)}
+.wave:nth-child(2){fill:color-mix(in srgb,var(--fg2),var(--fg) 50%)}
+.tide-room[data-room=welcome] .tide{height:max(0px,min(40%,50% - 156px * var(--ts),400px))}
 
 .agent-usage{display:inline-flex;align-items:center;gap:var(--sp1);font:var(--f-num);color:var(--fg2);min-width:0;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .agent-usage [data-sign=failed]{min-width:0;overflow:hidden;text-overflow:ellipsis}
@@ -774,14 +946,132 @@ input.hue:focus-visible{outline:1.5px solid var(--accent);outline-offset:1px}
 .agent-usage[tabindex]{min-height:var(--ctl-h)}
 .agent-usage[tabindex]{min-width:var(--ctl-h)}
 
-.session-menu:popover-open { --row-h: var(--ctl-l); background: var(--craft-fill); }
-.session-menu button, .session-menu .session-heading, .session-menu .session-message {
-  display: flex; align-items: center; gap: var(--sp2); justify-content: flex-start;
-  height: auto; min-height: var(--row-h); padding: var(--sp1) var(--sp2);
-  font: var(--f-small); white-space: normal; overflow-wrap: anywhere; color: var(--fg);
+
+.listening-mark,.speech-failure{position:fixed;inset:auto;margin:0;padding:0;border:0;color:var(--fg)}
+.listening-mark:popover-open{display:grid;place-items:center;width:18px;height:18px;border-radius:var(--r-round);pointer-events:none;
+  background:color-mix(in srgb,var(--arrived) 12%,var(--bg));box-shadow:0 0 0 1px color-mix(in srgb,var(--arrived) 45%,transparent),0 0 14px color-mix(in srgb,var(--arrived) 45%,transparent)}
+.speech-failure:popover-open{display:flex;align-items:center;gap:var(--sp2);max-width:calc(100vw - var(--sp2));padding:var(--sp1) var(--sp2);
+  border-radius:var(--r-hint);border:var(--edge-w) solid transparent; background:linear-gradient(var(--pane),var(--pane)) padding-box,var(--action-surface-edge) border-box; box-shadow:var(--surface-shadow);font:var(--f-small)}
+.speech-failure span:first-child{color:var(--fail)}
+.standalone-session .session-sheet{width:100%;max-width:none;max-height:none;margin:0}
+.standalone-session,.standalone-session body,.standalone-session .session-sheet::backdrop{background:transparent}
+
+.standalone-session .kit-compose .kit-field[data-lines]{max-height:none}
+
+.project-wait { flex:none; display:inline-flex; align-items:center; gap:var(--sp1); font:var(--f-num); }
+.srow { margin-inline:calc(var(--side-mark) - var(--sp2)); }
+.srow > button.row.s { margin-inline:0; width:100%; border:var(--edge-w) solid transparent; border-radius:var(--r-key);
+  padding-left:calc(var(--sp2) - var(--edge-w)); column-gap:var(--sp2); }
+.srow > button.row.s.sel { background:linear-gradient(var(--key-face),var(--key-face)) padding-box,var(--action-edge) border-box; box-shadow:var(--key-shadow); }
+
+.srow > .row.sel:has(.selected-agent) { --told-mark:20px; padding-left:calc(var(--sp2) - var(--edge-w) - var(--session-ring-inset)); column-gap:calc(var(--sp2) - var(--hairline)); }
+.srow > .row.sel .selected-agent { width:20px; height:20px; --ring-px:20; }
+.srow > .row.sel .lbl { margin-left:0; }
+
+@media (max-width:800px) {
+  :root.windows .bar:has(.asks-line) { gap:var(--sp1); }
+  :root.windows .bar:has(.asks-line) .newt kbd { display:none; }
 }
-.session-menu button:is(:hover,:focus) { background: var(--sel); color: var(--fg); }
-.session-menu button:focus-visible { outline: none; background: var(--sel); color: var(--accent); }
-.session-menu small, .session-menu .session-message { font: var(--f-small); color: var(--fg3); }
-.session-menu .session-query, .session-menu .session-heading small { margin-left: auto; }
-.session-menu .session-project .i { flex: none; }
+
+/* The head keeps the machine whole as long folder names yield path components. */
+.project-label .kit-key.place-key{flex:0 1 auto;min-width:0;margin-left:var(--sp1);gap:var(--key-gap);app-region:no-drag;color:var(--fg2)}
+.place-key .machine,.project-label .place-key .path{color:var(--fg2)}
+.project-label .place-key .machine{margin-left:0}
+.project-label .place-key .env-mark:has([data-icon=computer]){margin-inline:-1.4px}
+.project-label .place-key .env-mark:has([data-icon=host]){margin-inline:-1.65px}
+.place-key>.i{flex:none;width:var(--sp2);height:var(--sp2);opacity:.72}
+.place-key .craft-shimmer{--craft-shimmer:420ms}
+.place-key .craft-shimmer>[data-work=shimmer],.place-key .craft-shimmer>[data-work=shimmer]::before{
+  animation-iteration-count:1!important;animation-fill-mode:forwards!important}
+.surface-menu.places-menu{box-sizing:border-box;width:min(424px,calc(100vw - 8px));max-height:calc(100vh - var(--bar-h) - var(--sp2));white-space:nowrap}
+.places-menu [role=group]+[role=group],.places-menu .place-steps{border-top:var(--hairline) solid var(--line)}
+.places-menu :is(.place-heading,button){display:flex;align-items:center;gap:var(--sp2);height:var(--sp6);padding-inline:var(--sp3);font:var(--f-label);border-radius:var(--r-menu-item)}
+.places-menu .env-mark,.place-heading small{color:var(--fg2)}
+.place-heading small{margin-left:auto;font:var(--f-small)}
+.places-menu button{min-width:0;color:var(--fg2);text-align:left}
+.places-menu button[aria-checked]{width:100%;gap:var(--sp4)}
+.places-menu button:is(:hover,:focus){background-color:var(--sel);color:var(--fg);outline-offset:-2px}
+.places-menu .path{flex:1;margin:0;color:inherit;font:var(--f-code)}
+.places-menu .place-marks{display:flex;gap:var(--sp2);color:var(--fg)}
+.places-menu .i{width:16px;height:16px;flex:none}
+.places-menu .place-steps{display:flex;justify-content:space-between}
+.places-menu .place-steps button{font:var(--f-small)}
+.places-menu kbd{color:var(--fg)}
+
+/* Each branch takes one spacing step beyond its parent. */
+.tree:has(.machine-branch){container:machine-tree / inline-size}
+.machine-branch{padding-left:var(--sp4);container-type:inline-size}
+.machine-branch>.session-fold{margin-left:var(--sp4)}
+.machine-line{display:flex;align-items:center;margin-inline:var(--sp2);height:var(--kit-key-h);border-radius:var(--r-key);color:var(--fg)}
+.machine-line:is(:hover,:focus-within){background:var(--hover)}
+.machine-line .machine-name{display:flex;align-items:center;height:100%;flex:1;gap:var(--sp2);font:var(--f-label);white-space:nowrap;padding-left:var(--sp2);outline-offset:-2px}
+.machine-line :is(.env-mark,.fold,.machine-add),.machine-state,.folder-word{color:var(--fg2)}
+.machine-state{font:var(--f-small);margin-left:auto}
+.machine-line[data-removed]{height:44px}
+@container (width >= 211px) {
+  .machine-branch .machine-line[data-removed]:has(.machine-state){margin-left:var(--sp2)}
+  .machine-branch .machine-line[data-removed]:has(.machine-state) .machine-name{padding-left:var(--sp2);column-gap:var(--sp2)}
+}
+.machine-line[data-removed] .machine-name{display:grid;grid-template-columns:16px auto 1fr;grid-template-rows:18px 16px;align-content:center;row-gap:0;text-align:left;overflow-x:auto;scrollbar-width:none}
+.machine-line[data-removed] small{font:var(--f-small);color:var(--fg2)}
+.machine-line[data-removed] .machine-state{grid-column:2/-1;margin-left:0}
+.machine-line .fold{display:grid;place-items:center;flex:none;width:var(--fold-w);height:100%;outline-offset:-2px}
+.machine-line .fold .i{width:14px;height:14px}
+.machine-line .fold[aria-expanded=true] .i{transform:rotate(90deg)}
+.machine-line:not(:hover,:focus-within) .machine-add{opacity:0;pointer-events:none}
+.machine-branch .srow .row.s.told{padding-right:var(--sp2);--told-mark:20px;align-items:center}
+.machine-branch .srow .row.s.told>.st{align-self:center;margin:0}
+.machine-branch .row.s.told .st svg{max-width:100%;max-height:100%}
+.machine-branch .row.s.told .task,.machine-branch .row.s.shl .lbl{color:var(--fg)}
+.machine-branch .row.s.shl{grid-template-columns:20px minmax(0,1fr);column-gap:var(--sp1)}
+.machine-branch .folder-word .env-docker{color:var(--fg2)}
+.machine-branch .row.s.told:has(.folder-word)>.lbl{display:contents}
+.machine-branch .row.s.told:has(.folder-word)>.st{grid-area:1/1/3/2}
+.machine-branch .row.s.told:has(.folder-word) .task{grid-area:1/2}
+.machine-branch .row.s.told:has(.folder-word) .told-facts{grid-area:2/2/3/-1}
+.machine-branch .row.s.told:has(.folder-word){grid-template-columns:var(--told-mark) minmax(0,1fr) max-content;row-gap:0}
+.machine-branch .row.s.told>.folder-word{grid-area:1/3}
+@container (width >= 236px) {
+  .machine-branch .row.s.told>.folder-word{grid-row:1/3}
+  .machine-branch .row.s.told:has(.folder-word) .told-facts{grid-column:2;width:calc(100% + var(--sp2))}
+}
+.machine-branch .row.s.shl>.lbl{margin-left:var(--optical-inset)}
+.machine-branch .srow .row.s.told .task{white-space:nowrap}
+.folder-word{align-self:center;white-space:nowrap;font:var(--f-num);line-height:1;max-width:40cqi;text-overflow:ellipsis;overflow:hidden}
+.folder-word svg{display:block}
+.srow:is(:hover,:focus-within) .folder-word{visibility:hidden}
+.machine-branch .row.s.compact:has(.folder-word) .compact-state{width:auto}
+@container (width < 240px) {
+  .machine-line:has(.machine-state){margin-left:0}
+  .machine-line:has(.machine-state) .machine-name{gap:var(--sp1);padding:0}
+  .machine-line .machine-state{font:var(--f-cap)}
+  .machine-branch .row.s.compact:has(.folder-word) .compact-state{display:none}
+  .machine-branch>.session-fold{margin-left:var(--sp2);--side-indent:var(--sp2)}
+  .machine-branch .row.s.shl>.folder-word{max-width:50cqi}
+}
+@container (width < 211px) {
+  .machine-line:has(.machine-state){margin-inline:calc(-1 * var(--sp3)) 0}
+  .machine-line:has(.machine-state) .machine-name{font:var(--f-cap)}
+  .machine-line:has(.machine-state) .fold{width:var(--sp4)}
+  .machine-line:has(.machine-state) .env-mark{width:var(--sp3)}
+}
+@container (width < 180px) {
+  .machine-line:has(.machine-state){margin-left:calc(-1 * var(--sp4))}
+  .machine-line:has(.machine-state) .machine-name{gap:calc(var(--sp1) / 2);letter-spacing:var(--ls-thought)}
+  .machine-line:has(.machine-state) .machine-state{letter-spacing:var(--ls-thought)}
+  .machine-line .machine-name{padding-left:0;gap:var(--sp1)}
+  .machine-line{margin-inline:0 var(--sp1)}
+  .machine-branch>.session-fold{margin-left:calc(-1 * var(--sp2))}
+  .machine-branch .srow{margin-inline:var(--sp1)}
+  .machine-branch .srow .row.s.told{column-gap:var(--sp1)}
+  .machine-branch .row.s.shl{padding-right:var(--sp1)}
+}
+@container machine-tree (width < 236px) {
+  .srow .row.s.told:not(:has(>.told-time)){padding-right:var(--sp2)}
+  .srow:has(.x):is(:hover,:focus-within)>.row.s.told .told-facts{padding-right:var(--action-h)}
+}
+@container machine-tree (width < 196px) {
+  .srow{margin-inline:var(--sp1)}
+  .srow .row.s.told{column-gap:var(--sp1)}
+  .srow .row.s.told>.told-time:empty{display:none}
+}

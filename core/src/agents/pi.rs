@@ -34,7 +34,7 @@
 use std::ffi::OsString;
 use std::path::Path;
 
-use align52_proto::{Answer, Ask, Event, MAX_LINE, QuestionKind, ReplyVia};
+use align52_proto::{Ask, Event, MAX_LINE};
 use serde_json::Value;
 
 use super::rules::Rules;
@@ -86,14 +86,28 @@ export default function (pi) {
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32768, maxTokens: 4096 }],
     });
   }
+  // Older Pi versions parse '-' and '@' before handing positional messages to extensions.
+  // Undo the one CLI escape only on the matching launch input.
+  if (process.env.ALIGN52_PI_ESCAPED_PROMPT === "1") {
+    const initial = process.argv.at(-1);
+    let first = true;
+    pi.on("input", (event) => {
+      if (!first) return;
+      first = false;
+      if (event.text === initial && /^ [@-]/u.test(initial)) {
+        return { action: "transform", text: initial.slice(1) };
+      }
+    });
+  }
   let sent = Promise.resolve();
   let count = 0;
   let said = {};
+  let pageContinued = false;
   const tell = (event, ctx, more) => {
     const session = ctx.sessionManager.getSessionId();
     const payload = JSON.stringify({ event, session, at: `${BORN}.${++count}`, ...more });
     sent = sent.then(() => new Promise(done => {
-      const hook = spawn(EXE, ["hook", "pi"], { stdio: ["pipe", "pipe", "ignore"] });
+      const hook = spawn(__ALIGN52_EXE__, ["hook", "pi"], { stdio: ["pipe", "pipe", "ignore"] });
       let printed = "";
       hook.stdout.on("data", chunk => { printed += chunk; });
       hook.on("error", () => done({}));
@@ -103,19 +117,53 @@ export default function (pi) {
     }));
     return sent;
   };
+  // Session-scoped page-turn and reminder hook (Finding 18, no project files).
+  const pages = (payload) => {
+    if (!process.env.ALIGN52_TOKEN) return Promise.resolve({});
+    return new Promise(done => {
+      const hook = spawn(__ALIGN52_EXE__, ["hook", "pi", "pages"], { stdio: ["pipe", "pipe", "ignore"] });
+      let printed = "";
+      hook.stdout.on("data", chunk => { printed += chunk; });
+      hook.on("error", () => done({}));
+      hook.on("close", () => { try { done(JSON.parse(printed)); } catch { done({}); } });
+      hook.stdin.on("error", () => {});
+      hook.stdin.end(JSON.stringify(payload));
+    });
+  };
   pi.on("session_start", (event, ctx) => {
     const signed = !!ctx.model && ctx.modelRegistry.hasConfiguredAuth(ctx.model);
     tell("session_start", ctx, { reason: event.reason, signed });
   });
+  let firstTurn = true;
   pi.on("before_agent_start", async (event, ctx) => {
-    const reply = await tell("before_agent_start", ctx, { prompt: event.prompt });
-    if (reply.context) return { message: { customType: "align52-board", content: reply.context, display: false } };
+    pageContinued = false;
+    const first = firstTurn;
+    firstTurn = false;
+    const reply = await tell("before_agent_start", ctx, { prompt: event.prompt, first });
+    const pageReply = await pages({ event: "before_agent_start" });
+    const parts = [reply.context, pageReply.context].filter(Boolean);
+    if (parts.length) return { message: { customType: "align52-board", content: parts.join("\n\n"), display: false } };
   });
   pi.on("tool_call", async (event, ctx) => {
     await tell("tool_call", ctx, { tool: event.toolName, input: event.input, cwd: ctx.cwd });
+    if (event.toolName === "bash") {
+      await pages({ event: "tool_call", tool: event.toolName, call: event.toolCallId, input: event.input, cwd: ctx.cwd });
+    }
   });
-  pi.on("tool_result", (event, ctx) =>
-    tell("tool_result", ctx, { tool: event.toolName, input: event.input, isError: event.isError, cwd: ctx.cwd }));
+  pi.on("tool_result", async (event, ctx) => {
+    await tell("tool_result", ctx, { tool: event.toolName, input: event.input, isError: event.isError, cwd: ctx.cwd });
+    if (!event.isError) {
+      await pages({ event: "tool_result", tool: event.toolName, call: event.toolCallId, input: event.input, cwd: ctx.cwd });
+    }
+  });
+  pi.on("agent_before_settle", async (event) => {
+    if (pageContinued) return;
+    const reply = await pages({ event: "agent_before_settle", aborted: event.aborted });
+    if (reply.context) {
+      pageContinued = true;
+      return { entries: [...event.entries, { type: "custom_message", customType: "align52-pages", content: reply.context, display: false }], continue: true };
+    }
+  });
   pi.on("ui_prompt_start", (event, ctx) => tell("ui_prompt_start", ctx, { kind: event.kind, title: event.title }));
   pi.on("ui_prompt_end", (_event, ctx) => tell("ui_prompt_end", ctx));
   // The last thing it said in this run, and how that ended.
@@ -134,21 +182,15 @@ export default function (pi) {
 }
 "#;
 
-/// The dialog an extension shows and waits on, as a question answered in
-/// the terminal: the payload has its title and kind, not its options.
+/// The dialog an extension shows and waits on in Pi's terminal.
 fn dialog(request: String, p: &Payload) -> Ask {
     Ask {
         request,
-        kind: match p.str("kind") {
-            Some("confirm") => QuestionKind::Confirm,
-            _ => QuestionKind::Text,
-        },
         prompt: fit(
             p.str("title")
                 .unwrap_or("Pi is waiting for you in its terminal"),
             2000,
         ),
-        detail: None,
         source: None,
     }
 }
@@ -178,14 +220,10 @@ impl Agent for Pi {
         "pi"
     }
 
-    /// It asks for no approval, so none is heard. What an extension of the
-    /// person's asks in a dialog is shown, and answered in its terminal.
     fn caps(&self) -> Caps {
         Caps {
             events: true,
             resume: true,
-            permissions: None,
-            questions: Some(ReplyVia::Terminal),
         }
     }
 
@@ -211,6 +249,13 @@ impl Agent for Pi {
                 .into_iter()
                 .flat_map(|m| ["--model".into(), m.into()]),
         );
+        if run.resume.is_none() {
+            argv.extend(
+                run.effort
+                    .into_iter()
+                    .flat_map(|e| ["--thinking".into(), e.into()]),
+            );
+        }
         let attached = self.attach(run.hook, run.home).into_iter();
         argv.extend(attached.map(|a| a.to_string_lossy().into_owned()));
         // Leave the project trust prompt to Pi unless the person opted in.
@@ -228,8 +273,18 @@ impl Agent for Pi {
             true => format!(" {told}"),
             false => told,
         };
-        argv.push(told);
+        if !told.is_empty() {
+            argv.push(told);
+        }
         argv
+    }
+
+    fn launch_environment(&self, run: &Run) -> Vec<(&'static str, String)> {
+        let mut env = self.environment(run.hook, run.home);
+        if run.told(self).starts_with(['@', '-']) {
+            env.push(("ALIGN52_PI_ESCAPED_PROMPT", "1".into()));
+        }
+        env
     }
 
     fn resume_argv(&self, handle: &str, model: Option<&str>) -> Option<Vec<String>> {
@@ -247,7 +302,7 @@ impl Agent for Pi {
 
     fn files(&self, exe: &Path) -> Vec<(&'static str, String)> {
         let exe = Value::from(exe.to_string_lossy()).to_string();
-        vec![(FILE, EXTENSION.replace("EXE", &exe))]
+        vec![(FILE, EXTENSION.replace("__ALIGN52_EXE__", &exe))]
     }
 
     /// The person's words after a rule, as Codex is told them.
@@ -283,7 +338,7 @@ impl Agent for Pi {
     fn prompts(&self) -> &'static [Prompt] {
         &[
             // A folder with a `.pi` of its own that it was not told to
-            // trust: a run the core starts is told, one typed by hand asks.
+            // trust. An explicit project option can opt in to its resources.
             Prompt {
                 shows: "Trust project folder?",
                 asks: "Pi is asking whether to trust this folder",
@@ -350,7 +405,7 @@ impl Agent for Pi {
             "ui_prompt_start" => Event::Question {
                 question: dialog(id.clone(), &p),
             },
-            "ui_prompt_end" => Event::Continued { request: None },
+            "ui_prompt_end" => Event::Continued,
             "agent_settled" => match p.str("stop") {
                 _ if p.get("aborted") == Some(&Value::Bool(true)) => Event::TurnInterrupted,
                 Some("aborted") => Event::TurnInterrupted,
@@ -366,10 +421,5 @@ impl Agent for Pi {
             _ => return Ok(None),
         };
         Ok(Some(said(id, false, p.str("session"), event)))
-    }
-
-    /// Nothing it asks is answered through a hook.
-    fn reply(&self, _: &[String], _: &[u8], _: &Answer) -> Option<String> {
-        None
     }
 }

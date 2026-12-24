@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ProjectRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub target: Option<String>,
     /// “Record”. Inverse data for an atomic write, absent on legacy or informational rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
@@ -102,24 +105,6 @@ pub struct PlanUsage {
     pub resets: Option<Time>,
 }
 
-/// “Settings › Models”: the existing sign-in and local-server calls own
-/// their connection details. Only the person's choices below are writable.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct ModelSettings {
-    pub chatgpt: Option<ChatGpt>,
-    pub local: Option<OwnModel>,
-    pub choices: ModelChoices,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct ModelChoices {
-    pub agents_model: Option<String>,
-    /// Eligible agents are enabled initially. These ids were switched off.
-    pub disabled_agents: Vec<String>,
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -156,15 +141,102 @@ impl ProjectSettings {
 }
 
 /// No `set` reads the values. A write returns the values the core kept.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable))]
-pub struct SettingsValues<T> {
-    pub set: Option<T>,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable))]
 pub struct ProjectOptions {
     pub project_id: ProjectId,
     pub set: Option<ProjectSettings>,
+}
+
+/// Each folder keeps its own launch and preview choices.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable))]
+pub struct FolderSettings {
+    pub isolate: Isolate,
+    pub dev_command: Option<String>,
+    pub preview_address: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable))]
+pub struct FolderOptions {
+    pub project_id: ProjectId,
+    pub set: Option<FolderSettings>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct FolderInfo {
+    pub settings: FolderSettings,
+    pub branch: Option<String>,
+    /// Unknown when there is no local upstream reference. Never fetch to fill these.
+    pub ahead: Option<u32>,
+    pub behind: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct SharedSettings {
+    pub board_level: BoardLevel,
+    pub sandbox_network: SandboxNetwork,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(optional_fields = nullable))]
+pub struct SharedOptions {
+    pub project_id: ProjectId,
+    pub set: Option<SharedSettings>,
+}
+
+/// Host-only request on a machine's authenticated link. With neither action, probe
+/// the machine without creating a checkout or starting a container.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct PlaceSandbox {
+    pub start: Option<StartPlaceSandbox>,
+    pub manage: Option<ManagePlaceSandbox>,
+}
+/// The parent service owns every resource. The child service only runs work.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ManagePlaceSandbox {
+    #[cfg_attr(test, ts(type = "string"))]
+    pub id: Uuid,
+    pub project_id: ProjectId,
+    pub action: PlaceSandboxAction,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PlaceSandboxAction {
+    Read,
+    Title { title: String },
+    End { title: Option<String> },
+    CancelSignIn,
+    Diff { path: Option<String>, offset: u32 },
+    Settle { keep: bool },
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct StartPlaceSandbox {
+    #[cfg_attr(test, ts(type = "string"))]
+    pub id: Uuid,
+    pub agent: Option<String>,
+    pub project_id: ProjectId,
+    pub source: Option<ProjectId>,
+    pub image: String,
+    pub network: SandboxNetwork,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct PlaceRuntime {
+    pub runtime: Option<String>,
+    /// Whether that runtime answers: one that is installed may be stopped. Absent from an older
+    /// machine, and where nothing was asked of it.
+    pub running: Option<bool>,
+    pub container: Option<String>,
+    /// The same summary or review the host supplies for a local sandbox.
+    #[cfg_attr(test, ts(type = "unknown"))]
+    pub result: serde_json::Value,
 }

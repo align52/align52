@@ -13,9 +13,6 @@ export interface NoteLine {
   gap: 0 | 2 | 10;
 }
 
-/** Lines a note shows whole at rest; a longer note shows this many with the last one fading. */
-export const REST_LINES = 14;
-
 const MARKER = /^(- |\[ \] |\[[xX]\] )/;
 
 function kindOf(marker: string): NoteLineKind {
@@ -110,43 +107,4 @@ export function joinForward(text: string, offset: number): NoteEdit | undefined 
   if (next === undefined || offset !== next - 1) return;
   const marker = noteLines(text)[line + 1]!.marker;
   return {text:text.slice(0, offset) + text.slice(next + marker.length), caret:offset};
-}
-
-/** Given the note's visual line boxes from the top of its text, the height to show at rest, or none to show it whole. */
-export function restCap(lines: readonly {top: number; bottom: number}[], max = REST_LINES): number | undefined {
-  const rows: {top: number; bottom: number}[] = [];
-  for (const box of [...lines].sort((a, b) => a.top - b.top)) {
-    const last = rows.at(-1);
-    if (last && box.top < last.bottom - 2) last.bottom = Math.max(last.bottom, box.bottom);
-    else rows.push({...box});
-  }
-  return rows.length > max ? rows[max - 1]!.bottom : undefined;
-}
-
-/** A straight line from a note to the tile of the element it is on, drawn from the note's side. */
-export type NoteTie = {x: number; y: number; length: number; angle: number; end: boolean};
-
-/** The tie from a note to the element it is on: a straight line between the two boxes. A piece's tie ends inside the
- *  page's tile in a small square. */
-export function noteTie(note: {x: number; y: number; w: number; h: number}, tile: {x: number; y: number; w: number; h: number},
-  piece: boolean): NoteTie | undefined {
-  const into = piece ? 18 : 0, y = note.y + 24;
-  if (y >= tile.y && y <= tile.y + tile.h) {
-    if (note.x >= tile.x + tile.w) return {x:note.x, y, length:note.x - tile.x - tile.w + into, angle:Math.PI, end:piece};
-    if (note.x + note.w <= tile.x) {
-      const x = note.x + note.w;
-      return {x, y, length:tile.x + into - x, angle:0, end:piece};
-    }
-  }
-  const a = {x:note.x + note.w / 2, y:note.y + note.h / 2}, b = {x:tile.x + tile.w / 2, y:tile.y + tile.h / 2};
-  const dx = b.x - a.x, dy = b.y - a.y;
-  const exit = (box: {w: number; h: number}) => {
-    const tx = dx ? box.w / 2 / Math.abs(dx) : Infinity, ty = dy ? box.h / 2 / Math.abs(dy) : Infinity;
-    return Math.min(tx, ty);
-  };
-  const from = exit(note), to = 1 - exit(tile);
-  if (to <= from) return;
-  const length = Math.hypot(dx, dy);
-  const extra = into / (length || 1);
-  return {x:a.x + dx * from, y:a.y + dy * from, length:length * (to + extra - from), angle:Math.atan2(dy, dx), end:piece};
 }

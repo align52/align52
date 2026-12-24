@@ -9,22 +9,19 @@ pub enum Shows {
     /// There is no window.
     #[default]
     Closed,
-    /// A workspace's panes: the sessions whose terminals are shown, each with its strip.
+    /// A workspace's panes: the sessions whose terminals are shown.
     Terminals(Vec<String>),
     /// Anything else: Settings, another sheet, Earlier.
     Elsewhere,
 }
 
-/// The question the answer keys act on (`glance`), as far as the rule needs it.
+/// The waiting question (`glance`), as far as the rule needs it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Asks {
+    pub target: Option<align52_proto::Uuid>,
     pub id: String,
-    /// The session whose terminal it is asked in; none for the router's question.
+    /// The session whose terminal it is asked in; none for an unattached question.
     pub session: Option<String>,
-    /// Only its terminal can answer it: a trust or sign-in prompt, or a question the agent asked there.
-    pub terminal: bool,
-    /// A yes-or-no question, which Yes answers.
-    pub confirm: bool,
     pub prompt: String,
 }
 
@@ -39,8 +36,8 @@ pub struct Situation {
 /// Where a waiting question is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
-    /// In the strip under its terminal.
-    Strip,
+    /// Shown in a visible terminal pane (attention ring on the pane's edge).
+    Pane,
     /// A quiet line at the window's top that leads to it.
     Line,
     /// In the status menu.
@@ -50,7 +47,7 @@ pub enum Place {
 impl Place {
     pub fn word(self) -> &'static str {
         match self {
-            Place::Strip => "strip",
+            Place::Pane => "pane",
             Place::Line => "line",
             Place::Icon => "icon",
         }
@@ -63,10 +60,6 @@ pub enum Key {
     Capture,
     /// ⌃⌥J: the waiting question.
     Answer,
-    /// ⌃⌥Y.
-    Yes,
-    /// ⌃⌥N.
-    No,
 }
 
 /// What a key does.
@@ -76,8 +69,6 @@ pub enum Goes {
     NewTask,
     /// The window comes forward at the question: its terminal, or Home for the router's.
     Question(String),
-    /// The core answers as the person said: `answer.affirm` or `answer.deny`.
-    Core(&'static str),
     Nothing,
 }
 
@@ -87,7 +78,7 @@ impl Situation {
         let q = self.question.as_ref()?;
         Some(match &self.shows {
             _ if !self.front => Place::Icon,
-            Shows::Terminals(shown) if q.session.as_ref().is_some_and(|s| shown.contains(s)) => Place::Strip,
+            Shows::Terminals(shown) if q.session.as_ref().is_some_and(|s| shown.contains(s)) => Place::Pane,
             _ => Place::Line,
         })
     }
@@ -101,15 +92,6 @@ impl Situation {
         match key {
             Key::Capture => Goes::NewTask,
             Key::Answer => ask(),
-            Key::Yes => match &self.question {
-                Some(q) if !q.terminal && q.confirm => Goes::Core("answer.affirm"),
-                // Yes does not answer a question with choices or words: the keys bring the person to it instead.
-                _ => ask(),
-            },
-            Key::No => match &self.question {
-                Some(q) if !q.terminal => Goes::Core("answer.deny"),
-                _ => ask(),
-            },
         }
     }
 }
@@ -203,6 +185,7 @@ pub use front as status_front;
 /// What the workspace is told: where Align52 is, the window it is in (`window`), and where the waiting question is.
 fn verdict(s: &Situation) -> Value {
     json!({"do": "where", "front": s.front, "window": last(),
+        "target": s.question.as_ref().and_then(|q| q.target),
         "place": s.question().map(Place::word), "question": s.question.as_ref().map(|q| q.id.clone())})
 }
 
@@ -285,7 +268,7 @@ pub fn tell(app: &AppHandle, front: Option<bool>) {
 
 /// `tell` on the state. The rule speaks of the window that has the keyboard, which the system never gives in a check's
 /// run: where none has had it, the window the check says is in front is the main one, so that what the rule says of a
-/// question follows what that window shows (the strip under its terminal or the title bar) as it does for a person.
+/// question follows what that window shows (the pane's attention ring or the title bar) as it does for a person.
 fn tell_in(st: &mut State, front: Option<bool>) {
     st.told = front;
     if front == Some(true) && st.last.is_empty() {
@@ -398,21 +381,27 @@ mod tests {
             front: false,
             shows: Shows::Elsewhere,
             question: Some(Asks {
+                target: None,
                 id: "q".into(),
                 session: Some("s".into()),
-                confirm: true,
-                terminal: false,
                 prompt: "A question?".into(),
             }),
         };
         assert_eq!(state.question(), Some(Place::Icon));
         assert_eq!(state.key(Key::Capture), Goes::NewTask);
         assert_eq!(state.key(Key::Answer), Goes::Question("q".into()));
-        assert_eq!(state.key(Key::Yes), Goes::Core("answer.affirm"));
         state.front = true;
         assert_eq!(state.question(), Some(Place::Line));
         state.shows = Shows::Terminals(vec!["s".into()]);
-        assert_eq!(state.question(), Some(Place::Strip));
+        assert_eq!(state.question(), Some(Place::Pane));
+        let remote = align52_proto::Uuid::new_v4();
+        let scoped = format!("{remote}/s");
+        let question = state.question.as_mut().unwrap();
+        question.target = Some(remote);
+        question.session = Some(scoped.clone());
+        assert_eq!(state.question(), Some(Place::Line));
+        state.shows = Shows::Terminals(vec![scoped]);
+        assert_eq!(state.question(), Some(Place::Pane));
         state.question = None;
         assert_eq!(state.question(), None);
     }

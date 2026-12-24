@@ -26,13 +26,12 @@ use sha2::{Digest, Sha256};
 // Short names keep each row of the table on one line: E an event, A what an
 // agent said, P a thought's phase, S a session's state, Q a question's state.
 use align52_proto::{
-    Answer, AttemptId, Capture, CardId, Changes, Code, DeviceId, Event as A, Evidence, Isolate,
-    MAX_OPEN_QUESTIONS, MAX_PREVIEWS, MAX_SESSION_QUESTIONS, Mode, Offset, Outcome, Phase as P,
-    Placed, Preview, PreviewBy, PreviewId, PreviewKind, Project, ProjectId, ProjectKind, Question,
-    QuestionId, QuestionKind, QuestionSource, QuestionState as Q, Reason, ReplyVia, Response,
-    ResultKind, Rev, Routing, Secret, Session, SessionId, SessionState as S, Source, Status,
-    Terminal, TerminalId, TerminalKind, TerminalState, Thought, ThoughtId, Time, TurnResult,
-    Workdir,
+    AttemptId, Capture, CardId, Changes, Code, Event as A, Evidence, Isolate, MAX_OPEN_QUESTIONS,
+    MAX_PREVIEWS, MAX_SESSION_QUESTIONS, Mode, Offset, Outcome, Phase as P, Placed, Preview,
+    PreviewBy, PreviewId, PreviewKind, Project, ProjectId, ProjectKind, Question, QuestionSource,
+    QuestionState as Q, Reason, ResultKind, Rev, Routing, Secret, Session, SessionId,
+    SessionState as S, Source, Status, Terminal, TerminalId, TerminalKind, TerminalState, Thought,
+    ThoughtId, Time, TurnResult, Workdir,
 };
 
 use crate::store::{self, Attempt, AttemptKind, AttemptOutcome, Hash, Tx};
@@ -125,21 +124,8 @@ pub enum Event {
         agent: String,
         cwd: String,
     },
-    /// An agent's question opens, or a withdrawn one reopens because its
-    /// waiter came back. The caller has matched the request key (design §6).
+    /// An agent's question opens in its terminal.
     Ask { question: Question, key: String },
-    /// A device answers a question.
-    Answer {
-        question: QuestionId,
-        response: Response,
-        by: Option<DeviceId>,
-    },
-    /// The asker withdraws its question.
-    Withdraw { question: QuestionId },
-    /// The asker had the answer but could not give it to its agent (its
-    /// form takes nothing of that kind): a task whose words were that
-    /// answer is not done.
-    Undelivered { question: QuestionId },
 }
 
 /// A `session.event` with what the guards need: who sent it and for which turn.
@@ -232,8 +218,6 @@ pub enum Effect {
     /// A thought was taken back from a project whose folder may have been
     /// made for it: that folder goes while empty (`effects::unmake`).
     Unmake(ProjectId),
-    /// A waited question was answered: its stored answer is the waiter's reply.
-    Answer(QuestionId),
     /// A line for the session's memory-only activity.
     Activity { session: SessionId, text: String },
     /// The attempt was made before: reply with its first outcome, or wait
@@ -251,8 +235,9 @@ pub struct Launch {
     pub project: ProjectId,
     pub cwd: String,
     pub agent: String,
-    pub local_server: Option<String>,
     pub model: Option<String>,
+    pub effort: Option<String>,
+    pub sheet_prompt: bool,
     /// What the run is told: the thought's brief, or its text.
     pub prompt: String,
     /// The person's own words, when `prompt` is a brief that says them
@@ -513,7 +498,6 @@ impl Machine<'_, '_> {
             (E::Capture { capture, agent }, _, None, ..) => {
                 self.capture(capture, agent, some(attempt)?)
             }
-            (E::Undelivered { .. }, ..) => Ok(()),
             (E::Capture { .. }, _, Some(_), ..) => Err(Error::Conflict(
                 "this task's id was used for another capture",
             )),
@@ -586,7 +570,7 @@ impl Machine<'_, '_> {
             // often as that state comes. The turn goes on, and what it asked
             // in its terminal was answered there.
             (_, Some(A::TurnStarted { prompt: None }), _, Some(S::Working), _) => {
-                self.continued(some(session)?, None)
+                self.continued(some(session)?)
             }
             // turn_started while a turn is open: the person interrupted it in
             // the terminal and the agent did not say so, as an agent with no
@@ -618,27 +602,12 @@ impl Machine<'_, '_> {
             {
                 self.open(q, key)
             }
-            // Its waiter came back while the turn it was asked in is alive.
-            (E::Ask { .. }, _, _, Some(S::Working), Some(Q::Withdrawn))
-                if question.as_ref().is_some_and(|q| this_turn(q, &session)) =>
-            {
-                self.reopen(some(question)?)
-            }
             (E::Ask { .. }, .., Some(Q::Withdrawn)) => Err(Error::Gone),
             (E::Ask { .. }, .., Some(Q::Open | Q::Answered)) => {
                 Err(Error::Ignored(Ignored::Repeat))
             }
-            // a question is answered or withdrawn: unchanged.
-            (E::Answer { response, by, .. }, .., Some(Q::Open)) => {
-                self.answer(some(question)?, response, by)
-            }
-            (E::Answer { .. }, .., Some(_)) => Err(Error::Gone),
-            (E::Withdraw { .. }, .., Some(Q::Open)) => self.withdraw(some(question)?),
-            (E::Withdraw { .. }, .., Some(Q::Withdrawn)) => Err(Error::Ignored(Ignored::Repeat)),
-            // continued: the turn's terminal-only questions close as answered in the terminal.
-            (_, Some(A::Continued { request }), _, Some(S::Working), _) => {
-                self.continued(some(session)?, request)
-            }
+            // continued: the turn's questions close as answered in the terminal.
+            (_, Some(A::Continued), _, Some(S::Working), _) => self.continued(some(session)?),
             // turn_finished: → done with its result; turn_failed, turn_interrupted:
             // → failed. The turn's open questions are withdrawn; the session is idle.
             (_, Some(A::TurnFinished { answer }), _, Some(S::Working), _) => {
@@ -823,22 +792,6 @@ impl Machine<'_, '_> {
                 s.question = self.tx.question(question.id)?;
                 self.around(&mut s, question.thought_id, question.session_id)?;
             }
-            Event::Answer { question, .. } | Event::Withdraw { question } => {
-                let q = self.tx.question(*question)?.ok_or(Error::Gone)?;
-                self.around(&mut s, q.thought_id, q.session_id)?;
-                s.question = Some(q);
-            }
-            // The question that offered to answer it with a task's words.
-            Event::Undelivered { question } => {
-                let Some(q) = self.tx.answering(*question)? else {
-                    return Ok(None);
-                };
-                s.thought = match q.thought_id {
-                    Some(t) => self.tx.thought(t)?,
-                    None => None,
-                };
-                s.question = Some(q);
-            }
         }
         Ok(Some(s))
     }
@@ -931,8 +884,8 @@ impl Machine<'_, '_> {
             // Saved for later by the person: nobody is asked about a note.
             placed: (mode == Mode::Note).then_some(Placed::Kept),
             agent: Some(agent),
-            local_server: c.local_server,
             model: c.model,
+            effort: c.effort,
             workdir: None,
             hold_until: None,
             read: false,
@@ -1001,9 +954,10 @@ impl Machine<'_, '_> {
                     folder: card.folder.clone(),
                     kind: ProjectKind::Folder,
                     color: String::new(),
-                    aliases: Vec::new(),
                     git: card.why.contains(&Evidence::Git),
                     isolate: card.isolate,
+                    sandbox_images: Vec::new(),
+                    sandbox_network: None,
                     open: true,
                     available: true,
                 };
@@ -1034,7 +988,7 @@ impl Machine<'_, '_> {
         if let Some(s) = &session {
             t.agent = Some(s.agent.clone());
             t.model = s.model.clone();
-            t.local_server = s.local_server.clone();
+            t.effort = None;
         }
         t.session_id = session.map(|s| s.id);
         t.placed = Some(Placed::Picked);
@@ -1103,10 +1057,8 @@ impl Machine<'_, '_> {
             // A resume keeps its conversation's model: not every agent's
             // tool does that by itself.
             let kept = target.as_ref().and_then(|s| s.model.clone());
-            let local_server = target
-                .as_ref()
-                .map_or_else(|| t.local_server.clone(), |s| s.local_server.clone());
             let model = kept.or_else(|| t.model.clone());
+            let effort = target.is_none().then(|| t.effort.clone()).flatten();
             // A new run is named by the title a model gave the work.
             let title = t.route.as_ref().and_then(|r| r.title.clone());
             let generated = (t.source == Source::Generated)
@@ -1126,7 +1078,6 @@ impl Machine<'_, '_> {
                 resume: None,
                 named_at: title.as_ref().map(|_| self.now),
                 name: title,
-                local_server: local_server.clone(),
                 model: model.clone(),
                 cwd,
                 exit: None,
@@ -1134,6 +1085,7 @@ impl Machine<'_, '_> {
                 lost: false,
 
                 activity: Vec::new(),
+                sandbox_ask: None,
             };
             self.tx.insert_session(&session)?;
             t.session_id = Some(session.id);
@@ -1144,8 +1096,9 @@ impl Machine<'_, '_> {
                 project,
                 cwd: session.cwd,
                 agent,
-                local_server,
                 model,
+                effort,
+                sheet_prompt: t.source == Source::Sheet && target.is_none() && !empty_task(&t),
                 prompt: if generated.is_some() {
                     t.text.clone()
                 } else {
@@ -1201,14 +1154,7 @@ impl Machine<'_, '_> {
                     return Ok(Some(GONE));
                 }
             }
-            let waiting = self
-                .tx
-                .open_questions()?
-                .into_iter()
-                .any(|q| q.session_id == Some(id) && q.source == QuestionSource::Agent);
-            return Ok(
-                waiting.then_some("Answer the session’s question before sending another task.")
-            );
+            return Ok(None);
         }
         let available = match (t.project_id, t.card_id) {
             (Some(id), _) => self.tx.project(id)?.is_some_and(|p| p.open && p.available),
@@ -1249,9 +1195,8 @@ impl Machine<'_, '_> {
                 terminal: Some(terminal),
             });
         } else if s.state == S::Starting && thought.as_ref().is_some_and(empty_task) {
-            // A session launched without a task text waits at its prompt once
-            // its process runs in the terminal.
-            s.state = S::Idle;
+            // Process attachment completes the empty capture. The agent's
+            // own startup event moves the session to idle.
             s.thought_id = None;
             if let Some(mut t) = thought {
                 t.phase = P::Done;
@@ -1398,7 +1343,6 @@ impl Machine<'_, '_> {
             resume: None,
             name: None,
             named_at: None,
-            local_server: None,
             model: None,
             cwd,
             exit: None,
@@ -1406,15 +1350,34 @@ impl Machine<'_, '_> {
             lost: false,
 
             activity: Vec::new(),
+            sandbox_ask: None,
         };
         Ok(self.tx.insert_session(&session)?)
     }
 
     fn ready(&mut self, mut s: Session) -> Result<()> {
-        self.went_on(&s)?;
-
+        self.close_startup_dialogs(&s, Q::Answered)?;
         s.state = S::Idle;
         Ok(self.tx.update_session(&s)?)
+    }
+
+    /// Only dialogs observed by the core follow the screen. A provider's own
+    /// question stays open until its corresponding completion event.
+    fn close_startup_dialogs(&mut self, s: &Session, to: Q) -> Result<()> {
+        let mut startup = BTreeSet::new();
+        for q in self.tx.open_questions()? {
+            if q.session_id == Some(s.id) && q.turn == Some(s.turn) {
+                let key = format!("hook {} {} shown {}", s.id.uuid(), s.turn, q.prompt);
+                if self
+                    .tx
+                    .question_by_request(&key)?
+                    .is_some_and(|shown| shown.id == q.id)
+                {
+                    startup.insert(q.id);
+                }
+            }
+        }
+        self.close(|q| startup.contains(&q.id), to)
     }
 
     /// The agent went on from what it showed in its terminal before it was
@@ -1422,11 +1385,7 @@ impl Machine<'_, '_> {
     fn went_on(&mut self, s: &Session) -> Result<()> {
         let (id, turn) = (s.id, s.turn);
         self.close(
-            |q| {
-                q.session_id == Some(id)
-                    && q.turn == Some(turn)
-                    && q.reply_via == ReplyVia::Terminal
-            },
+            |q| q.session_id == Some(id) && q.turn == Some(turn),
             Q::Answered,
         )
     }
@@ -1517,8 +1476,8 @@ impl Machine<'_, '_> {
             route: None,
             placed: Some(Placed::Picked),
             agent: Some(s.agent.clone()),
-            local_server: s.local_server.clone(),
             model: s.model.clone(),
+            effort: None,
             workdir: None,
             hold_until: None,
             read: false,
@@ -1529,6 +1488,11 @@ impl Machine<'_, '_> {
     }
 
     fn activity(&mut self, s: Session, text: String) -> Result<()> {
+        // Any next tool call means the agent has moved on from an earlier
+        // prompt or dialog that had no dedicated completion hook.
+        if s.state == S::Working {
+            self.continued(s.clone())?;
+        }
         self.effects.push(Effect::Activity {
             session: s.id,
             text,
@@ -1540,7 +1504,7 @@ impl Machine<'_, '_> {
         self.room(&q)?;
         let q = Question {
             state: Q::Open,
-            answer: None,
+            answered: None,
             ..q
         };
         self.tx.insert_question(&q, &key)?;
@@ -1552,20 +1516,24 @@ impl Machine<'_, '_> {
     fn shown(&mut self, s: Session, prompt: String) -> Result<()> {
         let ask = align52_proto::Ask {
             request: format!("shown {prompt}"),
-            kind: QuestionKind::Confirm,
             prompt,
-            detail: None,
             source: None,
         };
         let (question, key) = self.in_terminal(&s, ask)?;
-        if self.tx.question_by_request(&key)?.is_some() {
+        let earlier = self.tx.question_by_request(&key)?;
+        if earlier.as_ref().is_some_and(|q| q.state != Q::Withdrawn) {
             return Err(Error::Ignored(Ignored::Repeat));
+        }
+        self.close_startup_dialogs(&s, Q::Withdrawn)?;
+        if let Some(q) = earlier {
+            self.tx.set_question_state(q.id, Q::Open, None)?;
+            return self.refresh(q.thought_id);
         }
         self.open(question, key)
     }
 
-    /// A terminal-only question (design §6), keyed by the session, its turn
-    /// and the agent's own id for the call.
+    /// A question noticed in the agent's terminal (design §6), keyed by the
+    /// session, its turn and the agent's own id for the call.
     fn hook(&mut self, s: Session, ask: align52_proto::Ask) -> Result<()> {
         let (question, key) = self.in_terminal(&s, ask)?;
         self.apply(E::Ask { question, key })
@@ -1584,24 +1552,11 @@ impl Machine<'_, '_> {
             session_id: Some(s.id),
             turn: Some(s.turn),
             source: ask.source.unwrap_or(QuestionSource::Agent),
-            kind: ask.kind,
-            places: None,
-            notes: None,
             prompt: ask.prompt,
-            detail: ask.detail,
-            reply_via: ReplyVia::Terminal,
             state: Q::Open,
-            answer: None,
-            create: None,
-            answers: None,
+            answered: None,
         };
         Ok((question, key))
-    }
-
-    fn reopen(&mut self, q: Question) -> Result<()> {
-        self.room(&q)?;
-        self.tx.set_question_state(q.id, Q::Open)?;
-        self.refresh(q.thought_id)
     }
 
     /// Open questions are bounded per session and in all (design §6): beyond
@@ -1619,61 +1574,14 @@ impl Machine<'_, '_> {
         Ok(())
     }
 
-    fn answer(&mut self, q: Question, response: Response, device: Option<DeviceId>) -> Result<()> {
-        fits(&q, &response)?;
-        self.store_answer(q.id, response, device)?;
-        if q.reply_via == ReplyVia::Core {
-            self.effects.push(Effect::Answer(q.id));
-        }
-        self.refresh(q.thought_id)
-    }
-
-    fn store_answer(
-        &mut self,
-        question: QuestionId,
-        response: Response,
-        device: Option<DeviceId>,
-    ) -> Result<()> {
-        self.tx.insert_answer(
-            question,
-            &Answer {
-                response,
-                device_id: device,
-                created: self.now,
-                delivered: None,
-            },
-        )?;
-        Ok(self.tx.set_question_state(question, Q::Answered)?)
-    }
-
-    fn withdraw(&mut self, q: Question) -> Result<()> {
-        self.tx.set_question_state(q.id, Q::Withdrawn)?;
-        self.refresh(q.thought_id)
-    }
-
-    /// The agent went on: the turn's terminal-only questions were answered
-    /// in the terminal, and so was the waited question `request` names, if
-    /// it is still open; its waiter gets that answer.
-    fn continued(&mut self, s: Session, request: Option<String>) -> Result<()> {
+    /// The agent went on: the turn's open questions were answered in the
+    /// terminal.
+    fn continued(&mut self, s: Session) -> Result<()> {
         let (id, turn) = (s.id, s.turn);
-        let waited = match request {
-            Some(request) => self.tx.question_by_request(&ask_key(id, &request))?,
-            None => None,
-        };
-        let waited = waited.filter(|q| {
-            q.state == Q::Open && q.reply_via == ReplyVia::Core && q.turn == Some(turn)
-        });
-        let waited = waited.map(|q| q.id);
         self.close(
-            |q| {
-                q.session_id == Some(id)
-                    && q.turn == Some(turn)
-                    && (q.reply_via == ReplyVia::Terminal || Some(q.id) == waited)
-            },
+            |q| q.session_id == Some(id) && q.turn == Some(turn),
             Q::Answered,
-        )?;
-        self.effects.extend(waited.map(Effect::Answer));
-        Ok(())
+        )
     }
 
     fn end_turn(&mut self, mut s: Session, thought: Option<Thought>, ending: Ending) -> Result<()> {
@@ -2019,19 +1927,9 @@ impl Machine<'_, '_> {
     /// person answering in the agent's terminal.
     fn close(&mut self, which: impl Fn(&Question) -> bool, to: Q) -> Result<()> {
         let mut thoughts = BTreeSet::new();
+        let answered = (to == Q::Answered).then_some(self.now);
         for q in self.tx.open_questions()?.into_iter().filter(|q| which(q)) {
-            if to == Q::Answered {
-                self.tx.insert_answer(
-                    q.id,
-                    &Answer {
-                        response: Response::Terminal,
-                        device_id: None,
-                        created: self.now,
-                        delivered: None,
-                    },
-                )?;
-            }
-            self.tx.set_question_state(q.id, to)?;
+            self.tx.set_question_state(q.id, to, answered)?;
             thoughts.extend(q.thought_id);
         }
         for id in thoughts {
@@ -2378,54 +2276,12 @@ fn pending(thought: &Option<Thought>) -> bool {
         .is_some_and(|w| w.changes == Changes::Pending)
 }
 
-/// Whether an answer from a device fits its question: affirm only a confirm,
-/// a choice only one of the question's own, deny and text any of them. A
-/// question asked in the agent's terminal is answered there, which the core
-/// records itself as `terminal` (design §6).
-fn fits(q: &Question, response: &Response) -> Result<()> {
-    if q.reply_via == ReplyVia::Terminal {
-        return Err(Error::Invalid("this question is answered in its terminal"));
-    }
-    match (&q.kind, response) {
-        (_, Response::Deny | Response::Text { .. }) | (QuestionKind::Confirm, Response::Affirm) => {
-            Ok(())
-        }
-        (QuestionKind::Choice { choices }, Response::Choice { choice })
-            if (*choice as usize) < choices.len() =>
-        {
-            Ok(())
-        }
-        _ => Err(Error::Invalid("the answer does not fit the question")),
-    }
-}
-
-/// The key of a question a session's agent asks through the core with
-/// `session.hook_prompt`: its `request`, kept per session (design §6).
-pub fn ask_key(session: SessionId, request: &str) -> String {
-    format!("ask {} {request}", session.uuid())
-}
-
 /// Whether an ask brings the question its key already names: the same asker
 /// and the same content. Its thought and turn are the asker's current ones,
 /// so they are not compared.
 fn same_ask(q: &Question, stored: Option<&Question>) -> bool {
-    stored.is_some_and(|s| {
-        (
-            s.session_id,
-            s.source,
-            &s.kind,
-            &s.prompt,
-            &s.detail,
-            s.reply_via,
-        ) == (
-            q.session_id,
-            q.source,
-            &q.kind,
-            &q.prompt,
-            &q.detail,
-            q.reply_via,
-        )
-    })
+    stored
+        .is_some_and(|s| (s.session_id, s.source, &s.prompt) == (q.session_id, q.source, &q.prompt))
 }
 
 fn this_turn(q: &Question, session: &Option<Session>) -> bool {

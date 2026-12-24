@@ -28,7 +28,7 @@ const DIAGRAM_CSS = `
 }
 `;
 
-/** Node ids are the source selectors. Reserve every natural slug before assigning aliases. */
+/** Node ids are the source selectors. Reserve every natural slug before assigning alternate ids. */
 export function diagramPieces(ids: Iterable<string>): Piece[] {
   const unique = [...new Set(ids)];
   const reserved = new Set(unique.map(slug));

@@ -2,6 +2,7 @@
 """Create private Windows setup media next to the VM. Keep secrets out of argv."""
 import os
 from pathlib import Path
+import re
 import secrets
 import signal
 import subprocess
@@ -12,7 +13,10 @@ os.umask(0o077)
 stage = Path(sys.argv[1]).resolve()
 stage.mkdir(mode=0o700, exist_ok=True)
 source = Path(__file__).resolve().parent
-key = Path.home() / ".ssh/align52-winvm.pub"
+key = Path(os.environ["ALIGN52_VM_PUBLIC_KEY"])
+computer = os.environ["ALIGN52_VM_NAME"]
+if not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,14}", computer):
+    sys.exit("Invalid Windows computer name")
 service = "Align52 Windows VM local administrator"
 lookup = ["security", "find-generic-password", "-a", "align52", "-s", service, "-w"]
 result = subprocess.run(lookup, capture_output=True)
@@ -37,7 +41,7 @@ for signum in (signal.SIGHUP, signal.SIGTERM):
     signal.signal(signum, interrupted)
 with tempfile.TemporaryDirectory(dir=stage) as tmp:
     seed = Path(tmp)
-    (seed / "autounattend.xml").write_text((source / "autounattend.xml").read_text().replace("__PASSWORD__", escape(password)))
+    (seed / "autounattend.xml").write_text((source / "autounattend.xml").read_text().replace("__PASSWORD__", escape(password)).replace("__COMPUTER_NAME__", computer))
     (seed / "bootstrap.ps1").write_bytes((source / "bootstrap.ps1").read_bytes())
     (seed / "allow-ssh.ps1").write_bytes((source / "allow-ssh.ps1").read_bytes())
     (seed / "client.pub").write_bytes(key.read_bytes())

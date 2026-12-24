@@ -1,6 +1,36 @@
 use super::*;
 use crate::calls::{self, Cx};
 use std::collections::BTreeSet;
+/// Usage can read older lines without the full undo payload.
+#[derive(Clone, serde::Deserialize)]
+pub(crate) struct Activity {
+    #[serde(skip)]
+    pub time: u64,
+    pub when: Option<u64>,
+    pub who: String,
+    pub session: Option<SessionId>,
+    pub terminal: Option<TerminalId>,
+    pub place: String,
+    #[serde(default)]
+    pub tool: String,
+}
+
+pub(super) fn activity(name: &str, raw: &str) -> Option<Activity> {
+    let stem = name.strip_prefix("record/")?.strip_suffix(".jsonl")?;
+    let time = stem.split('-').next()?.parse().ok()?;
+    let mut line: Activity = serde_json::from_str(raw.lines().next()?).ok()?;
+    if matches!(
+        line.who.as_str(),
+        "" | "you" | "helper" | "outside" | "external"
+    ) || line.tool == "Run"
+        || line.place.is_empty()
+    {
+        return None;
+    }
+    line.time = time;
+    Some(line)
+}
+
 pub(crate) enum PageAuthor {
     Person,
     Agent { agent: String },
@@ -16,6 +46,7 @@ pub(crate) fn actor(who: &PageAuthor) -> &str {
 pub(crate) fn line(who: &str, tool: &str, action: &str, thing: &str, place: &str) -> ProjectRecord {
     let when = crate::effects::wall();
     ProjectRecord {
+        target: None,
         blocks: None,
         id: format!("{:016}-{}", when.get(), BoardId::mint().uuid()),
         when,
@@ -78,6 +109,9 @@ impl Plan {
             row.blocks = Some(blocks.clone());
             if let Some(w) = self.writer {
                 row.session = Some(w.session);
+                if let Some(r) = &self.remote_edit {
+                    row.target = Some(r.member.target.to_string());
+                }
                 row.terminal = Some(w.terminal);
             }
             writes.push(replacement(&self.root, &row)?);
@@ -212,6 +246,9 @@ pub(crate) fn flush_runs(core: &mut crate::serve::Core) {
         }
     };
     for pending in pending {
+        if core.boards.runner(pending.project) {
+            continue;
+        }
         let root = Path::new(&pending.folder);
         let row = &pending.line;
         let first = &pending.first;

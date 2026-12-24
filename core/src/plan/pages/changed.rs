@@ -14,7 +14,7 @@ fn inside_git(root: &Path) -> bool {
     root.ancestors().any(|p| p.join(".git").exists())
 }
 
-fn git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
+pub(crate) fn git(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let mut cmd = Command::new("git");
     cmd.current_dir(root)
         .args(["-c", "core.fsmonitor=false"])

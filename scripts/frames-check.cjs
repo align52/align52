@@ -1,12 +1,10 @@
 // Package 23. Drive the controls in the built window. The host picker and
 // microphone use the same disposable fixtures as the other surface checks.
 const assert = require('node:assert/strict');
-const os = require('node:os');
 const path = require('node:path');
 const { chromium, webkit } = require('playwright');
 const { serve, open, workspaceReady, settingsRowsReady } = require('./motion-pages.cjs');
 const { fixture } = require('./craft-scenes.cjs');
-const { microphone } = require('./page-microphone.cjs');
 const { durations, observeSheet } = require('./certain.cjs');
 const root = path.resolve(__dirname,'..');
 async function check(browser, url, record) {
@@ -20,11 +18,13 @@ async function check(browser, url, record) {
   const page = await open(browser,{label:'workspace',records,url,inContext:context,dpr:1});
   page.setDefaultTimeout(0);
   try {
-    await page.locator('.new-project').click();
+    await page.locator('.side').hover();
+    await page.locator('.side-top .side-add').click();
+    await page.locator('.side-add-menu:popover-open [role=menuitem]', { hasText: 'Open a folder' }).click();
     assert.equal(await page.evaluate(() => __fake.picked.length),1);
     assert.equal(await page.getByRole('dialog').count(),0);
     const eng = browser.browserType().name();
-    const T = await durations(page, ['--t-pane-in', '--t-pane-out']);
+    const T = await durations(page, ['--t-settle-short']);
     const sample = () => page.locator('.sheet').evaluate(el => el.getAnimations().map(a => ({
       frames:a.effect.getKeyframes().map(f=>f.transform),time:a.effect.getTiming().duration
     })));
@@ -33,7 +33,7 @@ async function check(browser, url, record) {
       const read = () => {
         for (const el of document.querySelectorAll('.sheet')) {
           for (const a of el.getAnimations()) {
-            window.__sheetAnims.push({ frames: a.effect.getKeyframes().map((f) => f.transform), time: a.effect.getTiming().duration });
+            window.__sheetAnims.push({ frames: a.effect.getKeyframes().map((f) => Number(f.opacity)), scaled: a.effect.getKeyframes().some(f => f.transform), time: a.effect.getTiming().duration });
           }
         }
       };
@@ -48,9 +48,9 @@ async function check(browser, url, record) {
       { check: 'frames', engine: eng, movement: 'settings sheet opens' });
     const openAnims = await page.evaluate(() => window.__stopSheetAnims());
     const sheet = page.getByRole('dialog');
-    // “Package 30”. Prism's popup arrives on the spring in --t-pane-in and leaves in --t-pane-out.
+    // The sheet and its text keep their final bounds throughout the fade.
     assert.deepEqual(openRes.states.map((s) => s.state), ['closed', 'opening', 'open'], 'popup open state sequence');
-    assert(openAnims.some((a) => a.time === T['--t-pane-in'] && a.frames[0]?.includes('scale(0.9)')), 'popup grows from its centre with --t-pane-in: ' + JSON.stringify(openAnims));
+    assert(openAnims.some((a) => a.time === T['--t-settle-short'] && !a.scaled && a.frames[0] === 0 && a.frames[1] === 1), 'popup fades in at final scale: ' + JSON.stringify(openAnims));
     const pos = await sheet.boundingBox();
     const size = await page.evaluate(()=>({w:innerWidth,h:innerHeight}));
     assert(Math.abs(pos.x+pos.width/2-size.w/2)<1);
@@ -63,7 +63,7 @@ async function check(browser, url, record) {
     }, { check: 'frames', engine: eng, movement: 'settings sheet closes' });
     const leaveAnims = await page.evaluate(() => window.__stopSheetAnims());
     assert.deepEqual(closeRes.states.map((s) => s.state), ['open', 'closing', 'closed'], 'popup close state sequence');
-    assert(leaveAnims.some((a) => a.time === T['--t-pane-out'] && a.frames[1]?.includes('.96')), 'popup shrinks back with --t-pane-out: ' + JSON.stringify(leaveAnims));
+    assert(leaveAnims.some((a) => a.time === T['--t-settle-short'] && !a.scaled && a.frames[0] === 1 && a.frames[1] === 0), 'popup fades out at final scale: ' + JSON.stringify(leaveAnims));
     assert(await settingsKey.evaluate(el=>document.activeElement===el), 'Escape returns keyboard focus to Settings');
     if (record) {
       const clip = page.video();
@@ -101,24 +101,9 @@ async function check(browser, url, record) {
   records.prefs.push({id:'speech_by',value:{server:'https://service.test',model:'fixture'},rev:3});
   const background = await open(browser,{label:'workspace',records,url,dpr:1});
   try {
-    await background.evaluate(()=>{__fake.emit({do:'capture-down'});__fake.emit({do:'capture-up'});});
-    await background.waitForFunction(()=>__fake.shown.at==='capture:new-task');
-    if (browser.browserType().name() === 'chromium') {
-      await microphone(background, {hz:440,gain:0.5});
-      await background.reload();
-      await workspaceReady(background);
-      await background.evaluate(project => {
-        localStorage.setItem('align52.lastProject', project);
-        __fake.emit({do:'capture-down'});
-      }, id);
-      await background.waitForFunction(() => __speech.live(), null, { timeout: 0 });
-      await background.waitForFunction(() => { const a = __speech.audio?.(); return !!a && a.frames >= a.rate * 0.15; }, null, { timeout: 0 });
-      await background.evaluate(() => __fake.emit({do:'capture-up'}));
-      await background.waitForFunction(() => !__speech.live(), null, { timeout: 0 });
-      await background.waitForFunction(() => __fake.records.thoughts.some(t => t.source === 'voice'), null, { timeout: 0 });
-      assert.equal(await background.evaluate(() => __fake.shown?.at),undefined);
-      assert.equal(await background.evaluate(() => __fake.records.thoughts.find(t => t.source === 'voice').project_id), id);
-    }
+    await background.evaluate(()=>__fake.emit({do:'focus',at:'capture:new-task'}));
+    await background.locator('.pane.focus .new-composer textarea').waitFor();
+    assert.equal(await background.evaluate(()=>__speech.live()), false);
     assert.deepEqual(background.errors,[]);
   } finally {await background.context().close();}
 }

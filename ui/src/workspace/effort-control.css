@@ -1,0 +1,68 @@
+/* The effort in the composer's foot (effort-control.tsx). --level is the room of the widest usual name; the key (--t)
+   adds its arrow and its sides, and six levels leave every other one 32 px. Empty, the place still holds everything
+   else where it is; only a model name too long for the rest may lie in it. */
+.effort-place { --level:calc(50px * var(--ts)); --t:calc(var(--level) + 28px); display:flex; flex:none; width:calc(var(--t) + 5 * 34.2px); font:var(--f-label); }
+.effort-place:empty { flex:0 1000 auto; min-width:0; }
+/* --s is one level's way. A cell is that less the 2 px that keep it from the next. */
+.effort-slide {
+  --s:calc((100% - var(--t)) / (var(--n) - 1)); --c:var(--session-ink); --strength:calc(var(--at) / (var(--n) - 1));
+  position:relative; flex:1; height:var(--action-h); outline:none; touch-action:none; user-select:none; -webkit-user-select:none;
+}
+.effort-cell { position:absolute; inset-block:0; width:calc(var(--s) - 2px); border-radius:var(--r-control); }
+.effort-cell[data-side=lower] { left:calc(var(--k) * var(--s)); }
+.effort-cell[data-side=higher] { left:calc(var(--t) + (var(--k) - 1) * var(--s) + 2px); }
+/* The hand may miss by 4 px above and below. */
+.effort-cell::before, .effort-rider::before { content:""; position:absolute; inset:-4px 0; }
+
+/* The key, raised as it rides. The stronger the level, the more of the agent's light it carries. In the hand it is
+   lifted off the water: its shadow falls longer and its light opens. */
+.effort-slide > .effort-rider.kit-key[data-rank] {
+  position:absolute; z-index:var(--layer-row); left:calc(var(--at) * var(--s)); width:var(--t); max-width:none; padding:0 0 var(--text-lift); gap:var(--key-gap); font:inherit;
+  --shadow:var(--key-shadow),0 3px 7px -2px rgb(var(--shade-rgb)/.7),0 0 calc(3px + 11px * var(--strength)) -1px color-mix(in srgb,var(--c) calc(62% * var(--strength)),transparent);
+}
+.effort-slide > .effort-rider.kit-key[data-rank]:active, .effort-slide[data-held] > .effort-rider.kit-key[data-rank] { transform:none; --face:linear-gradient(var(--key-face-hover),var(--key-face-hover)); --edge:var(--key-edge-hover); }
+.effort-slide[data-held] > .effort-rider.kit-key[data-rank] {
+  --shadow:var(--key-shadow),0 7px 12px -3px rgb(var(--shade-rgb)/.8),0 0 calc(5px + 15px * var(--strength)) 0 color-mix(in srgb,var(--c) calc(12% + 46% * var(--strength)),transparent);
+}
+.effort-slide[data-held], .effort-slide[data-held] * { cursor:grabbing !important; }
+.effort-slide[data-moving] > .effort-rider { pointer-events:none; }
+.effort-slide:focus-visible > .effort-rider { outline:2px solid var(--focus); outline-offset:2px; }
+
+/* The water lies under the cells on its own ground, one canvas pixel to a cell of raster. outline-color only hands the
+   quiet tone of the way ahead to the canvas. */
+.effort-water { position:absolute; inset:0; overflow:hidden; border-radius:var(--r-key); background:var(--track); pointer-events:none; }
+.effort-water > canvas { display:block; width:320px; height:28px; color:var(--c); outline:0 solid var(--fg2); image-rendering:pixelated; }
+
+/* At rest: a value like the model beside it, over the steps: one short line for each level, on the keys' lower edge,
+   the way behind lighter than the way ahead. It is the water seen from the side, so under the hand it only opens. */
+.effort-cell::after, .effort-rider::after { content:""; position:absolute; inset:auto 1px 0; height:2px; background:color-mix(in srgb,var(--fg) var(--step),transparent); }
+.effort-cell[data-side=lower] { --step:28%; } .effort-cell[data-side=higher] { --step:13%; } .effort-rider { --step:50%; } .effort-rider::after { inset:auto calc(1px - var(--edge-w)) calc(-1 * var(--edge-w)); }
+.effort-slide:is(:hover:not([data-left]),:active,:focus-visible,[data-held],[data-moving]):not([data-open]) > ::after { visibility:hidden; }
+:where(.effort-slide:not(:hover:not([data-left]),:active,:focus-visible,[data-held],[data-moving]),.effort-slide[data-open]) > .effort-rider.kit-key { color:var(--fg2); background:none; box-shadow:none; }
+:where(.effort-slide:not(:hover:not([data-left]),:active,:focus-visible,[data-held],[data-moving]),.effort-slide[data-open]) > .effort-water { visibility:hidden; }
+.effort-slide[data-open] > .effort-rider.kit-key { color:var(--fg); background:var(--quiet-hover); }
+
+/* Where the key would land: its outline in raster over the cell, with the name. Half there, so it is never taken for
+   the key itself. Beside the key it reaches over it, and the cell lays the key's own face over the rest of its name: one
+   is read at a time, and the key itself is left alone. */
+.effort-cell > b {
+  position:absolute; z-index:var(--layer-row); inset-block:0; width:var(--t); display:none; align-items:center; justify-content:center; box-sizing:border-box; padding-bottom:var(--text-lift);
+  border:2px solid transparent; border-radius:var(--r-key); color:var(--fg); font-weight:inherit; pointer-events:none;
+  background:linear-gradient(var(--pane),var(--pane)) padding-box,repeating-conic-gradient(var(--fg2) 0 25%,var(--pane) 0 50%) 0 0/4px 4px border-box;
+}
+.effort-cell[data-side=lower] > b { left:0; }
+.effort-cell[data-side=higher] > b { right:0; }
+.effort-slide:not(:active,[data-open],[data-left]) > .effort-cell:hover { z-index:var(--layer-bar); }
+.effort-slide:not(:active,[data-open],[data-left]) > .effort-cell:hover > b { display:flex; }
+.effort-slide:not(:active,[data-open],[data-left]) > .effort-cell[data-beside]:hover::after { visibility:visible; inset-block:3px; width:calc(100% + 8px); height:auto; background:var(--key-face); pointer-events:none; }
+.effort-cell[data-beside][data-side=higher]:hover::after { left:calc(1px - var(--t)); right:auto; }
+.effort-cell[data-beside][data-side=lower]:hover::after { right:calc(1px - var(--t)); left:auto; }
+
+/* The list: rows of 32 px with 2 px between them that choose nothing. */
+.composer-foot .effort-levels {
+  border-block-width:var(--pad-menu); padding-block:0; mask-image:none; border-block-color:var(--pane);
+  scroll-padding:0; scroll-snap-type:y mandatory; overscroll-behavior:contain; min-width:132px;
+}
+.composer-foot .effort-levels > button { height:32px; border-top:0; scroll-snap-align:start; }
+.composer-foot .effort-levels > button + button { margin-top:2px; }
+@container (height < 510px) { .composer-foot .effort-levels > button { height:28px; } .composer-foot .effort-levels > button + button { margin-top:0; } }

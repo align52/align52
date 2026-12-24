@@ -16,6 +16,11 @@ async function check(browser, server, width, pictures) {
   const page = await context.newPage();
   page.setDefaultTimeout(18000);
   const button = (name) => page.getByRole('button', { name, exact: true });
+  const devKey = () => page.locator('.tabw.on .tab-key[data-tab-key="dev-server"]');
+  const openTabPreview = async () => {
+    await devKey().click();
+    await page.locator('.tab-notice-menu:popover-open').getByRole('button', { name: 'Open preview', exact: true }).click();
+  };
   async function frameBoardTile() {
     await page.locator('.zoom-bar').evaluate(el=>{el.value=String(Math.round(1000*Math.log(.68/.1)/Math.log(50)));el.dispatchEvent(new Event('input',{bubbles:true}));});
     const port = await page.locator('.pb-port').boundingBox();
@@ -51,7 +56,8 @@ async function check(browser, server, width, pictures) {
     await frameBoardTile();
     await shot('start-server');
     await button('Start dev server').click();
-    await button('Open preview').waitFor();
+    await devKey().waitFor();
+    assert.equal(await page.locator('.strip').count(), 0);
     await shot('terminal-row');
     const info = (await f.index()).preview;
     assert.equal(info.servers.length, 1);
@@ -67,7 +73,7 @@ async function check(browser, server, width, pictures) {
         ? route.abort()
         : route.continue();
     });
-    await button('Open preview').click();
+    await openTabPreview();
     const frame = page.frameLocator('[title="Fixture dev server"]');
     await frame.locator('#pace').getByText('47 s').waitFor();
     const first = JSON.parse(await request(address, '/__next'));
@@ -80,10 +86,10 @@ async function check(browser, server, width, pictures) {
     await button('Reload preview').click();
     verify(JSON.parse(await request(address, '/__next')), '46 s');
     if (width === 1440) {
-      await button('Scratch').click();
+      await page.locator('.side-foot button[aria-label*="Statistics"]').first().click();
       await page.getByRole('complementary', { name: 'Dev server preview' }).waitFor({ state: 'detached' });
       await button('Tidepool').click();
-      await button('Open preview').click();
+      await openTabPreview();
       await frame.locator('#pace').getByText('46 s').waitFor();
     }
     await button('Close preview').click();
@@ -106,16 +112,10 @@ async function check(browser, server, width, pictures) {
     const rows = (await f.index()).preview;
     assert.equal(rows.servers.length, 0);
     assert.ok(terminal);
-    await button('Settings').click();
-    await page.getByRole('tab', { name: /^Projects/ }).click();
-    await page.getByRole('textbox', { name: 'Dev server command' }).fill('npm run dev');
-    await button('Save dev server settings').click();
-    await button('Save dev server settings').waitFor({ state: 'hidden' });
-    assert.equal(
-      (await f.core.rpc('settings.project', { project_id: f.project })).dev_command,
-      'npm run dev',
-    );
-    await shot('project-settings');
+    const options = {project_id:f.project};
+    const {settings} = await f.core.rpc('settings.folder',options);
+    await f.core.rpc('settings.folder',{...options,set:{...settings,dev_command:'npm run dev'}});
+    assert.equal((await f.core.rpc('settings.folder',options)).settings.dev_command, 'npm run dev');
     if (width === 1440) {
       // The board in a tab window of its own: the Project tab moved out of the main window, and back after.
       await page.evaluate((p) => __ws.setLayout(p, __ws.L.takeOut(__ws.layout(p), 'project', 'w1')), f.project);
@@ -123,13 +123,12 @@ async function check(browser, server, width, pictures) {
       const detached = await context.newPage();
       await connectPage(detached, f.core, server.url, '?project=' + f.project + '&window=w1', true);
       await detached.getByRole('button', { name: 'Start dev server' }).click();
-      await button('Open preview').waitFor();
-      await page.getByRole('textbox', { name: 'Dev server command' }).waitFor({ state: 'detached' });
+      await devKey().waitFor();
       const restarted = (await f.index()).preview.servers;
       assert.equal(restarted.length, 1);
       assert.notEqual(restarted[0].terminal, terminal);
       await request(restarted[0].address, '/__end');
-      await button('Open preview').waitFor({ state: 'detached' });
+      await devKey().waitFor({ state: 'detached' });
       await detached.close();
       await page.evaluate((p) => __ws.setLayout(p, __ws.L.putBackWindow(__ws.layout(p), 'w1')), f.project);
     }

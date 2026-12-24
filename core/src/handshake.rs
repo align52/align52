@@ -43,9 +43,15 @@ pub fn hello(core: &mut Core, hello: Hello) -> Result<(Peer, Welcome), Option<Re
         build: BUILD.to_owned(),
         identity: who.identity(),
         calls: calls::supported(v),
+        kit_unavailable: !core.kit_ready,
     };
     let holds = (hello.abilities.iter()).any(|a| a == align52_proto::Name::ShimHold.as_str());
-    let peer = Peer { who, v, holds };
+    let peer = Peer {
+        who,
+        v,
+        holds,
+        role: hello.role,
+    };
     Ok((peer, welcome))
 }
 

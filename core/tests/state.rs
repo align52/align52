@@ -16,9 +16,9 @@ use align52_core::store::{AttemptKind, AttemptOutcome, Store, Tx};
 use align52_proto::{
     AttemptId, Capture, Change, Changes, Code, Collection, Device, DeviceId, Event as Said,
     Isolate, Mode, Offset, Outcome, Phase, Placed, Project, ProjectId, ProjectKind, Question,
-    QuestionId, QuestionKind, QuestionSource, QuestionState, Reason, ReplyVia, Response,
-    ResultKind, Rev, Secret, Session, SessionId, SessionState, Set, Source, Status, Terminal,
-    TerminalId, TerminalKind, TerminalState, Thought, ThoughtId, Time, TurnResult, Workdir,
+    QuestionId, QuestionSource, QuestionState, Reason, ResultKind, Rev, Secret, Session, SessionId,
+    SessionState, Set, Source, Status, Terminal, TerminalId, TerminalKind, TerminalState, Thought,
+    ThoughtId, Time, TurnResult, Workdir,
 };
 use serde_json::Value;
 
@@ -63,9 +63,10 @@ fn project(folder: &str) -> Project {
         folder: folder.into(),
         kind: ProjectKind::Folder,
         color: "teal".into(),
-        aliases: Vec::new(),
         git: true,
         isolate: Isolate::Never,
+        sandbox_images: Vec::new(),
+        sandbox_network: None,
         open: true,
         available: true,
     }
@@ -73,7 +74,6 @@ fn project(folder: &str) -> Project {
 
 fn capture(id: ThoughtId, text: &str) -> Capture {
     Capture {
-        local_server: None,
         card_id: None,
         id,
         text: text.into(),
@@ -84,6 +84,7 @@ fn capture(id: ThoughtId, text: &str) -> Capture {
         session_id: None,
         agent: None,
         model: None,
+        effort: None,
         current: None,
         view: None,
         auto: false,
@@ -99,24 +100,17 @@ fn captured(capture: Capture) -> Event {
 }
 
 /// An agent's question in the session's current turn.
-fn question(s: &Session, via: ReplyVia) -> Question {
+fn question(s: &Session) -> Question {
     Question {
-        notes: None,
         id: QuestionId::mint(),
         rev: Rev::ZERO,
         thought_id: s.thought_id,
         session_id: Some(s.id),
         turn: Some(s.turn),
         source: QuestionSource::Agent,
-        kind: QuestionKind::Confirm,
-        places: None,
         prompt: "Deploy?".into(),
-        detail: None,
-        reply_via: via,
         state: QuestionState::Open,
-        answer: None,
-        create: None,
-        answers: None,
+        answered: None,
     }
 }
 
@@ -157,7 +151,6 @@ struct World {
     store: Store,
     now: u64,
     project: ProjectId,
-    device: DeviceId,
     launcher: FixtureLauncher,
     events: u32,
     /// What the last applied event committed.
@@ -188,7 +181,6 @@ impl World {
             store,
             now: START,
             project: p.id,
-            device: device.id,
             launcher: FixtureLauncher::default(),
             events: 0,
             change: None,
@@ -365,8 +357,8 @@ impl World {
         self.apply(Event::Report(report))
     }
 
-    fn ask(&mut self, session: SessionId, via: ReplyVia) -> QuestionId {
-        let q = question(&self.session(session), via);
+    fn ask(&mut self, session: SessionId) -> QuestionId {
+        let q = question(&self.session(session));
         let id = q.id;
         assert_eq!(self.ok(ask(q)), NONE);
         id
@@ -398,15 +390,6 @@ impl World {
             [Effect::Launch(l)] => l.clone(),
             other => panic!("no launch: {other:?}"),
         }
-    }
-
-    fn answer(&mut self, question: QuestionId, response: Response) -> Result<Vec<Effect>, Error> {
-        let by = Some(self.device);
-        self.apply(Event::Answer {
-            question,
-            response,
-            by,
-        })
     }
 }
 
@@ -535,7 +518,7 @@ fn a_follow_up_to_an_ended_session_continues_it_in_a_new_one() {
     };
     let session = SessionId::try_from(attempt.uuid()).unwrap();
     let launch = Launch {
-        local_server: None,
+        sheet_prompt: false,
         attempt,
         thought: f,
         session,
@@ -543,6 +526,7 @@ fn a_follow_up_to_an_ended_session_continues_it_in_a_new_one() {
         cwd: FOLDER.into(),
         agent: AGENT.into(),
         model: None,
+        effort: None,
         prompt: "one more thing".into(),
         resume: Some("conversation-1".into()),
         worktree: None,
@@ -578,6 +562,56 @@ fn a_continued_session_keeps_what_it_runs_on() {
     };
     assert_eq!(launch.resume.as_deref(), Some("conversation-1"));
     assert_eq!(launch.model.as_deref(), Some("sonnet"));
+    assert_eq!(launch.effort, None);
+}
+
+#[test]
+fn a_new_session_carries_its_captures_model_and_effort_and_a_resume_drops_effort() {
+    let mut w = World::new("effort-launch");
+    let t = ThoughtId::mint();
+    let effects = w.ok(captured(Capture {
+        project_id: Some(w.project),
+        model: Some("gpt-6.2-sol".into()),
+        effort: Some("high".into()),
+        ..capture(t, "ship it")
+    }));
+    let Effect::Launch(launch) = &effects[0] else {
+        panic!("expected Launch, got {effects:?}");
+    };
+    assert_eq!(launch.model.as_deref(), Some("gpt-6.2-sol"));
+    assert_eq!(launch.effort.as_deref(), Some("high"));
+    assert_eq!(w.thought(t).effort.as_deref(), Some("high"));
+
+    // A follow-up to the ended session keeps its model and never carries a new effort.
+    let s = launch.session;
+    assert!(w.carry(&effects).is_empty());
+    w.say(s, Said::Ready).unwrap();
+    w.say(s, Said::TurnStarted { prompt: None }).unwrap();
+    w.write(|tx| {
+        let mut session = tx.session(s).unwrap().unwrap();
+        session.resume = Some("conv-42".into());
+        tx.update_session(&session).unwrap();
+    });
+    w.say(s, Said::TurnFinished { answer: None }).unwrap();
+    w.ok(Event::Exited {
+        session: s,
+        code: Some(0),
+        silent: false,
+    });
+    let follow = ThoughtId::mint();
+    let effects = w.ok(captured(Capture {
+        session_id: Some(s),
+        model: Some("other-model".into()),
+        effort: Some("ultra".into()),
+        ..capture(follow, "continue")
+    }));
+    let Effect::Launch(resumed) = &effects[0] else {
+        panic!("expected Launch, got {effects:?}");
+    };
+    assert_eq!(resumed.resume.as_deref(), Some("conv-42"));
+    assert_eq!(resumed.model.as_deref(), Some("gpt-6.2-sol"));
+    assert_eq!(resumed.effort, None);
+    assert_eq!(w.thought(follow).effort, None);
 }
 
 #[test]
@@ -641,7 +675,7 @@ fn row_launch_fails_fails_the_thought_says_why_and_ends_its_session() {
 }
 
 #[test]
-fn empty_task_launch_becomes_idle_when_launched_and_works_on_first_turn() {
+fn empty_task_launch_waits_for_ready_and_works_on_first_turn() {
     let mut w = World::new("empty-launch");
     let t = ThoughtId::mint();
     let effects = w.ok(captured(Capture {
@@ -657,7 +691,7 @@ fn empty_task_launch_becomes_idle_when_launched_and_works_on_first_turn() {
     assert_eq!(w.session(s).thought_id, Some(t));
     // Once launched without a task text, the session waits at its prompt.
     assert!(w.carry(&effects).is_empty());
-    assert_eq!(w.session(s).state, SessionState::Idle);
+    assert_eq!(w.session(s).state, SessionState::Starting);
     assert_eq!(w.session(s).thought_id, None);
     assert_eq!(w.session(s).turn, 0);
     assert_eq!(w.thought(t).phase, Phase::Done);
@@ -710,8 +744,8 @@ fn row_shown_asks_in_the_terminal_until_the_agent_is_ready() {
     let q = open[0].id;
     let asked = w.question(q);
     assert_eq!(
-        (asked.reply_via, asked.source, asked.turn, asked.thought_id),
-        (ReplyVia::Terminal, QuestionSource::Agent, Some(0), Some(t))
+        (asked.source, asked.turn, asked.thought_id),
+        (QuestionSource::Agent, Some(0), Some(t))
     );
     assert_eq!(w.thought(t).status, Status::NeedsYou);
     assert_eq!(w.session(s).state, SessionState::Starting);
@@ -721,7 +755,7 @@ fn row_shown_asks_in_the_terminal_until_the_agent_is_ready() {
     w.say(s, Said::Ready).unwrap();
     let answered = w.question(q);
     assert_eq!(answered.state, QuestionState::Answered);
-    assert_eq!(answered.answer.unwrap().response, Response::Terminal);
+    assert_eq!(answered.answered, Some(w.now()));
     assert_eq!(w.thought(t).status, Status::Working);
     // Once ready, nothing it shows asks.
     assert_eq!(w.ignored(shown()), Ignored::State);
@@ -766,7 +800,7 @@ fn row_turn_started_binds_the_launched_thought() {
 fn row_turn_started_in_an_open_turn_interrupts_it_first() {
     let mut w = World::new("restarted");
     let (t, s) = w.turn();
-    let q = w.ask(s, ReplyVia::Core);
+    let q = w.ask(s);
     // Interrupted in the terminal without a word, the agent takes the next
     // prompt: the open turn ends as turn_interrupted ends it, then the new
     // turn starts with a thought of its own.
@@ -799,14 +833,12 @@ fn row_turn_started_in_an_open_turn_interrupts_it_first() {
 fn row_turn_started_without_a_prompt_in_an_open_turn_goes_on() {
     let mut w = World::new("goes-on");
     let (t, s) = w.turn();
-    let waited = w.ask(s, ReplyVia::Core);
-    let in_terminal = w.ask(s, ReplyVia::Terminal);
+    let in_terminal = w.ask(s);
     // An agent that reports its state says it is at work whenever that
     // state comes: the turn is the same one, and what it asked in its
     // terminal was answered there.
     assert_eq!(w.say(s, Said::TurnStarted { prompt: None }).unwrap(), NONE);
     assert_eq!(w.question(in_terminal).state, QuestionState::Answered);
-    assert_eq!(w.question(waited).state, QuestionState::Open);
     let session = w.session(s);
     assert_eq!((session.state, session.turn), (SessionState::Working, 1));
     assert_eq!(session.thought_id, Some(t));
@@ -893,11 +925,11 @@ fn row_activity_stores_nothing() {
 }
 
 #[test]
-fn row_questions_drive_needs_you_until_the_last_one_closes() {
+fn row_questions_drive_needs_you_until_the_agent_goes_on() {
     let mut w = World::new("questions");
     let (t, s) = w.turn();
-    let waited = w.ask(s, ReplyVia::Core);
-    let in_terminal = w.ask(s, ReplyVia::Terminal);
+    let first = w.ask(s);
+    let second = w.ask(s);
     // A question opening leaves the phase and the session state as they are.
     assert_eq!(
         shape(&w.thought(t)),
@@ -905,45 +937,28 @@ fn row_questions_drive_needs_you_until_the_last_one_closes() {
     );
     assert_eq!(w.session(s).state, SessionState::Working);
 
-    // Answering one of several does not clear needs you; the waiter gets the answer.
-    assert_eq!(
-        w.answer(waited, Response::Affirm).unwrap(),
-        [Effect::Answer(waited)]
-    );
-    assert_eq!(w.thought(t).status, Status::NeedsYou);
-    let answered = w.question(waited);
-    assert_eq!(answered.state, QuestionState::Answered);
-    assert_eq!(answered.answer.unwrap().response, Response::Affirm);
+    // Asking again for an open question is a repeat; same key with other content is a conflict.
+    let stored = w.question(first);
+    assert_eq!(w.ignored(ask(stored.clone())), Ignored::Repeat);
+    let other = Question {
+        prompt: "Delete everything?".into(),
+        ..stored.clone()
+    };
+    assert!(matches!(w.apply(ask(other)), Err(Error::Conflict(_))));
 
-    // Withdrawal closes the other: working again.
-    assert_eq!(
-        w.ok(Event::Withdraw {
-            question: in_terminal
-        }),
-        NONE
-    );
+    // Continuing closes every open question of the turn as answered in the terminal.
+    assert_eq!(w.say(s, Said::Continued).unwrap(), NONE);
     assert_eq!(
         shape(&w.thought(t)),
         (Phase::Working, Status::Working, None)
     );
-    assert_eq!(w.question(in_terminal).state, QuestionState::Withdrawn);
-
-    // Settled questions: answering a withdrawn one is gone; withdrawing an answered one does not fit.
-    assert!(matches!(
-        w.answer(in_terminal, Response::Deny),
-        Err(Error::Gone)
-    ));
-    let withdraw = Event::Withdraw { question: waited };
-    assert_eq!(w.ignored(withdraw), Ignored::State);
-
-    // The waiter comes back with the same key while the turn is alive: it reopens.
-    let back = w.question(in_terminal);
-    assert_eq!(w.ok(ask(back.clone())), NONE);
-    assert_eq!(w.question(in_terminal).state, QuestionState::Open);
-    assert_eq!(w.thought(t).status, Status::NeedsYou);
-    // Asking again for an open or an answered question is a repeat.
-    assert_eq!(w.ignored(ask(back)), Ignored::Repeat);
-    let answered = w.question(waited);
+    for id in [first, second] {
+        let q = w.question(id);
+        assert_eq!(q.state, QuestionState::Answered);
+        assert_eq!(q.answered, Some(w.now()));
+    }
+    // Asking again for an answered question is a repeat.
+    let answered = w.question(first);
     assert_eq!(w.ignored(ask(answered)), Ignored::Repeat);
 }
 
@@ -953,81 +968,54 @@ fn a_question_from_another_turn_or_between_turns_is_ignored() {
     let (t, s) = w.turn();
     let stale = Question {
         turn: Some(0),
-        ..question(&w.session(s), ReplyVia::Core)
+        ..question(&w.session(s))
     };
     assert_eq!(w.ignored(ask(stale)), Ignored::State);
     w.say(s, Said::TurnFinished { answer: None }).unwrap();
-    let idle = question(&w.session(s), ReplyVia::Core);
+    let idle = question(&w.session(s));
     assert_eq!(w.ignored(ask(idle)), Ignored::State);
     assert_eq!(w.thought(t).status, Status::Done);
 }
 
 #[test]
-fn an_answer_must_fit_its_question_and_a_key_its_content() {
-    let mut w = World::new("fits");
-    let (_, s) = w.turn();
-    let waited = w.ask(s, ReplyVia::Core);
-    let in_terminal = w.ask(s, ReplyVia::Terminal);
-    // A question asked in the terminal is answered there, never by a device.
-    let text = Response::Text { text: "no".into() };
-    for response in [Response::Affirm, Response::Deny, text] {
-        let refused = w.answer(in_terminal, response);
-        assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
-    }
-    // Affirm fits only a confirm, a choice only a choice question's own;
-    // `terminal` is the core's to record.
-    for response in [Response::Choice { choice: 0 }, Response::Terminal] {
-        let refused = w.answer(waited, response);
-        assert!(matches!(refused, Err(Error::Invalid(_))), "{refused:?}");
-    }
-    assert_eq!(w.question(waited).state, QuestionState::Open);
-
-    // The same key with other content is a conflict; with the same, a repeat.
-    let stored = w.question(waited);
-    let other = Question {
-        prompt: "Delete everything?".into(),
-        ..stored.clone()
-    };
-    assert!(matches!(w.apply(ask(other)), Err(Error::Conflict(_))));
-    assert_eq!(w.ignored(ask(stored.clone())), Ignored::Repeat);
-
-    // Withdrawing twice is a repeat. Once its turn has ended it cannot reopen.
-    w.ok(Event::Withdraw { question: waited });
-    let again = Event::Withdraw { question: waited };
-    assert_eq!(w.ignored(again), Ignored::Repeat);
-    w.say(s, Said::TurnFinished { answer: None }).unwrap();
-    let typed = Said::TurnStarted {
-        prompt: Some("and the docs".into()),
-    };
-    w.say(s, typed).unwrap();
-    let now = w.session(s);
-    let back = Question {
-        turn: Some(now.turn),
-        thought_id: now.thought_id,
-        ..stored
-    };
-    assert!(matches!(w.apply(ask(back)), Err(Error::Gone)));
-    assert_eq!(w.question(waited).state, QuestionState::Withdrawn);
+fn row_activity_while_asking_closes_the_turns_open_questions() {
+    let mut w = World::new("activity-closes");
+    let (t, s) = w.turn();
+    let q = w.ask(s);
+    assert_eq!(w.thought(t).status, Status::NeedsYou);
+    let effects = w
+        .say(
+            s,
+            Said::Activity {
+                text: "Running ls".into(),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        effects,
+        [Effect::Activity {
+            session: s,
+            text: "Running ls".into(),
+        }]
+    );
+    let closed = w.question(q);
+    assert_eq!(closed.state, QuestionState::Answered);
+    assert_eq!(closed.answered, Some(w.now()));
+    assert_eq!(w.thought(t).status, Status::Working);
 }
 
 #[test]
-fn row_continued_answers_the_turns_terminal_questions() {
+fn row_continued_answers_the_turns_open_questions() {
     let mut w = World::new("continued");
     let (t, s) = w.turn();
-    let waited = w.ask(s, ReplyVia::Core);
-    let in_terminal = w.ask(s, ReplyVia::Terminal);
-    assert_eq!(w.say(s, Said::Continued { request: None }).unwrap(), NONE);
+    let in_terminal = w.ask(s);
+    assert_eq!(w.say(s, Said::Continued).unwrap(), NONE);
     let closed = w.question(in_terminal);
     assert_eq!(closed.state, QuestionState::Answered);
-    let answer = closed.answer.unwrap();
-    assert_eq!(
-        (answer.response, answer.device_id, answer.created),
-        (Response::Terminal, None, w.now())
-    );
-    assert_eq!(w.question(waited).state, QuestionState::Open);
+    assert_eq!(closed.answered, Some(w.now()));
     assert_eq!(
         shape(&w.thought(t)),
-        (Phase::Working, Status::NeedsYou, None)
+        (Phase::Working, Status::Working, None)
     );
     assert_eq!(w.session(s).state, SessionState::Working);
 }
@@ -1036,7 +1024,7 @@ fn row_continued_answers_the_turns_terminal_questions() {
 fn row_turn_finished_is_done_with_its_result() {
     let mut w = World::new("turn-finished");
     let (t, s) = w.turn();
-    let q = w.ask(s, ReplyVia::Terminal);
+    let q = w.ask(s);
     let answer = "All green.\n\nThe build passes on every target.";
     let effects = w
         .say(
@@ -1087,7 +1075,7 @@ fn row_turn_failed_and_interrupted_fail_the_thought() {
         (Said::TurnInterrupted, Reason::Interrupted, None),
     ] {
         let (t, s) = w.turn();
-        let q = w.ask(s, ReplyVia::Core);
+        let q = w.ask(s);
         assert_eq!(w.say(s, said).unwrap(), NONE);
         assert_eq!(
             shape(&w.thought(t)),
@@ -1107,7 +1095,7 @@ fn row_turn_failed_and_interrupted_fail_the_thought() {
 fn row_exited_fails_a_working_thought_or_finishes_a_silent_one() {
     let mut w = World::new("exited");
     let (t, s) = w.turn();
-    let q = w.ask(s, ReplyVia::Core);
+    let q = w.ask(s);
     let exited = |session, code, silent| Event::Exited {
         session,
         code,
@@ -1278,7 +1266,7 @@ fn adopt_resumes_ended_session_in_same_or_new_terminal_and_refuses_other_agent_o
 fn row_stop_after_launch_stops_the_process() {
     let mut w = World::new("stop");
     let (t, s) = w.turn();
-    let q = w.ask(s, ReplyVia::Core);
+    let q = w.ask(s);
     let terminal = w.session(s).terminal_id;
     assert_eq!(
         w.ok(Event::Stop { thought: t }),
@@ -1467,7 +1455,6 @@ const DAY: u64 = state::DAY;
 /// A thought that is finished, last changed at `updated`: done and read.
 fn finished(project: ProjectId, updated: u64) -> Thought {
     Thought {
-        local_server: None,
         card_id: None,
         id: ThoughtId::mint(),
         rev: Rev::ZERO,
@@ -1486,6 +1473,7 @@ fn finished(project: ProjectId, updated: u64) -> Thought {
         placed: None,
         agent: Some(AGENT.into()),
         model: None,
+        effort: None,
         workdir: None,
         hold_until: None,
         read: true,
@@ -1506,7 +1494,6 @@ fn session_in(
     (t.kind, t.state) = (kind, TerminalState::Exited);
     tx.update_terminal(&t).unwrap();
     let s = Session {
-        local_server: None,
         id: SessionId::mint(),
         rev: Rev::ZERO,
         project_id: project,
@@ -1526,6 +1513,7 @@ fn session_in(
         lost: false,
 
         activity: Vec::new(),
+        sandbox_ask: None,
     };
     tx.insert_session(&s).unwrap();
     s
@@ -1547,7 +1535,7 @@ fn nothing() -> state::Pruned {
 fn row_pruned_removes_what_a_real_turn_left_at_the_limit_and_not_a_millisecond_before() {
     let mut w = World::new("pruned-turn");
     let (t, s) = w.turn();
-    let q = w.ask(s, ReplyVia::Terminal);
+    let q = w.ask(s);
     let answer = Some("All green.".to_owned());
     w.say(s, Said::TurnFinished { answer }).unwrap();
     w.tick(1000);
@@ -1782,7 +1770,6 @@ fn row_pruned_goes_in_steps_of_fifty_oldest_first_and_says_when_more_is_left() {
     let p = w.project;
     let all: Vec<Thought> = (0..state::PRUNE_STEP as u64 + 3)
         .map(|n| Thought {
-            local_server: None,
             id: uuid_at(START + n),
             ..finished(p, START + n)
         })
@@ -2129,7 +2116,7 @@ fn reopening_mid_turn_closes_everything_and_starts_nothing() {
     };
     let (t, s) = w.turn();
     let attempt = attempt_of(&mut w, t);
-    let q = w.ask(s, ReplyVia::Core);
+    let q = w.ask(s);
     let waiting = w.routed("held");
     w.reopen();
 
@@ -2158,8 +2145,6 @@ fn reopening_mid_turn_closes_everything_and_starts_nothing() {
     // What the old session still says changes nothing.
     let late = w.report(s, Said::TurnFinished { answer: None });
     assert_eq!(w.ignored(Event::Report(late)), Ignored::State);
-    let answer = w.answer(q, Response::Affirm);
-    assert!(matches!(answer, Err(Error::Gone)), "{answer:?}");
     // The person retries and starts it: a new launch, by their hand.
     let effects = w.ok(Event::Retry { thought: t });
     assert!(matches!(&effects[..], [Effect::Launch(_)]));
@@ -2390,7 +2375,7 @@ impl Known {
             let now = ss
                 .iter()
                 .any(|s| Some(s.id) == q.session_id && Some(s.turn) == q.turn);
-            write!(sig, "Q{:?}{:?}{:?}{now};", q.state, q.source, q.reply_via).unwrap();
+            write!(sig, "Q{:?}{:?}{now};", q.state, q.source).unwrap();
         }
         for settle in [false, true] {
             let pending = last_attempt(path, settle)
@@ -2532,7 +2517,7 @@ impl Sweep {
                 Said::Activity {
                     text: "reading".into(),
                 },
-                Said::Continued { request: None },
+                Said::Continued,
                 Said::TurnFinished {
                     answer: Some("Done.\nAll green.".into()),
                 },
@@ -2543,9 +2528,7 @@ impl Sweep {
                 Said::Question {
                     question: align52_proto::Ask {
                         request: "call-1".into(),
-                        kind: QuestionKind::Confirm,
                         prompt: "Allow rm?".into(),
-                        detail: None,
                         source: None,
                     },
                 },
@@ -2576,23 +2559,11 @@ impl Sweep {
                     silent,
                 });
             }
-            moves.push(ask(question(s, ReplyVia::Core)));
-            moves.push(ask(question(s, ReplyVia::Terminal)));
+            moves.push(ask(question(s)));
             moves.push(Event::Shown {
                 session: s.id,
                 prompt: "Trust this folder?".into(),
             });
-        }
-        let open = known.questions(tx).into_iter();
-        if let Some(q) = open.rev().find(|q| q.state == QuestionState::Open) {
-            for response in [Response::Choice { choice: 0 }, Response::Deny] {
-                moves.push(Event::Answer {
-                    question: q.id,
-                    response,
-                    by: None,
-                });
-            }
-            moves.push(Event::Withdraw { question: q.id });
         }
         let apply = |event| Step::Apply(Box::new(event));
         moves.into_iter().map(apply).chain(steps).collect()
@@ -3066,8 +3037,6 @@ fn every_event_in_every_reachable_state_keeps_the_rules() {
         "Question",
         "Shown",
         "Ask",
-        "Answer",
-        "Withdraw",
         "Changes",
     ];
     let missing: Vec<_> = every.iter().filter(|l| !applied.contains(**l)).collect();
@@ -3092,7 +3061,6 @@ mod dictations {
 
     fn thought() -> DictationTarget {
         DictationTarget::Thought(Box::new(Capture {
-            local_server: None,
             card_id: None,
             id: ThoughtId::mint(),
             text: String::new(),
@@ -3103,6 +3071,7 @@ mod dictations {
             session_id: None,
             agent: None,
             model: None,
+            effort: None,
             current: None,
             view: None,
             auto: false,

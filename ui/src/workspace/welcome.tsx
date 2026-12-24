@@ -1,3 +1,5 @@
+import { Key as ActionKey } from '../kit/key.tsx';
+import { Key as Action } from '../kit/index.ts';
 import { Failed, Loading } from '../signs/index.tsx';
 import type { AgentHealth } from '../../../core/proto/protocol.ts';
 import type { ComponentChildren } from 'preact';
@@ -7,7 +9,8 @@ import { Voice } from '../speech/voice.ts';
 import { keyTimes, talkKey } from '../page.ts';
 import { local, model } from '../speech/local.ts';
 import { voiced } from '../speech/record.ts';
-import { BrandMark, Glyph, I, Key, Level } from '../ui.tsx';
+import { Wordmark } from '../wordmark.tsx';
+import { Glyph, I, Key, Level } from '../ui.tsx';
 import { canSignIn, signInTo } from './agents.tsx';
 import { serviceName } from './consent.tsx';
 import { Row } from './form.tsx';
@@ -67,7 +70,7 @@ export function firstStart() {
 
 /** Settings › About: the welcome again, from the first step. */
 export function WelcomeRow() {
-  return <Row name="Welcome"><button type="button" class="btn" onClick={() => showWelcome('projects')}>Show again</button></Row>;
+  return <Row name="Welcome"><Action onClick={() => showWelcome('projects')}>Show welcome again</Action></Row>;
 }
 
 // ——— The page of a step ———
@@ -77,26 +80,18 @@ type Act = { label: string; do: () => void; off?: boolean; card?: boolean };
  *  primary action, the quiet ones, and at the foot where the person is and Skip. Return takes the primary action (unless
  *  a control has it), Escape leaves, Skip goes on and leaves the step open. */
 function Page({ title, aside, says, primary, other, children }: { title: string; aside?: string; says?: string; primary?: Act; other?: Act; children?: ComponentChildren }) {
-  const at = STEPS.indexOf(welcome.step);
   const keys = (e: KeyboardEvent) => {
-    if (e.key === 'Escape') return (e.preventDefault(), leave());
     if (e.key === 'Enter' && !e.isComposing && primary && !primary.off && !(e.target as HTMLElement).closest('button, input, a')) (e.preventDefault(), primary.do());
   };
   return (
-    <div class="wc" id="wc" tabIndex={-1} onKeyDown={keys}>
-      <div class="wc-i" key={welcome.step}>
-        <div class="wc-head"><BrandMark size={28} class="wc-mark" /><h1>{title}{aside && <span class="wc-k">{aside}</span>}</h1></div>
+    <div class="wc-i" onKeyDown={keys}>
+        <div class="wc-head"><Wordmark /><h1>{title}{aside && <span class="wc-k">{aside}</span>}</h1></div>
         {says && <p class="wc-s">{says}</p>}
         <div class="wc-b">{children}</div>
         <div class="wc-a">
-          {primary && !primary.card && <button type="button" class="key" id="wc-go" disabled={primary.off} onClick={primary.do}><I n="ret" /><span>{primary.label}</span></button>}
-          {other && <button type="button" class="btn lg" onClick={other.do}>{other.label}</button>}
+          {primary && !primary.card && <ActionKey rank="primary" type="button" class="key" id="wc-go" disabled={primary.off} onClick={primary.do}><I n="ret" /><span>{primary.label}</span></ActionKey>}
+          {other && <ActionKey type="button" class="btn lg" onClick={other.do}>{other.label}</ActionKey>}
         </div>
-        <footer class="wc-f">
-          <ol class="wc-m" aria-label={`Step ${at + 1} of ${STEPS.length}`}>{STEPS.map((s, i) => <li key={s} data-on={i === at || undefined} data-done={i < at || undefined} />)}</ol>
-          <button type="button" class="wc-skip" onClick={next}>Skip</button>
-        </footer>
-      </div>
     </div>
   );
 }
@@ -118,7 +113,7 @@ function Agents() {
           <div class="wc-r" key={a.id}>
             <Glyph agent={a.id} size={20} tone={a.signed_in === false ? 'quiet' : undefined} /><button type="button" class="t" title={[a.name, a.version].filter(Boolean).join(' ')}
               aria-expanded={expanded === a.id} onClick={() => expand(expanded === a.id ? '' : a.id)}>{a.name}</button><span class="x">{a.version}</span>
-            {a.signed_in === false && canSignIn(a) && <button type="button" class="btn" onClick={() => signInTo(a)}>Sign in</button>}
+            {a.signed_in === false && canSignIn(a) && <ActionKey type="button" class="btn" onClick={() => signInTo(a)}>Sign in</ActionKey>}
             {expanded === a.id && <p class="wc-agent-detail">{[a.name, a.version].filter(Boolean).join(' ')}</p>}
           </div>
         ))}
@@ -173,16 +168,16 @@ function Voice4() {
         <dt>Hold to talk</dt><dd><Key k={keyName(talkKey())} /></dd>
         <dt>Microphone</dt>
         <dd>
-          <button type="button" class="btn" onClick={() => void tryIt()}>{trial ? 'Stop' : 'Listen'}</button>
+          <ActionKey type="button" class="btn" onClick={() => void tryIt()}>{trial ? 'Stop' : 'Listen'}</ActionKey>
           {trial && <Level l={trial.level} size={24} />}
           {said && <Failed as="span" class="warn">{said}</Failed>}
         </dd>
         <dt>Speech recognition</dt>
         <dd>
           {!readError && (failure ? <Failed as="span" class="warn">{failure}</Failed> : <span>{state}</span>)}
-          {readError && <Failed>Align52 could not read speech recognition. {readError} <button class="btn" onClick={read}>Read speech settings again</button></Failed>}
+          {readError && <Failed>Align52 could not read speech recognition. {readError} <ActionKey class="btn" onClick={read}>Read speech settings again</ActionKey></Failed>}
           {l?.model === 'fetching' && <span class="x">{share(l.have, l.of)}</span>}
-          {!readError && !service && l?.supported && l.model !== 'ready' && l.model !== 'fetching' && <button type="button" class="btn" onClick={install}>Download {size(l.of)}</button>}
+          {!readError && !service && l?.supported && l.model !== 'ready' && l.model !== 'fetching' && <ActionKey rank="primary" type="button" class="btn" onClick={install}>Download {size(l.of)}</ActionKey>}
           {l?.model === 'fetching' && <Loading local label="Speech model download" transfer={{ have: l.have, total: l.of, stop: () => void model('stop').catch(fail) }} />}
         </dd>
       </dl>
@@ -196,9 +191,22 @@ const share = (have: number, of: number) => `${Math.floor((100 * have) / Math.ma
 export function Welcome() {
   useEffect(() => void (page.focus = '.wc'), []);
   const Step = { projects: Projects, agents: Agents, voice: Voice4 }[welcome.step];
-  return (
-    <div class="room">
-      <div class="welcome" id="main"><Step /></div>
+  const at = STEPS.indexOf(welcome.step);
+  return <div class="welcome" id="main" data-step={welcome.step}>
+    <div class="wc" id="wc" tabIndex={-1} onKeyDown={e => {
+      if (e.key === 'Escape') { e.preventDefault(); leave(); }
+      if (e.key === 'Enter' && !e.isComposing && e.target === e.currentTarget) {
+        e.preventDefault();
+        e.currentTarget.querySelector<HTMLButtonElement>('#wc-go')?.click();
+      }
+    }}>
+      <div class="wc-stage">
+        <Step />
+        <footer class="wc-f">
+          <ol class="wc-m" aria-label={`Step ${at + 1} of ${STEPS.length}`}>{STEPS.map((s, i) => <li key={s} data-on={i === at || undefined} data-done={i < at || undefined} />)}</ol>
+          <ActionKey rank="quiet" type="button" class="wc-skip" onClick={next}>Skip</ActionKey>
+        </footer>
+      </div>
     </div>
-  );
+  </div>;
 }

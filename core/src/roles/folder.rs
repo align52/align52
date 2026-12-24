@@ -51,7 +51,10 @@ pub(super) fn outside(cwd: &Path) -> Result<PathBuf, Fail> {
         }
     }
     for dir in cwd.ancestors() {
-        if dir.join(".align52/project").is_dir() || dir.join(".align52/guide.md").is_file() {
+        if dir.join(".align52/project").is_dir()
+            || dir.join(".align52/kit.css").is_file()
+            || dir.join(".align52/guide.md").is_file()
+        {
             return Ok(dir.into());
         }
         if dir.join(".git").exists() {

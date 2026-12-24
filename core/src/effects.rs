@@ -143,6 +143,7 @@ struct Fixture {
     launcher: state::FixtureLauncher,
     /// Runs start for real, and new captures name this agent.
     agent: Option<String>,
+    record_as: Option<String>,
 }
 
 impl Seams {
@@ -159,7 +160,11 @@ impl Seams {
     /// The agent `fixture.script` has new captures name, in a fixtures build.
     pub fn agent(&self) -> Option<String> {
         #[cfg(feature = "fixtures")]
-        if let Some(agent) = self.fixture.as_ref().and_then(|f| f.agent.clone()) {
+        if let Some(agent) = self
+            .fixture
+            .as_ref()
+            .and_then(|f| f.agent.clone().or_else(|| f.record_as.clone()))
+        {
             return Some(agent);
         }
         None
@@ -173,11 +178,6 @@ impl Seams {
     #[cfg(not(feature = "fixtures"))]
     fn manual(&self) -> Option<Time> {
         None
-    }
-
-    #[cfg(feature = "fixtures")]
-    pub(crate) fn simulated_launcher(&self) -> bool {
-        self.fixture.as_ref().is_some_and(|f| f.agent.is_none())
     }
 
     /// The fixture launcher, where it stands in for the real one.
@@ -240,10 +240,6 @@ pub fn session_event(cx: &mut Cx, args: SessionEvent) -> Result<(), Error> {
     if cx.core.terminals.is_closing() && matches!(args.event, align52_proto::Event::Exited { .. }) {
         return Ok(());
     }
-    // Ready, the agent shows nothing more to wait on before it is.
-    if args.event == align52_proto::Event::Ready {
-        crate::terminal::unwatch(cx.core, terminal);
-    }
     let report = Report {
         session: session.id,
         terminal,
@@ -253,9 +249,39 @@ pub fn session_event(cx: &mut Cx, args: SessionEvent) -> Result<(), Error> {
         resume: args.resume,
         event: args.event,
     };
+    if report.event == align52_proto::Event::Ready
+        && !report.subagent
+        && report.turn.is_none_or(|t| t == session.turn)
+    {
+        if crate::terminal::defer_ready(cx.core, &report) {
+            return Ok(());
+        }
+        return startup_ready(cx.core, report);
+    }
+    let started = matches!(report.event, align52_proto::Event::TurnStarted { .. });
     match run(cx.core, Event::Report(report)) {
+        Ok(_) if started => {
+            // An accepted first turn proves startup finished even for providers
+            // that report ready late. The state machine already closed its dialogs.
+            crate::terminal::unwatch(cx.core, terminal);
+            cx.core.shims.changed.send_replace(());
+            Ok(())
+        }
         // What the guards drop is dropped; the agent can do nothing about it.
         Ok(_) => Ok(()),
+        Err(Refusal::State(state::Error::Ignored(_))) => Ok(()),
+        Err(r) => refusal("session.event", r).map_or(Ok(()), Err),
+    }
+}
+
+pub(crate) fn startup_ready(core: &mut Core, report: Report) -> Result<(), Error> {
+    let terminal = report.terminal;
+    match run(core, Event::Report(report)) {
+        Ok(_) => {
+            crate::terminal::unwatch(core, terminal);
+            core.shims.changed.send_replace(());
+            Ok(())
+        }
         Err(Refusal::State(state::Error::Ignored(_))) => Ok(()),
         Err(r) => refusal("session.event", r).map_or(Ok(()), Err),
     }
@@ -308,10 +334,10 @@ pub fn published(core: &mut Core, change: Option<Change>) {
         crate::plan::record::flush_runs(core);
     }
     crate::usage::stats::observe(core, &change);
-    let withdrawn = questions::absorb(core, &change);
+    questions::absorb(core, &change);
     core.publish(Some(change));
-    questions::release(core, &withdrawn);
     questions::refresh(core);
+    core.shims.changed.send_replace(());
 }
 
 fn carry(core: &mut Core, effects: Vec<Effect>) -> Option<Outcome> {
@@ -361,10 +387,6 @@ fn carry(core: &mut Core, effects: Vec<Effect>) -> Option<Outcome> {
             }
             Effect::Unmake(project) => {
                 unmake(core, project);
-                None
-            }
-            Effect::Answer(question) => {
-                questions::deliver(core, question);
                 None
             }
             Effect::Activity { session, text } => {
@@ -417,7 +439,7 @@ fn launch(core: &mut Core, launch: Launch) -> Option<Outcome> {
     }
     if let Some(launcher) = core.seams.launcher() {
         let started = launcher.launch(&launch, &token);
-        return Some(launched(core, attempt, started, &token));
+        return Some(launched(core, &launch, started, &token));
     }
     let Some(worktree) = launch.worktree.clone() else {
         return begin(core, launch, token);
@@ -466,8 +488,9 @@ fn launch(core: &mut Core, launch: Launch) -> Option<Outcome> {
     None
 }
 
-/// Starts a run in the folder it names: its command line, then its program
-/// found and its check run off the core's thread, then its terminal.
+/// Starts a run in the folder it names: awaits any in-flight opening cleanup
+/// asynchronously, prepares its verified kit and Git checks off the core's
+/// thread, finds its program and runs its check off-thread, then opens its terminal.
 fn begin(core: &mut Core, launch: Launch, token: Secret) -> Option<Outcome> {
     let attempt = launch.attempt;
     let data = core.terminals.data().to_owned();
@@ -478,19 +501,6 @@ fn begin(core: &mut Core, launch: Launch, token: Secret) -> Option<Outcome> {
         },
         _ => Vec::new(),
     };
-    let permission_note = crate::board_permissions::start(
-        core,
-        launch.project,
-        std::path::Path::new(&launch.cwd),
-        &launch.agent,
-    )
-    .err();
-    let brief = crate::plan_runs::start_text(
-        core,
-        launch.project,
-        std::path::Path::new(&launch.cwd),
-        &launch.agent,
-    );
     let full_permissions = match crate::shim::full_permissions(core) {
         Ok(value) => value,
         Err(e) => return Some(failed(core, attempt, e.message)),
@@ -498,40 +508,74 @@ fn begin(core: &mut Core, launch: Launch, token: Secret) -> Option<Outcome> {
     if launch.agent == "crush" && !full_permissions {
         return Some(failed(core, attempt, "Crush runs a supplied task with all tools approved. Choose another agent or allow every permission in Settings › Agents.".into()));
     }
-    let mut prepared =
-        match crate::launch::prepare(&launch, &data, &allowed, brief, full_permissions) {
-            Ok(prepared) => prepared,
-            Err(error) => return Some(failed(core, attempt, error)),
-        };
-    if let Some(address) = &launch.local_server {
-        let connection = read(core, crate::own::connection)
-            .ok()
-            .flatten()
-            .filter(|c| c.address == *address);
-        let Some(mut connection) = connection else {
-            return Some(failed(
-                core,
-                attempt,
-                "The local server for this session is unavailable.".into(),
-            ));
-        };
-        connection.model = launch.model.clone().unwrap_or(connection.model);
-        prepared.local = Some((core.own.clone(), connection));
-    }
-    let look = prepared.look(&launch);
-    crate::calls::aside(core, look, move |core, found| {
-        let lost = || "the check before the start ended without an answer".to_owned();
-        let found = found.ok_or_else(lost).flatten();
-        let started =
-            found.and_then(|argv| crate::launch::start(core, &launch, prepared, argv, &token));
-        if let (Ok(terminal), Some(error)) = (&started, permission_note) {
-            crate::terminal::run_note(
-                core,
-                terminal.id,
-                &format!("{} The agent’s own permissions apply.\r\n", error.message),
-            );
+    let scoped = if let Some(command) = core.environment_starts.remove(&launch.thought) {
+        Some(command)
+    } else {
+        match read(core, |tx| {
+            tx.launch_command("thought", launch.thought.uuid(), &launch.agent)
+        }) {
+            Ok(scoped) => scoped,
+            Err(e) => return Some(failed(core, attempt, e.message)),
         }
-        launched(core, attempt, started, &token);
+    };
+    let checkout_plan = match crate::plan_runs::checkout_plan(
+        core,
+        launch.project,
+        std::path::Path::new(&launch.cwd),
+    ) {
+        Ok(plan) => plan,
+        Err(e) => {
+            crate::serve::say(format_args!("Project kit setup: {}", e.message));
+            None
+        }
+    };
+    let kit_ready = core.kit_ready;
+    let weak = core.me.clone();
+    tokio::task::spawn_local(async move {
+        let delivery = {
+            let data_bg = data.clone();
+            let agent_bg = launch.agent.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::plan_runs::prepare_delivery_blocking(
+                    &data_bg,
+                    checkout_plan.as_ref(),
+                    &agent_bg,
+                    kit_ready,
+                )
+            })
+            .await
+            .unwrap_or_default()
+        };
+        let Some(live) = weak.upgrade() else {
+            return;
+        };
+        let mut core = live.borrow_mut();
+        let choices = core
+            .detected(&launch.agent)
+            .and_then(|h| h.choices.as_ref());
+        let mut prepared = match crate::launch::prepare(
+            &launch,
+            &data,
+            &allowed,
+            &delivery,
+            full_permissions,
+            choices,
+            scoped,
+        ) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                drop(failed(&mut core, attempt, error));
+                return;
+            }
+        };
+        let look = prepared.look(&launch);
+        crate::calls::aside(&core, look, move |core, found| {
+            let lost = || "the check before the start ended without an answer".to_owned();
+            let found = found.ok_or_else(lost).flatten();
+            let started =
+                found.and_then(|argv| crate::launch::start(core, &launch, prepared, argv, &token));
+            launched(core, &launch, started, &token);
+        });
     });
     None
 }
@@ -539,10 +583,11 @@ fn begin(core: &mut Core, launch: Launch, token: Secret) -> Option<Outcome> {
 /// Records a started run's terminal, or why it did not start.
 fn launched(
     core: &mut Core,
-    attempt: AttemptId,
+    launch: &Launch,
     started: Result<align52_proto::Terminal, String>,
     token: &Secret,
 ) -> Outcome {
+    let attempt = launch.attempt;
     match started {
         Ok(terminal) => {
             let hash = crate::handshake::hash(token);
@@ -550,7 +595,18 @@ fn launched(
                 attempt,
                 terminal: Some(terminal.id),
             };
-            report(core, event, |tx| tx.insert_terminal(&terminal, Some(&hash)));
+            report(core, event, |tx| {
+                tx.insert_terminal(&terminal, Some(&hash))?;
+                if crate::secrets::remote() {
+                    tx.copy_launch_command(
+                        "thought",
+                        launch.thought.uuid(),
+                        terminal.id.uuid(),
+                        &launch.agent,
+                    )?;
+                }
+                Ok(())
+            });
             Outcome::Ok(Value::Null)
         }
         Err(error) => failed(core, attempt, error),
@@ -583,6 +639,31 @@ const TYPING: Duration = Duration::from_secs(5);
 /// answer is the call's when it is known at once.
 pub fn typed(core: &mut Core, deliver: Deliver, held: Option<Held>) -> Outcome {
     let attempt = deliver.attempt;
+    if core.seams.launcher().is_none()
+        && matches!(
+            crate::launch::prompt_blocked(core, deliver.session),
+            Ok(true)
+        )
+    {
+        if let Some(held) = held {
+            (held.release)(core);
+        }
+        let me = core.me.clone();
+        tokio::task::spawn_local(async move {
+            let result = crate::shim::wait_for_prompt(&me, deliver.session).await;
+            let Some(live) = me.upgrade() else { return };
+            let mut core = live.borrow_mut();
+            match result {
+                Ok(()) => {
+                    self::deliver(&mut core, deliver);
+                }
+                Err(why) => {
+                    failed(&mut core, attempt, why);
+                }
+            }
+        });
+        return Outcome::Ok(Value::Null);
+    }
     let handed = match core.seams.launcher() {
         Some(launcher) => launcher.deliver(&deliver),
         None => match crate::launch::deliver(core, &deliver, held.as_ref().map(|h| &h.by)) {
@@ -841,8 +922,8 @@ fn tell_conflict(core: &mut Core, id: ThoughtId, error: &Error) {
                 card_id: None,
                 session_id: Some(session),
                 agent: None,
-                local_server: None,
                 model: None,
+                effort: None,
                 current: None,
                 view: None,
                 auto: false,
@@ -1244,9 +1325,11 @@ pub fn script(
     let f = cx.core.seams.fixture.get_or_insert_with(|| Fixture {
         launcher: FixtureLauncher::default(),
         agent: None,
+        record_as: None,
     });
 
     f.agent = args.agent;
+    f.record_as = args.record_as;
     f.launcher.refuse = args.refuse;
     f.launcher.unrecordable = args.unrecordable;
     crate::shim::pause(cx.core, args.pause);
