@@ -319,8 +319,9 @@ export type HostCalls = HostUpdateCalls & {
     result: { environment: Environment; sandbox: SandboxSummary; preparing?: SandboxPreparing | null; signin_kept?: string | null; signin_busy?: string | null; signin_busy_why?: string | null };
   };
   /** The container runtime a sandbox would start on, or null when this computer has none (core sandbox/container.rs
-   *  `runtime_said`), and whether it answers: an installed one may be stopped. */
-  'host.sandbox_runtime': { args: Record<string, never>; result: { runtime: Runtime | null; running: boolean } };
+   *  `runtime_said`), and whether it answers: an installed one may be stopped. `git`: this computer's, where it is too
+   *  old for a sandbox. */
+  'host.sandbox_runtime': { args: Record<string, never>; result: { runtime: Runtime | null; running: boolean; git?: string } };
   /** The New session menu's sign-in in a sandbox (sandbox-signin-menu.ts): one taken over from a refused start, one
    *  whose session now starts, and its Cancel, which ends the sandbox and the kept place its start made. The host ends
    *  one a window leaves unfinished (reloaded, closed, or the app quit) the same way. */
@@ -666,17 +667,20 @@ export class Stream {
   }
 }
 
-/** What a page asks of the host before the core has answered: the host answers these itself, and the window needs
- *  them at once (shown once the page has drawn, and its own buttons and menu; and whether it is in front, for what
- *  moves only then). Every other call waits for the welcome. */
-const UNWAITED: ReadonlySet<Name> = new Set<Name>([
-  'host.ready', 'host.window', 'host.where',
-  'host.environments_list', 'host.environments_discover', 'host.environment_add', 'host.environment_remove',
-  'host.environment_commands', 'host.environment_command_set', 'host.environment_connect', 'host.environment_cancel', 'host.environment_answer',
-  'host.environment_folders', 'host.environment_create_folder', 'host.environment_containers', 'host.environment_project_boards',
-  'host.environment_board_transfer', 'host.environment_board_sessions',
-  'host.environment_sessions', 'host.environment_session_stop', 'host.environment_removal', 'host.environment_remove_align52',
+// Keys, opening files and previews use preferences or roots learned from the core.
+const LOCAL: ReadonlySet<Name> = new Set<Name>([
+  'host.ready', 'host.window', 'host.where', 'host.show', 'host.pick', 'host.clipboard',
+  'host.power', 'host.layout', 'host.login', 'host.restart',
 ]);
+
+function beforeWelcome(name: Name, args: unknown): boolean {
+  if (name === 'host.update') {
+    // An automatic check needs the update preference. Status and explicit requests are local.
+    const update = args as HostUpdateCalls['host.update']['args'];
+    return !update.look || !!update.now || !!update.install;
+  }
+  return LOCAL.has(name) || name.startsWith('host.environment') || name.startsWith('host.sandbox_');
+}
 
 export class Client {
   /** The core's answer to the host's hello on this connection. */
@@ -788,7 +792,7 @@ export class Client {
   /** A call whose reply `map` turns into its result as it arrives, before any later frame. */
   private async request<T>(name: Name, args: unknown, map: (ok: unknown) => T): Promise<T> {
     if (this.ended && !name.startsWith('host.')) throw new Error('The environment page is disconnected.');
-    if (!UNWAITED.has(name) && !name.startsWith('host.environment') && !name.startsWith('host.sandbox_')) {
+    if (!beforeWelcome(name, args)) {
       const welcome = await this.welcome;
       // Core design §3 freezes these two calls even when no protocol version is shared.
       if (welcome.v === 0 && !name.startsWith('host.') && name !== 'core.status' && name !== 'core.retire')

@@ -310,7 +310,46 @@ impl Said {
 }
 
 /// What is to be kept next: the newest rows, until a write has taken them.
-pub type ToKeep = std::sync::Arc<std::sync::Mutex<Option<Vec<Said>>>>;
+pub type ToKeep = std::sync::Arc<std::sync::Mutex<Writes>>;
+
+#[derive(Default)]
+pub struct Writes {
+    running: bool,
+    latest: Option<Vec<Said>>,
+}
+
+impl Writes {
+    /// Only the first submission starts a writer. While it writes, replace
+    /// the pending snapshot without waiting for the disk.
+    pub(crate) fn submit(&mut self, rows: Vec<Said>) -> bool {
+        self.latest = Some(rows);
+        !std::mem::replace(&mut self.running, true)
+    }
+
+    pub(crate) fn next(&mut self) -> Option<Vec<Said>> {
+        let rows = self.latest.take();
+        self.running = rows.is_some();
+        rows
+    }
+}
+
+#[test]
+fn one_writer_takes_the_newest_snapshot_even_when_it_is_empty() {
+    let mut pending = Writes::default();
+    assert!(pending.submit(vec![]));
+    assert_eq!(pending.next(), Some(vec![]));
+    assert!(!pending.submit(vec![Said {
+        id: "agent".into(),
+        checked: align52_proto::Time::ZERO,
+        signed_in: None,
+        version: None,
+        limited: None,
+    }]));
+    assert!(!pending.submit(vec![]));
+    assert_eq!(pending.next(), Some(vec![]));
+    assert_eq!(pending.next(), None);
+    assert!(pending.submit(vec![]));
+}
 
 /// The file of [`Said`] in the data folder.
 fn said_file(data: &Path) -> std::path::PathBuf {

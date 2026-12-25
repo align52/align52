@@ -912,7 +912,7 @@ pub(crate) fn read_call_for(
         // Like pages.list, a quiet linked answer must renew before the host
         // drops its waiter. Never renew a replacement with a reused call id.
         let (service, key) = (cx.core.me.clone(), Rc::downgrade(&token));
-        tokio::task::spawn_local(async move {
+        crate::serve::slow::spawn("answers.renew", async move {
             tokio::time::sleep(align52_proto::board::RENEW_AFTER).await;
             let (Some(service), Some(key)) = (service.upgrade(), key.upgrade()) else {
                 return;
@@ -1021,7 +1021,7 @@ pub(crate) fn notify(core: &mut Core, project: ProjectId) {
                 .collect::<Vec<_>>())
         })
     });
-    tokio::task::spawn_local(async move {
+    crate::serve::slow::spawn("answers.read", async move {
         let replies = work.await.map_err(files::read_err).and_then(|r| r);
         let Some(service) = me.upgrade() else { return };
         let mut core = service.borrow_mut();

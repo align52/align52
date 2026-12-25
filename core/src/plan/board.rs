@@ -15,7 +15,10 @@ mod anchors;
 mod movement;
 mod quota;
 pub(crate) use anchors::check as check_anchor;
-pub(super) use anchors::{local_notes, local_view};
+pub(super) use anchors::{local_notes, local_view, name as anchor_name};
+pub(super) fn measurements(root: &Path, names: &[String]) -> Result<Vec<AnchorSample>, Error> {
+    anchors::measurements(root, names)
+}
 pub(crate) use movement::transfer;
 static SERVICE_DATA: OnceLock<PathBuf> = OnceLock::new();
 pub(crate) fn service(data: &Path) {
@@ -36,15 +39,11 @@ pub(crate) struct Saved {
 #[derive(Default)]
 pub(crate) struct Boards {
     pub saved: BTreeMap<ProjectId, Saved>,
+    preparing: BTreeMap<ProjectId, Weak<tokio::sync::Mutex<()>>>,
     replaying: BTreeMap<Uuid, tokio::sync::watch::Sender<Rc<Link>>>,
     callers: BTreeMap<Uuid, Vec<Waiting>>,
     settled: BTreeMap<Uuid, Vec<tokio::sync::oneshot::Sender<()>>>,
     preview_probes: BTreeMap<ProjectId, crate::terminal::dev_server::Probe>,
-    pub(crate) turn_anchors: BTreeMap<SessionId, (ProjectId, Vec<AnchorSample>)>,
-    /// Incremented whenever a project's board level changes so any in-flight
-    /// `PageBegin` anchor measurements from before the change are discarded
-    /// (Decision A).
-    pub(crate) level_epoch: BTreeMap<ProjectId, u64>,
     uploads: BTreeMap<String, Staged>,
     links: BTreeMap<ProjectId, Weak<Link>>,
 }
@@ -53,11 +52,10 @@ pub(crate) struct Boards {
 /// any outstanding in-flight anchor measurements on board level transition
 /// (Decision A).
 pub(crate) fn on_board_level_changed(core: &mut crate::serve::Core, project_id: ProjectId) {
-    *core.boards.level_epoch.entry(project_id).or_default() += 1;
+    // The queue is also the generation token. A new turn must never wait
+    // behind a stale linked request from before a level change.
+    core.plan_runs.hooks.retain(|_, q| q.project != project_id);
     core.plan_runs.page_turns.clear_project(project_id);
-    core.boards
-        .turn_anchors
-        .retain(|_, (pid, _)| *pid != project_id);
 }
 const BINDINGS: &str = "board-bindings-v1.json";
 fn load(data: &Path) -> Result<BTreeMap<ProjectId, Saved>, Error> {
@@ -118,6 +116,16 @@ pub(crate) fn check_root(data: &Path, root: &Path) -> Result<(), Error> {
         .find_map(Saved::blocked)
     {
         return Err(error);
+    }
+    Ok(())
+}
+/// Ownership may have changed since worker admission, including an
+/// unbind followed by a bind of the same folder to another board.
+pub(super) fn check_binding(id: ProjectId, expected: Option<&ProjectBind>) -> Result<(), Error> {
+    if let Some(data) = SERVICE_DATA.get()
+        && load(data)?.get(&id).map(|s| &s.bind) != expected
+    {
+        return Err(conflict());
     }
     Ok(())
 }
@@ -372,51 +380,48 @@ pub(super) struct RemoteEdit {
     receipt: Option<(PathBuf, String)>,
     outcome: RefCell<Option<String>>,
 }
+#[allow(clippy::type_complexity)]
 pub(super) fn local_origin(
     cx: &mut Cx,
     id: ProjectId,
-    edit: &PageEdit,
-) -> Result<Option<RemoteEdit>, Error> {
-    let Some(s) = cx.core.boards.saved.get(&id).cloned() else {
-        return Ok(None);
-    };
-    let (checkout, root) = anchors::checkout(cx, &s)?;
-    let mut member = s
-        .bind
-        .board
-        .place(s.bind.member_target, s.bind.project_id)
-        .ok_or_else(denied)?
-        .clone();
-    member.checkout = checkout;
-    let names = match edit {
-        PageEdit::Show(show) => show.anchors.clone(),
-        PageEdit::Paper { show, .. } => show.anchors.clone(),
-        PageEdit::StillTrue { name } => locked(&s.root, |plan| {
-            let mut index = pages::decode(files::document(&plan.root, pages::INDEX)?.as_deref())?;
-            let (key, _) = pages::resolve_saved(&plan.root, &mut index, name)?;
-            Ok(index[&key]
-                .anchors
-                .iter()
-                .filter(|a| {
-                    a.target.as_deref() == Some(&member.target.to_string())
-                        && a.checkout.as_ref() == Some(&member.checkout)
-                })
-                .map(anchors::name)
-                .collect())
-        })?,
-        _ => vec![],
-    };
-    Ok(Some(RemoteEdit {
-        generation: None,
-        inferred: Default::default(),
-        member,
-        validation: None,
-        samples: anchors::measurements(&root, &names)?,
-        receipt: None,
-        outcome: Default::default(),
-    }))
+) -> Result<impl FnOnce() -> Result<Option<(RemoteEdit, PathBuf)>, Error> + Send + use<>, Error> {
+    let saved = cx.core.boards.saved.get(&id).cloned();
+    let lookup = saved
+        .as_ref()
+        .map(|s| anchors::checkout(cx, s))
+        .transpose()?;
+    Ok(move || {
+        let (Some(s), Some(lookup)) = (saved, lookup) else {
+            return Ok(None);
+        };
+        let (checkout, root) = lookup()?;
+        let mut member = s
+            .bind
+            .board
+            .place(s.bind.member_target, id)
+            .ok_or_else(denied)?
+            .clone();
+        member.checkout = checkout;
+        Ok(Some((
+            RemoteEdit {
+                generation: None,
+                inferred: Default::default(),
+                member,
+                validation: None,
+                samples: vec![],
+                receipt: None,
+                outcome: Default::default(),
+            },
+            root,
+        )))
+    })
 }
 impl RemoteEdit {
+    pub(super) fn measure(&mut self, root: &Path, names: &[String]) -> Result<(), Error> {
+        self.samples = anchors::measurements(root, names)?;
+        Ok(())
+    }
+
     pub(super) fn infer(&self, page: &mut BoardPage, maker: &PageMaker) -> Result<(), Error> {
         if page.state != PageState::Draft || !page.anchors.is_empty() || &page.maker != maker {
             return Ok(());
@@ -546,7 +551,7 @@ fn stage(cx: &mut Cx, a: &BoardApply) -> Result<(), Error> {
     bytes.extend(chunk.bytes);
     Ok(())
 }
-fn owner_edit(cx: &mut Cx, a: BoardApply, saved: &Saved) -> Result<String, Error> {
+fn owner_edit(cx: &mut Cx, a: BoardApply, saved: Saved) -> Result<(), Error> {
     let f = &a.forward;
     let mut edit = call::PagesEdit::args(f.args.clone())?.edit;
     let (writer, maker) = match &f.actor {
@@ -612,67 +617,76 @@ fn owner_edit(cx: &mut Cx, a: BoardApply, saved: &Saved) -> Result<String, Error
             );
         }
     }
-    let digest = agreement::digest(
-        &serde_json::to_vec(&(
-            f,
-            input
-                .iter()
-                .map(|v| agreement::digest(v))
-                .collect::<Vec<_>>(),
-        ))
-        .map_err(files::write_err)?,
+    pages::service::ordered_edit::<call::RemoteBoardApply>(
+        cx,
+        saved.bind.project_id,
+        None,
+        move || {
+            let f = &a.forward;
+            let digest = agreement::digest(
+                &serde_json::to_vec(&(
+                    f,
+                    input
+                        .iter()
+                        .map(|v| agreement::digest(v))
+                        .collect::<Vec<_>>(),
+                ))
+                .map_err(files::write_err)?,
+            );
+            let response = locked(&saved.root, |plan| {
+                check_binding(saved.bind.project_id, Some(&saved.bind))?;
+                let mut plan = plan.writing(writer);
+                let path = plan.document(&format!(
+                    "board-requests/{}/{}/{}/{}.json",
+                    a.origin_target, f.project, f.epoch, f.request
+                ))?;
+                if let Some(raw) = files::optional(&path)? {
+                    let prior: Value = serde_json::from_str(&raw).map_err(files::read_err)?;
+                    if prior["digest"] != digest {
+                        return Err(conflict());
+                    }
+                    return prior["result"]
+                        .as_str()
+                        .map(String::from)
+                        .ok_or_else(conflict);
+                }
+                plan.member_quota = Some(quota::location(&plan, a.origin_target, f.project)?);
+                let inferred = if matches!(f.actor, BoardActor::Session { .. })
+                    && matches!(edit, PageEdit::Built { .. })
+                {
+                    serde_json::from_value(
+                        f.args
+                            .get("_board_inferred")
+                            .cloned()
+                            .unwrap_or_else(|| json!({})),
+                    )
+                    .map_err(|_| denied())?
+                } else {
+                    Default::default()
+                };
+                plan.remote_edit = Some(RemoteEdit {
+                    generation: Some(f.request.to_string()),
+                    inferred,
+                    validation: a.validation,
+                    member,
+                    samples: f.samples.clone(),
+                    receipt: Some((path.clone(), digest.clone())),
+                    outcome: Default::default(),
+                });
+                let result = plan.edit_pages(edit, input, maker)?;
+                if !path.try_exists().map_err(files::read_err)? {
+                    let bytes = serde_json::to_vec(&json!({"digest":digest,"result":result}))
+                        .map_err(files::write_err)?;
+                    plan.new_asset(&path, &bytes)?;
+                }
+                Ok(result)
+            })?;
+            Ok(BoardResult {
+                result: json!(response),
+            })
+        },
     );
-    let response = locked(&saved.root, |plan| {
-        let mut plan = plan.writing(writer);
-        let path = plan.document(&format!(
-            "board-requests/{}/{}/{}/{}.json",
-            a.origin_target, f.project, f.epoch, f.request
-        ))?;
-        if let Some(raw) = files::optional(&path)? {
-            let prior: Value = serde_json::from_str(&raw).map_err(files::read_err)?;
-            if prior["digest"] != digest {
-                return Err(conflict());
-            }
-            return prior["result"]
-                .as_str()
-                .map(String::from)
-                .ok_or_else(conflict);
-        }
-        plan.member_quota = Some(quota::location(&plan, a.origin_target, f.project)?);
-        let inferred = if matches!(f.actor, BoardActor::Session { .. })
-            && matches!(edit, PageEdit::Built { .. })
-        {
-            serde_json::from_value(
-                f.args
-                    .get("_board_inferred")
-                    .cloned()
-                    .unwrap_or_else(|| json!({})),
-            )
-            .map_err(|_| denied())?
-        } else {
-            Default::default()
-        };
-        plan.remote_edit = Some(RemoteEdit {
-            generation: Some(f.request.to_string()),
-            inferred,
-            validation: a.validation,
-            member,
-            samples: f.samples.clone(),
-            receipt: Some((path.clone(), digest.clone())),
-            outcome: Default::default(),
-        });
-        let result = plan.edit_pages(edit, input, maker)?;
-        if !path.try_exists().map_err(files::read_err)? {
-            let bytes = serde_json::to_vec(&json!({"digest":digest,"result":result}))
-                .map_err(files::write_err)?;
-            plan.new_asset(&path, &bytes)?;
-        }
-        Ok(result)
-    })?;
-    cx.core.plans.signal(saved.bind.project_id);
-    pages::answers::notify(cx.core, saved.bind.project_id);
-    crate::usage::touched(cx.core);
-    Ok(response)
+    Ok(())
 }
 fn owner(cx: &Cx, a: &BoardApply) -> Result<Saved, Error> {
     let s = cx
@@ -714,7 +728,10 @@ pub(crate) fn apply(cx: &mut Cx, a: BoardApply) -> Option<Control> {
                 stage(cx, &a)?;
                 Value::Null
             }
-            call::Name::PagesEdit => json!(owner_edit(cx, a, &saved)?),
+            call::Name::PagesEdit => {
+                owner_edit(cx, a, saved)?;
+                return Ok(None);
+            }
             call::Name::PagesList => {
                 let project = super::project(cx, Some(id));
                 return Ok(pages::service::list_for(
@@ -774,23 +791,38 @@ pub(crate) fn apply(cx: &mut Cx, a: BoardApply) -> Option<Control> {
                 ));
             }
             call::Name::PagesAnchorNotes if args["_board_inspect"] == true => {
-                let name = args["name"].as_str().ok_or_else(denied)?;
-                locked(&saved.root, |plan| {
-                    let mut index =
-                        pages::decode(files::document(&plan.root, pages::INDEX)?.as_deref())?;
-                    let (key, _) = pages::resolve_saved(&plan.root, &mut index, name)?;
-                    let page = &index[&key];
-                    if args["version"].as_str().is_some_and(|v| v != page.version) {
-                        return Err(conflict());
-                    }
-                    let notes = pages::anchors::notes(&plan.root, &plan.root, name, &page.version)?;
-                    Ok(json!({"page":page,"notes":notes}))
-                })?
+                cx.link
+                    .ordered::<call::RemoteBoardApply>(cx.id, true, move |cancel| {
+                        let name = args["name"].as_str().ok_or_else(denied)?;
+                        folder_lock_while(&saved.root, None, cancel, |root| {
+                            guard(root)?;
+                            transaction::recover(root, root)?;
+                            let mut index =
+                                pages::decode(files::document(root, pages::INDEX)?.as_deref())?;
+                            let (key, _) = pages::resolve_saved(root, &mut index, name)?;
+                            let page = &index[&key];
+                            if args["version"].as_str().is_some_and(|v| v != page.version) {
+                                return Err(conflict());
+                            }
+                            let notes = pages::anchors::notes(root, root, name, &page.version)?;
+                            Ok(BoardResult {
+                                result: json!({"page":page,"notes":notes}),
+                            })
+                        })?
+                        .ok_or_else(conflict)
+                    });
+                return Ok(None);
             }
-            call::Name::PagesAnchorNotes => json!(pages::service::anchor_notes(
-                cx,
-                call::PagesAnchorNotes::args(args)?
-            )?),
+            call::Name::PagesAnchorNotes => {
+                let notes = pages::service::prepare_notes(cx, call::PagesAnchorNotes::args(args)?)?;
+                cx.link
+                    .ordered::<call::RemoteBoardApply>(cx.id, true, move |cancel| {
+                        Ok(BoardResult {
+                            result: json!(notes(cancel)?),
+                        })
+                    });
+                return Ok(None);
+            }
             call::Name::PagesTakeBack => {
                 json!(super::take_back(cx, call::PagesTakeBack::args(args)?)?)
             }
@@ -848,7 +880,11 @@ pub(crate) fn apply(cx: &mut Cx, a: BoardApply) -> Option<Control> {
             }
             call::Name::SessionPageHook => {
                 let hook = call::SessionPageHook::args(a.forward.args.clone())?;
-                anchors::hook(&saved, &a, hook)?
+                cx.link
+                    .ordered::<call::RemoteBoardApply>(cx.id, false, move |_| {
+                        anchors::hook(&saved, &a, hook).map(|result| BoardResult { result })
+                    });
+                return Ok(None);
             }
             _ => return Err(denied()),
         };
@@ -874,6 +910,9 @@ async fn exchange(link: &Link, f: &BoardForward) -> Result<Value, Error> {
         .await
         .map_err(|_| service_unavailable())?
         .map_err(|_| service_unavailable())?;
+    applied(outcome)
+}
+fn applied(outcome: Outcome) -> Result<Value, Error> {
     match outcome {
         Outcome::Err(e) => Err(e),
         Outcome::Ok(v) => match serde_json::from_value::<BoardReceipt>(v).map_err(|_| denied())? {
@@ -948,7 +987,7 @@ fn replay(cx: &mut Cx, id: ProjectId, waiting: Option<Waiting>) {
     cx.core.boards.replaying.insert(project, active);
     let data = cx.core.terminals.data().to_owned();
     let service = cx.core.me.clone();
-    tokio::task::spawn_local(async move {
+    crate::serve::slow::spawn("board.replay", async move {
         let drain = async {
             let queue = outbox::Outbox::open(&data)?;
             while let Some(group) = queue.first(project)? {
@@ -1051,6 +1090,350 @@ fn capture_chunk(cx: &Cx, mut f: BoardForward) -> Result<(), Error> {
     chunks.push(op);
     Ok(())
 }
+/// A watch refresh can briefly own the folder. Allow it to finish within
+/// this hook's budget, but wake immediately when a later hook is admitted.
+/// Owner requests share an ordered connection and never wait for the lock.
+pub(super) fn hook_locked<T: Default>(
+    root: &Path,
+    wait: Option<std::sync::mpsc::Receiver<()>>,
+    f: impl FnOnce(Plan) -> Result<T, Error>,
+) -> Result<T, Error> {
+    let root = crate::terminal::folder(fs::canonicalize(root).map_err(files::read_err)?);
+    let lock = open_folder_lock(&root)?;
+    let until = Instant::now() + Duration::from_millis(250);
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(fs::TryLockError::WouldBlock) => {
+                let Some(wait) = &wait else {
+                    return Ok(T::default());
+                };
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero()
+                    || !matches!(
+                        wait.recv_timeout(left.min(Duration::from_millis(2))),
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                    )
+                {
+                    return Ok(T::default());
+                }
+            }
+            Err(fs::TryLockError::Error(e)) => return Err(files::write_err(e)),
+        }
+    }
+    guard(&root)?;
+    transaction::recover(&root, &root)?;
+    f(Plan {
+        root,
+        writer: None,
+        remote_edit: None,
+        member_quota: None,
+    })
+}
+
+/// Page hooks are ordered per session, including calls from separate hook
+/// processes. A shell boundary never waits for a search or a linked owner.
+fn page_hook(cx: &mut Cx, args: Value) -> Option<Control> {
+    // Include queueing and worker time in the hook process's five seconds.
+    let deadline = tokio::time::Instant::now() + crate::roles::WAIT - Duration::from_secs(1);
+    let hook = match call::SessionPageHook::args(args) {
+        Ok(h) => h,
+        Err(e) => return Some(call::SessionPageHook::reply(cx.id, Err(e))),
+    };
+    let session = match crate::plan_runs::session(cx) {
+        Ok(s) => s,
+        Err(e) => return Some(call::SessionPageHook::reply(cx.id, Err(e))),
+    };
+    use crate::plan_runs::{HookQueue, admit};
+    let short = matches!(
+        hook,
+        PageHook::Start | PageHook::PageShellBegin { .. } | PageHook::PageShellEnd { .. }
+    );
+    if short {
+        return Some(call::SessionPageHook::reply(
+            cx.id,
+            admit(cx.core, &session, &hook).map(|p| p.0),
+        ));
+    }
+    let queue = cx
+        .core
+        .plan_runs
+        .hooks
+        .entry(session.id)
+        .or_insert_with(|| {
+            Rc::new(HookQueue {
+                project: session.project_id,
+                order: Default::default(),
+                boundary: Default::default(),
+                waiting: Default::default(),
+            })
+        })
+        .clone();
+    // Dropping the previous sender interrupts a contended lock attempt.
+    queue.waiting.take();
+    let wait = matches!(hook, PageHook::PageBegin | PageHook::PageEnd { .. }).then(|| {
+        let (send, wait) = std::sync::mpsc::channel();
+        queue.waiting.replace(Some(send));
+        wait
+    });
+    let (weak, caller, id, who) = (cx.core.me.clone(), cx.link.clone(), cx.id, cx.who);
+    crate::serve::slow::spawn("board.hook", async move {
+        let Some(core) = weak.upgrade() else {
+            return;
+        };
+        let mut fallback = PageHookAnswer::default();
+        let task = async {
+            let guard = queue.order.lock().await;
+            if matches!(hook, PageHook::PageBegin | PageHook::PageEnd { .. }) {
+                queue.boundary.set(queue.boundary.get().wrapping_add(1));
+            }
+            let boundary = queue.boundary.get();
+            let current = |core: &crate::serve::Core| {
+                tokio::time::Instant::now() < deadline
+                    && queue.boundary.get() == boundary
+                    && core
+                        .plan_runs
+                        .hooks
+                        .get(&session.id)
+                        .is_some_and(|q| Rc::ptr_eq(q, &queue))
+            };
+            let (mut reply, level, saved) = {
+                let mut core = core.borrow_mut();
+                if !current(&core) {
+                    return Ok(PageHookAnswer::default());
+                }
+                let (reply, level) = admit(&mut core, &session, &hook)?;
+                if level == BoardLevel::Off {
+                    return Ok(reply);
+                }
+                let saved = core.boards.saved.get(&session.project_id).cloned();
+                if saved.as_ref().is_some_and(|s| s.movement.is_some()) {
+                    return if reply.context.is_some() {
+                        Ok(reply)
+                    } else {
+                        Err(transferring())
+                    };
+                }
+                (reply, level, saved)
+            };
+            fallback.clone_from(&reply);
+            let local = pages::turns::answer(&core, &session, &hook, level, current, wait).await;
+            // Deliver startup context even if the checkout failed or the owner is away.
+            if reply.context.is_some() {
+                return Ok(reply);
+            }
+            let Some(local) = local? else {
+                return Ok(reply);
+            };
+            reply.context = local.context;
+            if matches!(hook, PageHook::PageWrites { .. }) {
+                return Ok(reply);
+            }
+            let Some(saved) =
+                saved.filter(|s| !s.bind.board.owns(s.bind.member_target, s.bind.project_id))
+            else {
+                return Ok(reply);
+            };
+            let Caller::Session(terminal) = who else {
+                return Err(denied());
+            };
+            let group = caller.board_group.get().unwrap_or_else(Uuid::new_v4);
+            caller.board_group.set(Some(group));
+            let f = BoardForward {
+                approval: None,
+                samples: local.samples,
+                checkout: Some(local.member.ok_or_else(denied)?.checkout),
+                project: saved.bind.board.project,
+                epoch: saved.bind.board.epoch,
+                request: Uuid::new_v4(),
+                member_project_id: session.project_id,
+                actor: BoardActor::Session {
+                    session: session.id,
+                    terminal,
+                    agent: session.agent.clone(),
+                },
+                upload_group: Some(group),
+                name: call::Name::SessionPageHook.as_str().into(),
+                args: json!(hook),
+            };
+            if !f.authorized(&saved.bind.board, saved.bind.member_target, true) {
+                return Err(denied());
+            }
+            let host = host_link(&core.borrow(), session.project_id)?;
+            // Enqueue on the owner connection in admission order. No later
+            // hook waits for its reply or for measurements on the runner.
+            let response = host.call::<call::HostBoardForward>(&f);
+            drop(guard);
+            fallback.clone_from(&reply);
+            let outcome = response.await;
+            if !current(&core.borrow()) {
+                return Ok(reply);
+            }
+            let mut value = applied(outcome.map_err(|_| service_unavailable())?)?;
+            if hook == PageHook::PageBegin {
+                let names: Vec<String> =
+                    serde_json::from_value(value["anchors"].take()).map_err(|_| denied())?;
+                if names.iter().map(String::len).sum::<usize>() <= 128 * 1024 {
+                    let before = tokio::task::spawn_blocking(move || {
+                        anchors::measurements(&local.checkout, &names)
+                    })
+                    .await;
+                    let mut core = core.borrow_mut();
+                    if !current(&core) {
+                        return Ok(reply);
+                    }
+                    core.plan_runs
+                        .page_turns
+                        .samples(session.id, before.map_err(files::read_err)??);
+                }
+            }
+            if let Some(remote) = value["context"].as_str() {
+                reply.context = Some(match reply.context {
+                    Some(local) => format!("{local}\n{remote}"),
+                    None => remote.to_owned(),
+                });
+            }
+            Ok(reply)
+        };
+        let result = tokio::time::timeout_at(deadline, task)
+            .await
+            .unwrap_or(Ok(fallback));
+        caller.send(&call::SessionPageHook::reply(id, result));
+    });
+    None
+}
+
+/// Keep each staged upload with its edit. Prepare on a worker, then check
+/// the binding again and submit once, in order, to the existing outbox.
+fn runner_edit(
+    cx: &mut Cx,
+    saved: Saved,
+    mut forward: BoardForward,
+    mut ops: Vec<PendingOp>,
+) -> Result<(), Error> {
+    let lookup = anchors::checkout(cx, &saved)?;
+    let edit = call::PagesEdit::args(forward.args.clone())?.edit;
+    let turn = if let BoardActor::Session { session, .. } = forward.actor {
+        let current = crate::plan_runs::session(cx)?;
+        forward
+            .args
+            .as_object_mut()
+            .ok_or_else(denied)?
+            .remove("_board_inferred");
+        cx.core
+            .plan_runs
+            .page_turns
+            .active(session, current.turn)
+            .cloned()
+    } else {
+        None
+    };
+    let project = saved.bind.project_id;
+    let request = forward.request;
+    let durable = cx.core.boards.runner(project)
+        && (matches!(forward.actor, BoardActor::Session { .. }) || forward.approval.is_some())
+        && pending_upload_or_edit(&forward.name, &forward.args);
+    let (caller, id, who, service) = (cx.link.clone(), cx.id, cx.who, cx.core.me.clone());
+    let queues = &mut cx.core.boards.preparing;
+    queues.retain(|_, q| q.strong_count() > 0);
+    let queue = queues
+        .get(&project)
+        .and_then(Weak::upgrade)
+        .unwrap_or_default();
+    queues.insert(project, Rc::downgrade(&queue));
+    crate::serve::slow::spawn("board.edit", async move {
+        let guard = queue.lock().await;
+        let response = async {
+            let ops = tokio::task::spawn_blocking(move || {
+                let (key, root) = lookup()?;
+                forward.checkout = Some(key);
+                let show = match &edit {
+                    PageEdit::Show(show) => Some(show),
+                    PageEdit::Paper { show, .. } => Some(show.as_ref()),
+                    _ => None,
+                };
+                if let Some(show) = show {
+                    forward.samples = anchors::measurements(&root, &show.anchors)?;
+                }
+                if let Some(turn) = turn {
+                    match edit {
+                        PageEdit::Show(show) if show.anchors.is_empty() => {
+                            let mut body = Vec::new();
+                            if let Some(first) = show.files.first() {
+                                for op in ops
+                                    .iter()
+                                    .filter(|o| o.forward.args["name"] == first.as_str())
+                                {
+                                    if let Some(chunk) = &op.chunk {
+                                        body.extend_from_slice(chunk);
+                                    }
+                                }
+                            }
+                            turn.showed_remote(
+                                request,
+                                show.title.unwrap_or_default(),
+                                String::from_utf8(body).unwrap_or_default(),
+                            );
+                        }
+                        PageEdit::Built { .. } => {
+                            let mut inferred = BTreeMap::new();
+                            for (generation, names) in turn.remote_candidates() {
+                                inferred.insert(generation, anchors::measurements(&root, &names)?);
+                            }
+                            if !inferred.is_empty() {
+                                forward.args["_board_inferred"] = json!(inferred);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                ops.push(PendingOp::new(forward));
+                Ok::<_, Error>(ops)
+            })
+            .await
+            .map_err(files::read_err)??;
+            let host = {
+                let core = service.upgrade().ok_or_else(service_unavailable)?;
+                let mut core = core.borrow_mut();
+                let current = core.boards.saved.get(&project).ok_or_else(conflict)?;
+                if current.bind != saved.bind
+                    || current.movement.is_some()
+                    || current.root != saved.root
+                {
+                    return Err(conflict());
+                }
+                if durable {
+                    outbox::Outbox::open(core.terminals.data())?.push(&ops)?;
+                    replay(
+                        &mut Cx {
+                            core: &mut core,
+                            link: &caller,
+                            id,
+                            who,
+                        },
+                        project,
+                        Some((caller.clone(), id, request)),
+                    );
+                    return Ok(None);
+                }
+                host_link(&core, project)?
+            };
+            drop(guard);
+            deliver(&host, &ops).await.map(Some)
+        }
+        .await;
+        match response {
+            Ok(None) => {}
+            Ok(Some(value)) => caller.send(&Control::Reply(Reply {
+                id,
+                outcome: Outcome::Ok(value),
+            })),
+            Err(e) => caller.send(&call::PagesEdit::reply(id, Err(e))),
+        }
+    });
+    Ok(())
+}
+
 /// Invoked after the socket's access check. The original handler remains the path for an unbound folder.
 pub(crate) fn route(
     cx: &mut Cx,
@@ -1058,6 +1441,24 @@ pub(crate) fn route(
     mut args: Value,
     local: crate::calls::Handler,
 ) -> Option<Control> {
+    if name == call::Name::SessionPageHook {
+        return page_hook(cx, args);
+    }
+    let local = |cx: &mut Cx, args: Value| {
+        if name == call::Name::PagesEdit
+            && matches!(
+                args["edit"]["kind"].as_str(),
+                Some("show" | "paper" | "built" | "still_true")
+            )
+        {
+            call::PagesEdit::args(args)
+                .and_then(|edit| pages::service::source_edit(cx, edit))
+                .err()
+                .map(|e| call::PagesEdit::reply(cx.id, Err(e)))
+        } else {
+            local(cx, args)
+        }
+    };
     if cx.core.boards.saved.is_empty() || BoardRoute::for_name(name).is_none() {
         return local(cx, args);
     }
@@ -1083,48 +1484,6 @@ pub(crate) fn route(
         let Some(saved) = cx.core.boards.saved.get(&p.id).cloned() else {
             return Ok(local(cx, args));
         };
-        if name == call::Name::SessionPageHook {
-            let session = crate::plan_runs::session(cx)?;
-            if session.project_id != p.id {
-                return Err(denied());
-            }
-            let hook = call::SessionPageHook::args(args.clone())?;
-            // Startup context (`Start`) is always answered locally before movement or remote lookup.
-            if hook == PageHook::Start {
-                let reply = crate::plan_runs::answer(cx, hook)?;
-                return Ok(Some(call::SessionPageHook::reply(cx.id, Ok(reply))));
-            }
-            let level = effects::read(cx.core, |tx| tx.plan_settings(p.id))?.level();
-            // Decision F (N5): pending startup/task context on PageBegin is answered
-            // locally FIRST before any movement check, checkout/anchor work, or linked
-            // owner lookup, so a failed or slow owner cannot defer it to a later prompt.
-            if hook == PageHook::PageBegin
-                && let Some(context) = crate::plan_runs::take_start_context(cx.core, &session)?
-            {
-                if level == BoardLevel::Off {
-                    cx.core.plan_runs.page_turns.forget(session.id);
-                    cx.core.boards.turn_anchors.remove(&session.id);
-                } else if saved.movement.is_none() {
-                    let _ =
-                        crate::plan::pages::turns::answer(cx.core, &session, PageHook::PageBegin);
-                }
-                return Ok(Some(call::SessionPageHook::reply(
-                    cx.id,
-                    Ok(PageHookAnswer {
-                        context: Some(context),
-                    }),
-                )));
-            }
-            // Decision 5: check current board level BEFORE movement, checkout, anchors, or forwarding.
-            if level == BoardLevel::Off {
-                cx.core.plan_runs.page_turns.forget(session.id);
-                cx.core.boards.turn_anchors.remove(&session.id);
-                return Ok(Some(call::SessionPageHook::reply(
-                    cx.id,
-                    Ok(PageHookAnswer::default()),
-                )));
-            }
-        }
         if saved.movement.is_some() {
             return Err(transferring());
         }
@@ -1176,62 +1535,6 @@ pub(crate) fn route(
             _ => cx.link.board_group.get().unwrap_or_else(Uuid::new_v4),
         };
         cx.link.board_group.set(Some(group));
-        let mut samples = vec![];
-        let mut checkout = None;
-        if name == call::Name::PagesEdit {
-            let (key, root) = anchors::checkout(cx, &saved)?;
-            let edit = call::PagesEdit::args(args.clone())?.edit;
-            if let BoardActor::Session { session, .. } = &actor {
-                let current = crate::plan_runs::session(cx)?;
-                args.as_object_mut()
-                    .ok_or_else(denied)?
-                    .remove("_board_inferred");
-                if let Some(turn) = cx.core.plan_runs.page_turns.active(*session, current.turn) {
-                    match &edit {
-                        PageEdit::Show(show) if show.anchors.is_empty() => {
-                            let mut body = Vec::new();
-                            if let Some(first) = show.files.first() {
-                                for op in cx
-                                    .link
-                                    .board_chunks
-                                    .borrow()
-                                    .iter()
-                                    .filter(|o| o.forward.args["name"] == first.as_str())
-                                {
-                                    if let Some(chunk) = &op.chunk {
-                                        body.extend_from_slice(chunk);
-                                    }
-                                }
-                            }
-                            turn.showed_remote(
-                                request,
-                                show.title.clone().unwrap_or_default(),
-                                String::from_utf8(body).unwrap_or_default(),
-                            );
-                        }
-                        PageEdit::Built { .. } => {
-                            let mut inferred = BTreeMap::new();
-                            for (generation, names) in turn.remote_candidates() {
-                                inferred.insert(generation, anchors::measurements(&root, &names)?);
-                            }
-                            if !inferred.is_empty() {
-                                args["_board_inferred"] = json!(inferred);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            let names = match &edit {
-                PageEdit::Show(show) => Some(&show.anchors),
-                PageEdit::Paper { show, .. } => Some(&show.anchors),
-                _ => None,
-            };
-            if let Some(names) = names {
-                samples = anchors::measurements(&root, names)?;
-            }
-            checkout = Some(key);
-        }
         if name == call::Name::SettingsProject {
             let options = call::SettingsProject::args(args.clone())?;
             if let Some(mut set) = options.set {
@@ -1248,42 +1551,10 @@ pub(crate) fn route(
                 }
             }
         }
-        let mut local_context = None;
-        let mut hook_session = None;
-        if name == call::Name::SessionPageHook {
-            let session = crate::plan_runs::session(cx)?;
-            let hook = call::SessionPageHook::args(args.clone())?;
-            let (key, root) = anchors::checkout(cx, &saved)?;
-            checkout = Some(key);
-            if let PageHook::PageEnd { .. } = hook
-                && let Some((_, before)) = cx.core.boards.turn_anchors.remove(&session.id)
-            {
-                let names = before.iter().map(|s| s.anchor.clone()).collect::<Vec<_>>();
-                let now = anchors::measurements(&root, &names)?;
-                samples = now
-                    .into_iter()
-                    .zip(before)
-                    .filter(|(now, before)| {
-                        now != before
-                            && cx
-                                .core
-                                .plan_runs
-                                .page_turns
-                                .attributed(session.id, now.anchor.split(':').next().unwrap())
-                    })
-                    .map(|(s, _)| s)
-                    .collect();
-            }
-            if hook == PageHook::PageBegin {
-                let begin_epoch = cx.core.boards.level_epoch.get(&p.id).copied().unwrap_or(0);
-                hook_session = Some((session.id, root, begin_epoch));
-            }
-            local_context = crate::plan::pages::turns::answer(cx.core, &session, hook)?.context;
-        }
         let f = BoardForward {
             approval,
-            samples,
-            checkout,
+            samples: vec![],
+            checkout: None,
             project: saved.bind.board.project,
             epoch: saved.bind.board.epoch,
             request,
@@ -1318,15 +1589,12 @@ pub(crate) fn route(
         } else {
             vec![]
         };
-        let durable = cx.core.boards.runner(p.id)
-            && (session || f.approval.is_some())
-            && name == call::Name::PagesEdit
-            && pending_upload_or_edit(&f.name, &f.args);
+        if name == call::Name::PagesEdit {
+            runner_edit(cx, saved, f, ops)?;
+            return Ok(None);
+        }
         ops.push(PendingOp::new(f));
-        if durable {
-            outbox::Outbox::open(cx.core.terminals.data())?.push(&ops)?;
-            replay(cx, p.id, Some((cx.link.clone(), cx.id, request)));
-        } else {
+        {
             let host = host_link(cx.core, p.id)?;
             let (caller, id) = (cx.link.clone(), cx.id);
             let service = cx.core.me.clone();
@@ -1336,7 +1604,7 @@ pub(crate) fn route(
             } else {
                 None
             };
-            tokio::task::spawn_local(async move {
+            crate::serve::slow::spawn("board.forward", async move {
                 let response = async {
                     let mut value = deliver(&host, &ops).await?;
                     if name == call::Name::PagesList
@@ -1386,44 +1654,6 @@ pub(crate) fn route(
                         } else {
                             Value::Null
                         };
-                    }
-                    if name == call::Name::SessionPageHook {
-                        if let Some((session, root, begin_epoch)) = hook_session {
-                            let names: Vec<String> =
-                                serde_json::from_value(value["anchors"].take())
-                                    .map_err(|_| denied())?;
-                            let active = service.upgrade().is_some_and(|core| {
-                                let mut core = core.borrow_mut();
-                                let same_epoch =
-                                    core.boards.level_epoch.get(&p.id).copied().unwrap_or(0)
-                                        == begin_epoch;
-                                let still_on =
-                                    effects::read(&mut core, |tx| tx.plan_settings(p.id))
-                                        .is_ok_and(|s| s.level() != BoardLevel::Off);
-                                same_epoch && still_on
-                            });
-                            if active {
-                                let before = anchors::measurements(&root, &names)?;
-                                if let Some(core) = service.upgrade() {
-                                    let mut core = core.borrow_mut();
-                                    let same_epoch =
-                                        core.boards.level_epoch.get(&p.id).copied().unwrap_or(0)
-                                            == begin_epoch;
-                                    let still_on =
-                                        effects::read(&mut core, |tx| tx.plan_settings(p.id))
-                                            .is_ok_and(|s| s.level() != BoardLevel::Off);
-                                    if same_epoch && still_on {
-                                        core.boards.turn_anchors.insert(session, (p.id, before));
-                                    }
-                                }
-                            }
-                        }
-                        let rest = [local_context, value["context"].as_str().map(String::from)]
-                            .into_iter()
-                            .flatten()
-                            .collect::<Vec<_>>();
-                        let context = (!rest.is_empty()).then(|| rest.join("\n"));
-                        value = json!(PageHookAnswer { context });
                     }
                     if let Some((id, set)) = local_settings {
                         let core = service.upgrade().ok_or_else(service_unavailable)?;
@@ -1482,7 +1712,7 @@ pub(crate) fn pending(cx: &mut Cx, args: BoardPending) -> Option<Control> {
             .push(send);
         let link = cx.link.clone();
         let data = cx.core.terminals.data().to_owned();
-        tokio::task::spawn_local(async move {
+        crate::serve::slow::spawn("board.pending", async move {
             let result = match done.await {
                 Ok(()) => outbox::Outbox::open(&data).and_then(|q| q.pending(project, None)),
                 Err(_) => Err(service_unavailable()),

@@ -88,6 +88,43 @@ fn config_includes_quotes_globs_and_cycles_leave_only_concrete_host_names() {
     assert_eq!(discovery::ssh_hosts(dir.path()).unwrap(), ["one", "two"]);
     assert_eq!(std::fs::read_to_string(a).unwrap(), contents);
 }
+/// A person's SSH configuration starts programs by name (a ProxyCommand such as cloudflared). The app opened from the
+/// Dock has a PATH without the folders they are installed in. The SSH client itself stays the one of the app's own PATH:
+/// another build of it may refuse the configuration.
+#[cfg(unix)]
+#[test]
+fn what_an_ssh_configuration_starts_by_name_is_found_as_in_a_terminal() {
+    use std::os::unix::fs::PermissionsExt;
+    const CHILD: &str = "A52RT_SSH_HELPER";
+    if std::env::var_os(CHILD).is_some() {
+        let mut ssh = discovery::command("ssh");
+        for option in ["ProxyCommand=a52-reach", "BatchMode=yes", "IdentityFile=none", "UserKnownHostsFile=/dev/null"] {
+            ssh.arg("-o").arg(option);
+        }
+        let said = ssh.args(["-F", "/dev/null", "proof.invalid"]).stdin(std::process::Stdio::null()).output().unwrap();
+        assert!(!said.status.success(), "nothing is connected to");
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    for name in ["a52-reach", "ssh"] {
+        let file = bin.join(name);
+        std::fs::write(&file, format!("#!/bin/sh\necho {name} >> \"$HOME/ran\"\nexit 1\n")).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "--nocapture"])
+        .arg("targets::tests::what_an_ssh_configuration_starts_by_name_is_found_as_in_a_terminal")
+        .env(CHILD, "1")
+        .env("HOME", home.path())
+        .env("SHELL", "/bin/sh")
+        .env("PATH", "/usr/bin:/bin")
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(std::fs::read_to_string(home.path().join("ran")).unwrap_or_default(), "a52-reach\n");
+}
 #[test]
 fn wsl_verbose_utf16_preserves_names_and_explains_version_one() {
     let data = include_bytes!("fixtures/wsl-list-verbose.bin");
@@ -1304,4 +1341,34 @@ fn machine_choices_see_why_a_connection_must_wait_even_after_restart() {
     manager.removal_ended(id, false);
     let restarted = Manager::new(data.into());
     assert_eq!(restarted.list().unwrap()["environments"][0]["removal"], "unknown");
+}
+
+#[test]
+fn closing_a_channel_interrupts_a_writer_even_when_the_mux_output_is_full() {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let mux = mux::Mux::new(tx, json!({}));
+    let channel = mux.open(None).unwrap(); // Open fills the only slot.
+    let mut writer = channel.clone();
+    let (began, started) = mpsc::channel();
+    let writing = std::thread::spawn(move || {
+        began.send(()).unwrap();
+        writer.write_all(b"input")
+    });
+    started.recv().unwrap();
+    let (done, ended) = mpsc::channel();
+    let closing = std::thread::spawn(move || {
+        channel.close();
+        done.send(()).unwrap();
+    });
+    if ended.recv_timeout(std::time::Duration::from_secs(10)).is_err() {
+        drop(rx);
+        let _ = closing.join();
+        let _ = writing.join();
+        panic!("close blocked on mux output");
+    }
+    closing.join().unwrap();
+    assert!(writing.join().unwrap().is_err());
+    assert_eq!(rx.recv().unwrap().kind, Kind::Open);
+    mux.room();
+    assert_eq!(rx.recv().unwrap().kind, Kind::Close);
 }

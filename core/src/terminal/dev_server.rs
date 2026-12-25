@@ -114,7 +114,7 @@ impl Probe {
         let status = Rc::new(Cell::new(Status::Pending));
         let weak = Rc::downgrade(&status);
         let target = address.clone();
-        tokio::task::spawn_local(async move {
+        crate::serve::slow::spawn("preview.probe", async move {
             let mut attempts = 0;
             while weak.strong_count() > 0 {
                 let up = answers(&target).await;

@@ -115,7 +115,9 @@ pub(super) fn source(root: &Path, hint: Option<&str>, form: &str, input: &[u8]) 
         .collect::<Option<Vec<_>>>()?
         .join("/");
     let file = files::path(root, &rel).ok()?;
-    (file.is_file() && fs::read(file).ok()?.as_slice() == input).then_some(rel)
+    let meta = file.metadata().ok()?;
+    (meta.is_file() && meta.len() == input.len() as u64 && fs::read(file).ok()?.as_slice() == input)
+        .then_some(rel)
 }
 
 pub(super) fn refresh(root: &Path, page: &mut BoardPage) -> Result<bool, Error> {
@@ -126,13 +128,32 @@ pub(super) fn refresh(root: &Path, page: &mut BoardPage) -> Result<bool, Error> 
     else {
         return Ok(false);
     };
+    static SEEN: std::sync::Mutex<BTreeMap<PathBuf, (files::Stamp, String)>> =
+        std::sync::Mutex::new(BTreeMap::new());
+    let stamp = files::stamp(&path).ok().flatten();
+    if let Some(stamp) = stamp
+        && let Some((saved, digest)) = SEEN.lock().unwrap().get(&path)
+        && *saved == stamp
+        && *digest == page.files[0].digest
+    {
+        return Ok(false);
+    }
     if !path.is_file() {
         return Ok(false);
     }
-    let Ok(bytes) = fs::read(path) else {
+    let Ok(bytes) = fs::read(&path) else {
         return Ok(false);
     };
     let digest = agreement::digest(&bytes);
+    if let Some(stamp) = stamp
+        && files::stamp(&path).ok().flatten() == Some(stamp)
+    {
+        let mut recent = SEEN.lock().unwrap();
+        if recent.len() >= 256 {
+            recent.pop_first();
+        }
+        recent.insert(path, (stamp, digest.clone()));
+    }
     if digest == page.files[0].digest {
         return Ok(false);
     }

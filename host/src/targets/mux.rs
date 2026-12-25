@@ -7,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::num::NonZeroU16;
 use std::sync::{mpsc, Arc, Condvar, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 fn invalid() -> io::Error {
     io::Error::other("The environment sent an invalid mux message.")
@@ -39,6 +39,10 @@ struct State {
 }
 pub struct Mux {
     out: Output,
+    // At most one unsent close per locally closed channel. A full SSH queue
+    // must not make closing a window wait for SSH to take another frame.
+    closes: Mutex<VecDeque<u32>>,
+    space: Condvar,
     state: Mutex<State>,
     opening: Mutex<()>,
     pub machine: Value,
@@ -47,6 +51,8 @@ impl Mux {
     pub fn new(out: Output, machine: Value) -> Arc<Self> {
         Arc::new(Self {
             out,
+            closes: Mutex::default(),
+            space: Condvar::new(),
             machine,
             opening: Mutex::default(),
             state: Mutex::new(State {
@@ -165,10 +171,34 @@ impl Mux {
             b.dialing.take();
             pipe.changed.notify_all();
             drop(b);
-            self.send(Frame::empty(id, Kind::Close))?;
+            let mut closes = self.closes.lock().unwrap();
+            self.space.notify_all();
+            match self.out.try_send(Frame::empty(id, Kind::Close)) {
+                Ok(()) => (),
+                Err(mpsc::TrySendError::Full(_)) if closes.len() < mux::MAX_CHANNELS => closes.push_back(id),
+                Err(_) => {
+                    // A broken transport cannot silently lose a channel close.
+                    drop(closes);
+                    self.stop();
+                    return Err(gone());
+                }
+            }
         }
         Ok(())
     }
+    // Called after every dequeue. Holding the same lock as try_send prevents
+    // losing the wake if the transport drains between a failed send and wait.
+    pub(super) fn room(&self) {
+        let mut closes = self.closes.lock().unwrap();
+        while let Some(&id) = closes.front() {
+            if self.out.try_send(Frame::empty(id, Kind::Close)).is_err() {
+                break;
+            }
+            closes.pop_front();
+        }
+        self.space.notify_all();
+    }
+
     pub fn stop(&self) {
         let mut s = self.state.lock().unwrap();
         s.closed = true;
@@ -179,6 +209,9 @@ impl Mux {
             b.dialing.take();
             pipe.changed.notify_all();
         }
+        drop(s);
+        self.closes.lock().unwrap().clear();
+        self.space.notify_all();
     }
     pub fn accept(&self, f: Frame, reverse: impl FnOnce(Message) -> io::Result<()>) -> io::Result<()> {
         let id = f.channel;
@@ -285,54 +318,66 @@ impl Drop for Lease {
         }
     }
 }
+fn wait<T>(changed: &Condvar, lock: std::sync::MutexGuard<'_, T>, end: Option<Instant>) -> io::Result<()> {
+    if let Some(end) = end {
+        let left = end.saturating_duration_since(Instant::now());
+        if changed.wait_timeout(lock, left).unwrap().1.timed_out() {
+            return Err(gone());
+        }
+    } else {
+        drop(changed.wait(lock).unwrap());
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct Channel(Arc<Lease>);
 impl Channel {
-    /// One RPC frame, with a single deadline across all of its mux fragments.
-    /// A stalled peer must not hold a board worker or leave a partial frame for the next call.
-    pub(crate) fn write_before(&self, bytes: &[u8], deadline: std::time::Instant) -> io::Result<()> {
+    // Data needs both credit and output space. Acks only need space. In
+    // either wait, close can take the buffer lock and wake this writer.
+    fn send(&self, mut frame: Frame, end: Option<Instant>) -> io::Result<()> {
         let lease = &self.0;
         let mux = lease.mux.upgrade().ok_or_else(gone)?;
-        for chunk in bytes.chunks(mux::MAX_PAYLOAD) {
-            let (mut buffer, _) = lease
-                .pipe
-                .changed
-                .wait_timeout_while(
-                    lease.pipe.buffer.lock().unwrap(),
-                    deadline.saturating_duration_since(std::time::Instant::now()),
-                    |b| b.credit == 0 && !b.closed,
-                )
-                .unwrap();
-            if !buffer.closed && buffer.credit > 0 {
-                let mut frame = Frame { channel: lease.id, kind: Kind::Data, payload: chunk.to_vec() };
-                loop {
-                    match mux.out.try_send(frame) {
-                        Ok(()) => {
-                            buffer.credit -= 1;
-                            break;
-                        }
-                        Err(mpsc::TrySendError::Full(pending)) if std::time::Instant::now() < deadline => {
-                            frame = pending;
-                            std::thread::sleep(std::time::Duration::from_millis(2));
-                        }
-                        Err(_) => {
-                            buffer.closed = true;
-                            break;
-                        }
-                    }
-                }
-                if !buffer.closed {
-                    continue;
-                }
+        let data = frame.kind == Kind::Data;
+        loop {
+            let output = mux.closes.lock().unwrap();
+            let mut b = lease.pipe.buffer.lock().unwrap();
+            if b.closed {
+                return Err(gone());
             }
-            buffer.closed = true;
-            buffer.dialing.take();
-            lease.pipe.changed.notify_all();
-            drop(buffer);
-            // Keep the channel number retired even if the peer stopped accepting control frames.
-            mux.state.lock().unwrap().channels.remove(&lease.id);
-            let _ = mux.out.try_send(Frame::empty(lease.id, Kind::Close));
-            return Err(gone());
+            if data && b.credit == 0 {
+                drop(output);
+                wait(&lease.pipe.changed, b, end)?;
+                continue;
+            }
+            match mux.out.try_send(frame) {
+                Ok(()) => {
+                    if data {
+                        b.credit -= 1;
+                    }
+                    return Ok(());
+                }
+                Err(mpsc::TrySendError::Full(pending)) => {
+                    frame = pending;
+                    drop(b);
+                    wait(&mux.space, output, end)?;
+                }
+                Err(_) => return Err(gone()),
+            }
+        }
+    }
+
+    /// One deadline across all fragments. A partial RPC retires its channel.
+    pub(crate) fn write_before(&self, bytes: &[u8], deadline: Instant) -> io::Result<()> {
+        for chunk in bytes.chunks(mux::MAX_PAYLOAD) {
+            let frame = Frame { channel: self.0.id, kind: Kind::Data, payload: chunk.to_vec() };
+            if let Err(error) = self.send(frame, Some(deadline)) {
+                self.close();
+                if let Some(mux) = self.0.mux.upgrade() {
+                    mux.state.lock().unwrap().channels.remove(&self.0.id);
+                }
+                return Err(error);
+            }
         }
         Ok(())
     }
@@ -362,7 +407,7 @@ impl Channel {
             let ack = !b.closed;
             drop(b);
             if ack {
-                lease.mux.upgrade().ok_or_else(gone)?.send(Frame::empty(lease.id, Kind::Ack))?;
+                self.send(Frame::empty(lease.id, Kind::Ack), None)?;
             }
         }
     }
@@ -396,9 +441,7 @@ impl Read for Channel {
             let ack = !b.closed;
             drop(b);
             if ack {
-                if let Some(mux) = lease.mux.upgrade() {
-                    let _ = mux.send(Frame::empty(lease.id, Kind::Ack));
-                }
+                let _ = self.send(Frame::empty(lease.id, Kind::Ack), None);
             }
         }
         Ok(n)
@@ -409,20 +452,8 @@ impl Write for Channel {
         if bytes.is_empty() {
             return Ok(0);
         }
-        let lease = &self.0;
-        let mut b =
-            lease.pipe.changed.wait_while(lease.pipe.buffer.lock().unwrap(), |b| b.credit == 0 && !b.closed).unwrap();
-        if b.closed {
-            return Err(gone());
-        }
-        b.credit -= 1;
-        drop(b);
         let n = bytes.len().min(mux::MAX_PAYLOAD);
-        lease.mux.upgrade().ok_or_else(gone)?.send(Frame {
-            channel: lease.id,
-            kind: Kind::Data,
-            payload: bytes[..n].to_vec(),
-        })?;
+        self.send(Frame { channel: self.0.id, kind: Kind::Data, payload: bytes[..n].to_vec() }, None)?;
         Ok(n)
     }
     fn flush(&mut self) -> io::Result<()> {

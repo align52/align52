@@ -235,6 +235,12 @@ pub struct PlaceRuntime {
     /// Whether that runtime answers: one that is installed may be stopped. Absent from an older
     /// machine, and where nothing was asked of it.
     pub running: Option<bool>,
+    /// The version of a Git that is too old to review a sandbox made with it, empty on a machine
+    /// without Git: no sandbox starts there. Absent where Git will do, from an older machine, and
+    /// where nothing was asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub git: Option<String>,
     pub container: Option<String>,
     /// The same summary or review the host supplies for a local sandbox.
     #[cfg_attr(test, ts(type = "unknown"))]

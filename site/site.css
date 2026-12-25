@@ -188,6 +188,8 @@ html:not(.live) :is(#ground,#cells,.chrome),.flat :is(#ground,#cells,.chrome) {d
 .ui [data-hint]:empty::before {content:attr(data-hint);color:var(--fg2)}
 .veil {position:absolute;inset:0;z-index:1999;background:rgb(0 0 0/.55)}
 .ui :is(a52-textarea,a52-input) {display:block}
+/* A field of one line keeps to it and goes along with what is typed (surface.js). */
+.ui a52-input {white-space:pre;overflow:hidden}
 /* A page's drawing is one picture, also where a line above it leaves it less room: the picture is cut off below, as in the app. */
 .ui .person-still > img {object-fit:cover;object-position:0 0}
 .ui [data-value] {white-space:pre-wrap}

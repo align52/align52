@@ -31,10 +31,7 @@
 .sandbox-why { font:var(--f-label); color:var(--fg2); padding-left:9px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .sandbox-about > .kit-key { flex:none; }
 .sandbox-start { flex:none; }
-.sandbox-start .env-mark, .start-slot .env-mark, .place-box .env-mark { width:17px; height:12px; flex:none; }
-/* Start in a sandbox that runs: its mark in the room of the shortcut. */
-.start-slot kbd[data-in-box] { position:relative; color:transparent; opacity:1; }
-.start-slot kbd[data-in-box] > .env-mark { position:absolute; inset:0; margin:auto; color:var(--env-docker); }
+.sandbox-start .env-mark, .place-box .env-mark { width:17px; height:12px; flex:none; }
 /* Dim: the keyboard still reaches it, to be told why. */
 .sandbox-start:is(:disabled,[aria-disabled=true]) .env-mark { color:inherit; }
 .sandbox-start.kit-key[aria-disabled=true] {

@@ -163,6 +163,45 @@ const PLAIN_PAGE_HTML = `<!doctype html>
 </body>
 </html>`;
 
+// Parts that are no rows: one large drawing, parts side by side, parts inside parts and a part longer than the window.
+const TALL_PARTS_HTML = `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Tall parts</title>
+<style>
+  html, body { background: #f4f1ea; }
+  body { margin: 0; padding: 24px; color: #222; font: 15px/22px system-ui; }
+  svg { display: block; width: 100%; height: auto; }
+  .flat { margin: 16px 0; height: 64px; background: #fff; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .pair > div { height: 300px; background: #fff; }
+  .outer { margin: 16px 0; padding: 0 16px 16px; background: #fff; }
+  .inner { height: 240px; background: #ffcf5c; }
+  .line { height: 64px; border-top: 1px solid #ddd; }
+  .long { height: 2400px; background: linear-gradient(#fff, #9cc4f8); }
+</style>
+</head>
+<body>
+<svg data-piece="dunes" viewBox="0 0 1160 640">
+  <rect width="1160" height="640" fill="#1b1b1b"/><path d="M0 330H700V560H0Z" fill="#6e949c"/>
+  <path d="M0 560C300 560 460 440 640 330C800 220 940 0 1160 0V560Z" fill="#c8b79d"/>
+</svg>
+<div class="flat" data-piece="flat"><b>Flat</b></div>
+<div class="pair"><div data-piece="left"><b>Left</b></div><div data-piece="right"><b>Right</b></div></div>
+<div class="outer" data-piece="outer"><div class="inner" data-piece="inner"><b>Inner</b></div></div>
+<div class="outer" style="padding:0 0 16px" data-piece="list"><div class="line" data-piece="first"><b>First</b></div><div class="line" data-piece="second"><b>Second</b></div><div class="line" data-piece="third"><b>Third</b></div></div>
+<div class="long" data-piece="long"><b>Long</b></div>
+</body>
+</html>`;
+
+// A page that is one part: the head's remark and drawing are that part's too.
+const ONE_PART_HTML = `<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Dune profile</title><style>body { margin: 0; padding: 24px; background: #0a0a0a; color: #eee; }</style></head>
+<body><svg data-piece="dunes" title="Dunes" viewBox="0 0 1160 640" width="1000" style="display:block"><rect width="1160" height="640" fill="#1b1b1b"/><path d="M0 560C300 560 460 440 640 330C800 220 940 0 1160 0V560Z" fill="#c8b79d"/></svg></body>
+</html>`;
+
 function runCli(exe, cwd, dataDir, homeDir, args) {
   const env = { ...process.env, ALIGN52_DATA: dataDir, HOME: homeDir, USERPROFILE: homeDir, CLAUDECODE: '1' };
   delete env.ALIGN52_SOCKET;
@@ -857,13 +896,19 @@ async function main() {
     eq(await win1.locator('.kit-pane-actions').getByRole('button', { name: 'Add remark', exact: true }).count(), 1, 'plain page head has Add remark');
     eq(await win1.locator('.kit-pane-actions').getByRole('button', { name: 'Draw', exact: true }).count(), 1, 'plain page head has Draw');
 
-    // Tall part (>= 96px): remark editor rests on its bottom line inside the part box.
+    // Tall part (>= 96px): remark editor opens on the line of the key that was pressed, in the part's corner.
     const bannerBox = await partOverlay(win1, 'banner').boundingBox();
     await win1.mouse.move(bannerBox.x + 120, bannerBox.y + bannerBox.height / 2);
-    await partOverlay(win1, 'banner').getByRole('button', { name: 'Add remark on Hero banner', exact: true }).click();
+    const bannerKey = partOverlay(win1, 'banner').getByRole('button', { name: 'Add remark on Hero banner', exact: true });
+    const bannerKeyBox = await bannerKey.boundingBox();
+    await bannerKey.click();
     const bannerField = win1.getByRole('textbox', { name: 'Remark on Hero banner', exact: true });
     await bannerField.waitFor();
-    await assertRemarkEditorClean(win1, 'banner', { expectMode: 'bottom' });
+    const bannerEditor = await assertRemarkEditorClean(win1, 'banner', { expectMode: 'corner', checkOwnTextClear: true });
+    ok(
+      Math.abs(bannerEditor.editorCenterY - (bannerKeyBox.y + bannerKeyBox.height / 2)) <= 1,
+      'remark editor on a tall part stands on the line of the key that opened it',
+    );
     await win1.keyboard.press('Escape');
     await bannerField.waitFor({ state: 'detached' });
 
@@ -1012,6 +1057,369 @@ async function main() {
       `Still mode disables answering transitions (got ${JSON.stringify(stillMetrics.durations)})`,
     );
     eq(stillMetrics.runningAnimations, 0, 'Still mode has zero running animations on answering controls');
+
+    // ── F. Keys on tall parts: the top right corner of what can be seen of the part ─────────────
+    fs.writeFileSync(path.join(folder, 'tall-parts.html'), TALL_PARTS_HTML);
+    cli('show', 'tall-parts.html', '--in', 'site', '--as', 'tall-parts', '--answer', 'left,right,outer,inner,list,first,second');
+    const tall = await openWindow('site/tall-parts');
+    await partOverlay(tall, 'long').waitFor();
+
+    // Every box below is read in one go once each overlay lies on its part of the page again: no time enters.
+    const settled = () => tall.waitForFunction(() => {
+      const frame = document.querySelector('.page-tab-view .person-still iframe');
+      const origin = frame.getBoundingClientRect();
+      return [...document.querySelectorAll('.page-tab-view .person-part')].every((part) => {
+        const over = part.getBoundingClientRect();
+        const own = frame.contentDocument.querySelector(`[data-piece="${part.dataset.pieceOverlay}"]`).getBoundingClientRect();
+        return Math.abs(over.top - origin.top - own.top) < 0.5 && Math.abs(over.left - origin.left - own.left) < 0.5
+          && Math.abs(over.width - own.width) < 0.5 && Math.abs(over.height - own.height) < 0.5;
+      });
+    });
+    // The pointer rests in the page's margin, over no part, as when a person scrolls there.
+    const scrollTo = async (slug, offset) => {
+      const still = await tall.locator('.page-tab-view .person-still').boundingBox();
+      await tall.mouse.move(still.x + 6, still.y + still.height / 2);
+      await tall.evaluate(([slug, offset]) => {
+        const doc = document.querySelector('.page-tab-view .person-still iframe').contentDocument;
+        const el = doc.querySelector(`[data-piece="${slug}"]`);
+        doc.scrollingElement.scrollTop += el.getBoundingClientRect().top + offset;
+      }, [slug, offset]);
+      await settled();
+    };
+    const look = (slug) => tall.evaluate((slug) => {
+      const plain = (r) => ({ left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height });
+      const still = document.querySelector('.page-tab-view .person-still');
+      const frame = still.querySelector('iframe');
+      const root = frame.contentDocument.documentElement;
+      const f = frame.getBoundingClientRect();
+      const field = { left: f.left, top: f.top, right: f.left + root.clientWidth, bottom: f.top + root.clientHeight };
+      const parts = [...still.querySelectorAll('.person-part')].map((el) => ({
+        slug: el.dataset.pieceOverlay,
+        box: plain(el.getBoundingClientRect()),
+        shown: getComputedStyle(el.querySelector('.person-part-rail')).opacity !== '0',
+        controls: [...el.querySelectorAll('.person-part-rail :is(.kit-key, .person-part-status, .person-remark-read, .person-remark-editor)')]
+          .filter((c) => !c.parentElement.closest('.person-remark-editor'))
+          .map((c) => ({ name: c.textContent.trim(), box: plain(c.getBoundingClientRect()), ground: getComputedStyle(c).backgroundColor })),
+      }));
+      const mine = parts.find((p) => p.slug === slug);
+      const all = mine.controls.map((c) => c.box);
+      const keys = all.length ? {
+        left: Math.min(...all.map((b) => b.left)), top: Math.min(...all.map((b) => b.top)),
+        right: Math.max(...all.map((b) => b.right)), bottom: Math.max(...all.map((b) => b.bottom)),
+      } : null;
+      const own = frame.contentDocument.querySelector(`[data-piece="${slug}"]`).getBoundingClientRect();
+      const covers = [];
+      const standing = parts.filter((p) => p.shown).flatMap((p) => p.controls.map((c) => ({ ...c, slug: p.slug })));
+      standing.forEach((a, i) => standing.slice(i + 1).forEach((b) => {
+        if (Math.min(a.box.right, b.box.right) - Math.max(a.box.left, b.box.left) > 0.5
+          && Math.min(a.box.bottom, b.box.bottom) - Math.max(a.box.top, b.box.top) > 0.5) covers.push([a.slug, a.name, b.slug, b.name]);
+      }));
+      return { field, part: mine.box, shown: mine.shown, controls: mine.controls, keys, covers, page: { ...plain(own), scroll: root.scrollTop }, host: still.scrollTop };
+    }, slug);
+    const near = (a, b, msg) => ok(Math.abs(a - b) <= 0.5, `${msg} (got ${a}, wanted ${b})`);
+    const opaque = (seen, what) => {
+      ok(seen.controls.length > 0, `${what} has controls`);
+      for (const c of seen.controls) {
+        const alpha = /^(?:rgba|color)\(.*[,/]\s*([\d.]+)\)$/.exec(c.ground);
+        ok(!/^rgba\(|\//.test(c.ground) || Number(alpha?.[1]) === 1, `${what}: "${c.name}" has a solid ground (got ${c.ground})`);
+      }
+    };
+    const inCorner = (seen, what, top = Math.max(seen.part.top, seen.field.top) + 8) => {
+      near(seen.keys.right, Math.min(seen.part.right, seen.field.right) - 8, `${what}: keys end at the right inset`);
+      near(seen.keys.top, top, `${what}: keys stand at the top inset`);
+    };
+    const pointAt = async (slug, x = 0.4, y = 0.5) => {
+      const seen = await look(slug);
+      const top = Math.max(seen.part.top, seen.field.top), bottom = Math.min(seen.part.bottom, seen.field.bottom);
+      await tall.mouse.move(seen.part.left + seen.part.width * x, top + (bottom - top) * y);
+      await tall.locator(`.person-part[data-piece-overlay="${slug}"][data-pointed]`).waitFor();
+    };
+
+    // One large drawing: the corner, solid grounds, a page that stays put and a way to the key that keeps the part.
+    const resting = await look('dunes');
+    eq(resting.controls.length, 0, 'a resting drawing carries nothing');
+    await pointAt('dunes');
+    const drawing = await look('dunes');
+    inCorner(drawing, 'drawing');
+    opaque(drawing, 'drawing');
+    eq(drawing.page, resting.page, 'the page does not move under the keys');
+    await tall.evaluate(() => {
+      const part = document.querySelector('.person-part[data-piece-overlay="dunes"]');
+      window.__lost = [];
+      window.__watch = new MutationObserver((records) => { for (const r of records) if (!part.hasAttribute('data-pointed')) __lost.push(r.attributeName); });
+      __watch.observe(part, { attributes: true });
+    });
+    const drawKey = partOverlay(tall, 'dunes').getByRole('button', { name: /^Draw on/ });
+    const drawBox = await drawKey.boundingBox();
+    await tall.mouse.move(drawBox.x + drawBox.width / 2, drawBox.y + drawBox.height / 2, { steps: 24 });
+    await tall.locator('.person-part[data-piece-overlay="dunes"] .kit-key:hover').waitFor();
+    eq(await tall.evaluate(() => { __watch.disconnect(); return __lost; }), [], 'the drawing stays pointed at all the way to its key');
+    const onKey = await look('dunes');
+    eq(onKey.keys, drawing.keys, 'the keys stand still under the pointer');
+    opaque(onKey, 'drawing with a key under the pointer');
+    await shot(tall, 'tall-drawing');
+
+    // The remark opens on the line of its key, rests there and stays there after a scroll.
+    const addKey = partOverlay(tall, 'dunes').getByRole('button', { name: /^Add remark on/ });
+    const addBox = await addKey.boundingBox();
+    await addKey.click();
+    const dunesField = partOverlay(tall, 'dunes').getByRole('textbox');
+    await dunesField.waitFor();
+    const writing = await look('dunes');
+    near((writing.keys.top + writing.keys.bottom) / 2, addBox.y + addBox.height / 2, 'the remark opens on the line of its key');
+    near(writing.keys.right, drawing.keys.right, 'the remark opens at the inset of its key');
+    opaque(writing, 'open remark');
+    await dunesField.fill('steeper on the sea side');
+    await tall.keyboard.press('Enter');
+    await partOverlay(tall, 'dunes').locator('.person-remark-quote').filter({ hasText: 'steeper on the sea side' }).waitFor();
+    await tall.mouse.move(2, 2);
+    await tall.locator('.person-part[data-pointed]').waitFor({ state: 'detached' });
+    const written = await look('dunes');
+    inCorner(written, 'saved remark');
+    opaque(written, 'saved remark');
+
+    // A flat row keeps its keys in its middle.
+    await scrollTo('flat', -200);
+    await pointAt('flat');
+    const flat = await look('flat');
+    near((flat.keys.top + flat.keys.bottom) / 2, (flat.part.top + flat.part.bottom) / 2, 'flat row: keys stand in the middle');
+    near(flat.keys.right, flat.part.right - 8, 'flat row: keys end at the right inset');
+    opaque(flat, 'flat row on a light page');
+
+    // Side by side: the mark of one part and the keys of the other each stay in their own part.
+    await scrollTo('left', -100);
+    await pointAt('left');
+    inCorner(await look('left'), 'left of two');
+    await partOverlay(tall, 'left').getByRole('button', { name: /^Want/ }).click();
+    await tall.locator('.person-part[data-piece-overlay="left"][data-meaning="keep"]').waitFor();
+    await pointAt('right');
+    const right = await look('right');
+    inCorner(right, 'right of two');
+    ok(right.keys.left >= right.part.left, 'right of two: keys stay in their part');
+    eq(right.covers, [], 'parts side by side: no control covers another');
+    const left = await look('left');
+    inCorner(left, 'mark at rest');
+    opaque(left, 'mark at rest');
+
+    // Inside one another: marks at rest, keys of the inner and keys of the outer part.
+    await scrollTo('outer', -100);
+    await tall.mouse.move(2, 2);
+    await tall.locator('.person-part[data-pointed]').waitFor({ state: 'detached' });
+    const outerRest = await look('outer');
+    inCorner(outerRest, 'outer part at rest');
+    eq(outerRest.covers, [], 'nested parts at rest: no control covers another');
+    const innerRest = await look('inner');
+    ok(innerRest.shown && outerRest.shown, 'both nested marks can be read');
+    await pointAt('inner');
+    const inner = await look('inner');
+    eq(inner.covers, [], 'inner part pointed at: no control covers another');
+    near(inner.keys.top, innerRest.keys.top, 'the inner mark stands still when its keys appear');
+    eq((await look('outer')).keys, outerRest.keys, 'the outer mark stands still beside the keys of the inner part');
+    await pointAt('list', 0.4, 0.99);
+    eq((await look('list')).covers, [], 'part around flat rows pointed at: no control covers another');
+    await pointAt('first');
+    const first = await look('first');
+    near((first.keys.top + first.keys.bottom) / 2, (first.part.top + first.part.bottom) / 2, 'flat row inside a part keeps its middle');
+    eq(first.covers, [], 'flat row inside a part pointed at: no control covers another');
+
+    // Longer than the window: the top of the visible piece, the same with the keyboard, and out with the part's end.
+    await scrollTo('long', 700);
+    await pointAt('long');
+    const long = await look('long');
+    ok(long.part.top < long.field.top - 600, 'the top of the long part is out of view');
+    inCorner(long, 'long part scrolled', long.field.top + 8);
+    await tall.mouse.wheel(0, 400);
+    await tall.waitForFunction((from) => document.querySelector('.page-tab-view .person-still iframe').contentDocument.scrollingElement.scrollTop > from + 100, long.page.scroll);
+    await settled();
+    const further = await look('long');
+    eq(further.keys, long.keys, 'the keys stay where they are while the part scrolls under the pointer');
+    // The wheel beside a part scrolls the page itself. Every overlay follows it there too.
+    const margin = await tall.locator('.page-tab-view .person-still').boundingBox();
+    await tall.mouse.move(margin.x + 6, margin.y + margin.height / 2);
+    await tall.mouse.wheel(0, -300);
+    await tall.waitForFunction((from) => document.querySelector('.page-tab-view .person-still iframe').contentDocument.scrollingElement.scrollTop < from - 100, further.page.scroll);
+    await settled();
+    ok(true, 'the parts follow a page scrolled beside them');
+    await shot(tall, 'tall-scrolled');
+    for (const seen of [36, 30]) {
+      await scrollTo('long', 2400 - seen);
+      const end = await look('long');
+      if (end.part.bottom - end.field.top > seen + 1) break; // The page ends before.
+      ok(end.keys.top >= end.field.top - 0.5 && end.keys.bottom <= end.part.bottom + 0.5, `last ${seen} px: keys stay whole inside the part and the page`);
+    }
+    await tall.mouse.move(2, 2);
+    await scrollTo('dunes', -24);
+    await partOverlay(tall, 'long').locator('.person-part-focus').focus();
+    await tall.locator('.person-part[data-piece-overlay="long"][data-pointed]').waitFor();
+    await settled();
+    const focusedLong = await look('long');
+    eq(focusedLong.host, 0, 'focus below the window scrolls the page, not the frame around it');
+    eq(focusedLong.field, long.field, 'the page keeps its place under its head');
+    inCorner(focusedLong, 'long part focused with the keyboard');
+
+    // A narrow window: the keys wrap inside their part and stay whole.
+    await tall.setViewportSize({ width: 560, height: 800 });
+    await settled();
+    for (const slug of ['dunes', 'left', 'right', 'inner', 'long']) {
+      await scrollTo(slug, -60);
+      await pointAt(slug, 0.3, 0.7);
+      const seen = await look(slug);
+      ok(
+        seen.keys.left >= seen.field.left && seen.keys.right <= seen.field.right && seen.keys.top >= seen.field.top,
+        `narrow window: keys of ${slug} stay whole inside the page (got ${JSON.stringify(seen.keys)} in ${JSON.stringify(seen.field)})`,
+      );
+      near(seen.keys.right, Math.min(seen.part.right, seen.field.right) - 8, `narrow window: ${slug} keeps the right inset`);
+      eq(seen.covers, [], `narrow window: no control on ${slug} covers another`);
+    }
+    await shot(tall, 'tall-narrow');
+    for (const slug of ['left', 'right', 'inner']) {
+      await scrollTo(slug, -60);
+      await pointAt(slug, 0.3, 0.7);
+      await partOverlay(tall, slug).getByRole('button', { name: /^Add remark on/ }).click();
+      await partOverlay(tall, slug).getByRole('textbox').waitFor();
+      const open = await look(slug);
+      // A typing field keeps 200 px. A narrower part lends it the room beside it, inside the page.
+      const room = open.part.width - 16 >= 200 ? open.part : open.field;
+      ok(
+        open.keys.left >= room.left && open.keys.right <= room.right && open.keys.top >= open.part.top && open.keys.bottom <= open.part.bottom,
+        `narrow window: the open remark on ${slug} stays whole (got ${JSON.stringify(open.keys)} in ${JSON.stringify(room)})`,
+      );
+      eq(open.covers, [], `narrow window: the open remark on ${slug} covers no other control`);
+      await tall.keyboard.press('Escape');
+      await partOverlay(tall, slug).getByRole('textbox').waitFor({ state: 'detached' });
+    }
+    // A part narrower than one key, at the page's very edge.
+    await tall.evaluate(() => {
+      const left = document.querySelector('.page-tab-view .person-still iframe').contentDocument.querySelector('[data-piece="left"]');
+      left.style.cssText = 'width: 60px; margin-left: -24px';
+    });
+    await settled();
+    await scrollTo('left', -60);
+    await pointAt('left', 0.5, 0.7);
+    const slim = await look('left');
+    ok(slim.part.width < 61 && slim.controls.length > 2, 'the slim part carries its mark and its keys');
+    ok(
+      slim.controls.every((c) => c.box.left >= slim.field.left && c.box.right <= slim.field.right),
+      `a part narrower than a key keeps its keys whole inside the page (got ${JSON.stringify(slim.keys)})`,
+    );
+
+    // ── G. A page with one part: the head carries the remark and the drawing, once ─────────────
+    fs.writeFileSync(path.join(folder, 'dune-profile.html'), ONE_PART_HTML);
+    cli('show', 'dune-profile.html', '--in', 'site', '--as', 'one-drawing');
+    cli('show', 'dune-profile.html', '--in', 'site', '--as', 'one-question', '--answer', 'dunes');
+    const one = await openWindow('site/one-drawing');
+    const view = one.locator('.page-tab-view');
+    const dunes = partOverlay(one, 'dunes');
+    const drawn = () => one.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const names = async (root) => (await root.getByRole('button').allInnerTexts()).map((t) => t.trim()).filter(Boolean);
+    const overDunes = async () => {
+      const b = await dunes.boundingBox();
+      const at = { x: b.x + b.width * 0.4, y: b.y + b.height * 0.5 };
+      await one.mouse.move(at.x, at.y);
+      ok(
+        await one.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('.person-part[data-piece-overlay="dunes"]'), at),
+        'the pointer is over the only part',
+      );
+      await drawn();
+    };
+    await dunes.waitFor();
+    await overDunes();
+    eq(await names(dunes), [], 'the only part offers no keys under the pointer');
+    eq(await one.locator('.person-part[data-pointed], .person-part-wash').count(), 0, 'the only part does not answer the pointer');
+    for (const name of ['Add remark', 'Draw']) {
+      eq(await view.getByRole('button', { name: new RegExp(`^${name}`) }).count(), 1, `"${name}" stands once on a page with one part`);
+      eq(await one.locator('.kit-pane-actions').getByRole('button', { name, exact: true }).count(), 1, `"${name}" stands in the head`);
+    }
+    await shot(one, 'one-part');
+
+    // The keyboard passes the part by: from the last key of the head it reaches no stop on the page.
+    eq(await one.locator('.person-part button').count(), 0, 'the only part has no stop for the keyboard');
+    await one.locator('.kit-pane-actions').getByRole('button', { name: 'Send to agent', exact: true }).focus();
+    await one.keyboard.press(engine.name() === 'webkit' ? 'Alt+Tab' : 'Tab');
+    ok(await one.evaluate(() => !document.activeElement?.closest('.person-part')), 'Tab from the head does not stop on the part');
+
+    // The head's remark and drawing are the page's, and the prompt says so.
+    await one.locator('.kit-pane-actions').getByRole('button', { name: 'Add remark', exact: true }).click();
+    const oneWhole = one.getByRole('textbox', { name: 'Remark on whole page', exact: true });
+    await oneWhole.waitFor();
+    await oneWhole.fill('Make the slope gentler.');
+    await one.keyboard.press('Enter');
+    await one.locator('.page-whole-answer .person-remark-quote').filter({ hasText: 'Make the slope gentler.' }).waitFor();
+    const drawOn = async (key, name) => {
+      await key.click();
+      const dialog = one.getByRole('dialog', { name, exact: true });
+      await dialog.waitFor();
+      const c = await dialog.getByLabel('Drawing canvas').boundingBox();
+      await one.mouse.move(c.x + c.width * 0.3, c.y + c.height * 0.4);
+      await one.mouse.down();
+      await one.mouse.move(c.x + c.width * 0.6, c.y + c.height * 0.6, { steps: 3 });
+      await one.mouse.up();
+      await dialog.getByRole('button', { name: 'Attach sketch', exact: true }).click();
+      await dialog.waitFor({ state: 'detached' });
+    };
+    await drawOn(one.locator('.kit-pane-actions').getByRole('button', { name: 'Draw', exact: true }), 'Draw on Dune profile');
+    await one.locator('.page-whole-sketch-thumb svg').waitFor();
+    eq(await dunes.locator('.person-part-sketch-thumb, .person-remark-read').count(), 0, 'the answer for the page stands in the head only');
+    const oneCompose = one.locator('dialog.kit-compose[open]');
+    const composed = async () => {
+      await one.locator('.kit-pane-actions').getByRole('button', { name: 'Send to agent', exact: true }).click();
+      await oneCompose.waitFor();
+      const text = await oneCompose.getByRole('textbox', { name: 'Note to the agent', exact: true }).inputValue();
+      await oneCompose.getByRole('button', { name: /^Close\b/ }).click();
+      await oneCompose.waitFor({ state: 'detached' });
+      return text;
+    };
+    eq(
+      await composed(),
+      [
+        'Revise site/one-drawing and show me the next draft.',
+        'Whole page: Make the slope gentler. See the attached sketch at .align52/project/pages/answers/site/one-drawing/one-drawing.svg.',
+      ].join('\n'),
+      'the prompt names the whole page as what the remark and the sketch are about',
+    );
+
+    // A remark and a sketch that 4.1.0 saved on the part itself: shown, edited and removed there.
+    const onePage = (await core.rpc('pages.list', { project_id: project })).pages.find((p) => p.name === 'one-drawing');
+    const onPart = (edit) => core.rpc('pages.answer', { project_id: project, name: 'site/one-drawing', version: onePage.version, edit });
+    await onPart({ kind: 'remark', piece: 'dunes', text: 'from 4.1.0' });
+    await core.rpc('pages.upload', { project_id: project, name: 'dunes.svg', offset: 0, bytes: [...Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 640"><path d="M100 100L600 400" stroke="#b692f6" fill="none"/></svg>')] });
+    await onPart({ kind: 'attach_sketch', piece: 'dunes', file: 'dunes.svg' });
+    await dunes.locator('.person-remark-quote').filter({ hasText: 'from 4.1.0' }).waitFor();
+    await dunes.locator('.person-part-rail').getByRole('button', { name: 'View sketch on Dunes', exact: true }).waitFor();
+    await overDunes();
+    eq((await names(dunes.locator('.person-part-rail'))).map((t) => t.replace(/\s+/g, ' ')), ['View sketch', 'You “from 4.1.0”'], 'an earlier answer stands alone in the corner');
+    await dunes.locator('.person-remark-read').click();
+    const dunesRemark = one.getByRole('textbox', { name: 'Remark on Dunes', exact: true });
+    await dunesRemark.waitFor();
+    await dunesRemark.fill('edited now');
+    await one.keyboard.press('Enter');
+    await dunes.locator('.person-remark-quote').filter({ hasText: 'edited now' }).waitFor();
+    await dunes.locator('.person-remark-read').click();
+    await dunesRemark.fill('');
+    await one.keyboard.press('Enter');
+    await dunes.locator('.person-remark-read').waitFor({ state: 'detached' });
+    await dunesRemark.waitFor({ state: 'detached' });
+    await dunes.locator('.person-part-rail').getByRole('button', { name: 'View sketch on Dunes', exact: true }).click();
+    const dunesDialog = one.getByRole('dialog', { name: 'Draw on Dunes', exact: true });
+    await dunesDialog.waitFor();
+    await dunesDialog.getByRole('button', { name: 'Remove sketch', exact: true }).click();
+    await dunesDialog.waitFor({ state: 'detached' });
+    await dunes.locator('.person-part-sketch-thumb').waitFor({ state: 'detached' });
+    eq(await one.locator('.person-part button').count(), 0, 'after the last answer is removed the part offers nothing again');
+
+    // Answerable: its marks stay, the remark and the drawing are the head's.
+    await one.evaluate(([pid]) => __ws.setLayout(pid, (l) => __ws.L.openPage(l, 'site/one-question')), [project]);
+    await one.locator('.tab[data-id="page:site/one-question"][aria-selected="true"]').waitFor();
+    await one.locator('.kit-head-tally').waitFor();
+    await dunes.waitFor();
+    await overDunes();
+    await one.locator('.person-part[data-piece-overlay="dunes"][data-pointed]').waitFor();
+    eq(await names(dunes), ['Want', 'Discard'], 'an answerable only part offers its marks and nothing the head has');
+    await dunes.getByRole('button', { name: 'Want Dunes', exact: true }).click();
+    await one.locator('.person-part[data-piece-overlay="dunes"][data-meaning="keep"]').waitFor();
+    await overDunes();
+    eq(await names(dunes), ['Wanted'], 'a marked only part carries its mark alone');
+    eq(await composed(), ['Revise site/one-question and show me the next draft.', 'Keep Dunes.'].join('\n'), 'the mark on the only part reaches the prompt');
 
     console.log(`PASS ${engine.name()} pages-you-answer (${checks} checks)`);
   } catch (err) {

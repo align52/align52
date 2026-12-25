@@ -209,6 +209,39 @@ pub fn named(name: &str) -> bool {
     name.len() == NAME && name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// The version of this machine's Git where [`Git::sandbox`] refuses it, empty where there is none:
+/// asked before a sandbox is, so that nobody learns it from the start. None where Git will do, and
+/// where it does not answer, since the start asks it again.
+pub(crate) fn unfit_for_sandboxes() -> Option<String> {
+    if crate::terminal::find("git").is_none() {
+        return Some(String::new());
+    }
+    let said = |args: &[&str]| {
+        let mut git = crate::terminal::command("git");
+        git.env_clear()
+            .envs(crate::terminal::environment_of_checks())
+            .args(args);
+        let limit = Duration::from_secs(5);
+        let ran = crate::command::run(git, vec![], limit, 4096, std::sync::mpsc::channel());
+        ran.ok()
+            .filter(|ran| ran.code == Some(0))
+            .map(|ran| text(&ran.out))
+    };
+    if said(&ATTRIBUTES_ASKED).is_some() {
+        return None;
+    }
+    // `git version 2.39.5 (Apple Git-154)`, `git version 2.39.2.windows.1`.
+    let words = said(&["--version"])?;
+    let version = words.split_whitespace().nth(2)?;
+    let numbers = version
+        .split('.')
+        .take_while(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
+    Some(numbers.collect::<Vec<_>>().join(".")).filter(|numbers| !numbers.is_empty())
+}
+
+/// What a Git of 2.41 or newer answers and an older one refuses.
+const ATTRIBUTES_ASKED: [&str; 2] = ["--attr-source=HEAD", "--version"];
+
 impl Git {
     /// Git found on the terminals' PATH, for the data folder `data`.
     /// `sessions` are those of the core's running terminals, a process of
@@ -246,13 +279,7 @@ impl Git {
             sessions,
         };
         git.attr_source = git
-            .run(
-                &git.root,
-                &["--attr-source=HEAD", "--version"],
-                LOOK,
-                &[],
-                ERRORS,
-            )?
+            .run(&git.root, &ATTRIBUTES_ASKED, LOOK, &[], ERRORS)?
             .code
             == Some(0);
         Ok(git)

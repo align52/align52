@@ -9,10 +9,37 @@ struct Sample {
     symbol: Option<String>,
 }
 
+// Keep only fingerprints between observations. Never hold the cache lock
+// during I/O or tokenization. A missing or coarse stamp is not a cache key.
+use std::io::Read;
+use std::sync::Mutex;
+
+const LIMIT: u64 = 16 << 20;
+type Key = (PathBuf, Option<String>);
+static SAMPLES: Mutex<BTreeMap<Key, (files::Stamp, Sample)>> = Mutex::new(BTreeMap::new());
+
 #[derive(Default)]
 struct Sources {
-    files: BTreeMap<PathBuf, Option<(Vec<u8>, String)>>,
+    // Adjacent symbols can share one source even on a volume without stamps.
+    last: Option<(PathBuf, Option<files::Stamp>, Vec<u8>, String)>,
 }
+
+fn read_source(path: &Path) -> Option<Vec<u8>> {
+    let meta = path.metadata().ok()?;
+    if !meta.is_file() || meta.len() > LIMIT {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    #[cfg(test)]
+    READS.set(READS.get() + 1);
+    fs::File::open(path)
+        .ok()?
+        .take(LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= LIMIT).then_some(bytes)
+}
+
 pub(crate) fn scoped(anchor: &PageAnchor) -> bool {
     anchor.target.is_some() || anchor.project_id.is_some() || anchor.checkout.is_some()
 }
@@ -23,7 +50,7 @@ pub(crate) fn measure(
 ) -> Result<(Option<String>, Option<String>), Error> {
     let p = files::path(root, path)?;
     if let Ok(meta) = p.metadata()
-        && (!meta.is_file() || meta.len() > 16 * 1024 * 1024)
+        && (!meta.is_file() || meta.len() > LIMIT)
     {
         return Err(invalid(
             "The anchor needs a regular source file under 16 MiB.",
@@ -41,6 +68,8 @@ pub(crate) fn measure(
     let s = Sources::default().sample(root, &a);
     Ok((s.file, s.symbol))
 }
+#[cfg(test)]
+thread_local! { static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 impl Sources {
     fn sample(&mut self, root: &Path, anchor: &PageAnchor) -> Sample {
         if scoped(anchor) {
@@ -49,33 +78,52 @@ impl Sources {
         self.measured(root, anchor)
     }
     fn measured(&mut self, root: &Path, anchor: &PageAnchor) -> Sample {
-        let data = self
-            .files
-            .entry(root.join(&anchor.path))
-            .or_insert_with(|| {
-                let path = files::path(root, &anchor.path).ok()?;
-                if !path.is_file() {
-                    return None;
-                }
-                let bytes = fs::read(path).ok()?;
-                let hash = std::str::from_utf8(&bytes).map_or_else(
-                    |_| agreement::digest(&bytes),
-                    |s| symbol::fingerprint(s, &anchor.path),
-                );
-                Some((bytes, hash))
-            });
-        let Some((bytes, file)) = data else {
+        let Ok(path) = files::path(root, &anchor.path) else {
             return Sample::default();
         };
+        let stamp = files::stamp(&path).ok().flatten();
+        let key = (path.clone(), anchor.symbol.clone());
+        if let Some(stamp) = stamp
+            && let Some((saved, sample)) = SAMPLES.lock().unwrap().get(&key)
+            && stamp == *saved
+        {
+            return sample.clone();
+        }
+        if self
+            .last
+            .as_ref()
+            .is_none_or(|(p, old, _, _)| p != &path || *old != stamp)
+        {
+            let Some(bytes) = read_source(&path) else {
+                return Sample::default();
+            };
+            let hash = std::str::from_utf8(&bytes).map_or_else(
+                |_| agreement::digest(&bytes),
+                |s| symbol::fingerprint(s, &anchor.path),
+            );
+            self.last = Some((path.clone(), stamp, bytes, hash));
+        }
+        let (_, _, bytes, file) = self.last.as_ref().unwrap();
         let symbol = anchor.symbol.as_deref().and_then(|name| {
             let text = std::str::from_utf8(bytes).ok()?;
             let range = symbol::locate(text, &anchor.path, name).ok()??;
             Some(symbol::fingerprint(&text[range], &anchor.path))
         });
-        Sample {
+        let sample = Sample {
             file: Some(file.clone()),
             symbol,
+        };
+        if let Some(stamp) = stamp
+            && path.as_os_str().len() + anchor.symbol.as_ref().map_or(0, String::len) <= 1024
+            && files::stamp(&path).ok().flatten() == Some(stamp)
+        {
+            let mut recent = SAMPLES.lock().unwrap();
+            if recent.len() >= 1024 {
+                recent.pop_first();
+            }
+            recent.insert(key, (stamp, sample.clone()));
         }
+        sample
     }
 }
 
@@ -126,10 +174,11 @@ pub(in crate::plan) fn inferred_names(
             path.rsplit('.').next(),
             Some("rs" | "ts" | "js" | "tsx" | "jsx" | "mjs" | "cjs" | "py" | "pyi" | "go")
         ) && let Ok(file) = files::path(checkout, &path)
-            && let Ok(source) = fs::read_to_string(file)
+            && let Some(bytes) = read_source(&file)
+            && let Ok(source) = std::str::from_utf8(&bytes)
         {
             symbols.extend(
-                symbol::mentioned(&source, &path, &words)
+                symbol::mentioned(source, &path, &words)
                     .into_iter()
                     .map(Some),
             );
@@ -144,10 +193,19 @@ pub(in crate::plan) fn inferred_names(
 }
 
 pub(super) fn accept(root: &Path, page: &mut BoardPage, acknowledged: bool) {
-    let mut sources = Sources::default();
     let prev = page.anchor_watch.take().unwrap_or_default();
+    page.anchor_watch = Some(watch(root, &mut page.anchors, &prev, acknowledged));
+}
+
+pub(super) fn watch(
+    root: &Path,
+    anchors: &mut [PageAnchor],
+    prev: &[AnchorWatch],
+    acknowledged: bool,
+) -> Vec<AnchorWatch> {
+    let mut sources = Sources::default();
     let mut watches = Vec::new();
-    for (i, anchor) in page.anchors.iter_mut().enumerate() {
+    for (i, anchor) in anchors.iter_mut().enumerate() {
         if scoped(anchor) {
             watches.push(prev.get(i).cloned().unwrap_or(AnchorWatch {
                 changed: None,
@@ -180,7 +238,7 @@ pub(super) fn accept(root: &Path, page: &mut BoardPage, acknowledged: bool) {
             notified: None,
         });
     }
-    page.anchor_watch = Some(watches);
+    watches
 }
 
 /// An old index acquires its first formatting-independent baseline on observation.
@@ -197,7 +255,8 @@ fn migrate(page: &mut BoardPage, root: &Path) {
                 && a.fingerprint.as_ref().is_some_and(|old| {
                     files::path(root, &a.path)
                         .ok()
-                        .and_then(|path| file_digest(&path).ok())
+                        .and_then(|path| read_source(&path))
+                        .map(|bytes| agreement::digest(&bytes))
                         .as_ref()
                         != Some(old)
                 })
@@ -227,8 +286,19 @@ pub(crate) fn begin(
 ) -> Result<Turn, Error> {
     let mut sources = Sources::default();
     let mut pages = BTreeMap::new();
+    // Only the reminder needs a per-turn baseline. Continue observing flags
+    // for every page even when this board exceeds the reminder budget.
+    let mut budget = 512 * 1024usize;
     for (name, p) in &snapshot::load(root)?.pages {
         if p.state != PageState::IdeaBin && !p.anchors.is_empty() {
+            let cost = name.len()
+                + p.generation.as_ref().map_or(0, String::len)
+                + 256
+                + p.anchors.len() * 192;
+            let Some(left) = budget.checked_sub(cost) else {
+                continue;
+            };
+            budget = left;
             let samples = p
                 .anchors
                 .iter()
@@ -401,5 +471,46 @@ mod checkout_tests {
             sources.measured(&owner, &anchor),
             sources.measured(&worker, &anchor)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn loop_repair_reuses_a_stable_sample_but_sees_replacements() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("a.rs");
+        fs::write(&file, "fn run() { one() }").unwrap();
+        let sample = || measure(home.path(), "a.rs", Some("run")).unwrap();
+        READS.set(0);
+        let reusable = files::stamp(&file).unwrap().is_some();
+        let first = sample();
+        assert!(first.1.is_some());
+        assert_eq!(first, sample());
+        let reads = READS.get();
+        let replacement = home.path().join("new");
+        fs::write(&replacement, "fn run() { two() }").unwrap();
+        fs::rename(replacement, &file).unwrap();
+        assert_ne!(first, sample());
+        assert_eq!(reads, if reusable { 1 } else { 2 });
+    }
+    #[test]
+    fn loop_repair_never_reads_an_oversize_local_anchor() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("large");
+        fs::File::create(&file)
+            .unwrap()
+            .set_len((16 << 20) + 1)
+            .unwrap();
+        let a = PageAnchor {
+            target: None,
+            project_id: None,
+            checkout: None,
+            path: "large".into(),
+            symbol: None,
+            fingerprint: None,
+            seen: None,
+        };
+        READS.set(0);
+        let _ = Sources::default().sample(home.path(), &a);
+        assert_eq!(READS.get(), 0);
     }
 }

@@ -343,6 +343,62 @@ fn linked_owner_observes_an_independent_show_and_rejects_the_old_revision() {
         .unwrap()
         .result;
     assert_eq!(content["bytes"], json!(b"Later"));
+    #[cfg(unix)]
+    {
+        let mut other = core.device();
+        other
+            .stream()
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        for inspect in [false, true] {
+            let held = fs::File::open(&root).unwrap();
+            held.lock().unwrap();
+            let notes = apply(
+                "pages.anchor_notes",
+                json!({
+                    "name":"app/draft","version":after["pages"][0]["version"],
+                    "_board_inspect":inspect,
+                }),
+            );
+            host.send(&call::RemoteBoardApply::request(CallId(9125), &notes))
+                .unwrap();
+            common::status(&mut other);
+            drop(held);
+            loop {
+                if let Frame::Control(Control::Reply(reply)) = host.recv().unwrap() {
+                    assert_eq!(reply.id, CallId(9125));
+                    call::RemoteBoardApply::result(reply.outcome).unwrap();
+                    break;
+                }
+            }
+        }
+    }
+    // All ten sessions use one owner connection. Even with the folder
+    // locked, hook replies must arrive in request order without refusals.
+    #[cfg(unix)]
+    {
+        let held = fs::File::open(&root).unwrap();
+        held.lock().unwrap();
+        for n in 1..=10 {
+            let mut begin = apply("session.page_hook", json!(PageHook::PageBegin));
+            begin.forward.actor = BoardActor::Session {
+                session: SessionId::try_from(Uuid::now_v7()).unwrap(),
+                terminal: TerminalId::mint(),
+                agent: "claude".into(),
+            };
+            host.send(&call::RemoteBoardApply::request(CallId(9200 + n), &begin))
+                .unwrap();
+        }
+        for n in 1..=10 {
+            loop {
+                if let Frame::Control(Control::Reply(reply)) = host.recv().unwrap() {
+                    assert_eq!(reply.id, CallId(9200 + n));
+                    call::RemoteBoardApply::result(reply.outcome).unwrap();
+                    break;
+                }
+            }
+        }
+    }
     // The host can still receive a status reply on the very same socket
     // while content is blocked on another process's folder lock.
     #[cfg(unix)]
@@ -373,4 +429,54 @@ fn linked_owner_observes_an_independent_show_and_rejects_the_old_revision() {
             .code,
         Code::Denied
     );
+    #[cfg(unix)]
+    {
+        let mut editor = core.device();
+        let held = fs::File::open(&root).unwrap();
+        held.lock().unwrap();
+        editor
+            .send(&call::PagesEdit::request(
+                CallId(9126),
+                &EditPage {
+                    project_id: Some(id),
+                    edit: PageEdit::Built {
+                        name: "app/draft".into(),
+                    },
+                },
+            ))
+            .unwrap();
+        editor
+            .send(&call::CoreStatus::request(CallId(9127), &Empty {}))
+            .unwrap();
+        host.stream()
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        common::status(&mut host);
+        drop(held);
+        let mut expected = 9126;
+        while expected <= 9127 {
+            if let Frame::Control(Control::Reply(reply)) = editor.recv().unwrap() {
+                assert_eq!(reply.id, CallId(expected));
+                assert!(matches!(reply.outcome, Outcome::Ok(_)), "{reply:?}");
+                expected += 1;
+            }
+        }
+    }
+    // Losing the first reply and retrying an edit must reuse its receipt.
+    let edit = apply(
+        "pages.edit",
+        json!({"edit":{"kind":"built","name":"app/draft"}}),
+    );
+    let mut revision = None;
+    for _ in 0..2 {
+        host.call::<call::RemoteBoardApply>(&edit).unwrap().unwrap();
+        let listed = host
+            .call::<call::RemoteBoardApply>(&apply("pages.list", json!({})))
+            .unwrap()
+            .unwrap()
+            .result;
+        let current = &listed["pages"][0]["version"];
+        assert_ne!(current, &after["pages"][0]["version"]);
+        assert_eq!(revision.get_or_insert_with(|| current.clone()), current);
+    }
 }

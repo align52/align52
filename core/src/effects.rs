@@ -275,10 +275,10 @@ pub fn session_event(cx: &mut Cx, args: SessionEvent) -> Result<(), Error> {
 }
 
 pub(crate) fn startup_ready(core: &mut Core, report: Report) -> Result<(), Error> {
-    let terminal = report.terminal;
-    match run(core, Event::Report(report)) {
+    match run(core, Event::Report(report.clone())) {
         Ok(_) => {
-            crate::terminal::unwatch(core, terminal);
+            let waits = core.prompt_waits(report.session);
+            crate::terminal::released(core, &report, waits);
             core.shims.changed.send_replace(());
             Ok(())
         }
@@ -531,7 +531,7 @@ fn begin(core: &mut Core, launch: Launch, token: Secret) -> Option<Outcome> {
     };
     let kit_ready = core.kit_ready;
     let weak = core.me.clone();
-    tokio::task::spawn_local(async move {
+    crate::serve::slow::spawn("checkout.prepare", async move {
         let delivery = {
             let data_bg = data.clone();
             let agent_bg = launch.agent.clone();
@@ -639,42 +639,22 @@ const TYPING: Duration = Duration::from_secs(5);
 /// answer is the call's when it is known at once.
 pub fn typed(core: &mut Core, deliver: Deliver, held: Option<Held>) -> Outcome {
     let attempt = deliver.attempt;
-    if core.seams.launcher().is_none()
-        && matches!(
-            crate::launch::prompt_blocked(core, deliver.session),
-            Ok(true)
-        )
-    {
-        if let Some(held) = held {
-            (held.release)(core);
-        }
-        let me = core.me.clone();
-        tokio::task::spawn_local(async move {
-            let result = crate::shim::wait_for_prompt(&me, deliver.session).await;
-            let Some(live) = me.upgrade() else { return };
-            let mut core = live.borrow_mut();
-            match result {
-                Ok(()) => {
-                    self::deliver(&mut core, deliver);
-                }
-                Err(why) => {
-                    failed(&mut core, attempt, why);
-                }
-            }
-        });
-        return Outcome::Ok(Value::Null);
-    }
     let handed = match core.seams.launcher() {
         Some(launcher) => launcher.deliver(&deliver),
         None => match crate::launch::deliver(core, &deliver, held.as_ref().map(|h| &h.by)) {
-            Ok(typing) => {
+            Ok(None) => return once_ready(core, deliver, held),
+            Ok(Some(typing)) => {
                 let me = core.me.clone();
-                tokio::task::spawn_local(async move {
+                crate::serve::slow::spawn("session.type", async move {
                     let written = written(typing, held.is_some()).await;
                     let Some(core) = me.upgrade() else { return };
                     let mut core = core.borrow_mut();
                     match written {
-                        Ok(()) => drop(written_by(&mut core, attempt)),
+                        Ok(true) => drop(written_by(&mut core, attempt)),
+                        Ok(false) => {
+                            once_ready(&mut core, deliver, held);
+                            return;
+                        }
                         Err(why) => drop(failed(&mut core, attempt, crate::launch::unwritten(why))),
                     }
                     if let Some(held) = held {
@@ -696,10 +676,33 @@ pub fn typed(core: &mut Core, deliver: Deliver, held: Option<Held>) -> Outcome {
     outcome
 }
 
+/// Delivers a follow-up again once its agent's prompt stands on the screen.
+/// Its shim lets go of the terminal meanwhile.
+fn once_ready(core: &mut Core, deliver: Deliver, held: Option<Held>) -> Outcome {
+    if let Some(held) = held {
+        (held.release)(core);
+    }
+    let me = core.me.clone();
+    crate::serve::slow::spawn("session.ready", async move {
+        let result = crate::shim::wait_for_prompt(&me, deliver.session).await;
+        let Some(live) = me.upgrade() else { return };
+        let mut core = live.borrow_mut();
+        match result {
+            Ok(()) => drop(self::deliver(&mut core, deliver)),
+            Err(why) => drop(failed(&mut core, deliver.attempt, why)),
+        }
+    });
+    Outcome::Ok(Value::Null)
+}
+
 /// Waits until a follow-up is written or will not be; one its shim holds
 /// for is given up past [`TYPING`], and still waited for until the input
-/// thread says it wrote no more.
-pub(crate) async fn written(mut typing: crate::terminal::Typing, held: bool) -> Result<(), String> {
+/// thread says it wrote no more. `false`: none of it was, and it may be
+/// typed again once the prompt stands ([`crate::terminal::ring::Typed`]).
+pub(crate) async fn written(
+    mut typing: crate::terminal::Typing,
+    held: bool,
+) -> Result<bool, String> {
     let gone = |_| "the terminal has ended".to_owned();
     if held {
         match tokio::time::timeout(TYPING, &mut typing.done).await {
@@ -1174,7 +1177,7 @@ fn arm(core: &mut Core, thought: ThoughtId, until: Time) {
     let task = core.seams.manual().is_none().then(|| {
         let me = core.me.clone();
         let wait = Duration::from_millis(until.get() - now.get());
-        let task = tokio::task::spawn_local(async move {
+        let task = crate::serve::slow::spawn("thought.hold", async move {
             tokio::time::sleep(wait).await;
             if let Some(core) = me.upgrade() {
                 fire(&mut core.borrow_mut(), thought, until);
@@ -1266,7 +1269,7 @@ fn prune(core: &mut Core) {
         }
         if core.seams.manual().is_none() {
             let me = core.me.clone();
-            tokio::task::spawn_local(async move {
+            crate::serve::slow::spawn("thought.prune", async move {
                 tokio::task::yield_now().await;
                 if let Some(core) = me.upgrade() {
                     prune(&mut core.borrow_mut());
@@ -1286,7 +1289,7 @@ fn arm_prune(core: &mut Core) {
     let until = Time::new(now.get() + state::DAY).unwrap_or(now);
     let task = core.seams.manual().is_none().then(|| {
         let me = core.me.clone();
-        let task = tokio::task::spawn_local(async move {
+        let task = crate::serve::slow::spawn("thought.prune", async move {
             tokio::time::sleep(day).await;
             if let Some(core) = me.upgrade() {
                 prune(&mut core.borrow_mut());

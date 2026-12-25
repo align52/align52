@@ -10,6 +10,9 @@ pub(super) fn digest(bytes: &[u8]) -> String {
 }
 
 pub(crate) fn file_digest(path: &Path) -> io::Result<String> {
+    digest_until(path, &|| false)
+}
+pub(super) fn digest_until(path: &Path, cancelled: &dyn Fn() -> bool) -> io::Result<String> {
     if !fs::metadata(path)?.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -20,6 +23,9 @@ pub(crate) fn file_digest(path: &Path) -> io::Result<String> {
     let mut hash = Sha256::new();
     let mut buffer = [0; 65536];
     loop {
+        if cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         let n = file.read(&mut buffer)?;
         if n == 0 {
             break;

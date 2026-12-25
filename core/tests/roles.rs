@@ -1306,9 +1306,8 @@ fn board_levels_in_five_dialects() {
             }
             std::fs::write(root.join("timer.ts"), "same").unwrap();
             hook(&begin);
-            std::fs::write(root.join("timer.ts"), "same").unwrap();
             hook(&write);
-            assert!(hook(&end).is_empty(), "{agent}: unchanged bytes");
+            assert!(hook(&end).is_empty(), "{agent}: an untouched file");
             hook(&begin);
             std::fs::write(root.join("timer.ts"), format!("{level:?}")).unwrap();
             hook(&write);
@@ -1809,6 +1808,7 @@ fn retire_with_relaunch_reopens_adopted_agent_and_plain_shell_preserving_ids_scr
     // 1. Adopted fixture agent with a resume handle, scrollback, and a draft page.
     let agent_tid = TerminalId::mint();
     let mut agent_screen = Screen::start(&s.core, agent_tid, Some(start_shell(None)));
+    agent_screen.prompt();
     agent_screen.line(
         "echo scrollback-before-update && printf '%s' \"$ALIGN52_TOKEN\" > tok && fixture event:ready:handle-adopted-1 event:turn_started:keep-this-name wait",
     );
@@ -1838,12 +1838,14 @@ fn retire_with_relaunch_reopens_adopted_agent_and_plain_shell_preserving_ids_scr
     // 2. Plain shell that cd'd into a subfolder and wrote scrollback.
     let plain_tid = TerminalId::mint();
     let mut plain_screen = Screen::start(&s.core, plain_tid, Some(start_shell(Some("dev server"))));
+    plain_screen.prompt();
     plain_screen.line("cd sub && echo plain-scrollback");
     plain_screen.until("plain-scrollback");
 
     // 3. Adopted agent without a resume handle: must stay exited, not relaunched.
     let no_handle_tid = TerminalId::mint();
     let mut no_handle_screen = Screen::start(&s.core, no_handle_tid, Some(start_shell(None)));
+    no_handle_screen.prompt();
     no_handle_screen.line("fixture event:ready event:turn_started:no-handle-work wait");
     s.w.until("adopted agent without handle", |m| {
         m.sessions.values().any(|sess| {

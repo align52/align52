@@ -27,9 +27,9 @@ import { VACANT, selectedPane, paneOf, type Pane } from './layout.ts';
 import { destinations, destination as lastDestination, machineStep, tabPlace, type TabPlace, type PlaceRef, type ProjectMachine } from './places.ts';
 import { drafts, retarget, openingPlace, placeKey, sandboxLabel, sheetShortcut, startLabel, stripMenu } from './new-session-state.ts';
 import { envStore, missingCommand, rolloutErrorMessage } from './environments.ts';
-import { ANY_SANDBOX, SANDBOX_TARGET, canHaveSandbox, preferredSandboxImage, sandboxWay, type RuntimeSaid } from './sandbox.ts';
+import { ANY_SANDBOX, SANDBOX_TARGET, canHaveSandbox, preferredSandboxImage, runtimeHeard, sandboxWay, type RuntimeSaid } from './sandbox.ts';
 import { SANDBOX_KEY, SandboxDeck, SandboxOnItsWay } from './sandbox-start.tsx';
-import { EnvironmentMark, keyEnvironmentMark } from './environment-mark.tsx';
+import { EnvironmentMark } from './environment-mark.tsx';
 import { MenuChip } from './form.tsx';
 import { EffortControl } from './effort-control.tsx';
 import { EffortSlider, ModelChip, modelChip, effortName, rememberStart, useSessionChoice } from './session-controls.tsx';
@@ -196,14 +196,14 @@ function agentsByUse(inventory: AgentHealth[]) {
 const RUNTIME_SAID = 'align52.sandboxRuntime';
 let runtime: RuntimeSaid | undefined, keptSaid: KeptSignIn[] | undefined;
 try { runtime = JSON.parse(localStorage.getItem(RUNTIME_SAID) ?? 'null') ?? undefined; } catch { /* Asked again anyway. */ }
-/** Two questions, one process each, and the second only of a runtime that answers. They are asked when a New tab or the
- *  sheet opens on a folder a sandbox can be made from, when another is chosen and when the window comes back. Drafts side
- *  by side share them, and no timer asks. */
+/** Two questions: the runtime with this computer's Git, a process each, and the sign-ins, one more. A runtime that does
+ *  not answer is asked nothing further. They are asked when a New tab or the sheet opens on a folder a sandbox can be
+ *  made from, when another is chosen and when the window comes back. Drafts side by side share them, and no timer asks. */
 let asking: Promise<void> | undefined;
 function askRuntime() {
   return asking ??= (async () => {
     const said = await call('host.sandbox_runtime', {}).catch(() => undefined);
-    runtime = said && {runtime:said.runtime, running:said.running};
+    runtime = said && runtimeHeard(said);
     if (!said?.runtime || said.running === false) return;
     const answer = await call('host.sandbox_signins', {runtime:said.runtime}).catch(() => undefined);
     // It stopped in between: nothing is known of the sign-ins, and least of all that there are none.
@@ -571,8 +571,8 @@ export function SessionComposer({close, tab}: {close: () => void; tab?: Tab}) {
   // The composer's other outcome: the same session in a sandbox made for it.
   const way = sandboxWay({folder:project?.kind === 'scratch' ? project : folder, agent:agent ? {id:agent,name} : undefined, here:boxHere, machine:boxMachine?.name ?? '', runtime:boxHere ? said.runtime : boxMachine?.runtime});
   const boxSignsIn = way.can && boxHere && folder?.sandbox_network !== 'none' && notSignedInForSandboxes(agent, said.kept, said.runtime?.runtime, saidSandboxSignIn(agent));
-  // Plain Start in a sandbox that runs: its mark stands on the key where the shortcut stood, so that nothing beside it
-  // moves, and a reader hears which one it is.
+  // Plain Start in a sandbox that runs: the place in the window's head, or above the key in the sheet, shows it with its
+  // mark, and a reader hears which one it is.
   const inBox = route?.sandbox ? ['In the running sandbox', machines.flatMap(m => m.places).find(p => placeKey(p) === placeKey(focus))?.sessions[0]?.name].filter(Boolean).join(', ') : undefined;
   const boxAction = boxSignsIn ? words.key(name) : sandboxLabel(prompt.current);
   const boxKey = useRef<HTMLButtonElement>(null);
@@ -937,7 +937,7 @@ export function SessionComposer({close, tab}: {close: () => void; tab?: Tab}) {
             <div class="draft-go">
               <div class="effort-place">{!!agent && selection.levels.length > 1 && <EffortControl selection={selection} locked={held} placement={footMenu} caret={caret}/>}</div>
               <span class="start-slot">{ready && !signIn && <button {...keyFace('','primary')} disabled={sending || replacing} ref={startKey} aria-label={action} aria-description={inBox} aria-keyshortcuts={shortcut('⌘↩')} onClick={start}>
-                <span>{notSignedIn ? 'Sign in' : 'Start'}</span>{!notSignedIn && <kbd data-in-box={!!inBox || undefined}>{spell('⌘↩')}{inBox && keyEnvironmentMark(ANY_SANDBOX)}</kbd>}</button>}</span>
+                <span>{notSignedIn ? 'Sign in' : 'Start'}</span>{!notSignedIn && <kbd>{spell('⌘↩')}</kbd>}</button>}</span>
             </div>
           </footer>
         </div>
@@ -985,7 +985,7 @@ export function SessionComposer({close, tab}: {close: () => void; tab?: Tab}) {
       {error && !signIn && <div class="session-detail">{message}</div>}
       {!signIn && <footer>
         <Press rank="quiet" cap="esc" onClick={close}>Close</Press>
-        {ready && <Press rank="primary" disabled={sending || replacing} cap={inBox && !notSignedIn ? undefined : spell('⌘↩')} trailing={inBox && !notSignedIn && keyEnvironmentMark(ANY_SANDBOX)} ref={startKey} aria-label={action} aria-description={inBox} onClick={start}><span>{action}</span></Press>}
+        {ready && <Press rank="primary" disabled={sending || replacing} cap={spell('⌘↩')} ref={startKey} aria-label={action} aria-description={inBox} onClick={start}><span>{action}</span></Press>}
       </footer>}
       {versionLine}
     </div>

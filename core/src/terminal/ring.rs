@@ -6,8 +6,9 @@
 //! wrote. A stream counts its own bytes from 0, so it says once where it
 //! starts (`Opened.from`) and again after each gap (`Mark.from`).
 
-use super::process::Input;
+use super::process::{Input, Wrote};
 use super::queries::Queries;
+use super::startup::Sure;
 use crate::stream::{Endpoint, Handle, Next, Room};
 use align52_proto::{
     CloseWhy, MAX_SAFE, MAX_TERMINAL_CLIENTS, Mark, Offset, Size, Terminal, TerminalState,
@@ -22,8 +23,10 @@ use std::sync::atomic::AtomicBool;
 use std::sync::mpsc as plain;
 use tokio::sync::oneshot;
 
-/// Whether what the core typed was written: `Err` says why not.
-pub type Typed = Result<(), String>;
+/// Whether what the core typed was written: `Err` says why not. `false` when
+/// none of it was, because the prompt it was for may be covered by then
+/// ([`Wrote::Overtaken`]).
+pub type Typed = Result<bool, String>;
 
 /// Why typed text was not written, once the terminal took no more input.
 const UNWRITABLE: &str = "the terminal no longer takes input";
@@ -176,7 +179,7 @@ impl Term {
             for (from, typed) in std::mem::take(&mut self.typeahead) {
                 // Move these bytes from the waiting list to the input thread.
                 self.queued -= typed.len() as u32;
-                self.hand(Owner::Client(from), &typed, None);
+                self.hand(Owner::Client(from), &typed, None, None);
             }
         }
         self.readers.retain(|r| r.handle.is_open());
@@ -190,7 +193,7 @@ impl Term {
             }
             None => bytes,
         };
-        if !found.answers.is_empty() && self.hand(Owner::Answer, &found.answers, None) {
+        if !found.answers.is_empty() && self.hand(Owner::Answer, &found.answers, None, None) {
             self.answering = self.answering.saturating_add(found.answers.len() as u32);
         }
         let over = (self.ring.len() + bytes.len()).saturating_sub(RING);
@@ -289,7 +292,7 @@ impl Term {
             r.sent += n;
         }
         if self.waiting.is_none() {
-            self.hand(Owner::Client(from.clone()), bytes, None);
+            self.hand(Owner::Client(from.clone()), bytes, None, None);
             return;
         }
         // Between two children: what is typed waits for the next, but
@@ -316,12 +319,13 @@ impl Term {
         &mut self,
         bytes: &[u8],
         cancel: Arc<AtomicBool>,
+        prompt: Option<Sure>,
     ) -> Result<oneshot::Receiver<Typed>, String> {
         if let Some(why) = &self.unwritable {
             return Err(format!("{UNWRITABLE}: {why}"));
         }
         let (typist, typed) = oneshot::channel();
-        match self.hand(Owner::Core(typist), bytes, Some(cancel)) {
+        match self.hand(Owner::Core(typist), bytes, Some(cancel), prompt) {
             true => Ok(typed),
             false => Err("the terminal has ended".into()),
         }
@@ -329,11 +333,18 @@ impl Term {
 
     /// Input for the process, on its way to the input thread. False when
     /// the process takes no more.
-    fn hand(&mut self, owner: Owner, bytes: &[u8], cancel: Option<Arc<AtomicBool>>) -> bool {
+    fn hand(
+        &mut self,
+        owner: Owner,
+        bytes: &[u8],
+        cancel: Option<Arc<AtomicBool>>,
+        prompt: Option<Sure>,
+    ) -> bool {
         let input = self.input.as_ref();
         let chunk = || Input {
             bytes: bytes.to_vec(),
             cancel: cancel.clone(),
+            prompt,
         };
         let sent = input.is_some_and(|input| input.send(chunk()).is_ok());
         if sent {
@@ -343,10 +354,9 @@ impl Term {
         sent
     }
 
-    /// The input thread wrote the oldest chunk, `whole` or only until the
-    /// core gave up on it: a client may send as much again, and the core's
-    /// typist learns how it went.
-    pub fn wrote(&mut self, whole: bool) {
+    /// The input thread is done with the oldest chunk: a client may send as
+    /// much again, and the core's typist learns how it went.
+    pub fn wrote(&mut self, how: Wrote) {
         let Some((owner, n)) = self.owed.pop_front() else {
             return;
         };
@@ -358,7 +368,11 @@ impl Term {
                 }
             }
             Owner::Core(typist) => {
-                drop(typist.send(if whole { Ok(()) } else { Err(UNTAKEN.into()) }));
+                drop(typist.send(match how {
+                    Wrote::Whole => Ok(true),
+                    Wrote::Cut => Err(UNTAKEN.into()),
+                    Wrote::Overtaken => Ok(false),
+                }));
             }
             Owner::Answer => self.answering = self.answering.saturating_sub(n),
         }
@@ -767,7 +781,7 @@ mod tests {
         assert_eq!(term.queued as usize, bytes);
         // Unanswered until what is pending has been written, then again.
         for _ in &pending {
-            term.wrote(true);
+            term.wrote(Wrote::Whole);
         }
         assert_eq!((term.queued, term.answering), (0, 0));
         term.push(ASKS);
@@ -780,12 +794,12 @@ mod tests {
         // A burst of forty questions before it reads any answer.
         term.push(&ASKS.repeat(8));
         assert_eq!(handed(&inputs), [ANSWERED.repeat(8)]);
-        term.wrote(true);
+        term.wrote(Wrote::Whole);
         // And as often as it likes while it reads.
         for _ in 0..5000 {
             term.push(ASKS);
             assert_eq!(handed(&inputs), [ANSWERED]);
-            term.wrote(true);
+            term.wrote(Wrote::Whole);
         }
     }
 
@@ -800,7 +814,7 @@ mod tests {
         assert_eq!((term.queued, term.answering), (0, 0));
         // Nothing reaches either child before the new one shows something:
         // not what the core types, nor anything meant for the one that ended.
-        let typed = term.type_text(b"rm -rf build\r", Arc::new(AtomicBool::new(false)));
+        let typed = term.type_text(b"rm -rf build\r", Arc::new(AtomicBool::new(false)), None);
         assert!(typed.is_err());
         assert!(handed(&old).is_empty() && handed(&new).is_empty());
         // What a client types meanwhile waits for it, but not the answer to
@@ -816,7 +830,7 @@ mod tests {
         term.push(&[b' '; 64]);
         assert_eq!(handed(&new), [b"ls\r"]);
         assert!(handed(&old).is_empty());
-        term.wrote(true);
+        term.wrote(Wrote::Whole);
         assert_eq!(term.readers[0].sent, 0);
         assert_eq!(term.grantable(), Some(INPUT));
     }

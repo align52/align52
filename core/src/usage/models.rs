@@ -46,26 +46,37 @@ pub(crate) struct ModelNormalizer {
     by_agent: HashMap<String, AgentModels>,
 }
 
+pub(super) type Choices = HashMap<String, (Option<AgentChoices>, Vec<String>)>;
+
+pub(super) fn choices(core: &Core) -> Choices {
+    core.listed_agent_ids()
+        .into_iter()
+        .map(|id| {
+            let known = core.detected(&id).and_then(|h| h.choices.clone());
+            let efforts = crate::agents::choices::effort_levels(core, &id);
+            (id, (known, efforts))
+        })
+        .collect()
+}
+
 impl ModelNormalizer {
     /// Builds a normalizer from each agent's live choices (when read),
     /// recorded model ids in this read, and the cached price list.
     pub(crate) fn build(
-        core: &Core,
+        live: &Choices,
         recorded: &HashMap<String, Vec<String>>,
         prices: &PriceTable,
     ) -> Self {
         let mut agents: HashSet<String> = recorded.keys().cloned().collect();
-        for id in core.listed_agent_ids() {
-            agents.insert(id);
-        }
+        agents.extend(live.keys().cloned());
         let mut by_agent = HashMap::with_capacity(agents.len());
         for agent in agents {
-            let choices = core.detected(&agent).and_then(|h| h.choices.as_ref());
-            let extra_efforts = crate::agents::choices::effort_levels(core, &agent);
+            let choices = live.get(&agent).and_then(|(c, _)| c.as_ref());
+            let extra_efforts = live.get(&agent).map_or(&[][..], |(_, e)| e.as_slice());
             let ids = recorded.get(&agent).map_or(&[][..], Vec::as_slice);
             by_agent.insert(
                 agent.clone(),
-                AgentModels::build(&agent, choices, &extra_efforts, ids, prices),
+                AgentModels::build(&agent, choices, extra_efforts, ids, prices),
             );
         }
         Self { by_agent }

@@ -159,7 +159,7 @@ pub(super) fn open(core: &mut Core, id: ProjectId, root: &Path) -> Result<(), Er
     // Before the first maintenance pass, all reads of this board must
     // agree on the due dates (and consequently the index version).
     let opened = crate::effects::wall();
-    tokio::task::spawn_local(async move {
+    crate::serve::slow::spawn("board.watch", async move {
         loop {
             let Some(service) = me.upgrade() else { return };
             let fallback = {
@@ -211,9 +211,19 @@ pub(super) fn open(core: &mut Core, id: ProjectId, root: &Path) -> Result<(), Er
             let Some(scan_id) = scan_id else {
                 continue;
             };
-            let (terms, include_bin) = {
+            static SCANS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+            let permit = SCANS.acquire().await.unwrap();
+            let (terms, include_bin, local, binding) = {
                 let Some(service) = me.upgrade() else { return };
                 let mut core = service.borrow_mut();
+                if core
+                    .plans
+                    .entries
+                    .get(&id)
+                    .is_none_or(|e| !Arc::ptr_eq(&e.wake, &wake))
+                {
+                    return;
+                }
                 // Native watch registration, the canvas and continuations
                 // all need current membership, never historical file prices.
                 // A concurrent full list still gets the complete snapshot.
@@ -225,11 +235,14 @@ pub(super) fn open(core: &mut Core, id: ProjectId, root: &Path) -> Result<(), Er
                 (
                     pages::service::tidy_since_for_scan(&mut core, id, opened, refresh),
                     include_bin,
+                    board::local_view(&mut core, id),
+                    core.boards.saved.get(&id).map(|s| s.bind.clone()),
                 )
             };
             let scan = root.clone();
             let swept = terms.as_ref().ok().copied();
             let (result, missing) = match tokio::task::spawn_blocking(move || {
+                let _permit = permit;
                 if scan_id == 1
                     && scan.join(DIR).is_dir()
                     && let Err(e) = folder_lock(&scan, crate::project_guide::protect_board)
@@ -237,7 +250,7 @@ pub(super) fn open(core: &mut Core, id: ProjectId, root: &Path) -> Result<(), Er
                     crate::serve::say(format_args!("Could not exclude the board from Git: {e}"));
                 }
                 let read = stable_scan(|| {
-                    let index = if refresh {
+                    let mut index = if refresh {
                         locked(&scan, |store| {
                             if let Some(since) = swept
                                 && let Err(e) = store.tidy(since, crate::effects::wall())
@@ -249,6 +262,7 @@ pub(super) fn open(core: &mut Core, id: ProjectId, root: &Path) -> Result<(), Er
                     } else {
                         pages::read_index(&scan, include_bin)?
                     };
+                    local.as_ref().map_err(Clone::clone)?(&mut index);
                     Ok::<_, Error>(Scan {
                         #[cfg(unix)]
                         paths: watch_paths(&scan, &index)?,
@@ -266,6 +280,10 @@ pub(super) fn open(core: &mut Core, id: ProjectId, root: &Path) -> Result<(), Er
             };
             let Some(service) = me.upgrade() else { return };
             let mut core = service.borrow_mut();
+            if core.boards.saved.get(&id).map(|s| &s.bind) != binding.as_ref() {
+                wake.notify_one();
+                continue;
+            }
             let settings = crate::effects::read(&mut core, |tx| tx.plan_settings(id));
             let mut servers = core.terminals.servers(id);
             let logical = core
@@ -332,7 +350,6 @@ pub(super) fn open(core: &mut Core, id: ProjectId, root: &Path) -> Result<(), Er
                 Ok(index)
             });
             let index = index.and_then(|mut i| {
-                board::local_view(&mut core, id, &mut i)?;
                 if let Ok(terms) = terms {
                     let tidy = pages::service::tidy_view(&mut core, id, terms, &i)?;
                     i.version.push_str(&agreement::digest(

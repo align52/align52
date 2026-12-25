@@ -21,7 +21,7 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncWrite, Interest};
 use tokio::sync::{Notify, oneshot};
 
 /// Connections at once.
@@ -31,6 +31,12 @@ pub const MAX_CONNECTIONS: usize = 256;
 pub const MAX_QUEUED: usize = 8 << 20;
 /// Bytes read from a connection at once.
 const READ: usize = 8 << 10;
+// Unix reports a hangup even with unread bytes in the socket. On a
+// named pipe allow a complete following frame before applying backpressure.
+#[cfg(unix)]
+const READ_AHEAD: usize = READ;
+#[cfg(windows)]
+const READ_AHEAD: usize = align52_proto::MAX_FRAME + align52_proto::HEADER;
 /// Most bytes handed to one write. A Windows pipe takes a whole write into
 /// a buffer of its own and reports it written, so without this a client
 /// that stops reading would hold a second queue beside `MAX_QUEUED`.
@@ -53,10 +59,16 @@ type PageBatch = Vec<(
     align52_proto::PageTransfer,
 )>;
 
+struct Ordered {
+    reply: Pin<Box<dyn Future<Output = Option<Vec<u8>>>>>,
+    cancel_on_eof: bool,
+}
+
 /// The core's handle on one connection.
 #[derive(Default)]
 pub struct Link {
     peer: Cell<Option<Peer>>,
+    ordered: RefCell<Option<Ordered>>,
     pub(crate) notebooks: RefCell<crate::plan::pages::run::Notebooks>,
     pub(crate) board_group: Cell<Option<align52_proto::Uuid>>,
     pub(crate) board_chunks: RefCell<Vec<crate::plan::board::PendingOp>>,
@@ -96,6 +108,60 @@ pub struct Link {
 }
 
 impl Link {
+    /// Suspend dispatch on this connection only. Keep draining output and
+    /// handling shutdown. A worker never needs another frame or a Core borrow.
+    /// A closed connection drops the wait for a permit or signals a running
+    /// reader. A blocked folder must not occupy the slots for other work.
+    pub(crate) fn ordered<C: Call>(
+        &self,
+        id: CallId,
+        cancel_on_eof: bool,
+        read: impl FnOnce(&dyn Fn() -> bool) -> Result<C::Result, align52_proto::Error> + Send + 'static,
+    ) {
+        use align52_proto::Name;
+        use tokio::sync::Semaphore;
+        if cancel_on_eof && self.deaf.get() {
+            // Draining after a failed write. Skip reads, never edits.
+            self.pending.set(self.pending.get().saturating_sub(1));
+            return;
+        }
+        // A linked owner receives hooks as board_apply. Admit one per
+        // active agent across links, still strictly one at a time per link.
+        static HOOKS: Semaphore = Semaphore::const_new(10);
+        static TRANSFERS: Semaphore = Semaphore::const_new(4);
+        static ANCHORS: Semaphore = Semaphore::const_new(4);
+        static READERS: Semaphore = Semaphore::const_new(4);
+        let slots = match C::NAME {
+            Name::RemoteBoardApply | Name::SessionPageHook => &HOOKS,
+            Name::RemoteBoardTransfer => &TRANSFERS,
+            Name::RemoteBoardAnchor | Name::PagesAnchorNotes => &ANCHORS,
+            _ => &READERS,
+        };
+        let reply = Box::pin(async move {
+            let permit = slots.acquire().await.ok()?;
+            let (send, receive) = oneshot::channel();
+            // The runtime waits for admitted board writes on shutdown.
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                if send.is_closed() {
+                    return;
+                }
+                let result = read(&|| send.is_closed());
+                if !send.is_closed() {
+                    let mut bytes = Vec::new();
+                    if encode_control(&C::reply(id, result), &mut bytes).is_ok() {
+                        let _ = send.send(bytes);
+                    }
+                }
+            });
+            receive.await.ok()
+        });
+        self.ordered.replace(Some(Ordered {
+            reply,
+            cancel_on_eof,
+        }));
+    }
+
     /// `None` until the handshake succeeded.
     pub fn peer(&self) -> Option<Peer> {
         self.peer.get()
@@ -249,13 +315,18 @@ impl Link {
     }
 
     /// The client no longer reads: what is queued for it is dropped, and
-    /// nothing more is queued.
-    fn deafen(&self) {
+    /// nothing more is queued. Resume dispatch if we abandoned a read.
+    fn deafen(&self, ordered: &mut Option<Ordered>) -> bool {
         self.deaf.set(true);
         self.out.borrow_mut().clear();
         self.later.borrow_mut().clear();
         self.queued.set(0);
         self.held.set(0);
+        if ordered.take_if(|o| o.cancel_on_eof).is_some() {
+            self.pending.set(self.pending.get().saturating_sub(1));
+            return true;
+        }
+        false
     }
 
     /// Ends the connection. With `flush`, what is queued gets one write
@@ -284,11 +355,22 @@ pub fn spawn(core: &Rc<RefCell<Core>>, stream: sys::Stream, hello: Duration) {
     let link = Rc::new(Link::default());
     link.pid.set(sys::peer_pid(&stream));
     c.links.push(link.clone());
-    tokio::task::spawn_local(run(core.clone(), link, stream, hello));
+    crate::serve::slow::spawn("connection", run(core.clone(), link, stream, hello));
 }
 
-async fn run(core: Rc<RefCell<Core>>, link: Rc<Link>, stream: sys::Stream, hello: Duration) {
-    let (mut rd, mut wr) = tokio::io::split(stream);
+// Even with data still in the kernel, a hangup can tell us to abandon
+// the read blocking dispatch. At the read-ahead limit stop taking bytes.
+// Readability can stay set, so only recheck on an occasional wakeup.
+async fn peer_closed(stream: &sys::Stream) {
+    while let Ok(ready) = stream.ready(Interest::READABLE).await {
+        if ready.is_read_closed() || ready.is_error() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+async fn run(core: Rc<RefCell<Core>>, link: Rc<Link>, mut stream: sys::Stream, hello: Duration) {
     let mut decoder = Decoder::new();
     let mut input = [0; READ];
     // Bytes taken from the link, written from `at` on.
@@ -297,13 +379,18 @@ async fn run(core: Rc<RefCell<Core>>, link: Rc<Link>, stream: sys::Stream, hello
     let mut since = 0;
     // One timer, dropped at hello: a connection that said it costs no wakeup.
     let mut deadline = Some(Box::pin(tokio::time::sleep(hello)));
-    // A write to the client failed: it is gone, and nothing more is written
-    // to it. What it sent before it went is still read, to its end: the
-    // core may learn that a client left from a write before it has read
-    // what the client sent last, and that is not lost.
-    let mut gone = false;
+    let mut ordered = None;
+    // Bound the bytes waiting behind a read. Dispatch stays in order.
+    let mut ahead = 0;
     let flushed = loop {
-        if !gone {
+        if ordered.is_none() {
+            ordered = link.ordered.take();
+            if ordered.is_none() {
+                ahead = 0;
+            }
+        }
+        let reading = ordered.as_ref().is_some_and(|o| o.cancel_on_eof);
+        if !link.deaf.get() {
             stream::pull(&link);
             if at == out.len() {
                 // A stream reserves room for the next header and body even
@@ -318,12 +405,12 @@ async fn run(core: Rc<RefCell<Core>>, link: Rc<Link>, stream: sys::Stream, hello
             }
         }
         match link.closing.get() {
-            Some(_) if gone => break false,
+            Some(_) if link.deaf.get() => break false,
             Some(true) => {
                 let mut rest = out.split_off(at);
                 rest.extend_from_slice(&link.out.take());
                 rest.extend(link.later.take().into_iter().flat_map(|(_, frame)| frame));
-                write_once(&mut wr, &rest).await;
+                write_once(&mut stream, &rest).await;
                 break true;
             }
             Some(false) => break false,
@@ -337,11 +424,34 @@ async fn run(core: Rc<RefCell<Core>>, link: Rc<Link>, stream: sys::Stream, hello
             since = 0;
             tokio::task::yield_now().await;
         }
+        let limit = if reading {
+            READ.min(READ_AHEAD - ahead)
+        } else {
+            READ
+        };
+        let mut gone = false;
         tokio::select! {
             biased;
-            read = rd.read(&mut input) => match read {
+            reply = async { ordered.as_mut().unwrap().reply.as_mut().await }, if ordered.is_some() => {
+                let Some(bytes) = reply else { break false };
+                ordered = None;
+                link.pending.set(link.pending.get().saturating_sub(1));
+                link.push(&bytes);
+                if !frames(&core, &link, &mut decoder) {
+                    break false;
+                }
+            }
+            () = peer_closed(&stream), if reading && limit == 0 => {
+                gone = true;
+            }
+            read = stream.readable(), if ordered.is_none() || (reading && limit != 0) => match read.and_then(|_| stream.try_read(&mut input[..limit])) {
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
                 Ok(n) if n > 0 => {
                     decoder.push(&input[..n]);
+                    if reading {
+                        ahead += n;
+                        continue;
+                    }
                     if !frames(&core, &link, &mut decoder) {
                         break false;
                     }
@@ -349,9 +459,11 @@ async fn run(core: Rc<RefCell<Core>>, link: Rc<Link>, stream: sys::Stream, hello
                         deadline = None;
                     }
                 }
+                _ if reading => gone = true,
                 _ => break false,
             },
-            wrote = wr.write(&out[at..out.len().min(at + WRITE)]), if at < out.len() => match wrote {
+            wrote = stream.writable(), if at < out.len() => match wrote.and_then(|_| stream.try_write(&out[at..out.len().min(at + WRITE)])) {
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => continue,
                 Ok(n) if n > 0 => {
                     at += n;
                     since += n;
@@ -367,22 +479,26 @@ async fn run(core: Rc<RefCell<Core>>, link: Rc<Link>, stream: sys::Stream, hello
                         }
                     }
                 }
-                _ => {
-                    gone = true;
-                    link.deafen();
-                    out.clear();
-                    at = 0;
-                }
+                _ => gone = true,
             },
             () = link.wake.notified() => {}
             () = serve::fire(&mut deadline) => break false,
+        }
+        if gone {
+            // A write may fail before we read the client's last edit.
+            // Drain the decoder and then the socket, even without replies.
+            out.clear();
+            at = 0;
+            if link.deafen(&mut ordered) && !frames(&core, &link, &mut decoder) {
+                break false;
+            }
         }
     };
     if !flushed {
         // What is still queued goes with the connection, and the client
         // must see it end now, even one blocked writing to a core that no
         // longer reads.
-        sys::hang_up(&rd.unsplit(wr));
+        sys::hang_up(&stream);
     }
     link.notebooks.borrow_mut().clear();
     #[cfg(unix)]
@@ -395,7 +511,8 @@ async fn run(core: Rc<RefCell<Core>>, link: Rc<Link>, stream: sys::Stream, hello
 
 /// Handles every whole frame read so far; `false` ends the connection.
 fn frames(core: &RefCell<Core>, link: &Rc<Link>, decoder: &mut Decoder) -> bool {
-    while link.closing.get().is_none() {
+    while link.closing.get().is_none() && link.ordered.borrow().is_none() {
+        serve::slow::label("connection.decode");
         // After a bad frame the bytes no longer line up with frames.
         let Ok(next) = decoder.next_frame() else {
             return false;
@@ -406,6 +523,7 @@ fn frames(core: &RefCell<Core>, link: &Rc<Link>, decoder: &mut Decoder) -> bool 
         let mut core = core.borrow_mut();
         match (link.peer.get(), frame) {
             (None, Frame::Control(Control::Hello(hello))) => {
+                serve::slow::label("hello");
                 match handshake::hello(&mut core, hello) {
                     Ok((peer, welcome)) => {
                         link.peer.set(Some(peer));
@@ -436,6 +554,7 @@ fn frames(core: &RefCell<Core>, link: &Rc<Link>, decoder: &mut Decoder) -> bool 
                         .access()
                         .permits(peer.who.identity())
                 {
+                    serve::slow::label("pages.content");
                     let mut cx = calls::Cx {
                         core: &mut core,
                         link,
@@ -456,6 +575,7 @@ fn frames(core: &RefCell<Core>, link: &Rc<Link>, decoder: &mut Decoder) -> bool 
                 Some(_),
                 frame @ (Frame::Data(_) | Frame::Control(Control::Credit(_) | Control::Close(_))),
             ) => {
+                serve::slow::label("stream.receive");
                 if !stream::receive(link, frame) {
                     return false;
                 }
@@ -483,4 +603,69 @@ async fn write_once(wr: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) {
         Poll::Ready(())
     })
     .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use align52_proto::call;
+    use std::sync::mpsc;
+
+    #[test]
+    fn a_failed_write_releases_the_waiter_and_keeps_later_mutations() {
+        let link = Link::default();
+        link.pending.set(3);
+        link.ordered::<call::UsageRead>(CallId(1), true, |_| unreachable!());
+        let mut active = link.ordered.take();
+        assert!(link.deafen(&mut active));
+        assert!(active.is_none());
+        link.ordered::<call::PagesAnchorNotes>(CallId(2), true, |_| unreachable!());
+        assert!(link.ordered.borrow().is_none());
+        link.ordered::<call::RemoteBoardTransfer>(CallId(3), false, |_| unreachable!());
+        assert!(link.ordered.borrow().is_some());
+        assert_eq!(link.pending.get(), 1);
+    }
+
+    #[test]
+    fn held_transfers_leave_room_for_ten_owner_hooks_and_reads() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let _entered = runtime.enter();
+        // Keep each worker busy until every class has entered. Dropping
+        // the gates on unwind also releases all workers if admission hangs.
+        let (entered, started) = mpsc::channel();
+        let mut held = vec![];
+        fn hold<C: Call>(entered: &mpsc::Sender<()>) -> (Ordered, mpsc::Sender<()>) {
+            let link = Link::default();
+            let (release, gate) = mpsc::channel();
+            let signal = entered.clone();
+            link.ordered::<C>(CallId(1), false, move |_| {
+                let _ = signal.send(());
+                let _ = gate.recv();
+                Err(align52_proto::Error::new(
+                    align52_proto::Code::Gone,
+                    "closed",
+                ))
+            });
+            let mut work = link.ordered.take().unwrap();
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(work.reply.as_mut().poll(&mut cx).is_pending());
+            (work, release)
+        }
+        for _ in 0..4 {
+            held.push(hold::<call::RemoteBoardTransfer>(&entered));
+        }
+        for _ in 0..10 {
+            held.push(hold::<call::RemoteBoardApply>(&entered));
+        }
+        held.push(hold::<call::UsageRead>(&entered));
+        held.push(hold::<call::PagesAnchorNotes>(&entered));
+        for n in 0..held.len() {
+            assert!(
+                started.recv_timeout(Duration::from_secs(10)).is_ok(),
+                "only {n} workers entered"
+            );
+        }
+    }
 }

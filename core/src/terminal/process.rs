@@ -9,6 +9,7 @@
 //! [`QUEUE`] chunks waits, and an idle terminal sends nothing, so the core
 //! is not woken.
 
+use super::startup::Sure;
 use crate::sys;
 use align52_proto::{Secret, Size};
 #[cfg(unix)]
@@ -17,9 +18,10 @@ use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc as plain;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 use tokio::sync::mpsc;
 
 /// Reports a terminal's threads may have waiting for the core's thread
@@ -55,6 +57,105 @@ pub struct Input {
     /// For what the core types: set when the core gives up on it, after
     /// which none of it that is still to come is written.
     pub cancel: Option<Arc<AtomicBool>>,
+    /// For what is typed into a prompt the core saw on the screen, and how
+    /// sure it was of that: none of it is written once the prompt is covered,
+    /// or may be ([`Taken::stands`]).
+    pub prompt: Option<Sure>,
+}
+
+/// How a chunk of input went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wrote {
+    Whole,
+    /// Only the part written before the core gave up on it.
+    Cut,
+    /// None of it: the screen no longer was what [`Input::prompt`] needs.
+    Overtaken,
+}
+
+/// How much of a program's output the reader has taken, and what the core's
+/// thread has drawn of it. The reader takes output and counts it under one
+/// lock: where the terminal can be asked, what is neither waiting in it nor
+/// counted here has not been written.
+struct Taken {
+    #[cfg(unix)]
+    more: sys::PtyMore,
+    /// Whether the terminal can be asked for output nobody has taken yet. A
+    /// Windows console cannot, while the reader waits for it.
+    asks: bool,
+    bytes: Mutex<u64>,
+    shown: Mutex<Shown>,
+}
+
+/// How long the last look waits for what is on its way to be drawn.
+const MOMENT: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// The screen as the core's thread drew it last, while an agent starts.
+#[derive(Clone, Copy, Default)]
+struct Shown {
+    /// How much of the output it shows.
+    drawn: u64,
+    /// The agent's prompt stands on it.
+    stands: bool,
+}
+
+impl Taken {
+    fn new(#[cfg(unix)] more: sys::PtyMore) -> Self {
+        // A build with the test fixtures can be told to judge as on Windows.
+        #[cfg(feature = "fixtures")]
+        let told = std::env::var_os("ALIGN52_FIXTURE_ASKS_NO_TERMINAL").is_some();
+        #[cfg(not(feature = "fixtures"))]
+        let told = false;
+        Self {
+            #[cfg(unix)]
+            more,
+            asks: cfg!(unix) && !told,
+            bytes: Mutex::default(),
+            shown: Mutex::default(),
+        }
+    }
+
+    fn bytes(&self) -> std::sync::MutexGuard<'_, u64> {
+        self.bytes.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether the first `drawn` bytes are all the program has written, as
+    /// far as the terminal can be asked.
+    fn ends_at(&self, drawn: u64) -> bool {
+        // Held: the reader takes some just now.
+        let Ok(bytes) = self.bytes.try_lock() else {
+            return false;
+        };
+        #[cfg(unix)]
+        let waits = self.asks && self.more.comes(std::time::Duration::ZERO);
+        #[cfg(windows)]
+        let waits = false;
+        *bytes == drawn && !waits
+    }
+
+    fn show(&self, shown: Shown) {
+        *self.shown.lock().unwrap_or_else(PoisonError::into_inner) = shown;
+    }
+
+    /// The last look before the first byte is written: whether the prompt
+    /// stands on the screen drawn last, and that screen shows all there is.
+    /// What the agent drew since the text was handed over does not matter as
+    /// long as it left the prompt alone, so a moment in which nothing is on
+    /// its way is waited for briefly. For an agent that never stops drawing
+    /// the prompt is enough once none came.
+    fn stands(&self, sure: Sure) -> bool {
+        let until = Instant::now() + MOMENT;
+        loop {
+            let shown = *self.shown.lock().unwrap_or_else(PoisonError::into_inner);
+            if !shown.stands || self.ends_at(shown.drawn) {
+                return shown.stands;
+            }
+            if Instant::now() >= until {
+                return sure == Sure::Steady;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
 }
 
 /// What a terminal's threads tell the core's thread.
@@ -63,12 +164,14 @@ pub enum Report {
     Started(Group),
     /// The child could not be started: why.
     Failed(String),
-    Output(Vec<u8>),
+    /// What the program wrote, and when the reader began to wait for it: all
+    /// that was written before has been taken before, or is in it.
+    Output { bytes: Vec<u8>, from: Instant },
     /// The output ended: nothing holds the terminal's other side any more.
     Closed,
-    /// One chunk of input went to the process, whole, or with `false` only
-    /// the part written before the core gave up on it.
-    Wrote(bool),
+    /// One chunk of input went to the process, or did not. `prompt`: it was
+    /// for a prompt seen on the screen ([`Input::prompt`]).
+    Wrote { how: Wrote, prompt: bool },
     /// Input could not be written, and none will be: why. The input thread
     /// has ended, so what was on its way is not written either.
     Unwritable(String),
@@ -100,6 +203,9 @@ pub struct Plan {
 pub struct Process {
     master: Option<Master>,
     group: Option<Rc<Group>>,
+    taken: Arc<Taken>,
+    /// How much of its output the core's thread has drawn.
+    drawn: u64,
 }
 
 /// The core's end of the pseudo-terminal: on Windows the console itself,
@@ -163,23 +269,56 @@ impl Process {
     pub fn start(plan: Plan) -> io::Result<Started> {
         let (master, slave, reader, writer, line) = open(plan.size)?;
         #[cfg(unix)]
+        let taken = Arc::new(Taken::new(sys::PtyMore::new(master.as_raw_fd())?));
+        #[cfg(windows)]
+        let taken = Arc::new(Taken::new());
         let reader = Pieces {
-            more: sys::PtyMore::new(master.as_raw_fd()),
+            taken: taken.clone(),
+            #[cfg(unix)]
             frame: Frame::default(),
             reader,
         };
         let (tx, rx) = mpsc::channel(QUEUE);
         let (input, inputs) = plain::channel();
-        let wrote = tx.clone();
-        thread("terminal-input", move || write(writer, line, inputs, wrote))?;
+        let (wrote, before) = (tx.clone(), taken.clone());
+        thread("terminal-input", move || {
+            write(writer, line, inputs, &before, wrote)
+        })?;
         thread("terminal-output", move || {
             read(slave, plan, Box::new(reader), tx)
         })?;
         let process = Process {
             master: Some(master),
             group: None,
+            taken,
+            drawn: 0,
         };
         Ok((process, input, rx))
+    }
+
+    /// The core's thread has drawn `n` more bytes of the output.
+    pub fn drew(&mut self, n: usize) {
+        self.drawn += n as u64;
+    }
+
+    /// What the core's thread has drawn so far, and whether the prompt of the
+    /// agent that starts here stands on it.
+    pub fn show(&self, stands: bool) {
+        self.taken.show(Shown {
+            drawn: self.drawn,
+            stands,
+        });
+    }
+
+    /// Whether [`Process::drawn_all`] knows of output nobody has taken yet.
+    pub fn asks(&self) -> bool {
+        self.taken.asks
+    }
+
+    /// Whether the core's thread has drawn all the program has written so
+    /// far. If not, more is reported.
+    pub fn drawn_all(&self) -> bool {
+        self.taken.ends_at(self.drawn)
     }
 
     pub fn started(&mut self, group: Group) {
@@ -366,27 +505,34 @@ fn thread(name: &str, run: impl FnOnce() + Send + 'static) -> io::Result<()> {
 /// would travel to the window by itself, and be drawn by itself. A read
 /// shorter than a piece is the end of what was written and is passed on as
 /// it is, without a look at the clock: a key's echo waits for nothing.
-#[cfg(unix)]
+/// All of it is counted as it is taken ([`Taken`]).
 struct Pieces {
     reader: Box<dyn Read + Send>,
-    more: sys::PtyMore,
+    taken: Arc<Taken>,
+    #[cfg(unix)]
     frame: Frame,
 }
 
 #[cfg(unix)]
 impl Read for Pieces {
     fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+        // Waited for without the lock, which is held only while there is
+        // something to take.
+        self.taken.more.wait();
+        #[cfg(feature = "fixtures")]
+        held_at("unread");
+        let mut bytes = self.taken.bytes();
         let mut n = self.reader.read(to)?;
         self.frame.scan(&to[..n]);
         let (mut last, mut since) = (n, None);
         while (self.frame.open || last >= PIECE_READ) && n < to.len() {
-            let since = *since.get_or_insert_with(std::time::Instant::now);
+            let since = *since.get_or_insert_with(Instant::now);
             let (all, next) = match self.frame.open {
                 true => (WHOLE_FRAME, WHOLE_FRAME),
                 false => (ALL_PIECES, NEXT_PIECE),
             };
             let left = all.saturating_sub(since.elapsed());
-            if left.is_zero() || !self.more.comes(left.min(next)) {
+            if left.is_zero() || !self.taken.more.comes(left.min(next)) {
                 break;
             }
             last = match self.reader.read(&mut to[n..]) {
@@ -399,22 +545,30 @@ impl Read for Pieces {
             self.frame.scan(&to[n..n + last]);
             n += last;
         }
+        *bytes += n as u64;
+        Ok(n)
+    }
+}
+
+#[cfg(windows)]
+impl Read for Pieces {
+    fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+        let n = self.reader.read(to)?;
+        *self.taken.bytes() += n as u64;
         Ok(n)
     }
 }
 
 /// Whether output stands within a synchronized frame (mode 2026).
-#[cfg(unix)]
 #[derive(Default)]
-struct Frame {
-    open: bool,
+pub(super) struct Frame {
+    pub open: bool,
     /// How much of `ESC [ ? 2 0 2 6` the output ends with.
     at: usize,
 }
 
-#[cfg(unix)]
 impl Frame {
-    fn scan(&mut self, bytes: &[u8]) {
+    pub fn scan(&mut self, bytes: &[u8]) {
         const MODE: &[u8] = b"\x1b[?2026";
         for &b in bytes {
             if self.at == MODE.len() {
@@ -450,15 +604,18 @@ fn read(slave: Slave, plan: Plan, mut reader: Box<dyn Read + Send>, tx: mpsc::Se
     let mut buf = vec![0; READ];
     drop(reading);
     loop {
+        let from = Instant::now();
         let n = match reader.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         };
+        #[cfg(all(unix, feature = "fixtures"))]
+        held_at("unsent");
         if listening {
-            let chunk = buf[..n].to_vec();
-            listening = tx.blocking_send(Report::Output(chunk)).is_ok();
+            let bytes = buf[..n].to_vec();
+            listening = tx.blocking_send(Report::Output { bytes, from }).is_ok();
         }
     }
     let _ = tx.blocking_send(Report::Closed);
@@ -518,6 +675,23 @@ fn held_after_start() {
             let _ = file.lock();
         }
     }
+}
+
+/// In a build with the test fixtures, one of a terminal's threads stops at
+/// `step` while a test holds the file `<ALIGN52_FIXTURE_STEP_GATE>.<step>`
+/// locked; it writes `<that file>.at` first. Returns that file if it stopped.
+#[cfg(all(unix, feature = "fixtures"))]
+fn held_at(step: &str) -> Option<PathBuf> {
+    let mut gate = std::env::var_os("ALIGN52_FIXTURE_STEP_GATE")?;
+    gate.push(format!(".{step}"));
+    let gate = PathBuf::from(gate);
+    let file = std::fs::File::open(&gate).ok()?;
+    if file.try_lock_shared().is_ok() {
+        return None;
+    }
+    let _ = std::fs::write(gate.with_added_extension("at"), []);
+    let _ = file.lock_shared();
+    Some(gate)
 }
 
 /// On Windows the child is made in its job, so that whatever it starts,
@@ -611,11 +785,25 @@ fn write(
     mut writer: Box<dyn Write + Send>,
     line_mode: sys::PtyLine,
     inputs: plain::Receiver<Input>,
+    output: &Taken,
     tx: mpsc::Sender<Report>,
 ) {
     while let Ok(input) = inputs.recv() {
-        let report = match pieces(&mut *writer, &line_mode, &input) {
-            Ok(whole) => Report::Wrote(whole),
+        let prompt = input.prompt.is_some();
+        #[cfg(all(unix, feature = "fixtures"))]
+        let held = prompt.then(|| held_at("unwritten")).flatten();
+        // The last look before the first byte: a question the program has
+        // put over its prompt since the core's thread saw that prompt.
+        let how = match input.prompt {
+            Some(sure) if !output.stands(sure) => Ok(Wrote::Overtaken),
+            _ => pieces(&mut *writer, &line_mode, &input),
+        };
+        #[cfg(all(unix, feature = "fixtures"))]
+        if let Some(gate) = held {
+            let _ = std::fs::write(gate.with_added_extension("past"), []);
+        }
+        let report = match how {
+            Ok(how) => Report::Wrote { how, prompt },
             Err(e) => Report::Unwritable(e.to_string()),
         };
         let failed = matches!(report, Report::Unwritable(_));
@@ -626,12 +814,11 @@ fn write(
 }
 
 /// Writes a chunk: a client's whole, what the core types a piece at a
-/// time until it is written or the core gives up on it. Whether it was
-/// written whole.
-fn pieces(writer: &mut dyn Write, line_mode: &sys::PtyLine, input: &Input) -> io::Result<bool> {
+/// time until it is written or the core gives up on it.
+fn pieces(writer: &mut dyn Write, line_mode: &sys::PtyLine, input: &Input) -> io::Result<Wrote> {
     let Some(cancel) = &input.cancel else {
         writer.write_all(&input.bytes)?;
-        return writer.flush().map(|()| true);
+        return writer.flush().map(|()| Wrote::Whole);
     };
     for line in input.bytes.split_inclusive(|&b| b == b'\n' || b == b'\r') {
         let (body, end) = match line.last() {
@@ -641,7 +828,7 @@ fn pieces(writer: &mut dyn Write, line_mode: &sys::PtyLine, input: &Input) -> io
         let mut chunks = body.chunks(PIECE).peekable();
         while let Some(piece) = chunks.next() {
             if cancel.load(Ordering::SeqCst) {
-                return Ok(false);
+                return Ok(Wrote::Cut);
             }
             writer.write_all(piece)?;
             writer.flush()?;
@@ -658,13 +845,13 @@ fn pieces(writer: &mut dyn Write, line_mode: &sys::PtyLine, input: &Input) -> io
         }
         if !end.is_empty() {
             if cancel.load(Ordering::SeqCst) {
-                return Ok(false);
+                return Ok(Wrote::Cut);
             }
             writer.write_all(end)?;
             writer.flush()?;
         }
     }
-    Ok(true)
+    Ok(Wrote::Whole)
 }
 
 /// The environment of every child, built from a fixed list and never
@@ -763,9 +950,10 @@ pub fn declared() -> &'static [(&'static str, OsString)] {
 }
 
 /// A child's PATH: `first` when given, then on Mac and Linux the folders
-/// where people's tools live, the core's own PATH and the system's, each
-/// once (as 1.2 computed it), since a core started by the app has the
-/// system's short PATH, which finds none of them, and `last` at the end.
+/// where people's tools live, the core's own PATH, the system's and on a Mac
+/// the container runtimes' own, each once (as 1.2 computed it), since a core
+/// started by the app has the system's short PATH, which finds none of them,
+/// and `last` at the end.
 /// Windows keeps the person's PATH in the registry, and the core received
 /// it from there.
 pub fn path(first: Option<&Path>, last: Option<&Path>) -> OsString {
@@ -781,6 +969,16 @@ pub fn path(first: Option<&Path>, last: Option<&Path>) -> OsString {
     dirs.extend(std::env::split_paths(&inherited));
     #[cfg(unix)]
     dirs.extend(["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from));
+    // Where the makers of the Mac's container runtimes leave their programs when nothing let them
+    // into /usr/local/bin. Only a shell's profile names these, so they are looked in last.
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME").filter(|h| !h.is_empty()) {
+            let folders = [".orbstack/bin", ".docker/bin", ".rd/bin"];
+            dirs.extend(folders.map(|folder| Path::new(&home).join(folder)));
+        }
+        dirs.push("/opt/podman/bin".into());
+    }
     dirs.extend(last.map(Path::to_owned));
     let mut seen = std::collections::HashSet::new();
     dirs.retain(|dir| !dir.as_os_str().is_empty() && seen.insert(dir.clone()));
@@ -811,6 +1009,52 @@ pub fn home() -> PathBuf {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    /// OrbStack, Docker Desktop and Podman leave their programs in folders of their own where they
+    /// were not let into /usr/local/bin, and only a shell's profile names those: an app opened from
+    /// the Dock never reads it. Whatever else is found first stays first.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_runtime_only_in_its_makers_folder_is_found_without_a_profile() {
+        const CHILD: &str = "A52RT_MAKERS_FOLDER";
+        if std::env::var_os(CHILD).is_some() {
+            let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+            for folder in [".orbstack/bin", ".docker/bin"] {
+                let name = folder.replace(['/', '.'], "-");
+                let found = crate::terminal::find(&name);
+                assert_eq!(found, Some(home.join(folder).join(&name)));
+            }
+            let own = crate::terminal::find("a52-both").unwrap();
+            assert_eq!(
+                own,
+                home.join("own/a52-both"),
+                "the person's own PATH first"
+            );
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        for file in [
+            ".orbstack/bin/-orbstack-bin",
+            ".docker/bin/-docker-bin",
+            ".orbstack/bin/a52-both",
+            "own/a52-both",
+        ] {
+            use std::os::unix::fs::PermissionsExt;
+            let file = home.path().join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .arg("terminal::process::tests::a_runtime_only_in_its_makers_folder_is_found_without_a_profile")
+            .env(CHILD, "1")
+            .env("HOME", home.path())
+            .env("PATH", format!("{}:/usr/bin:/bin", home.path().join("own").display()))
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
 
     /// Hands over its pieces one read at a time, as a pseudo-terminal does.
     struct Told(std::collections::VecDeque<Vec<u8>>);
@@ -849,11 +1093,14 @@ mod tests {
         let (master, slave) = std::os::unix::net::UnixStream::pair().unwrap();
         // Something is always there to read, so only the length decides.
         (&slave).write_all(b".").unwrap();
-        let more = || sys::PtyMore::new(Some(std::os::fd::AsRawFd::as_raw_fd(&master)));
+        let taken = || {
+            let more = sys::PtyMore::new(Some(std::os::fd::AsRawFd::as_raw_fd(&master)));
+            Arc::new(Taken::new(more.unwrap()))
+        };
         let read = |pieces: Vec<Vec<u8>>| {
             let mut from = Pieces {
                 reader: Box::new(Told(pieces.into())),
-                more: more(),
+                taken: taken(),
                 frame: Frame::default(),
             };
             let mut to = vec![0; READ];
@@ -877,5 +1124,47 @@ mod tests {
             b"\x1b[?2026l".to_vec(),
         ];
         assert_eq!(read(frame.to_vec()), [21]);
+    }
+
+    /// What is still in the terminal, what the reader has in hand and what
+    /// the core's thread has not drawn yet each keep a screen from counting
+    /// as whole. The last look before a prompt is typed goes by the screen
+    /// drawn by then, so that an agent's animation alone does not stop it.
+    #[test]
+    fn output_is_seen_whole_only_once_all_that_was_written_is_drawn() {
+        let pair = native_pty_system().openpty(pty_size(Size(80, 24))).unwrap();
+        let taken = Arc::new(Taken::new(
+            sys::PtyMore::new(pair.master.as_raw_fd()).unwrap(),
+        ));
+        let mut from = Pieces {
+            reader: pair.master.try_clone_reader().unwrap(),
+            taken: taken.clone(),
+            frame: Frame::default(),
+        };
+        let tty = pair.master.tty_name().unwrap();
+        let mut program = std::fs::File::options().write(true).open(tty).unwrap();
+        let mut to = vec![0; READ];
+        let show = |drawn, stands| taken.show(Shown { drawn, stands });
+        let (whole, steady) = (Sure::Whole, Sure::Steady);
+        assert!(taken.ends_at(0), "nothing was written");
+        assert!(!taken.stands(steady), "no prompt was drawn");
+        program.write_all(b"prompt").unwrap();
+        assert!(!taken.ends_at(0), "it waits in the terminal");
+        let n = from.read(&mut to).unwrap() as u64;
+        assert!(!taken.ends_at(0), "the reader has it");
+        show(n, true);
+        assert!(taken.ends_at(n) && taken.stands(whole), "and it was drawn");
+        let hand = taken.bytes();
+        assert!(!taken.ends_at(n), "the reader takes some just now");
+        drop(hand);
+        program.write_all(b"a spinner").unwrap();
+        assert!(!taken.stands(whole), "it may be a question");
+        assert!(taken.stands(steady), "the agent never stops drawing");
+        let more = n + from.read(&mut to).unwrap() as u64;
+        show(more, true);
+        assert!(taken.stands(whole), "it was not, and more came since");
+        program.write_all(b"a question").unwrap();
+        show(more + from.read(&mut to).unwrap() as u64, false);
+        assert!(!taken.stands(whole) && !taken.stands(steady));
     }
 }

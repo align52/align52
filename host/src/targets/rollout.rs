@@ -108,14 +108,16 @@ impl Lifetime {
     pub fn cancel(&self) {
         let mut p = self.0.lock().unwrap();
         p.cancelled = true;
-        if let Some((mut child, tree)) = p.child.take() {
+        let child = p.child.take();
+        drop(p);
+        if let Some((mut child, tree)) = child {
             tree.kill();
             #[cfg(unix)]
             unsafe {
                 libc::kill(-(child.id() as i32), libc::SIGKILL);
             }
             let _ = child.kill();
-            let _ = child.wait();
+            std::thread::spawn(move || child.wait());
         }
     }
 }
@@ -265,8 +267,7 @@ impl Start<'_> {
             cmd.process_group(0);
         }
         let (mut output, mut input, diagnostic) = {
-            let mut active = life.0.lock().unwrap();
-            if active.cancelled {
+            if life.0.lock().unwrap().cancelled {
                 return Err("The connection was cancelled.".into());
             }
             let (mut child, tree) = align52_core::ProcessTree::spawn(&mut cmd)
@@ -287,7 +288,14 @@ impl Start<'_> {
                 rx
             });
             let pipes = (stdin, BufReader::new(stdout), diagnostic);
+            // Cancellation on the event loop must not wait for process creation.
+            let mut active = life.0.lock().unwrap();
             active.child = Some((child, tree));
+            if active.cancelled {
+                drop(active);
+                life.cancel();
+                return Err("The connection was cancelled.".into());
+            }
             pipes
         };
         progress("probe", 0, 0, None);
@@ -381,9 +389,16 @@ fn handshake(
     let machine: Value = serde_json::from_slice(&frame.payload)?;
     let (tx, rx) = std::sync::mpsc::sync_channel::<Frame>(32);
     let mux = Mux::new(tx, machine);
+    let sending = Arc::downgrade(&mux);
     std::thread::spawn(move || {
         for frame in rx {
+            if let Some(mux) = sending.upgrade() {
+                mux.room();
+            }
             if frame.write(&mut output).and_then(|_| output.flush()).is_err() {
+                if let Some(mux) = sending.upgrade() {
+                    mux.stop();
+                }
                 life.cancel();
                 break;
             }

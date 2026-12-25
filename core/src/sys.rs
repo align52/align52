@@ -251,33 +251,46 @@ mod tty {
     }
 
     /// Asks a pseudo-terminal whether more of its output is there to read, on
-    /// a hold of its own.
-    pub struct PtyMore(Option<std::os::fd::OwnedFd>);
+    /// a hold of its own. What a program wrote is there once its write has
+    /// returned: on a Mac it lies in the terminal itself, and Linux moves what
+    /// is on its way before it answers a poll (`n_tty_poll`).
+    pub struct PtyMore(std::os::fd::OwnedFd);
 
     impl PtyMore {
-        pub fn new(master_fd: Option<std::os::fd::RawFd>) -> Self {
+        pub fn new(master_fd: Option<std::os::fd::RawFd>) -> std::io::Result<Self> {
             use std::os::fd::BorrowedFd;
-            Self(master_fd.and_then(|fd| {
-                // SAFETY: `master_fd` is live for the duration of `new`.
-                unsafe { BorrowedFd::borrow_raw(fd) }
-                    .try_clone_to_owned()
-                    .ok()
-            }))
+            let fd = master_fd.ok_or(std::io::ErrorKind::Unsupported)?;
+            // SAFETY: `master_fd` is live for the duration of `new`.
+            unsafe { BorrowedFd::borrow_raw(fd) }
+                .try_clone_to_owned()
+                .map(Self)
         }
 
         /// Whether some is there, or comes within `wait`.
         pub fn comes(&self, wait: std::time::Duration) -> bool {
+            // Rounded up: a wait below a millisecond is one.
+            let (found, events) = self.poll(wait.as_micros().div_ceil(1000) as libc::c_int);
+            found == 1 && events & libc::POLLIN != 0
+        }
+
+        /// Returns once a read would not wait: some is there, or its end.
+        pub fn wait(&self) {
+            while self.poll(-1).0 == -1
+                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+            {
+            }
+        }
+
+        fn poll(&self, wait: libc::c_int) -> (libc::c_int, libc::c_short) {
             use std::os::fd::AsRawFd;
-            let Some(master) = &self.0 else { return false };
             let mut fd = libc::pollfd {
-                fd: master.as_raw_fd(),
+                fd: self.0.as_raw_fd(),
                 events: libc::POLLIN,
                 revents: 0,
             };
-            // Rounded up: a wait below a millisecond is one.
-            let wait = wait.as_micros().div_ceil(1000) as libc::c_int;
             // SAFETY: one descriptor, open as long as `self`.
-            unsafe { libc::poll(&mut fd, 1, wait) == 1 && fd.revents & libc::POLLIN != 0 }
+            let found = unsafe { libc::poll(&mut fd, 1, wait) };
+            (found, fd.revents)
         }
     }
 

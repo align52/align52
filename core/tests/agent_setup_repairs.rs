@@ -548,12 +548,29 @@ if paste_out:
     sys.stdout.flush()
     time.sleep(0.08)
     exe = os.environ.get("ALIGN52_RUN_PAGES_EXE")
+    # A test may hold the one report back, to have it made while the core does not answer, and have it made by the hook.
+    while os.path.exists(paste_out + ".hold"):
+        time.sleep(0.02)
     if exe:
-        # The report gives up when the core has not answered within its own short limit, as on a busy test machine.
-        # What is pasted is checked here, not how fast: it is sent until it is taken.
-        for _ in range(5):
-            if subprocess.run([exe, "event", "ready"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0:
-                break
+        role = ["hook", prog] if os.path.exists(paste_out + ".hook") else ["event", "ready"]
+        start = b'{{"hook_event_name":"SessionStart","session_id":"late","source":"startup"}}'
+        said = subprocess.run([exe] + role, input=start, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
+        asks = os.path.exists(paste_out + ".asks")
+        if asks:
+            sys.stdout.write("\x1b[2J\x1b[H1. Yes, I trust this folder\r\nEnter to confirm\r\n")
+            sys.stdout.flush()
+        with open(paste_out + ".said", "w") as sf:
+            sf.write(str(said))
+        if asks:
+            # The question stays until the report that was left behind has been taken.
+            while "event-later" in subprocess.run(["ps", "-axo", "command"], capture_output=True).stdout.decode("utf-8", "replace"):
+                time.sleep(0.05)
+            if select.select([sys.stdin.fileno()], [], [], 0.3)[0]:
+                with open(paste_out, "w") as pf:
+                    pf.write("typed into the question")
+                sys.exit(1)
+            sys.stdout.write("\x1b[2J\x1b[H" + prompts[prog])
+            sys.stdout.flush()
     deadline = time.time() + 10.0
     buf = b""
     last_rx = None
@@ -2533,8 +2550,7 @@ fn decision_5_off_session_page_writes_clears_state_and_reaches_no_linked_owner()
         host
     });
 
-    // 1. Positive control at Mention: `UserPromptSubmit` (populating `turn_anchors`)
-    //    and `PostToolUse` Write DO forward to the linked owner.
+    // At Mention the owner supplies anchors at Begin. Write receipts stay on the runner.
     fs::write(project.join("app.txt"), "v1\n").unwrap();
     let begin_mention = run_sh_hook(
         &begin_cmd,
@@ -2555,14 +2571,11 @@ fn decision_5_off_session_page_writes_clears_state_and_reaches_no_linked_owner()
             .success()
     );
     fs::write(project.join("app.txt"), "v2\n").unwrap();
-    assert!(
-        forwarded
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|v| v.to_string().contains("app.txt")),
-        "positive control: at Mention, PageWrites must reach linked owner"
-    );
+    {
+        let sent = forwarded.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["args"], serde_json::json!(PageHook::PageBegin));
+    }
 
     // 2. Switch project board level to Off via SettingsProject (including
     //    the host's `_board_request` & `_board_group` framing tokens).
@@ -3415,6 +3428,308 @@ fn decision_9_empty_first_line_generated_task_delivers_details_everywhere() {
             s.w.until("ended", |m| m.session(sid).state == SessionState::Ended);
         }
         s.core.stop();
+    }
+}
+
+/// An agent says once that it is ready. A core that does not answer within the limit of that report
+/// hears it all the same, and types the first prompt; the agent is not held up meanwhile. A question
+/// that stands on the screen by then gets nothing: the prompt waits for the agent's own.
+#[test]
+fn a_report_of_readiness_outlives_a_core_that_answers_late() {
+    let data = Folder::new("late-core");
+    let bin = data.0.join("b");
+    let log = data.0.join("l.jsonl");
+    let env = [("PATH", "/usr/bin:/bin"), ("ALIGN52_REMOTE_SERVICE", "1")];
+    let core = Core::start_env(&data.0, &[], &env);
+    let mut s = Scene::on(core, data).running("claude");
+    let signal = |s: &Scene, name: &str| {
+        let sent = std::process::Command::new("kill")
+            .args([name, &s.core.pid().to_string()])
+            .status();
+        assert!(sent.unwrap().success(), "kill {name}");
+    };
+    for (n, way) in ["", ".hook", ".asks"].into_iter().enumerate() {
+        let paste = s.data.0.join(format!("p{n}.txt"));
+        let beside = |end: &str| PathBuf::from(format!("{}{end}", paste.display()));
+        fs::write(beside(".hold"), "").unwrap();
+        if !way.is_empty() {
+            fs::write(beside(way), "").unwrap();
+        }
+        let exe = install_standin(&bin, "claude", &log, None, None, Some(&paste));
+        s.w.ok::<call::Put>(&Put {
+            target: PutTarget::Prefs(PrefPatch::AgentCommands(vec![AgentCommand {
+                agent: "claude".into(),
+                command: format!("'{}'", exe.display()),
+            }])),
+            if_rev: None,
+        });
+        let tid = ThoughtId::mint();
+        let mut capture = common::typed(tid, &format!("LATE-CORE-{n}"));
+        capture.project_id = Some(s.project);
+        capture.agent = Some("claude".into());
+        s.w.ok::<call::ThoughtCapture>(&capture);
+        s.tick(common::HOLD_MS);
+        s.w.until("started", |m| m.thought(tid).session_id.is_some());
+        let sid = s.w.model.thought(tid).session_id.unwrap();
+        wait_records(&log, n + 1);
+
+        signal(&s, "-STOP");
+        fs::remove_file(beside(".hold")).unwrap();
+        // The agent goes on while the core still stands: its report has given up.
+        let said = wait_file(&beside(".said"), "the report's end");
+        signal(&s, "-CONT");
+        assert_eq!(said, align52_core::roles::UNREACHABLE.to_string());
+        let pasted = strip_bracketed_paste(&wait_file(&paste, "the first prompt"));
+        assert!(
+            pasted.contains(&format!("LATE-CORE-{n}")),
+            "{way}: {pasted:?}"
+        );
+        s.w.until("ended", |m| m.session(sid).state == SessionState::Ended);
+    }
+    s.core.stop();
+}
+
+/// A Claude Code that does one thing at a time, as the test says: draws its prompt or a question,
+/// reports that it is ready, tells what was typed into it so far, or ends. Once told to `animate`,
+/// it draws a spinner every 5 ms beside all that, and `frames` lets 200 of them pass.
+struct Steered {
+    exe: PathBuf,
+    steps: PathBuf,
+    done: usize,
+}
+
+impl Steered {
+    fn new(dir: &Path) -> Steered {
+        fs::create_dir_all(dir).unwrap();
+        let (exe, steps) = (dir.join("claude"), dir.join("step"));
+        let script = r#"#!/usr/bin/env python3
+import os, select, subprocess, sys, time, tty
+if any(flag in sys.argv for flag in ("--version", "-V", "--help")) or sys.argv[1:2] in (["auth"], ["login"], ["models"]):
+    print("2.1.352 (standin)")
+    sys.exit(0)
+tty.setraw(0)
+screens = {
+    "prompt": "\x1b[2J\x1b[H❯\r\n",
+    "question": "\x1b[2J\x1b[H1. Yes, I trust this folder\r\nEnter to confirm\r\n",
+}
+step, typed, animates, frames, until, report = 0, b"", False, 0, None, None
+while True:
+    if animates:
+        os.write(1, b"\x1b[6;1H" + b"|/-*"[frames % 4 : frames % 4 + 1] + b"\x1b[1;3H")
+        frames += 1
+    time.sleep(0.005)
+    at = "@STEPS@" + str(step)
+    if not os.path.exists(at):
+        continue
+    with open(at) as f:
+        what = f.read()
+    said = "drawn"
+    if what in screens:
+        os.write(1, screens[what].encode())
+    elif what == "animate":
+        animates = True
+    elif what == "frames":
+        until = until or frames + 200
+        if frames < until:
+            continue
+        until = None
+    elif what == "ready":
+        # The spinner goes on while the report is made.
+        report = report or subprocess.Popen([os.environ["ALIGN52_RUN_PAGES_EXE"], "event", "ready"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if report.poll() is None:
+            continue
+        said = str(report.returncode)
+    elif what == "typed":
+        while select.select([0], [], [], 0)[0]:
+            typed += os.read(0, 8192)
+        said = "typed:" + typed.decode("utf-8", "replace")
+    with open(at + ".new", "w") as f:
+        f.write(said)
+    os.rename(at + ".new", at + ".done")
+    if what == "end":
+        sys.exit(0)
+    step += 1
+"#;
+        write_exec(&exe, &script.replace("@STEPS@", &steps.to_string_lossy()));
+        Steered {
+            exe,
+            steps,
+            done: 0,
+        }
+    }
+
+    /// Starts it with a first prompt that is typed, `FIRST-PROMPT`, in a core of its own.
+    fn start(env: &[(&str, &str)]) -> (Steered, Scene, SessionId, common::Screen, PathBuf) {
+        let data = Folder::new("steered");
+        let gates = data.0.join("gate");
+        let mut all = vec![
+            ("PATH", "/usr/bin:/bin"),
+            ("ALIGN52_REMOTE_SERVICE", "1"),
+            ("ALIGN52_FIXTURE_STEP_GATE", gates.to_str().unwrap()),
+        ];
+        all.extend(env);
+        let agent = Steered::new(&data.0.join("b"));
+        let core = Core::start_env(&data.0, &[], &all);
+        let mut s = Scene::on(core, data).running("claude");
+        s.w.ok::<call::Put>(&Put {
+            target: PutTarget::Prefs(PrefPatch::AgentCommands(vec![AgentCommand {
+                agent: "claude".into(),
+                command: format!("'{}'", agent.exe.display()),
+            }])),
+            if_rev: None,
+        });
+        let tid = ThoughtId::mint();
+        let mut capture = common::typed(tid, "FIRST-PROMPT");
+        capture.project_id = Some(s.project);
+        capture.agent = Some("claude".into());
+        s.w.ok::<call::ThoughtCapture>(&capture);
+        s.tick(common::HOLD_MS);
+        s.w.until("started", |m| m.thought(tid).session_id.is_some());
+        let sid = s.w.model.thought(tid).session_id.unwrap();
+        s.w.until("in a terminal", |m| m.session(sid).terminal_id.is_some());
+        let terminal = s.w.model.session(sid).terminal_id.unwrap();
+        let screen = common::Screen::open(&s.core, terminal);
+        (agent, s, sid, screen, gates)
+    }
+
+    /// Gives it its prompt back, which then gets the text once, and ends it.
+    fn gets_its_prompt(mut self, mut s: Scene, sid: SessionId, what: &str) {
+        assert_eq!(self.does("typed"), "typed:", "{what}: into the question");
+        assert_eq!(self.does("prompt"), "drawn");
+        let typed = self.until_typed("FIRST-PROMPT");
+        assert_eq!(typed.matches("FIRST-PROMPT").count(), 1, "{what}: {typed}");
+        self.does("end");
+        s.w.until("ended", |m| m.session(sid).state == SessionState::Ended);
+        s.core.stop();
+    }
+
+    /// Has the agent do `what` and returns what it says of it, once it is done.
+    fn does(&mut self, what: &str) -> String {
+        let at = PathBuf::from(format!("{}{}", self.steps.display(), self.done));
+        self.done += 1;
+        fs::write(at.with_extension("new"), what).unwrap();
+        fs::rename(at.with_extension("new"), &at).unwrap();
+        wait_file(&PathBuf::from(format!("{}.done", at.display())), what)
+    }
+
+    /// Waits for the prompt that is typed into it.
+    fn until_typed(&mut self, text: &str) -> String {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let typed = self.does("typed");
+            if typed.contains(text) {
+                return typed;
+            }
+            assert!(Instant::now() < deadline, "never typed: {typed:?}");
+        }
+    }
+}
+
+/// Stops one of the terminals' threads at a step of its way until it is let go.
+struct Gate(PathBuf, Option<fs::File>);
+
+impl Gate {
+    fn close(gate: &Path, step: &str) -> Gate {
+        let path = PathBuf::from(format!("{}.{step}", gate.display()));
+        let file = fs::File::create(&path).unwrap();
+        file.lock().unwrap();
+        Gate(path, Some(file))
+    }
+
+    fn until(&self, end: &str) {
+        let path = PathBuf::from(format!("{}.{end}", self.0.display()));
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !path.exists() {
+            assert!(Instant::now() < deadline, "no thread at {}", path.display());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn open(&mut self) {
+        self.1 = None;
+    }
+}
+
+/// A first prompt goes only into the agent's own prompt, judged on everything the agent has
+/// written. The question here is drawn before the core handles the report, with its bytes still in
+/// the terminal or in the reader's hands; or after it, when the text is on its way to be written.
+#[test]
+fn a_first_prompt_is_never_typed_into_a_question_the_core_has_not_drawn_yet() {
+    for step in ["unread", "unsent", "unwritten"] {
+        let (mut agent, mut s, sid, mut screen, gates) = Steered::start(&[]);
+        assert_eq!(agent.does("prompt"), "drawn");
+        screen.until("❯");
+        let mut gate = Gate::close(&gates, step);
+        if step == "unwritten" {
+            // The report finds the prompt; the text is held right before its first byte.
+            assert_eq!(agent.does("ready"), "0");
+            gate.until("at");
+            assert_eq!(agent.does("question"), "drawn");
+            screen.until("trust this folder");
+            gate.open();
+            gate.until("past");
+        } else {
+            assert_eq!(agent.does("question"), "drawn");
+            gate.until("at");
+            // The core takes the report while its screen still shows the prompt.
+            assert_eq!(agent.does("ready"), "0");
+            s.w.sync();
+            assert_eq!(
+                s.w.model.session(sid).state,
+                SessionState::Starting,
+                "{step}: released on a screen that is out of date"
+            );
+            gate.open();
+            screen.until("trust this folder");
+        }
+        s.w.sync();
+        agent.gets_its_prompt(s, sid, step);
+    }
+}
+
+/// An agent that never stops drawing gets its first prompt all the same, and no question does: not
+/// one that stands when the agent reports, nor one that comes up while the text is on its way to be
+/// written. Judged as on a Mac and Linux, where the terminal is asked for what nobody has read yet,
+/// and as on Windows, where it cannot be.
+#[test]
+fn a_first_prompt_reaches_an_agent_that_never_stops_drawing() {
+    for env in [&[][..], &[("ALIGN52_FIXTURE_ASKS_NO_TERMINAL", "1")]] {
+        let rule = if env.is_empty() { "asked" } else { "not asked" };
+        let (mut agent, mut s, sid, mut screen, _) = Steered::start(env);
+        assert_eq!(agent.does("prompt"), "drawn");
+        assert_eq!(agent.does("animate"), "drawn");
+        screen.until("❯");
+        assert_eq!(agent.does("ready"), "0");
+        let since = Instant::now();
+        let typed = agent.until_typed("FIRST-PROMPT");
+        println!("{rule}: typed {:?} after the report", since.elapsed());
+        assert_eq!(typed.matches("FIRST-PROMPT").count(), 1, "{rule}: {typed}");
+        agent.does("end");
+        s.w.until("ended", |m| m.session(sid).state == SessionState::Ended);
+        s.core.stop();
+
+        let (mut agent, s, sid, mut screen, _) = Steered::start(env);
+        assert_eq!(agent.does("prompt"), "drawn");
+        assert_eq!(agent.does("animate"), "drawn");
+        screen.until("❯");
+        assert_eq!(agent.does("question"), "drawn");
+        assert_eq!(agent.does("ready"), "0");
+        assert_eq!(agent.does("frames"), "drawn");
+        agent.gets_its_prompt(s, sid, rule);
+
+        let (mut agent, s, sid, mut screen, gates) = Steered::start(env);
+        assert_eq!(agent.does("prompt"), "drawn");
+        assert_eq!(agent.does("animate"), "drawn");
+        screen.until("❯");
+        let mut gate = Gate::close(&gates, "unwritten");
+        assert_eq!(agent.does("ready"), "0");
+        gate.until("at");
+        assert_eq!(agent.does("question"), "drawn");
+        screen.until("trust this folder");
+        gate.open();
+        gate.until("past");
+        assert_eq!(agent.does("frames"), "drawn");
+        agent.gets_its_prompt(s, sid, rule);
     }
 }
 
@@ -4877,13 +5192,16 @@ fn r6_item_4_epoch_checked_before_measuring_anchors_after_off() {
     // Send `PageBegin` over a session client on a background thread so we can
     // hold the forwarded `HostBoardForward` while switching to `Off`.
     let data_dir = s.data.0.clone();
-    let begin_thread = std::thread::spawn(move || {
+    let connect = move || {
         let mut bytes = [0u8; 32];
         for i in 0..32 {
             bytes[i] = u8::from_str_radix(&token_hex[2 * i..2 * i + 2], 16).unwrap();
         }
         let stream = align52_core::client::connect(&data_dir).unwrap();
-        let mut cli = align52_core::client::Client::hello(
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        align52_core::client::Client::hello(
             stream,
             Hello {
                 v: Versions(VERSION, VERSION),
@@ -4896,7 +5214,11 @@ fn r6_item_4_epoch_checked_before_measuring_anchors_after_off() {
             },
         )
         .unwrap()
-        .unwrap();
+        .unwrap()
+    };
+    let mut cli = connect();
+    let mut later = connect();
+    let first = std::thread::spawn(move || {
         cli.call::<call::SessionPageHook>(&PageHook::PageBegin)
             .unwrap()
     });
@@ -4912,6 +5234,62 @@ fn r6_item_4_epoch_checked_before_measuring_anchors_after_off() {
         other => panic!("expected HostBoardForward for PageBegin, got {other:?}"),
     };
 
+    // Keep the first owner reply pending through shell boundaries, a write,
+    // Stop and another Begin, without changing board level or session.
+    for hook in [
+        PageHook::PageShellBegin {
+            call: "command".into(),
+        },
+        PageHook::PageShellEnd {
+            call: "command".into(),
+        },
+        PageHook::PageWrites {
+            cwd: None,
+            paths: vec!["local.txt".into()],
+        },
+    ] {
+        later.call::<call::SessionPageHook>(&hook).unwrap().unwrap();
+    }
+    let stop = std::thread::spawn(move || {
+        later
+            .call::<call::SessionPageHook>(&PageHook::PageEnd { quiet: true })
+            .unwrap()
+            .unwrap();
+        later
+    });
+    let Frame::Control(Control::Call(end)) = host.recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        end.args["args"],
+        serde_json::json!(PageHook::PageEnd { quiet: true })
+    );
+    host.send(&call::HostBoardForward::reply(
+        end.id,
+        Ok(BoardReceipt::Applied {
+            result: serde_json::json!({"context": null}),
+        }),
+    ))
+    .unwrap();
+    let mut later = stop.join().unwrap();
+    let begin_thread = std::thread::spawn(move || {
+        later
+            .call::<call::SessionPageHook>(&PageHook::PageBegin)
+            .unwrap()
+    });
+    let Frame::Control(Control::Call(next)) = host.recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!(next.args["args"], serde_json::json!(PageHook::PageBegin));
+    host.send(&call::HostBoardForward::reply(
+        held_begin.id,
+        Ok(BoardReceipt::Applied {
+            result: serde_json::json!({"context": "stale", "anchors": ["anchor-is-dir"]}),
+        }),
+    ))
+    .unwrap();
+    assert_eq!(first.join().unwrap(), Ok(PageHookAnswer::default()));
+    let held_begin = next;
     // Switch project board level from Mention -> Off while `PageBegin` is in flight!
     let settings_thread = {
         let mut dev = s.core.device();

@@ -468,7 +468,7 @@ fn source_url(remote: bool) -> Option<String> {
 /// In-memory state of the model price list.
 #[derive(Default)]
 pub(crate) struct Prices {
-    pub table: PriceTable,
+    pub table: std::sync::Arc<PriceTable>,
     loaded: bool,
     fetching: bool,
     fetched_at: Option<u64>,
@@ -482,7 +482,7 @@ pub(crate) fn load_or_refresh(core: &mut Core, force_retry: bool) {
     if !core.usage.prices.loaded {
         core.usage.prices.loaded = true;
         if let Some((table, fetched_at)) = load_cache(&cache_path) {
-            core.usage.prices.table = table;
+            core.usage.prices.table = table.into();
             core.usage.prices.fetched_at = Some(fetched_at);
         }
     }
@@ -518,7 +518,7 @@ pub(crate) fn load_or_refresh(core: &mut Core, force_retry: bool) {
         move |core, got| {
             core.usage.prices.fetching = false;
             if let Some(Some(table)) = got {
-                core.usage.prices.table = table;
+                core.usage.prices.table = table.into();
                 core.usage.prices.fetched_at = Some(now);
                 super::changed(core);
             }

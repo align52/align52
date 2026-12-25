@@ -10,7 +10,7 @@ const failures = [];
 /** The engine the rows run in now. */
 let ENGINE = 'chromium';
 const expect = (ok, what) => (console.log(`${ok ? 'ok  ' : 'FAIL'} [${ENGINE}] ${what}`), ok || failures.push(`[${ENGINE}] ${what}`));
-const out = path.resolve(process.argv.slice(2).find(arg => !arg.startsWith('--')) || 'settings-rows');
+const out = path.resolve(process.argv.slice(2).find(arg => !arg.startsWith('--')) || 'output/settings-rows');
 
 /** A press of the pointer as a person makes it: moved to the middle of the element and pressed there. */
 async function click(page, locator) {

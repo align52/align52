@@ -1676,7 +1676,13 @@ export type PlaceRuntime = { runtime: string | null,
  * Whether that runtime answers: one that is installed may be stopped. Absent from an older
  * machine, and where nothing was asked of it.
  */
-running: boolean | null, container: string | null,
+running: boolean | null,
+/**
+ * The version of a Git that is too old to review a sandbox made with it, empty on a machine
+ * without Git: no sandbox starts there. Absent where Git will do, from an older machine, and
+ * where nothing was asked.
+ */
+git?: string, container: string | null,
 /**
  * The same summary or review the host supplies for a local sandbox.
  */

@@ -608,12 +608,21 @@ pub fn start(
     if let Some(text) = prepared.initial_paste {
         let me = core.me.clone();
         let session = l.session;
-        tokio::task::spawn_local(async move {
-            let result = async {
-                crate::shim::wait_for_prompt(&me, session).await?;
-                let live = me.upgrade().ok_or(EXITED)?;
-                let typing = send_to_prompt(&mut live.borrow_mut(), session, None, true, |_| text)?;
-                effects::written(typing, false).await
+        crate::serve::slow::spawn("agent.launch", async move {
+            let result: Result<(), String> = async {
+                loop {
+                    crate::shim::wait_for_prompt(&me, session).await?;
+                    let live = me.upgrade().ok_or(EXITED)?;
+                    let words = |_: &str| text.clone();
+                    let typing =
+                        send_to_prompt(&mut live.borrow_mut(), session, None, true, words)?;
+                    drop(live);
+                    if let Some(typing) = typing
+                        && effects::written(typing, false).await?
+                    {
+                        return Ok(());
+                    }
+                }
             }
             .await;
             if let Err(why) = result
@@ -636,12 +645,13 @@ pub fn start(
 /// an agent adopted in a shell holds that shell (`held`) and the core sees
 /// that shim's group have the terminal's foreground, not the shell's own.
 /// Otherwise nothing is typed and the reason is the thought's. What is typed
-/// is a follow-up once the input thread has written it.
+/// is a follow-up once the input thread has written it. `None` while the
+/// agent's prompt does not stand ([`send_to_prompt`]).
 pub fn deliver(
     core: &mut Core,
     d: &Deliver,
     held: Option<&Holder>,
-) -> Result<terminal::Typing, String> {
+) -> Result<Option<terminal::Typing>, String> {
     send_to_prompt(core, d.session, held, true, |agent| told(agent, d))
 }
 
@@ -649,6 +659,10 @@ pub(crate) fn prompt_blocked(
     core: &mut Core,
     session: align52_proto::SessionId,
 ) -> Result<bool, String> {
+    prompt(core, session).map(|prompt| prompt == terminal::Prompt::Covered)
+}
+
+fn prompt(core: &mut Core, session: align52_proto::SessionId) -> Result<terminal::Prompt, String> {
     let (row, open) = effects::read(core, |tx| {
         Ok((tx.session(session)?, tx.prompt_question_open(session)?))
     })
@@ -656,21 +670,28 @@ pub(crate) fn prompt_blocked(
     let row = row
         .filter(|s| s.state != SessionState::Ended)
         .ok_or(EXITED)?;
-    Ok(open
-        || row.state == SessionState::Starting
-        || row.terminal_id.is_some_and(|t| terminal::watching(core, t)))
+    if open || row.state == SessionState::Starting {
+        return Ok(terminal::Prompt::Covered);
+    }
+    let prompt = row.terminal_id.map(|t| terminal::prompt(core, t));
+    Ok(prompt.unwrap_or(terminal::Prompt::Unwatched))
 }
 
+/// Types `words` where the session's agent takes them. `None`, with nothing
+/// typed, while its prompt does not stand on its screen, which is judged in
+/// the step that hands the text over ([`crate::shim::wait_for_prompt`]).
 pub(crate) fn send_to_prompt(
     core: &mut Core,
     session: align52_proto::SessionId,
     held: Option<&Holder>,
     bracketed: bool,
     words: impl FnOnce(&str) -> String,
-) -> Result<terminal::Typing, String> {
-    if prompt_blocked(core, session)? {
-        return Err("The prompt is waiting for the agent.".into());
-    }
+) -> Result<Option<terminal::Typing>, String> {
+    let stands = match prompt(core, session)? {
+        terminal::Prompt::Covered => return Ok(None),
+        terminal::Prompt::Stands(sure) => Some(sure),
+        terminal::Prompt::Unwatched => None,
+    };
     let found = effects::read(core, |tx| {
         let s = tx.session(session)?;
         let t = s.as_ref().and_then(|s| s.terminal_id);
@@ -695,10 +716,10 @@ pub(crate) fn send_to_prompt(
         }
         _ => {
             let text = words(&s.agent);
-            match terminal::paste(core, t.id, &text, bracketed) {
+            match terminal::paste(core, t.id, &text, bracketed, stands) {
                 None => Err(EXITED.into()),
                 Some(Err(why)) => Err(unwritten(why)),
-                Some(Ok(typing)) => Ok(typing),
+                Some(Ok(typing)) => Ok(Some(typing)),
             }
         }
     }

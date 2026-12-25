@@ -289,8 +289,15 @@ export function canHaveSandbox<T extends Pick<Project, 'git' | 'kind'>>(project:
 }
 
 /** What a machine says of its container runtime: one that is installed may be stopped. An older machine does not say
- *  whether it runs, and it then counts as running: a start asks it anyway. */
-export type RuntimeSaid = { runtime: string | null; running?: boolean | null };
+ *  whether it runs, and it then counts as running: a start asks it anyway. `git`: the version of a Git that is too old
+ *  for the review of a sandbox, empty where there is none (core: isolate.rs `unfit_for_sandboxes`); such a machine
+ *  refuses every start. */
+export type RuntimeSaid = { runtime: string | null; running?: boolean | null; git?: string | null };
+export const runtimeHeard = (said: RuntimeSaid): RuntimeSaid =>
+  ({ runtime: said.runtime, running: said.running, ...(said.git != null && { git: said.git }) });
+/** What is wrong with that Git, on the machine named, or here. */
+export const gitUnfit = (git: string, machine?: string) =>
+  git ? `Git ${git}${machine ? ` on ${machine}` : ''} is older than 2.41` : machine ? `No Git on ${machine}` : 'Git is not installed';
 
 /** The agents a sandbox can hold (core: sandbox::agents::Family). */
 const SANDBOX_AGENTS: readonly string[] = ['claude', 'codex', 'opencode', 'agy'];
@@ -310,6 +317,7 @@ export function sandboxWay(at: {
   const there = at.here ? '' : ` on ${at.machine}`;
   if (runtime && !runtime.runtime) return at.here ? { can: false, why: 'Docker is not installed', remedy: 'get-docker' } : { can: false, why: `No Docker${there}` };
   if (runtime?.running === false) return { can: false, why: `${runtimeName(runtime.runtime!)} is not running${there}` };
+  if (runtime?.git != null) return { can: false, why: gitUnfit(runtime.git, at.here ? undefined : at.machine) };
   if (!SANDBOX_AGENTS.includes(agent.id)) return { can: false, why: `${agent.name} does not run in sandboxes` };
   return { can: true };
 }

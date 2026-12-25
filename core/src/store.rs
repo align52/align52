@@ -438,6 +438,17 @@ impl Store {
         Ok((store, change))
     }
 
+    /// One WAL snapshot for a background reader. Never run startup,
+    /// recovery or BEGIN IMMEDIATE on this connection.
+    pub(crate) fn snapshot<T>(path: &Path, read: impl FnOnce(&Tx) -> Result<T>) -> Result<T> {
+        let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let tx = db.transaction()?;
+        let (boot, mut rev) = tx.query_row("SELECT boot, rev FROM meta", [], |row| {
+            Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)? as u64))
+        })?;
+        read(&Tx::new(tx, &mut rev, boot)?)
+    }
+
     /// Starts a transaction. Dropping it without [`Tx::commit`] rolls it back.
     pub fn begin(&mut self) -> Result<Tx<'_>> {
         let tx = self

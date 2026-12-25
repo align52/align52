@@ -32,6 +32,102 @@ fn ok(c: &mut Client, name: &str, args: Value) -> Value {
     }
 }
 #[test]
+fn frozen_transfer_preserves_the_old_board_and_rechecks_before_publish() {
+    use align52_proto::board::BoardAsset;
+    use sha2::{Digest, Sha256};
+    let a = Folder::new("source");
+    let b = Folder::new("recipient");
+    let source = Core::start(&a);
+    let recipient = Core::start(&b);
+    let device = DeviceId::mint();
+    let mut old = host(&a, device);
+    let mut new = host(&b, device);
+    let (main, copy) = (a.0.join("main"), b.0.join("copy"));
+    let (owner, runner) = (ProjectId::mint(), ProjectId::mint());
+    let (from, to) = (Uuid::nil(), Uuid::new_v4());
+    let project = Uuid::new_v4();
+    for (client, id, path) in [(&mut old, owner, &main), (&mut new, runner, &copy)] {
+        fs::create_dir(path).unwrap();
+        ok(client, "project.add", json!({"id":id, "folder":path}));
+        fs::create_dir_all(path.join(".align52/project/pages")).unwrap();
+    }
+    let file = "pages/example";
+    let dest = copy.join(".align52/project").join(file);
+    fs::write(main.join(".align52/project").join(file), "verified").unwrap();
+    fs::write(&dest, "previous").unwrap();
+    let members = json!([
+        {"target":from,"project_id":owner,"checkout":common::known_folder(&main)},
+        {"target":to,"project_id":runner,"checkout":common::known_folder(&copy)}
+    ]);
+    let movement =
+        json!({"project":project,"transfer":Uuid::new_v4(),"epoch":1,"from":from,"to":to});
+    let step = |args: Value| {
+        let mut op = movement.clone();
+        op.as_object_mut()
+            .unwrap()
+            .extend(args.as_object().unwrap().clone());
+        op
+    };
+    let name = "remote.board_transfer";
+    let send = |c: &mut Client, args| ok(c, name, step(args));
+    for (client, id, target) in [(&mut old, owner, from), (&mut new, runner, to)] {
+        ok(
+            client,
+            "remote.project_bind",
+            json!({"project":project,"epoch":1,"owner":from,"member_target":target,"members":members,"project_id":id,"owner_project_id":owner}),
+        );
+        send(client, json!({"step":"freeze"}));
+    }
+    let level = send(&mut old, json!({"step":"level"}));
+    send(&mut new, json!({"step":"set_level","level":level}));
+    let entries: Vec<BoardAsset> =
+        serde_json::from_value(send(&mut old, json!({"step":"manifest"}))).unwrap();
+    assert!(entries.iter().any(|e| e.path == file));
+    let digest: String = Sha256::digest(serde_json::to_vec(&entries).unwrap())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    for asset in entries {
+        let bytes = send(
+            &mut old,
+            json!({"step":"read","file":asset,"offset":Offset::ZERO}),
+        );
+        send(
+            &mut new,
+            json!({"step":"write","file":asset,"bytes":bytes,"offset":Offset::ZERO}),
+        );
+    }
+    assert!(matches!(
+        raw(
+            &mut new,
+            name,
+            step(json!({"step":"verify","digest":"wrong"}))
+        ),
+        Outcome::Err(_)
+    ));
+    assert_eq!(fs::read_to_string(&dest).unwrap(), "previous");
+    for action in ["verify", "install", "install"] {
+        send(&mut new, json!({"step":action,"digest":digest}));
+    }
+    assert_eq!(fs::read_to_string(&dest).unwrap(), "verified");
+    fs::write(&dest, "altered").unwrap();
+    assert!(matches!(
+        raw(&mut new, name, step(json!({"step":"publish"}))),
+        Outcome::Err(_)
+    ));
+    fs::write(&dest, "verified").unwrap();
+    for action in ["publish", "release"] {
+        for client in [&mut new, &mut old] {
+            send(client, json!({"step":action}));
+        }
+    }
+    assert_eq!(fs::read_to_string(&dest).unwrap(), "verified");
+    drop((old, new));
+    source.stop();
+    recipient.stop();
+}
+
+#[test]
 fn folders_share_policy_but_keep_their_own_launch_choices_and_files() {
     let dir = Folder::new("places");
     let core = Core::start(&dir);

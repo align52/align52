@@ -358,7 +358,8 @@ impl HostSandboxes {
                 Ok(json!({}))
             }
             // The container runtime a sandbox would start on, as a start finds it (`container::detect_runtime`), and
-            // whether it answers: a New tab says which of the two is missing. One process, none without a runtime.
+            // whether it answers: a New tab says which of the two is missing, or that this computer's Git is too old for
+            // a sandbox's review. One process each, none without a runtime.
             "host.sandbox_runtime" => Ok(json!(sandbox::container::runtime_said())),
             // The places agents keep their own sign-in in for sandboxes (`sandbox::signin`):
             // only that they exist; what they hold is never read. Null while the runtime does not answer.
@@ -663,10 +664,12 @@ mod tests {
     #[test]
     fn the_runtime_is_said_as_the_window_reads_it() {
         use sandbox::container::RuntimeSaid;
-        let said = |runtime, running| json!(RuntimeSaid { runtime, running });
+        let said = |runtime, running| json!(RuntimeSaid { runtime, running, git: None });
         assert_eq!(said(Some(Runtime::Docker), true), json!({ "runtime": "docker", "running": true }));
         assert_eq!(said(Some(Runtime::Podman), false), json!({ "runtime": "podman", "running": false }));
         assert_eq!(said(None, false), json!({ "runtime": null, "running": false }));
+        let old = RuntimeSaid { runtime: Some(Runtime::Docker), running: true, git: Some("2.39.5".into()) };
+        assert_eq!(json!(old), json!({ "runtime": "docker", "running": true, "git": "2.39.5" }));
     }
 
     /// A sign-in a window left unfinished is taken once for ending: at that window's next page, or for every window at

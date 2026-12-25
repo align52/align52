@@ -150,24 +150,54 @@ test('host calls go to the host, and a failed call rejects with its code', async
   await assert.rejects(stop, { code: 'gone' });
 });
 
-test('before the core answers, what shows the window and its buttons goes to the host at once; every other call waits', async () => {
+test('local window and system calls finish before welcome while service and preference calls wait', async () => {
   const { client, sent, host, push } = fake(false);
-  const names = (frames: string[]) => frames.map((f) => (JSON.parse(f) as { name: string }).name);
-  const shown = client.call('host.ready', {});
-  const minimised = client.call('host.window', { do: 'minimize' });
-  const power = client.call('host.power', {});
+  const names = () => host.map((f) => (JSON.parse(f) as { name: string }).name);
+  const local = [
+    client.call('host.ready', {}), client.call('host.window', { do: 'minimize' }), client.call('host.where', {}),
+    client.call('host.power', {}), client.call('host.layout', {}), client.call('host.clipboard', {}),
+    client.call('host.login', {}), client.call('host.pick', { folder: true }), client.call('host.show', { surface: 'workspace' }),
+    client.call('host.update', {}), client.call('host.update', { look: true, now: true }),
+    client.call('host.update', { install: true }), client.call('host.restart', {}),
+  ];
+  const later = [
+    client.call('host.open', { target: 'file.txt' }), client.call('host.frame', {}),
+    client.call('host.capture_key', {}), client.call('host.answer_key', {}), client.call('host.talk_key', {}),
+    client.call('host.update', { look: true }),
+  ];
   const stop = client.call('thought.stop', { id: T1 });
-  await settle();
-  assert.deepEqual(names(host), ['host.ready', 'host.window']);
+  await Promise.resolve();
+  assert.deepEqual(names(), ['host.ready', 'host.window', 'host.where', 'host.power', 'host.layout', 'host.clipboard',
+    'host.login', 'host.pick', 'host.show', 'host.update', 'host.update', 'host.update', 'host.restart']);
   assert.equal(sent.length, 0);
-  for (const f of host) push({ t: 'reply', id: (JSON.parse(f) as { id: number }).id, ok: null });
-  assert.deepEqual(await Promise.all([shown, minimised]), [null, null]);
+  const reply = (f: string, index: number) => push({ t: 'reply', id: JSON.parse(f).id, ok: index });
+  host.forEach(reply);
+  assert.deepEqual(await Promise.all(local), local.map((_, i) => i));
   push(welcome);
-  await settle();
-  assert.deepEqual(names(host), ['host.ready', 'host.window', 'host.power']);
+  await Promise.resolve();
+  assert.deepEqual(names().slice(local.length), ['host.open', 'host.frame', 'host.capture_key', 'host.answer_key', 'host.talk_key', 'host.update']);
   assert.equal(lastCall(sent).name, 'thought.stop');
-  push({ t: 'reply', id: JSON.parse(host[2]!).id, ok: false }, { t: 'reply', id: lastCall(sent).id, ok: null });
-  assert.deepEqual(await Promise.all([power, stop]), [false, null]);
+  host.slice(local.length).forEach(reply);
+  push({ t: 'reply', id: lastCall(sent).id, ok: null });
+  assert.deepEqual(await Promise.all(later), later.map((_, i) => i));
+  assert.equal(await stop, null);
+});
+
+test('a local reply cannot release a service request before version negotiation', async () => {
+  const { client, sent, host, push } = fake(false);
+  const stop = client.call('thought.stop', { id: T1 });
+  const status = client.call('core.status', {});
+  const clipboard = client.call('host.clipboard', {});
+  assert.equal(host.length, 1);
+  push({ t: 'reply', id: JSON.parse(host[0]!).id, ok: 'copied' });
+  assert.equal(await clipboard, 'copied');
+  assert.equal(sent.length, 0);
+  push({ ...welcome, v: 0, calls: [] });
+  await assert.rejects(stop, /waiting for the core update/);
+  assert.equal(sent.length, 1);
+  assert.equal(lastCall(sent).name, 'core.status');
+  push({ t: 'reply', id: lastCall(sent).id, ok: null });
+  await status;
 });
 
 test('the agents collection is held like any other, in the order the core lists it, and a new snapshot replaces it', async () => {

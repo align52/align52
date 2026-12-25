@@ -13,6 +13,7 @@ pub fn command(program: &str) -> Command {
     let mut cmd = match program {
         // The runtime a sandbox was started with, wherever this app was opened from.
         "docker" | "podman" => align52_core::sandbox::container::runtime_command(program),
+        "ssh" => align52_core::own_command(program),
         _ => Command::new(program),
     };
     #[cfg(windows)]

@@ -599,3 +599,238 @@ fn a_slow_folder_check_holds_up_no_other_client() {
     status(&mut b);
     status(&mut a);
 }
+
+#[cfg(unix)]
+fn abandoned_read_with_edit(write_fails: bool) {
+    use align52_proto::{EditPage, ListPages, PageEdit, PagePlace};
+
+    let mut scene = Scene::new("ordered-end");
+    let other = scene.project("other");
+    let mut client = scene.core.device();
+    let lock = std::fs::File::open(scene.data.0.join("app")).unwrap();
+    lock.lock().unwrap();
+    let mut wire = vec![];
+    if write_fails {
+        // Keep the sending half open. The failed status reply is the only
+        // evidence that the peer has stopped listening.
+        client.stream().shutdown(std::net::Shutdown::Read).unwrap();
+        encode_control(&call::CoreStatus::request(CallId(1), &Empty {}), &mut wire).unwrap();
+    }
+    encode_control(
+        &call::PagesAnchorNotes::request(
+            CallId(2),
+            &align52_proto::PageAnchorNotes {
+                project_id: Some(scene.project),
+                name: "unavailable".into(),
+                version: "none".into(),
+            },
+        ),
+        &mut wire,
+    )
+    .unwrap();
+    let text = if write_fails {
+        "Saved".to_owned()
+    } else {
+        "x".repeat(24000)
+    };
+    let edit = EditPage {
+        project_id: Some(other),
+        edit: PageEdit::SaveNote {
+            id: None,
+            version: None,
+            text: text.clone(),
+            place: Some(PagePlace { x: 0, y: 0 }),
+            on: None,
+        },
+    };
+    encode_control(&call::PagesEdit::request(CallId(3), &edit), &mut wire).unwrap();
+    client.stream().write_all(&wire).unwrap();
+    if !write_fails {
+        // The edit spans several socket reads before EOF.
+        drop(client);
+    }
+    let mut list = ListPages {
+        project_id: Some(other),
+        canvas: None,
+        cursor: None,
+        since: None,
+    };
+    loop {
+        let board = scene.w.ok::<call::PagesList>(&list);
+        if !board.notes.is_empty() {
+            assert_eq!(board.notes.len(), 1);
+            assert_eq!(board.notes[0].text, text);
+            break;
+        }
+        list.since = Some(board.version);
+    }
+    drop(lock);
+}
+
+// On Darwin a Unix socket can still accept writes after peer SHUT_RD.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_socket_write_cancels_the_read_but_keeps_the_edit() {
+    abandoned_read_with_edit(true);
+}
+
+#[cfg(unix)]
+#[test]
+fn eof_after_read_ahead_cancels_the_read_but_keeps_the_edit() {
+    abandoned_read_with_edit(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn abandoned_folder_reads_release_the_workers_while_the_folder_is_still_locked() {
+    let mut scene = Scene::new("abandoned");
+    let other = scene.project("other");
+    let mut device = scene.core.device();
+    let lock = std::fs::File::open(scene.data.0.join("app")).unwrap();
+    lock.lock().unwrap();
+    for _ in 0..8 {
+        let mut reader = scene.core.device();
+        reader
+            .send(&call::PagesAnchorNotes::request(
+                CallId(1),
+                &align52_proto::PageAnchorNotes {
+                    project_id: Some(scene.project),
+                    name: "unavailable".into(),
+                    version: "none".into(),
+                },
+            ))
+            .unwrap();
+        drop(reader);
+    }
+    // Require a permit from the same pool while the first folder stays
+    // locked. A missing page in the other folder should answer with an error.
+    device
+        .call::<call::PagesAnchorNotes>(&align52_proto::PageAnchorNotes {
+            project_id: Some(other),
+            name: "unavailable".into(),
+            version: "none".into(),
+        })
+        .unwrap()
+        .unwrap_err();
+    device
+        .call::<call::UsageRead>(&usage_args())
+        .unwrap()
+        .unwrap();
+}
+
+fn usage_args() -> align52_proto::ReadUsage {
+    align52_proto::ReadUsage {
+        day: None,
+        zone: 0,
+        refresh: false,
+        project: None,
+        from: None,
+        to: None,
+    }
+}
+
+#[test]
+fn an_edit_queued_behind_a_read_survives_disconnect() {
+    use align52_proto::{EditPage, ListPages, PageEdit, PagePlace};
+    let mut scene = Scene::new("queued-edit");
+    let mut device = scene.core.device();
+    let mut input = Vec::new();
+    encode_control(
+        &call::UsageRead::request(CallId(1), &usage_args()),
+        &mut input,
+    )
+    .unwrap();
+    let edit = EditPage {
+        project_id: Some(scene.project),
+        edit: PageEdit::SaveNote {
+            id: None,
+            version: None,
+            text: "Keep this note".into(),
+            place: Some(PagePlace { x: 0, y: 0 }),
+            on: None,
+        },
+    };
+    encode_control(&call::PagesEdit::request(CallId(2), &edit), &mut input).unwrap();
+    device.stream().write_all(&input).unwrap();
+    drop(device);
+    let mut list = ListPages {
+        project_id: Some(scene.project),
+        canvas: None,
+        cursor: None,
+        since: None,
+    };
+    loop {
+        let board = scene.w.ok::<call::PagesList>(&list);
+        if !board.notes.is_empty() {
+            assert_eq!(board.notes.len(), 1);
+            assert_eq!(board.notes[0].text, "Keep this note");
+            break;
+        }
+        list.since = Some(board.version);
+    }
+}
+
+#[test]
+fn usage_and_the_following_call_reply_in_order() {
+    let scene = Scene::new("ordered");
+    let mut device = scene.core.device();
+    let args = usage_args();
+    // A shared link can pipeline ten ordered requests. Dispatch waits
+    // for the active one before accepting the next, even within one read.
+    let mut wire = vec![];
+    for id in 71..81 {
+        encode_control(&call::UsageRead::request(CallId(id), &args), &mut wire).unwrap();
+    }
+    encode_control(&call::CoreStatus::request(CallId(81), &Empty {}), &mut wire).unwrap();
+    device.stream().write_all(&wire).unwrap();
+    for expected in 71..=81 {
+        let Frame::Control(Control::Reply(reply)) = device.recv().unwrap() else {
+            panic!("expected a reply")
+        };
+        assert_eq!(reply.id, CallId(expected));
+        assert!(matches!(reply.outcome, align52_proto::Outcome::Ok(_)));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_live_folder_lock_wait_is_named_once_without_the_argument() {
+    let scene = Scene::new("poll");
+    let mut device = scene.core.device();
+    let lock = std::fs::File::open(scene.data.0.join("app")).unwrap();
+    lock.lock().unwrap();
+    let path = scene.data.0.join("slow-polls.log");
+    let args = align52_proto::TakeBackWrite {
+        project_id: Some(scene.project),
+        record: "private-record".into(),
+    };
+    device
+        .send(&call::PagesTakeBack::request(CallId(73), &args))
+        .unwrap();
+    // Only the independent observer can write while this test owns the lock.
+    let start = Instant::now();
+    loop {
+        let log = std::fs::read_to_string(&path).unwrap_or_default();
+        if let Some(line) = log
+            .lines()
+            .find(|l| l.contains(">=") && l.ends_with(" pages.take_back"))
+        {
+            println!("held lock observed during the poll: {line}");
+            break;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "recorder hung: {log}"
+        );
+        std::thread::yield_now();
+    }
+    drop(lock);
+    let Frame::Control(Control::Reply(reply)) = device.recv().unwrap() else {
+        panic!("expected a reply")
+    };
+    assert_eq!(reply.id, CallId(73));
+    let log = std::fs::read_to_string(path).unwrap();
+    assert_eq!(log.matches("pages.take_back").count(), 1);
+    assert!(!log.contains("private-record"));
+    assert!(!log.contains(scene.data.0.to_str().unwrap()));
+}

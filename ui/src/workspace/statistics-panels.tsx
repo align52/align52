@@ -40,7 +40,8 @@ export function Panel({ title, className = '', head, caps, children, style }: {
   );
 }
 export const Swatch = ({ cls }: { cls: string }) => <i class={'st-sw ' + cls} />;
-/** The width an element is drawn at, measured again when it changes. */
+/** The width an element is drawn at, measured again when it changes, and drawn anew in the frame that changes it: an
+ *  observer runs before the frame is painted. What is drawn from it leaves the element's own size alone. */
 function useWidth<T extends HTMLElement>() {
   const box = useRef<T>(null);
   const [width, measure] = useState(0);
@@ -48,7 +49,7 @@ function useWidth<T extends HTMLElement>() {
     const el = box.current!;
     const size = () => measure(el.clientWidth);
     size();
-    const ro = new ResizeObserver(() => requestAnimationFrame(size));
+    const ro = new ResizeObserver(size);
     ro.observe(el);
     return () => ro.disconnect();
   }, []);

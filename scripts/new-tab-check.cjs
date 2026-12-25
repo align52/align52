@@ -79,6 +79,7 @@ async function visit(browser,url,kind,run,saved) {
     // A sandbox can start on this computer, and the agents that keep a sign-in for sandboxes have one.
     Object.assign(config,{runtime:kind==='noDocker' ? null : 'docker',kept:kind==='unsigned' ? ['codex'] : ['claude','codex','agy']});
     if (kind==='stopped') config.stopped=true;
+    if (kind==='oldGit') Object.assign(config,{git:'2.39.5',farGit:'2.34.1'});
     if (kind==='remoteStopped') config.dockerStopped=true;
     if (kind==='remoteNoDocker') config.noDocker=true;
     if (kind==='localNoGit') main.git=false;
@@ -1023,6 +1024,18 @@ async function stopped(p) {
   assert.deepEqual(await p.evaluate(()=>[...said]),['Start in new sandbox']);
   pass('Docker that does not run is said as that, and never as a missing sign-in');
 }
+async function oldGit(p) {
+  // The machine that would hold the sandbox could not review it: said before one is made, with the version found.
+  await off(p,'Git 2.39.5 is older than 2.41');
+  await shot(p,'deck-old-git');
+  await retarget(p,bench);
+  await off(p,'Git 2.34.1 on devbox is older than 2.41');
+  await retarget(p,owner);
+  await off(p,'Git 2.39.5 is older than 2.41');
+  await p.evaluate(()=>{delete __placesFixture.config.git;dispatchEvent(new Event('focus'));});
+  await lit(p);
+  pass('a Git too old to review a sandbox is said before one is made');
+}
 // Each question to a container runtime is a process: how many there are, and what brings one about.
 async function asking(p) {
   const asked=async(want,what)=>{
@@ -1073,7 +1086,10 @@ async function existing(p) {
   assert.equal(await where(p).locator('.env-docker').count(),1);
   // Plain Start goes into the sandbox that runs, and its key says so; the deck's key makes another.
   assert.equal(await key(p,'Start').getAttribute('aria-description'),'In the running sandbox, try upgrade');
-  assert.equal(await key(p,'Start').locator('.env-docker').count(),1);
+  // The head's place carries the mark; Start keeps its words and its shortcut.
+  assert.equal(await p.locator('.draft-head .place-key .env-docker').count(),1);
+  assert.equal(await key(p,'Start').locator('.env-mark').count(),0);
+  assert.deepEqual(await key(p,'Start').locator('kbd').evaluate(el=>[el.textContent,getComputedStyle(el).color===getComputedStyle(el.parentElement).color,+getComputedStyle(el).opacity>.5]),['⌘↩',true,true],'the shortcut stays legible');
   assert.equal(await boxed(p).innerText().then(t=>t.split('\n')[0]),'Start in new sandbox');
   assert.deepEqual(await steady(p),before,'nothing in the foot moves for it');
   await shot(p,'deck-existing');
@@ -1086,6 +1102,12 @@ async function existing(p) {
   await p.waitForFunction(()=>starts.length===2 && !document.querySelector('.new-tab'));
   assert.notEqual(await p.evaluate(()=>starts[1].target),ENV_TEST_RUN);
   assert.deepEqual(await p.evaluate(()=>[__placesFixture.sandboxes.length,__placesFixture.created.start.source]),[1,PROJ_ID]);
+  // In the sheet the place says it, right above the key, and the key keeps its shortcut.
+  await p.evaluate(ref=>__ws.openSessionSheet(ref),sandbox);
+  const sheet=p.locator('#session-sheet'), go=sheet.locator('footer button').last();
+  await p.waitForFunction(()=>document.querySelector('#session-sheet footer button:last-child')?.ariaDescription?.startsWith('In the running sandbox'));
+  assert.equal(await sheet.getByRole('button',{name:'Machine and folder',exact:true}).locator('.env-docker').count(),1);
+  assert.equal(await go.locator('kbd').innerText(),'⌘↩');
   pass('in the sandbox that runs, or in a new one beside it');
 }
 async function deckRoom(p) {
@@ -1242,7 +1264,7 @@ async function main() {
       await shot(p,'solo',true);
       pass('solo');
     };
-    for (const [kind,test] of Object.entries({work,current,pointer,keys,targets,catalogs,stableEffort,layers,lists,box:p=>box(p,'box'),long:p=>box(p,'long'),solo,signin,device,drafts,project,refusal,keyboard,path:pathCase,many,agents,image,empty,scratchPool,split,panePositions,create,noGit,local,onItsWay,deck,deckAgents,localNoGit,noDocker,stopped,remoteNoDocker,remoteStopped,asking,unsigned,existing,deckRoom,removed,missingProgram,failedAgent,noneReady:p=>failedAgent(p,true),agentFailure,challenge})) if (!only || only.includes(kind)) await visit(browser,server.url,kind,test);
+    for (const [kind,test] of Object.entries({work,current,pointer,keys,targets,catalogs,stableEffort,layers,lists,box:p=>box(p,'box'),long:p=>box(p,'long'),solo,signin,device,drafts,project,refusal,keyboard,path:pathCase,many,agents,image,empty,scratchPool,split,panePositions,create,noGit,local,onItsWay,deck,deckAgents,localNoGit,noDocker,stopped,oldGit,remoteNoDocker,remoteStopped,asking,unsigned,existing,deckRoom,removed,missingProgram,failedAgent,noneReady:p=>failedAgent(p,true),agentFailure,challenge})) if (!only || only.includes(kind)) await visit(browser,server.url,kind,test);
     if (only) return;
     let saved;
     await visit(browser,server.url,'save',async p=>{
@@ -1334,6 +1356,8 @@ async function layers(p) {
   await press(p,'Escape');
   assert.deepEqual(await open(p),[]); await focused(where(p));
   await p.mouse.move(x+1,y);
+  // What the pointer meets is complete in the next frame; the browser may still be taking the list away in this one.
+  await p.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
   assert.equal(await p.locator('.effort-water').evaluate(el=>getComputedStyle(el).visibility),'visible','the pointer is on it again');
   pass('the place list lies over the composer and lets nothing through');
 }

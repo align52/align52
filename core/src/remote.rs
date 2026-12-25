@@ -166,7 +166,7 @@ pub(crate) fn bind(cx: &mut Cx, args: Bind) -> Option<Control> {
     // Reserve ownership before yielding. Operations still check their peer on every use.
     cx.link.remote.replace(Some(binding.clone()));
     let (link, id) = (Rc::downgrade(cx.link), cx.id);
-    tokio::task::spawn_local(async move {
+    crate::serve::slow::spawn("remote.bind", async move {
         let result = tokio::time::timeout(Duration::from_secs(5), connect(&binding.path, pid))
             .await
             .unwrap_or_else(|_| Err(offline()))
@@ -321,7 +321,7 @@ pub(crate) fn open(cx: &mut Cx, args: OpenFolder) -> Option<Control> {
     b.openings.set(b.openings.get() + 1);
     let binding = Rc::downgrade(b);
     let (link, id) = (cx.link.clone(), cx.id);
-    tokio::task::spawn_local(async move {
+    crate::serve::slow::spawn("remote.open", async move {
         let open = async {
             let path = tokio::task::spawn_blocking(move || canonical_folder(Path::new(&args.path)))
                 .await
@@ -393,7 +393,7 @@ pub(crate) fn page(cx: &mut Cx, args: OpenPage) -> Option<Control> {
         },
     );
     let binding = Rc::downgrade(b);
-    tokio::task::spawn_local(async move {
+    crate::serve::slow::spawn("remote.page", async move {
         let _ = request.await;
         if let Some(b) = binding.upgrade() {
             b.openings.set(b.openings.get() - 1);

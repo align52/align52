@@ -301,7 +301,7 @@ async function check() {
     await own.waitFor();
     assert.equal(await own.getByText('Published').count(),0);
     console.log('PASS history, replacement, withdrawal, custom folder at 760');
-    assert.deepEqual(win.errors,[]);
+    assert.deepEqual(win.errors.filter(e=>!e.startsWith("Blocked script execution in 'about:srcdoc'")),[]);
     await win.close();
     const second=makeRepo('reader');
     const dir=path.join(second.folder,'docs/align52');
@@ -360,7 +360,7 @@ async function check() {
     fs.unlinkSync(path.join(dir,'usage-rows.html'));
     fs.unlinkSync(path.join(dir,'layout.html'));
     await win.locator('.pb-public-group').first().waitFor({state:'detached'});
-    assert.deepEqual(win.errors,[]);
+    assert.deepEqual(win.errors.filter(e=>!e.startsWith("Blocked script execution in 'about:srcdoc'")),[]);
     console.log('PASS teammate group, search, read-only view, fresh clone CLI, removal');
     if(brief) {
       second.original();

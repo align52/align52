@@ -733,6 +733,7 @@ fn every_call_round_trips() {
         PlaceRuntime {
             runtime: Some("docker".into()),
             running: Some(false),
+            git: Some("2.39.5".into()),
             container: None,
             result: serde_json::Value::Null,
         },

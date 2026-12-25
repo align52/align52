@@ -4,7 +4,7 @@ import type { AgentHealth, BoardPage, Capture, FolderInfo, FolderSettings, OpenT
 import { LOCAL_TARGET, recordKey, uuid7, type BoardMemberRef, type Client, type Environment,
   type ProjectMember, type ProjectMembership, type Records, type Stream } from '../client.ts';
 import { environmentKind, environmentStateLabel, LOCAL_ENVIRONMENT, type EnvironmentStore, type StorageLike } from './environments.ts';
-import { preferredSandboxImage, runtimeName, sandboxImageUpdate, type RuntimeSaid } from './sandbox.ts';
+import { gitUnfit, preferredSandboxImage, runtimeHeard, runtimeName, sandboxImageUpdate, type RuntimeSaid } from './sandbox.ts';
 import { idle } from '../frame.ts';
 import { PROJECT, VACANT, isEmptyTab, type Pane } from './layout.ts';
 
@@ -211,7 +211,7 @@ export class Places {
       state: this.io.environments.isTargetReconnecting(env.id) ? 'Reconnecting' : environmentStateLabel(env),
       runtime: known,
       sandboxUnavailable: !live ? 'Machine unavailable' : !this.runtimes.has(env.id) ? 'Checking Docker' : !known?.runtime ? 'Docker unavailable' :
-        known.running === false ? runtimeName(known.runtime) + ' is not running' : undefined,
+        known.running === false ? runtimeName(known.runtime) + ' is not running' : known.git != null ? gitUnfit(known.git) : undefined,
     };
   }
 
@@ -332,11 +332,11 @@ export class Places {
   checkSandbox(target:string): Promise<boolean> {
     let asking = this.asking.get(target);
     if (!asking) {
-      asking = this.io.call('host.environment_place_sandbox',{target}).then(said => said ? {runtime:said.runtime,running:said.running} : undefined, () => undefined)
+      asking = this.io.call('host.environment_place_sandbox',{target}).then(said => said ? runtimeHeard(said) : undefined, () => undefined)
         .then((said:RuntimeSaid | undefined) => {
           const asked = this.runtimes.has(target), was = this.runtimes.get(target);
           if (!this.closed) this.runtimes.set(target,said);
-          return !asked || was?.runtime !== said?.runtime || was?.running !== said?.running;
+          return !asked || was?.runtime !== said?.runtime || was?.running !== said?.running || was?.git !== said?.git;
         }).finally(() => this.asking.delete(target));
       this.asking.set(target,asking);
     }

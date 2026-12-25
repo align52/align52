@@ -7,7 +7,7 @@ const engine = process.argv.includes('--chromium') ? chromium : webkit;
 const { assertRevealed } = require('./certain.cjs');
 const { serve, open, emptyBoard } = require('./motion-pages.cjs');
 const { baseRecords, PROJ_ID, TERM_LOCAL, SESS_LOCAL, ENV_DEVBOX, ENV_UBUNTU, LOCAL_TARGET } = require('./remote-r3-check.cjs');
-const shots = path.resolve(process.env.A52RT_SHOTS || 'docs/build/remote-r4-pictures');
+const shots = path.resolve(process.env.A52RT_SHOTS || 'output/remote-r4');
 const question = '019a8b6c-7d10-7000-8000-000000000401';
 
 function fixture(config) {

@@ -36,7 +36,7 @@ impl Watcher {
         let queue =
             Rc::new(unsafe { AsyncFd::register_with_interest(fd, tokio::io::Interest::READABLE) }?);
         let events = queue.clone();
-        let reader = tokio::task::spawn_local(async move {
+        let reader = crate::serve::slow::spawn("watch.vnode", async move {
             while let Ok(mut ready) = events.readable().await {
                 let timeout = libc::timespec {
                     tv_sec: 0,

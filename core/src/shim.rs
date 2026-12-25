@@ -114,7 +114,7 @@ pub fn adopt(cx: &mut Cx, args: Adopt) -> Option<align52_proto::Control> {
     let call_id = cx.id;
     let typed_via_hook = args.board_via_hook == Some(true);
     let cwd_for_bg = std::path::PathBuf::from(&args.cwd);
-    tokio::task::spawn_local(async move {
+    crate::serve::slow::spawn("session.adopt", async move {
         let checkout_plan = if let Some((root, level)) = lookup_meta {
             let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let cancel_bg = cancel.clone();
@@ -402,7 +402,7 @@ pub fn give_page(cx: &mut Cx, args: align52_proto::GivePage) -> Option<align52_p
         Err(e) => return Some(call::PagesGive::reply(cx.id, Err(e))),
     };
     let (core, device, id) = (cx.core.me.clone(), cx.link.clone(), cx.id);
-    tokio::task::spawn_local(async move {
+    crate::serve::slow::spawn("shim.hold", async move {
         let mut acquired = false;
         let send = async {
             loop {
@@ -421,28 +421,30 @@ pub fn give_page(cx: &mut Cx, args: align52_proto::GivePage) -> Option<align52_p
                         return Err(UNHELD.to_owned());
                     }
                 }
-                if let Some(link) = &shim
-                    && crate::launch::prompt_blocked(&mut live.borrow_mut(), args.session_id)?
+                let held = shim
+                    .as_ref()
+                    .map(|link| crate::launch::Holder(link.pid.get()));
+                let typing = crate::launch::send_to_prompt(
+                    &mut live.borrow_mut(),
+                    args.session_id,
+                    held.as_ref(),
+                    args.bracketed,
+                    |_| args.text.clone(),
+                )?;
+                drop(live);
+                if let Some(typing) = typing
+                    && effects::written(typing, shim.is_some()).await?
                 {
+                    return Ok(());
+                }
+                // Something covers the prompt again: the shim lets go until it stands.
+                if let Some(link) = &shim {
                     link.call::<call::ShimHold>(&ShimHold {
                         hold: false,
                         stop: false,
                     });
                     acquired = false;
-                    continue;
                 }
-                let core = live;
-                let held = shim
-                    .as_ref()
-                    .map(|link| crate::launch::Holder(link.pid.get()));
-                let typing = crate::launch::send_to_prompt(
-                    &mut core.borrow_mut(),
-                    args.session_id,
-                    held.as_ref(),
-                    args.bracketed,
-                    |_| args.text,
-                )?;
-                break effects::written(typing, shim.is_some()).await;
             }
         }
         .await;
@@ -482,7 +484,7 @@ pub fn deliver(core: &mut Core, d: Deliver) -> Option<Deliver> {
         stop: false,
     });
     let me = core.me.clone();
-    tokio::task::spawn_local(async move {
+    crate::serve::slow::spawn("shim.deliver", async move {
         let held = tokio::time::timeout(ANSWER, held).await;
         let Some(core) = me.upgrade() else { return };
         let mut core = core.borrow_mut();

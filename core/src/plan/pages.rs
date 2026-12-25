@@ -401,6 +401,140 @@ fn remove_page(index: &mut Index, name: &str) {
     }
 }
 
+/// The worker reads a generation under the normal folder lock, releases it
+/// for source reads and Git, then checks the addressed page again under the
+/// publication lock. An unrelated page can change without losing its edit.
+struct Prepared {
+    before: Index,
+    check_show: bool,
+    addressed: Option<(String, Option<String>)>,
+    anchors: Vec<PageAnchor>,
+    watches: Option<Vec<AnchorWatch>>,
+    followed_file: Option<String>,
+}
+
+fn page_anchors(names: &[String], origin: Option<&board::RemoteEdit>) -> Vec<PageAnchor> {
+    names
+        .iter()
+        .map(|s| {
+            let (path, symbol) = s
+                .split_once(':')
+                .map_or((s.as_str(), None), |(p, s)| (p, Some(s.to_owned())));
+            PageAnchor {
+                target: origin.map(|r| r.member.target.to_string()),
+                project_id: origin.map(|r| r.member.project_id),
+                checkout: origin.map(|r| r.member.checkout.clone()),
+                path: path.replace('\\', "/"),
+                symbol,
+                fingerprint: None,
+                seen: None,
+            }
+        })
+        .collect()
+}
+
+impl Prepared {
+    fn new(
+        root: &Path,
+        checkout: &Path,
+        edit: &PageEdit,
+        input: &[Vec<u8>],
+        turn: Option<&turns::Evidence>,
+        mut origin: Option<&mut board::RemoteEdit>,
+        mut before: Index,
+    ) -> Result<Self, Error> {
+        let mut addressed = None;
+        let mut followed_file = None;
+        let (anchors, watches) = match edit {
+            PageEdit::Show(_) | PageEdit::Paper { .. } => {
+                let (show, names) = match edit {
+                    PageEdit::Show(show) => (show, show.anchors.clone()),
+                    PageEdit::Paper { show, original, .. } => {
+                        let names = match original {
+                            Some(key) => before
+                                .get(key)
+                                .ok_or_else(conflict)?
+                                .anchors
+                                .iter()
+                                .map(board::anchor_name)
+                                .collect(),
+                            None => show.anchors.clone(),
+                        };
+                        (show.as_ref(), names)
+                    }
+                    _ => unreachable!(),
+                };
+                if let (Some(first), Some(bytes)) = (show.files.first(), input.first()) {
+                    let form = content::form(first, &String::from_utf8_lossy(bytes));
+                    followed_file = follow::source(root, show.source_path.as_deref(), &form, bytes);
+                }
+                if let Some(remote) = &mut origin {
+                    remote.measure(checkout, &names)?;
+                }
+                let mut anchors = page_anchors(&names, origin.as_deref());
+                let watches = anchors::watch(checkout, &mut anchors, &[], false);
+                (anchors, Some(watches))
+            }
+            PageEdit::Built { name } | PageEdit::StillTrue { name } => {
+                let target = resolve_saved(root, &mut before, name)?;
+                let mut page = before[&target.0].clone();
+                if matches!(edit, PageEdit::Built { .. }) {
+                    if let Some(turn) = turn {
+                        let paths = turn.built(&target.0, &page);
+                        anchors::derive(root, checkout, &mut page, paths);
+                    }
+                } else {
+                    if let Some(remote) = &mut origin {
+                        let names = page
+                            .anchors
+                            .iter()
+                            .filter(|a| {
+                                a.target.as_deref() == Some(&remote.member.target.to_string())
+                                    && a.checkout.as_ref() == Some(&remote.member.checkout)
+                            })
+                            .map(board::anchor_name)
+                            .collect::<Vec<_>>();
+                        remote.measure(checkout, &names)?;
+                    }
+                    anchors::accept(
+                        if origin.is_some() { root } else { checkout },
+                        &mut page,
+                        true,
+                    );
+                }
+                addressed = Some(target);
+                (page.anchors, page.anchor_watch)
+            }
+            _ => return Err(conflict()),
+        };
+        Ok(Self {
+            before,
+            check_show: matches!(edit, PageEdit::Show(_)),
+            addressed,
+            anchors,
+            watches,
+            followed_file,
+        })
+    }
+
+    fn apply(self, place: &str, piece: &Option<String>, page: &mut BoardPage) -> Result<(), Error> {
+        if !self
+            .addressed
+            .as_ref()
+            .is_some_and(|(key, part)| key == place && part == piece)
+            || self
+                .before
+                .get(place)
+                .is_none_or(|old| old.version != page.version || old.generation != page.generation)
+        {
+            return Err(conflict());
+        }
+        page.anchors = self.anchors;
+        page.anchor_watch = self.watches;
+        Ok(())
+    }
+}
+
 impl Plan {
     pub(crate) fn current_pages(&self) -> Result<PageIndex, Error> {
         self.list_pages(true)
@@ -548,7 +682,7 @@ impl Plan {
         input: Vec<Vec<u8>>,
         maker: PageMaker,
     ) -> Result<String, Error> {
-        self.edit_pages_from(&self.root, edit, input, maker, None)
+        self.edit_pages_from(&self.root, edit, input, maker, None, None)
     }
     fn edit_pages_from(
         &self,
@@ -556,7 +690,8 @@ impl Plan {
         edit: PageEdit,
         input: Vec<Vec<u8>>,
         maker: PageMaker,
-        turn: Option<&mut turns::Active>,
+        turn: Option<&turns::Evidence>,
+        prepared: Option<Prepared>,
     ) -> Result<String, Error> {
         notes::convert(self)?;
         order::convert(self)?;
@@ -590,6 +725,7 @@ impl Plan {
                                 input,
                                 maker,
                                 turn,
+                                prepared,
                             )?,
                         );
                     }
@@ -602,7 +738,9 @@ impl Plan {
         let mut index = decode(before.as_deref())?;
         let mut note_links = BTreeMap::new();
         let (action, place, answer) = match edit {
-            PageEdit::Show(show) => self.show_page(checkout, &mut index, show, input, &maker)?,
+            PageEdit::Show(show) => {
+                self.show_page(checkout, &mut index, show, input, &maker, prepared)?
+            }
             PageEdit::Paper {
                 show,
                 original,
@@ -670,19 +808,10 @@ impl Plan {
                         }
                     }
                     show.threads.clone_from(&page.threads);
-                    show.anchors = page
-                        .anchors
-                        .iter()
-                        .map(|anchor| {
-                            anchor.symbol.as_ref().map_or_else(
-                                || anchor.path.clone(),
-                                |symbol| format!("{}:{symbol}", anchor.path),
-                            )
-                        })
-                        .collect();
+                    show.anchors = page.anchors.iter().map(board::anchor_name).collect();
                     index.insert(destination, page);
                 }
-                let result = self.show_page(checkout, &mut index, show, input, &maker)?;
+                let result = self.show_page(checkout, &mut index, show, input, &maker, prepared)?;
                 let saved = index.get_mut(&result.1).ok_or_else(conflict)?;
                 if let Some((place, rank)) = kept {
                     saved.place = place;
@@ -1105,20 +1234,17 @@ impl Plan {
                 let (place, piece) = resolve_saved(&self.root, &mut index, &name)?;
                 let name = address(&place, piece.as_deref());
                 let page = index.get_mut(&place).unwrap();
-                if let Some(turn) = &turn {
-                    let paths = turn.built(&place, page);
-                    let prior = page.anchors.len();
-                    anchors::derive(&self.root, checkout, page, paths);
-                    if let Some(origin) = &self.remote_edit {
-                        for a in &mut page.anchors[prior..] {
-                            a.target = Some(origin.member.target.to_string());
-                            a.project_id = Some(origin.member.project_id);
-                            a.checkout = Some(origin.member.checkout.clone());
-                        }
-                    }
+                let prior = page.anchors.len();
+                if let Some(prepared) = prepared {
+                    prepared.apply(&place, &piece, page)?;
                 }
-                if let Some(r) = &self.remote_edit {
-                    r.infer(page, &maker)?;
+                if let Some(origin) = &self.remote_edit {
+                    for a in page.anchors.iter_mut().skip(prior) {
+                        a.target = Some(origin.member.target.to_string());
+                        a.project_id = Some(origin.member.project_id);
+                        a.checkout = Some(origin.member.checkout.clone());
+                    }
+                    origin.infer(page, &maker)?;
                 }
                 if page.state != PageState::Truth {
                     page.rank = None;
@@ -1177,7 +1303,11 @@ impl Plan {
                 } else {
                     checkout
                 };
-                anchors::accept(legacy_checkout, page, true);
+                if let Some(prepared) = prepared {
+                    prepared.apply(&place, &piece, page)?;
+                } else {
+                    anchors::accept(legacy_checkout, page, true);
+                }
                 let scoped = page.anchors.iter().filter(|a| anchors::scoped(a)).count();
                 let measured = self
                     .remote_edit
@@ -1356,6 +1486,7 @@ impl Plan {
         show: ShowPage,
         input: Vec<Vec<u8>>,
         maker: &PageMaker,
+        prepared: Option<Prepared>,
     ) -> Result<(&'static str, String, String), Error> {
         let first = show
             .files
@@ -1365,8 +1496,10 @@ impl Plan {
         let source = String::from_utf8_lossy(&input[0]);
         let form = content::form(first, &source);
         let runnable = content::runnable(&form, first, &source);
-        let followed_file =
-            follow::source(&self.root, show.source_path.as_deref(), &form, &input[0]);
+        let followed_file = match &prepared {
+            Some(p) => p.followed_file.clone(),
+            None => follow::source(&self.root, show.source_path.as_deref(), &form, &input[0]),
+        };
         let (inferred, declared) = content::details(&form, &source);
         let title = show
             .title
@@ -1416,6 +1549,25 @@ impl Plan {
                 name.push_str("-option");
             }
         }
+        let place = qualify(&name);
+        if let Some(p) = &prepared
+            && show.fresh_name != Some(true)
+        {
+            // Paper validates its original version before moving it to
+            // the destination. A plain Show can address a page or a piece.
+            let destination = requested.as_deref().unwrap_or(&place);
+            let revision = |pages: &Index| {
+                exact(pages, destination)
+                    .map(|(key, part)| (pages[&key].version.clone(), key, part))
+            };
+            if p.check_show
+                && (revision(&p.before) != revision(index)
+                    || p.before.get(&place).map(|p| &p.version)
+                        != index.get(&place).map(|p| &p.version))
+            {
+                return Err(conflict());
+            }
+        }
         let is_new = area
             .as_ref()
             .is_some_and(|a| !areas(index).contains(a.as_str()));
@@ -1443,9 +1595,6 @@ impl Plan {
         }
         let mut seen = BTreeSet::new();
         let mut assigned = BTreeSet::new();
-        let place = area
-            .as_ref()
-            .map_or_else(|| name.clone(), |a| format!("{a}/{name}"));
         let selected = revived.map(|(_, piece)| piece);
         let mut selectors = Vec::new();
         let diagram = matches!(form.as_str(), "dot" | "mermaid");
@@ -1576,27 +1725,10 @@ impl Plan {
                 }
             }
         }
-        let anchors = show
-            .anchors
-            .into_iter()
-            .map(|s| {
-                let (path, symbol) = s
-                    .split_once(':')
-                    .map_or((s.as_str(), None), |(p, s)| (p, Some(s.to_owned())));
-                PageAnchor {
-                    target: self
-                        .remote_edit
-                        .as_ref()
-                        .map(|r| r.member.target.to_string()),
-                    project_id: self.remote_edit.as_ref().map(|r| r.member.project_id),
-                    checkout: self.remote_edit.as_ref().map(|r| r.member.checkout.clone()),
-                    path: path.replace('\\', "/"),
-                    symbol,
-                    fingerprint: None,
-                    seen: None,
-                }
-            })
-            .collect();
+        let (anchors, anchor_watch) = match prepared {
+            Some(p) => (p.anchors, p.watches),
+            None => (page_anchors(&show.anchors, self.remote_edit.as_ref()), None),
+        };
         let mut page = BoardPage {
             publication: None,
             publish_folder: None,
@@ -1611,7 +1743,7 @@ impl Plan {
                     .unwrap_or_else(|| Uuid::now_v7().to_string()),
             ),
             followed_file,
-            anchor_watch: None,
+            anchor_watch,
             area: area.clone(),
             name,
             title,
@@ -1636,7 +1768,9 @@ impl Plan {
             touched: None,
             answers: answers_spec,
         };
-        anchors::accept(checkout, &mut page, false);
+        if page.anchor_watch.is_none() {
+            anchors::accept(checkout, &mut page, false);
+        }
         if let Some(r) = &self.remote_edit {
             board::accept_anchors(&mut page, r, false);
         }
@@ -1697,6 +1831,65 @@ mod tests {
         )
         .unwrap();
         String::from_utf8(p.bytes).unwrap()
+    }
+
+    #[test]
+    fn prepared_edits_check_the_target_and_keep_other_publications() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let maker = PageMaker {
+            agent: "fixture".into(),
+            target: None,
+            session: None,
+        };
+        let publish = |name, body: &[u8]| {
+            locked(root, |p| {
+                p.edit_pages(
+                    show("draft.md", None, Some(name)),
+                    vec![body.to_vec()],
+                    maker.clone(),
+                )
+            })
+            .unwrap()
+        };
+        publish("draft", b"first");
+        let build = PageEdit::Built {
+            name: "draft".into(),
+        };
+        let renew = show("draft.md", None, Some("draft"));
+        let prepare = |edit: &PageEdit| {
+            let index = locked(root, |p| Ok(snapshot::load(&p.root)?.pages.clone())).unwrap();
+            Prepared::new(root, root, edit, &[b"old".to_vec()], None, None, index).unwrap()
+        };
+        let apply = |edit, prepared| {
+            locked(root, |p| {
+                p.edit_pages_from(
+                    root,
+                    edit,
+                    vec![b"old".to_vec()],
+                    maker.clone(),
+                    None,
+                    Some(prepared),
+                )
+            })
+        };
+        let stale_build = prepare(&build);
+        let stale_show = prepare(&renew);
+        publish("draft", b"replacement");
+        assert_eq!(
+            apply(build.clone(), stale_build).unwrap_err().code,
+            Code::Conflict
+        );
+        assert_eq!(apply(renew, stale_show).unwrap_err().code, Code::Conflict);
+        assert_eq!(text(root, "draft"), "replacement");
+        let fresh = prepare(&build);
+        publish("other", b"kept");
+        apply(build, fresh).unwrap();
+        assert_eq!(text(root, "other"), "kept");
+        assert_eq!(
+            snapshot::load(root).unwrap().pages["draft"].state,
+            PageState::Truth
+        );
     }
     #[test]
     fn version_4_0_2_lists_opens_and_saves_without_losing_choices() {

@@ -2,33 +2,33 @@
 use super::*;
 use align52_proto::board::{AnchorCheck, AnchorSample};
 
-pub(super) fn checkout(cx: &mut Cx, saved: &Saved) -> Result<(String, PathBuf), Error> {
-    let root = &saved.root;
-    let member = saved
-        .bind
-        .board
-        .place(saved.bind.member_target, saved.bind.project_id)
-        .ok_or_else(denied)?;
-    let Ok(s) = crate::plan_runs::session(cx) else {
-        return Ok((member.checkout.clone(), root.clone()));
-    };
-    let cwd = pages::turns::checkout(root, Path::new(&s.cwd))
-        .ok_or_else(|| invalid("The session is outside its registered checkout."))?;
-    if cwd == root {
-        return Ok((member.checkout.clone(), root.clone()));
-    }
-    let worker = effects::read(cx.core, |tx| tx.worktrees())?
-        .into_iter()
-        .find(|t| {
-            t.project_id == Some(saved.bind.project_id)
-                && t.workdir
-                    .as_ref()
-                    .is_some_and(|w| Path::new(&w.path) == cwd)
-        })
-        .ok_or_else(denied)?;
-    Ok((worker.id.uuid().to_string(), cwd.to_owned()))
+// Copy the registry entries on the service thread. Only the worker
+// canonicalizes the cwd and inspects a possible worktree.
+pub(super) fn checkout(
+    cx: &mut Cx,
+    saved: &Saved,
+) -> Result<impl FnOnce() -> Result<(String, PathBuf), Error> + Send + use<>, Error> {
+    let root = saved.root.clone();
+    let cwd = crate::plan_runs::session(cx).ok().map(|s| s.cwd);
+    let roots = local_checkouts(cx.core, saved)?;
+    Ok(move || {
+        let path = match cwd.as_deref() {
+            None => root.as_path(),
+            Some(cwd) => pages::turns::checkout(&root, Path::new(cwd))
+                .ok_or_else(|| invalid("The session is outside its registered checkout."))?,
+        };
+        roots
+            .into_iter()
+            .find(|(_, p)| p == path)
+            .ok_or_else(denied)
+    })
 }
-pub(crate) fn check(cx: &mut Cx, q: AnchorCheck) -> Result<Vec<AnchorSample>, Error> {
+#[allow(clippy::type_complexity)]
+pub(crate) fn check(
+    cx: &mut Cx,
+    q: AnchorCheck,
+) -> Result<impl FnOnce(&dyn Fn() -> bool) -> Result<Vec<AnchorSample>, Error> + Send + use<>, Error>
+{
     let saved = cx
         .core
         .boards
@@ -57,15 +57,25 @@ pub(crate) fn check(cx: &mut Cx, q: AnchorCheck) -> Result<Vec<AnchorSample>, Er
     if q.checkout != member.checkout {
         return Err(denied());
     }
-    measurements(&saved.root, &q.anchors)
+    Ok(move |cancel: &dyn Fn() -> bool| measure(&saved.root, &q.anchors, cancel))
 }
 pub(super) fn measurements(root: &Path, anchors: &[String]) -> Result<Vec<AnchorSample>, Error> {
+    measure(root, anchors, &|| false)
+}
+fn measure(
+    root: &Path,
+    anchors: &[String],
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<AnchorSample>, Error> {
     if anchors.len() > 256 || !root.is_dir() {
         return Err(invalid("The anchor checkout is unavailable."));
     }
     anchors
         .iter()
         .map(|name| {
+            if cancel() {
+                return Err(away());
+            }
             let (path, symbol) = name
                 .split_once(':')
                 .map_or((name.as_str(), None), |(p, s)| (p, Some(s)));
@@ -86,7 +96,7 @@ pub(super) fn measurements(root: &Path, anchors: &[String]) -> Result<Vec<Anchor
         })
         .collect()
 }
-pub(super) fn name(a: &PageAnchor) -> String {
+pub(in crate::plan) fn name(a: &PageAnchor) -> String {
     a.symbol
         .as_ref()
         .map_or_else(|| a.path.clone(), |s| format!("{}:{s}", a.path))
@@ -134,7 +144,8 @@ pub(super) fn hook(saved: &Saved, a: &BoardApply, hook: PageHook) -> Result<Valu
     let mut names = std::collections::BTreeSet::new();
     let mut changed = Vec::new();
     if matches!(hook, PageHook::PageBegin | PageHook::PageEnd { .. }) {
-        locked(&saved.root, |plan| {
+        hook_locked(&saved.root, None, |plan| {
+            check_binding(saved.bind.project_id, Some(&saved.bind))?;
             let mut plan = plan.writing(Some(Writer { session, terminal }));
             plan.member_quota = Some(quota::location(&plan, a.origin_target, f.project)?);
             let mut raw = files::document(&saved.root, pages::INDEX)?;
@@ -228,64 +239,64 @@ fn local_sample(
 pub(in crate::plan) fn local_view(
     core: &mut crate::serve::Core,
     id: ProjectId,
-    index: &mut PageIndex,
-) -> Result<(), Error> {
-    let Some(s) = core.boards.saved.get(&id).cloned() else {
-        return Ok(());
-    };
-    if !index
-        .pages
-        .iter()
-        .any(|p| p.anchors.iter().any(pages::anchors::scoped))
-    {
-        return Ok(());
-    }
-    let roots = local_checkouts(core, &s)?;
-    for page in &mut index.pages {
-        if !page.anchors.iter().any(pages::anchors::scoped) {
-            continue;
-        }
-        let mut changed = false;
-        for (i, a) in page.anchors.iter().enumerate() {
-            let w = page.anchor_watch.as_mut().and_then(|ws| ws.get_mut(i));
-            if pages::anchors::scoped(a) {
-                let difference = local_sample(&s, &roots, a)
-                    .map(|v| v.symbol.as_ref().or(v.file.as_ref()) != a.fingerprint.as_ref());
-                changed |= difference == Some(true);
-                if let Some(w) = w {
-                    w.changed = difference
-                }
-            } else {
-                changed |= w.is_some_and(|w| w.changed == Some(true));
+) -> Result<impl Fn(&mut PageIndex) + Send + use<>, Error> {
+    let saved = core.boards.saved.get(&id).cloned();
+    let roots = saved
+        .as_ref()
+        .map(|s| local_checkouts(core, s))
+        .transpose()?;
+    Ok(move |index: &mut PageIndex| {
+        let (Some(s), Some(roots)) = (&saved, &roots) else {
+            return;
+        };
+        for page in &mut index.pages {
+            if !page.anchors.iter().any(pages::anchors::scoped) {
+                continue;
             }
+            let mut changed = false;
+            for (i, a) in page.anchors.iter().enumerate() {
+                let w = page.anchor_watch.as_mut().and_then(|ws| ws.get_mut(i));
+                if pages::anchors::scoped(a) {
+                    let difference = local_sample(s, roots, a)
+                        .map(|v| v.symbol.as_ref().or(v.file.as_ref()) != a.fingerprint.as_ref());
+                    changed |= difference == Some(true);
+                    if let Some(w) = w {
+                        w.changed = difference
+                    }
+                } else {
+                    changed |= w.is_some_and(|w| w.changed == Some(true));
+                }
+            }
+            page.described_files_changed = changed;
         }
-        page.described_files_changed = changed;
-    }
-    Ok(())
+    })
 }
 pub(in crate::plan) fn local_notes(
     core: &mut crate::serve::Core,
     id: ProjectId,
-    anchors: &[PageAnchor],
-    notes: &mut Vec<String>,
-) -> Result<(), Error> {
-    let Some(s) = core.boards.saved.get(&id).cloned() else {
-        return Ok(());
-    };
-    let roots = local_checkouts(core, &s)?;
-    for a in anchors.iter().filter(|a| pages::anchors::scoped(a)) {
-        notes.retain(|n| n != &format!("The checkout for {} has not been checked.", a.path));
-        let n = name(a);
-        match local_sample(&s, &roots, a) {
-            None => notes.push(format!("The checkout for {n} is unavailable.")),
-            Some(v) if a.symbol.is_some() && v.symbol.is_none() => {
-                notes.push(format!("Could not locate {n}. Tracking the whole file."))
+) -> Result<impl FnOnce(&[PageAnchor], &mut Vec<String>) + Send + use<>, Error> {
+    let saved = core.boards.saved.get(&id).cloned();
+    let roots = saved
+        .as_ref()
+        .map(|s| local_checkouts(core, s))
+        .transpose()?;
+    Ok(move |anchors: &[PageAnchor], notes: &mut Vec<String>| {
+        let (Some(s), Some(roots)) = (&saved, &roots) else {
+            return;
+        };
+        for a in anchors.iter().filter(|a| pages::anchors::scoped(a)) {
+            notes.retain(|n| n != &format!("The checkout for {} has not been checked.", a.path));
+            let n = name(a);
+            match local_sample(s, roots, a) {
+                None => notes.push(format!("The checkout for {n} is unavailable.")),
+                Some(v) if a.symbol.is_some() && v.symbol.is_none() => {
+                    notes.push(format!("Could not locate {n}. Tracking the whole file."))
+                }
+                Some(v) if v.symbol.as_ref().or(v.file.as_ref()) != a.fingerprint.as_ref() => {
+                    notes.push(format!("{n} changed in its checkout."))
+                }
+                _ => {}
             }
-            Some(v) if v.symbol.as_ref().or(v.file.as_ref()) != a.fingerprint.as_ref() => {
-                notes.push(format!("{n} changed in its checkout."))
-            }
-            _ => {}
         }
-    }
-    Ok(())
+    })
 }

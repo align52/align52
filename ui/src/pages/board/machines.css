@@ -45,6 +45,11 @@
 .pm-folder .pm-sessions { justify-self:end; }
 .pm-sessions .i { width:100%; height:100%; }
 
+.pm-unread { position:absolute; background:var(--bg); border-radius:var(--r-card); box-shadow:inset 0 0 0 1px var(--line2); }
+.pm-unread::before { content:""; position:absolute; inset:60px 0 auto; height:1px; background:var(--line); }
+.pm-unread > i { position:absolute; left:52px; top:20px; width:120px; height:8px; border-radius:var(--r1); background:var(--line2); }
+.pm-unread > i:nth-child(2) { top:36px; width:72px; height:6px; background:var(--line); }
+.pm-unread > i:nth-child(3) { left:16px; top:80px; width:208px; background:var(--line); }
 .pm-board { display:flex; flex-direction:column; }
 .pm-picture {
   display:grid; grid-template-columns:repeat(3,1fr); grid-template-rows:repeat(2,1fr);

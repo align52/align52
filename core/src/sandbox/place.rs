@@ -55,6 +55,7 @@ fn said() -> PlaceRuntime {
     PlaceRuntime {
         runtime: runtime.map(|r| container::runtime_program(r).into()),
         running: Some(running.is_some()),
+        git: running.and_then(|_| crate::isolate::unfit_for_sandboxes()),
         container: None,
         result: Value::Null,
     }
@@ -108,6 +109,7 @@ impl Machine {
             return Ok(PlaceRuntime {
                 runtime: None,
                 running: None,
+                git: None,
                 container: None,
                 result,
             });
@@ -333,6 +335,7 @@ fn start_here(
     Ok(PlaceRuntime {
         runtime: Some(container::runtime_program(runtime).into()),
         running: Some(true),
+        git: None,
         container: Some(rec.container.clone()),
         result: json!({"sandbox":SandboxSummary::from(&rec),"made":made,"busy":busy,"warning":warning}),
     })
@@ -406,6 +409,70 @@ mod tests {
                 "sandbox::place::tests::a_machine_says_whether_its_runtime_answers",
                 "--nocapture",
             ])
+            .env(CHILD, dir.path())
+            .env("HOME", dir.path())
+            .env("PATH", "/usr/bin:/bin")
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
+
+    /// The review of a sandbox needs a Git that takes the attributes of files from the commit it
+    /// began at. A window is told of an older one, with its version, before a sandbox is asked for;
+    /// a start with it makes nothing. The Git and the runtime here are made up.
+    #[cfg(unix)]
+    #[test]
+    fn a_machine_says_that_its_git_is_too_old_before_a_sandbox_is_made() {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "A52RT_PLACE_OLD_GIT";
+        if let Some(home) = std::env::var_os(CHILD).map(std::path::PathBuf::from) {
+            let said = super::said();
+            assert_eq!(said.runtime.as_deref(), Some("docker"));
+            assert_eq!(said.git.as_deref(), Some("2.39.5"));
+            let here = super::container::runtime_said();
+            assert_eq!(here.git.as_deref(), Some("2.39.5"));
+
+            let data = home.join("data");
+            let manager =
+                super::Manager::new(data.clone(), std::env::current_exe().unwrap()).unwrap();
+            let refused = manager.create(super::CreateRequest {
+                project_id: align52_proto::ProjectId::mint(),
+                project_name: "Tea".into(),
+                repo: home.join("repo"),
+                image: "debian:bookworm".into(),
+                network: super::SandboxNetwork::None,
+                runtime: Some(super::Runtime::Docker),
+                agent: None,
+                artifacts_dir: None,
+                expected_build: String::new(),
+                proxy_options: super::ProxyStartOptions::default(),
+            });
+            assert!(refused.unwrap_err().contains("Git 2.41 or newer"));
+            assert!(manager.list(None).unwrap().is_empty());
+            let copies = std::fs::read_dir(data.join(crate::isolate::FOLDER)).unwrap();
+            assert_eq!(copies.count(), 0, "no copy of the project");
+            let asked = std::fs::read_to_string(home.join("asked")).unwrap();
+            assert!(asked.lines().all(|line| line == "version"), "{asked}");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join(".local/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(dir.path().join("repo/.git")).unwrap();
+        for (name, script) in [
+            ("docker", "echo \"$1\" >> \"$HOME/asked\"; echo 28"),
+            (
+                "git",
+                "[ \"$*\" = --version ] || exit 129; echo 'git version 2.39.5 (Apple Git-154)'",
+            ),
+        ] {
+            let path = bin.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .arg("sandbox::place::tests::a_machine_says_that_its_git_is_too_old_before_a_sandbox_is_made")
             .env(CHILD, dir.path())
             .env("HOME", dir.path())
             .env("PATH", "/usr/bin:/bin")

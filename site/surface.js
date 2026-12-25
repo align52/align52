@@ -151,10 +151,10 @@
     }
     async type(field, text, ms = 46) {
       const el = this.find(field);
-      if (!el) return;
+      if (!el) { console.error('No field to type into at ' + this.name); return; }
       const rhythm = [48, 67, 52, 43, 69, 55, 72, 48, 53, 64, 78, 45, 57];
       el.textContent = '';
-      for (let i = 1; i <= text.length; i += 1) { el.textContent = text.slice(0, i); await this.wait(rhythm[i % rhythm.length] * ms / 57 * (text[i - 1] === ' ' ? 1.5 : 1)); }
+      for (let i = 1; i <= text.length; i += 1) { el.textContent = text.slice(0, i); if (el.localName === 'a52-input') el.scrollLeft = el.scrollWidth; await this.wait(rhythm[i % rhythm.length] * ms / 57 * (text[i - 1] === ' ' ? 1.5 : 1)); }
     }
     session(slot, reel = slot) { this.reels.set(slot, { reel, from: this.time }); this.terminals(); }
     // Every terminal on show, at its recording's own time. True while a recording still runs.

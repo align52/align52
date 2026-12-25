@@ -9,7 +9,10 @@ import { I } from '../../ui.tsx';
 import { enableTextStillScroll, suppressDuplicateTitle } from '../forms/text/frame.ts';
 import { fitSketchPaper, paint, shell } from '../display.ts';
 import { markStatusWord } from './answers.ts';
-import { computeRemarkEditorPlacement, measurePieces, pieceAtPoint, resolvePieceName, truncateAtWord, type PieceBox } from './piece.ts';
+import {
+  computeRemarkEditorPlacement, coveredControls, fieldOf, isFlatRow, measurePieces, pieceAtPoint, placeCorners, plainGround, resolvePieceName,
+  truncateAtWord, type PieceBox, type PieceRect,
+} from './piece.ts';
 import './person.css';
 
 export interface StillAnswerHandlers {
@@ -42,6 +45,8 @@ export interface StillProps {
   sketch?: boolean;
   jumpTo?: { piece: string; seq: number };
   answering?: StillAnswerHandlers;
+  /** The page's head offers "Add remark" and "Draw" for the whole page. */
+  headAnswers?: boolean;
   onDocument?: (doc: Document | null) => void;
   onSections?: (sections: PageSection[]) => void;
   onActivePiece?: (piece: string | undefined) => void;
@@ -76,7 +81,7 @@ function labelForPiece(piece: string, pieces: readonly PagePiece[]): string {
 }
 
 /** Quoted remark text truncated cleanly at a whole-word boundary with an ellipsis when it exceeds its container. */
-export function RemarkQuote({ text }: { text: string }) {
+export function RemarkQuote({ text, room }: { text: string; room?: number }) {
   const ref = useRef<HTMLSpanElement>(null);
   const [shown, setShown] = useState(() => `“${text.trim()}”`);
 
@@ -92,7 +97,9 @@ export function RemarkQuote({ text }: { text: string }) {
       const cs = getComputedStyle(btn);
       const spanCs = getComputedStyle(span);
       let btnLimit = btn.clientWidth;
-      if (btn.classList.contains('person-remark-inline')) {
+      if (room !== undefined) {
+        btnLimit = Math.min(room, parseFloat(cs.maxWidth) || room);
+      } else if (btn.classList.contains('person-remark-inline')) {
         const railW = btn.parentElement?.clientWidth || 0;
         btnLimit = railW > 0 ? Math.min(380, railW * 0.42) : btn.clientWidth;
       } else if (cs.maxWidth.endsWith('px')) {
@@ -119,13 +126,28 @@ export function RemarkQuote({ text }: { text: string }) {
     if (btnEl && btnEl !== hostEl) ro?.observe(btnEl);
     void document.fonts?.ready?.then(update);
     return () => ro?.disconnect();
-  }, [text]);
+  }, [text, room]);
 
   return (
     <span ref={ref} class="person-remark-quote" data-full-remark={text}>
       {shown}
     </span>
   );
+}
+
+/** Whether the app hears what happens inside a frame that may not run scripts. WebKit runs no listener there,
+ *  not even the app's own, so in the Mac app the page scrolls without a word. */
+let heard: boolean | undefined;
+function hearsFrame(doc: Document): boolean {
+  if (heard === undefined) {
+    let answer = false;
+    const listen = () => { answer = true; };
+    doc.addEventListener('align52-heard', listen);
+    doc.dispatchEvent(new Event('align52-heard'));
+    doc.removeEventListener('align52-heard', listen);
+    heard = answer;
+  }
+  return heard;
 }
 
 /** Replace only the board's still surface; the existing Run action continues to own the live surface. */
@@ -142,6 +164,7 @@ export function PointableStill({
   sketch,
   jumpTo,
   answering,
+  headAnswers,
   onDocument,
   onSections,
   onActivePiece,
@@ -159,7 +182,10 @@ export function PointableStill({
   const lastSectionsKey = useRef('');
   const boxesRef = useRef<PieceBox[]>([]);
   boxesRef.current = boxes;
+  /** The page's visible field, measured together with the boxes. */
+  const field = useRef<PieceRect>({ left: 0, top: 0, width: 0, height: 0 });
   const refreshRef = useRef<(() => void) | null>(null);
+  const followRef = useRef<(() => void) | null>(null);
   const callbacks = useRef({ onDocument, onSections, onActivePiece, onEscape });
   callbacks.current = { onDocument, onSections, onActivePiece, onEscape };
 
@@ -195,6 +221,7 @@ export function PointableStill({
     const match = findPieceElements(doc, pieces).find((item) => item.piece === jumpTo.piece);
     if (!match) return;
     match.el.scrollIntoView({ block: 'start', behavior: 'instant' as ScrollBehavior });
+    refreshRef.current?.();
     callbacks.current.onActivePiece?.(match.piece);
   }, [doc, jumpTo?.seq, jumpTo?.piece, pieces]);
 
@@ -203,12 +230,14 @@ export function PointableStill({
     const container = host.current;
     const iframe = frame.current;
     const measure = (): PieceBox[] => {
+      field.current = fieldOf(container, iframe);
       if (!wholePiece) return measurePieces(doc.body, container, name, { form, declared: pieces, iframe });
       const rect = doc.body.getBoundingClientRect();
       return [{
         piece: wholePiece,
         fullName: name + '/' + wholePiece,
         rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+        ground: plainGround(doc.body),
       }];
     };
     const refresh = () => setBoxes(measure());
@@ -244,6 +273,25 @@ export function PointableStill({
     refreshRef.current = onScroll;
     refresh();
     reportActive();
+    // Where scrolling is silent, look once a frame, but only while the page itself can be scrolled by hand: with the
+    // pointer or the focus in it, and until it has come to rest. Over a part the app scrolls the page and knows.
+    const marks = hearsFrame(doc) ? [] : wholePiece ? [doc.body] : [...doc.querySelectorAll('[data-piece], h1, h2, h3, h4, h5, h6')];
+    const places = () => marks.map((el) => { const r = el.getBoundingClientRect(); return `${r.left} ${r.top}`; }).join();
+    let last = places();
+    let resting = 0;
+    const follow = nextFrame(() => {
+      const now = places();
+      if (now === last) resting++;
+      else {
+        last = now;
+        resting = 0;
+        refresh();
+        reportActive();
+      }
+      if (resting < 20 || iframe.matches(':hover') || document.activeElement === iframe) follow();
+    });
+    followRef.current = marks.length ? () => { resting = 0; follow(); } : null;
+    followRef.current?.();
     const observer = new ResizeObserver(sync);
     observer.observe(container);
     observer.observe(doc.body);
@@ -252,7 +300,9 @@ export function PointableStill({
     return () => {
       sync.cancel();
       onScroll.cancel();
+      follow.cancel();
       refreshRef.current = null;
+      followRef.current = null;
       observer.disconnect();
       doc.removeEventListener('scroll', onScroll, true);
     };
@@ -283,6 +333,12 @@ export function PointableStill({
     }
   }
 
+  const hiddenTitle = suppressedPiece ? resolvePieceName(suppressedPiece, pieces) : undefined;
+  /** The only part of a page is the page: its remark and its drawing belong to the head, and are not offered twice. */
+  const onlyPart = Boolean(headAnswers) && pieces.filter((piece) => piece.name !== hiddenTitle).length === 1;
+  /** Whether a part has keys of its own to offer. What already stands on it can be used either way. */
+  const offersKeys = (piece: string) => !onlyPart || answerableSet.has(piece);
+
   const openRemark = (piece: string) => {
     setRemarkDraft(answer?.remarks[piece] ?? '');
     setEditingPiece(piece);
@@ -306,15 +362,30 @@ export function PointableStill({
     if (!doc) return;
     const match = findPieceElements(doc, pieces).find((item) => item.piece === piece);
     match?.el.scrollIntoView({ block: 'nearest', behavior: 'instant' as ScrollBehavior });
+    refreshRef.current?.();
   };
 
-  const renderPartControls = (piece: string, label: string, isActive: boolean, isEditing: boolean) => {
+  const renderSketchKey = (piece: string, label: string, hasSketch: boolean) => (
+    <Key
+      rank="quiet"
+      icon={<I n={hasSketch ? 'clip' : 'draw'} />}
+      aria-label={hasSketch ? `View sketch on ${label}` : `Draw on ${label}`}
+      onClick={() => answering?.onDraw(piece)}
+    >
+      {hasSketch ? 'View sketch' : 'Draw'}
+    </Key>
+  );
+
+  /** The keys of a part. In a corner "View sketch" stands with the part's mark, whether it is pointed at or not. */
+  const renderPartControls = (piece: string, label: string, isActive: boolean, isEditing: boolean, corner = false) => {
     if (!answering || isEditing) return null;
     const isAnswerable = answerableSet.has(piece);
     const currentWord = isAnswerable ? answer?.marks[piece] : undefined;
     const currentMark = currentWord ? marksByWord.get(currentWord) : undefined;
     const remark = answer?.remarks[piece];
     const hasSketch = Boolean(answer?.sketches[piece]);
+    const remarkKey = !remark && !onlyPart;
+    const sketchKey = hasSketch ? !corner : !onlyPart;
 
     if (isActive) {
       if (isAnswerable && !currentMark && spec) {
@@ -333,28 +404,22 @@ export function PointableStill({
                   {m.word}
                 </Key>
               ))}
-              {!remark && (
+              {remarkKey && (
                 <Key rank="quiet" aria-label={`Add remark on ${label}`} onClick={() => openRemark(piece)}>
                   Add remark
                 </Key>
               )}
-              <Key
-                rank="quiet"
-                icon={<I n={hasSketch ? 'clip' : 'draw'} />}
-                aria-label={hasSketch ? `View sketch on ${label}` : `Draw on ${label}`}
-                onClick={() => answering.onDraw(piece)}
-              >
-                {hasSketch ? 'View sketch' : 'Draw'}
-              </Key>
+              {sketchKey && renderSketchKey(piece, label, hasSketch)}
             </div>
           </div>
         );
       }
 
+      if (!remarkKey && !sketchKey) return null;
       return (
         <div class="person-part-actions" data-active="">
           <div class="person-part-chooser">
-            {!remark && (
+            {remarkKey && (
               <Key
                 rank="ordinary"
                 aria-label={`Add remark on ${label}`}
@@ -363,32 +428,14 @@ export function PointableStill({
                 Add remark
               </Key>
             )}
-            <Key
-              rank="quiet"
-              icon={<I n={hasSketch ? 'clip' : 'draw'} />}
-              aria-label={hasSketch ? `View sketch on ${label}` : `Draw on ${label}`}
-              onClick={() => answering.onDraw(piece)}
-            >
-              {hasSketch ? 'View sketch' : 'Draw'}
-            </Key>
+            {sketchKey && renderSketchKey(piece, label, hasSketch)}
           </div>
         </div>
       );
     }
 
-    if (!hasSketch) return null;
-    return (
-      <div class="person-part-actions">
-        <Key
-          rank="quiet"
-          icon={<I n="clip" />}
-          aria-label={`View sketch on ${label}`}
-          onClick={() => answering.onDraw(piece)}
-        >
-          View sketch
-        </Key>
-      </div>
-    );
+    if (!hasSketch || !sketchKey) return null;
+    return <div class="person-part-actions">{renderSketchKey(piece, label, true)}</div>;
   };
 
   const renderPartStatus = (piece: string, label: string, isEditing: boolean) => {
@@ -436,10 +483,39 @@ export function PointableStill({
     return null;
   };
 
+  const corners = placeCorners(
+    boxes,
+    field.current,
+    (piece) => answerableSet.has(piece) || Boolean(answer?.remarks[piece] || answer?.sketches[piece]),
+    (piece) => editingPiece === piece || hoveredPiece === piece || focusedPiece === piece,
+  );
+
+  // Controls of two parts never stand over one another: the part in use keeps its own, then the flat rows, then the outer part.
+  useLayoutEffect(() => {
+    const parts = [...(host.current?.querySelectorAll<HTMLElement>(':scope > .person-part') ?? [])];
+    if (!parts.some((part) => part.querySelector(':scope > [data-corner]'))) {
+      for (const part of parts) part.removeAttribute('data-yields');
+      return;
+    }
+    const keyed = host.current?.querySelector('.person-part :focus-visible')?.closest('.person-part');
+    const rank = (part: HTMLElement) => {
+      if ('editing' in part.dataset) return 0;
+      if (part === keyed) return 1;
+      if (part.dataset.pieceOverlay === hoveredPiece) return 2;
+      if ('pointed' in part.dataset) return 3;
+      return part.querySelector(':scope > [data-corner]') ? 5 : 4;
+    };
+    const area = (part: HTMLElement) => part.offsetWidth * part.offsetHeight;
+    const order = parts.sort((a, b) => rank(a) - rank(b) || (rank(a) === 5 ? area(b) - area(a) : 0));
+    const covered = coveredControls(order.map((part) => [...part.querySelectorAll('.person-part-rail :is(button, form, .person-part-status)')]
+      .map((el) => el.getBoundingClientRect())));
+    order.forEach((part, index) => part.toggleAttribute('data-yields', covered.has(index)));
+  });
+
   const located = new Set(boxes.map((box) => box.piece));
-  const hiddenTitle = suppressedPiece ? resolvePieceName(suppressedPiece, pieces) : undefined;
   const unplaced = doc && !wholePiece
-    ? pieces.filter((piece) => !located.has(piece.name) && piece.name !== hiddenTitle)
+    ? pieces.filter((piece) => !located.has(piece.name) && piece.name !== hiddenTitle &&
+      (offersKeys(piece.name) || answer?.remarks[piece.name] || answer?.sketches[piece.name]))
     : [];
 
   return (
@@ -451,7 +527,10 @@ export function PointableStill({
           if ((e.target as Element | null)?.closest('.person-remark-editor')) return;
           const parent = host.current?.getBoundingClientRect();
           if (!parent) return;
-          const piece = pieceAtPoint(boxesRef.current, e.clientX - parent.left, e.clientY - parent.top)?.piece ?? null;
+          // A key belongs to its part wherever it stands, also over a part inside or beside it.
+          const held = (e.target as Element | null)?.closest('.person-part-rail')?.closest<HTMLElement>('.person-part');
+          const piece = held?.dataset.pieceOverlay
+            ?? pieceAtPoint(boxesRef.current, e.clientX - parent.left, e.clientY - parent.top)?.piece ?? null;
           setHoveredPiece((prev) => (prev === piece ? prev : piece));
         }}
         onPointerLeave={() => setHoveredPiece(null)}
@@ -506,6 +585,7 @@ export function PointableStill({
           sandbox="allow-same-origin"
           referrerPolicy="no-referrer"
           srcDoc={shell}
+          onPointerEnter={() => followRef.current?.()}
           onLoad={() => loaded(frame.current?.contentDocument ?? null)}
         />
         {answering && boxes.map((box) => {
@@ -517,9 +597,11 @@ export function PointableStill({
           const remark = answer?.remarks[piece];
           const sketchSvg = answering.sketchSvgs?.[piece];
           const isEditing = editingPiece === piece;
-          const isActive = isEditing || hoveredPiece === piece || focusedPiece === piece;
+          const isActive = isEditing || (offersKeys(piece) && (hoveredPiece === piece || focusedPiece === piece));
           const isDropped = currentMark?.meaning === 'drop';
-          const compactRow = box.rect.height < 96;
+          const compactRow = isFlatRow(box.rect);
+          const corner = corners.get(piece);
+          const hasSketch = Boolean(answer?.sketches[piece]);
           const editorPlacement = isEditing
             ? computeRemarkEditorPlacement(
                 box.rect,
@@ -557,6 +639,28 @@ export function PointableStill({
             </form>
           );
 
+          const renderRemark = (modeClass: string, room?: number) => (
+            <button
+              type="button"
+              class={`person-remark-read ${modeClass}`}
+              aria-label={`Edit remark on ${label}`}
+              onClick={() => openRemark(piece)}
+            >
+              <span class="person-remark-author"><I n="you" />You</span>
+              <RemarkQuote text={remark!} room={room} />
+            </button>
+          );
+          const inlineSketch = sketchSvg && !box.pictureRect && !isEditing && !isActive && (
+            <button
+              type="button"
+              class="person-part-sketch-inline"
+              aria-label={`View sketch on ${label}`}
+              onClick={() => answering.onDraw(piece)}
+              dangerouslySetInnerHTML={{ __html: sketchSvg }}
+            />
+          );
+          const status = renderPartStatus(piece, label, isEditing);
+
           return (
             <div
               key={piece}
@@ -572,6 +676,7 @@ export function PointableStill({
                 top: `${box.rect.top}px`,
                 width: `${box.rect.width}px`,
                 height: `${box.rect.height}px`,
+                '--part-page': box.ground,
               }}
               onClick={(e) => {
                 if (e.target !== e.currentTarget || !doc || !frame.current) return;
@@ -593,19 +698,21 @@ export function PointableStill({
             >
               {isDropped && <div class="person-part-scrim" aria-hidden="true" />}
               {isActive && <div class="person-part-wash" aria-hidden="true" />}
-              <button
-                type="button"
-                class="person-part-focus"
-                aria-label={`Part ${label}`}
-                onFocus={() => {
-                  setFocusedPiece(piece);
-                  scrollPieceIntoView(piece);
-                }}
-                onClick={(e) => {
-                  const first = e.currentTarget.parentElement?.querySelector<HTMLElement>('.person-part-actions button');
-                  first?.focus();
-                }}
-              />
+              {offersKeys(piece) && (
+                <button
+                  type="button"
+                  class="person-part-focus"
+                  aria-label={`Part ${label}`}
+                  onFocus={() => {
+                    setFocusedPiece(piece);
+                    scrollPieceIntoView(piece);
+                  }}
+                  onClick={(e) => {
+                    const first = e.currentTarget.parentElement?.querySelector<HTMLElement>('.person-part-rail button');
+                    first?.focus();
+                  }}
+                />
+              )}
               {sketchSvg && box.pictureRect && (
                 <button
                   type="button"
@@ -621,43 +728,43 @@ export function PointableStill({
                   dangerouslySetInnerHTML={{ __html: sketchSvg }}
                 />
               )}
-              <div class="person-part-rail">
-                {sketchSvg && !box.pictureRect && !isEditing && !isActive && (
-                  <button
-                    type="button"
-                    class="person-part-sketch-inline"
-                    aria-label={`View sketch on ${label}`}
-                    onClick={() => answering.onDraw(piece)}
-                    dangerouslySetInnerHTML={{ __html: sketchSvg }}
-                  />
-                )}
-                {renderPartControls(piece, label, isActive, isEditing)}
-                {remark && !isEditing && compactRow && (
-                  <button
-                    type="button"
-                    class="person-remark-read person-remark-inline"
-                    aria-label={`Edit remark on ${label}`}
-                    onClick={() => openRemark(piece)}
-                  >
-                    <span class="person-remark-author"><I n="you" />You</span>
-                    <RemarkQuote text={remark} />
-                  </button>
-                )}
-                {isEditing && editorPlacement?.mode === 'rail' && renderRemarkForm('person-remark-editor-rail')}
-                {renderPartStatus(piece, label, isEditing)}
-              </div>
-              {remark && !isEditing && !compactRow && (
-                <button
-                  type="button"
-                  class="person-remark-read person-remark-bottom"
-                  aria-label={`Edit remark on ${label}`}
-                  onClick={() => openRemark(piece)}
+              {corner ? (
+                <div
+                  class="person-part-rail"
+                  data-corner=""
+                  data-unseen={corner.unseen ? '' : undefined}
+                  style={{
+                    left: `${corner.left}px`,
+                    width: `${corner.width}px`,
+                    '--corner-down': `${corner.down}px`,
+                    '--corner-beside': `${corner.beside}px`,
+                    '--corner-room': `${corner.room}px`,
+                  }}
                 >
-                  <span class="person-remark-author"><I n="you" />You</span>
-                  <RemarkQuote text={remark} />
-                </button>
+                  <div class="person-part-line">
+                    <div class="person-part-cluster">
+                      {renderPartControls(piece, label, isActive, isEditing, true)}
+                      {(hasSketch && !isEditing || remark || isEditing || status) && (
+                        <div class="person-part-standing">
+                          {inlineSketch}
+                          {hasSketch && !isEditing && renderSketchKey(piece, label, true)}
+                          {remark && !isEditing && renderRemark('person-remark-corner', corner.room)}
+                          {isEditing && renderRemarkForm('person-remark-editor-corner')}
+                          {status}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div class="person-part-rail">
+                  {inlineSketch}
+                  {renderPartControls(piece, label, isActive, isEditing)}
+                  {remark && !isEditing && renderRemark('person-remark-inline')}
+                  {isEditing && editorPlacement?.mode === 'rail' && renderRemarkForm('person-remark-editor-rail')}
+                  {status}
+                </div>
               )}
-              {isEditing && editorPlacement?.mode === 'bottom' && renderRemarkForm('person-remark-editor-bottom')}
               {isEditing && editorPlacement?.mode === 'snap' && renderRemarkForm('person-remark-editor-snap', {
                 left: `${editorPlacement.rect.left - box.rect.left}px`,
                 top: `${editorPlacement.rect.top - box.rect.top}px`,

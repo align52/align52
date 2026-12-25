@@ -174,8 +174,18 @@ pub fn delivery_for_kit(
     }
 }
 
+pub(crate) struct HookQueue {
+    pub project: ProjectId,
+    pub order: tokio::sync::Mutex<()>,
+    pub boundary: std::cell::Cell<u64>,
+    pub waiting: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>>,
+}
+
 #[derive(Default)]
 pub struct Runs {
+    /// Preserve hook order across off-thread observations, even when each
+    /// command uses a new connection. Session teardown invalidates the queue.
+    pub(crate) hooks: HashMap<SessionId, std::rc::Rc<HookQueue>>,
     pub(crate) page_turns: crate::plan::pages::turns::Turns,
     pub(crate) person_started: HashSet<SessionId>,
     pub(crate) board_spoken: HashSet<SessionId>,
@@ -189,6 +199,7 @@ pub struct Runs {
 
 impl Runs {
     pub fn forget(&mut self, id: SessionId) {
+        self.hooks.remove(&id);
         self.page_turns.forget(id);
         self.person_started.remove(&id);
         self.board_spoken.remove(&id);
@@ -357,44 +368,36 @@ pub(crate) fn take_start_context(core: &mut Core, s: &Session) -> Result<Option<
     Ok(join_start_parts(board, brief))
 }
 
+// The synchronous handler in the call table covers startup and shell
+// boundaries. The board router also uses admit before deferring disk work.
 pub fn answer(cx: &mut Cx, hook: PageHook) -> Result<PageHookAnswer, Error> {
     let s = session(cx)?;
-    match hook {
-        PageHook::Start => Ok(PageHookAnswer {
-            context: take_start_context(cx.core, &s)?,
-        }),
-        PageHook::PageBegin => {
-            // Decision F: answer pending startup/task context locally FIRST before
-            // turn or remote bookkeeping so failures cannot defer it to a later prompt.
-            let start = take_start_context(cx.core, &s)?;
-            let level = effects::read(cx.core, |tx| tx.plan_settings(s.project_id))?.level();
-            if level == BoardLevel::Off {
-                cx.core.plan_runs.page_turns.forget(s.id);
-                cx.core.boards.turn_anchors.remove(&s.id);
-                return Ok(PageHookAnswer { context: start });
-            }
-            let mut reply =
-                match crate::plan::pages::turns::answer(cx.core, &s, PageHook::PageBegin) {
-                    Ok(reply) => reply,
-                    Err(_) if start.is_some() => PageHookAnswer::default(),
-                    Err(e) => return Err(e),
-                };
-            reply.context = join_start_parts(start, reply.context);
-            Ok(reply)
-        }
-        PageHook::PageShellBegin { .. }
-        | PageHook::PageShellEnd { .. }
-        | PageHook::PageWrites { .. }
-        | PageHook::PageEnd { .. } => {
-            let level = effects::read(cx.core, |tx| tx.plan_settings(s.project_id))?.level();
-            if level == BoardLevel::Off {
-                cx.core.plan_runs.page_turns.forget(s.id);
-                cx.core.boards.turn_anchors.remove(&s.id);
-                return Ok(PageHookAnswer::default());
-            }
-            crate::plan::pages::turns::answer(cx.core, &s, hook)
-        }
+    Ok(admit(cx.core, &s, &hook)?.0)
+}
+
+pub(crate) fn admit(
+    core: &mut Core,
+    s: &Session,
+    hook: &PageHook,
+) -> Result<(PageHookAnswer, BoardLevel), Error> {
+    let context = if matches!(hook, PageHook::Start | PageHook::PageBegin) {
+        take_start_context(core, s)?
+    } else {
+        None
+    };
+    if *hook == PageHook::Start {
+        return Ok((PageHookAnswer { context }, BoardLevel::Off));
     }
+    let level = effects::read(core, |tx| tx.plan_settings(s.project_id))?.level();
+    if level == BoardLevel::Off {
+        core.plan_runs.page_turns.forget(s.id);
+    } else if matches!(
+        hook,
+        PageHook::PageShellBegin { .. } | PageHook::PageShellEnd { .. }
+    ) {
+        crate::plan::pages::turns::shell(core, s.id, hook.clone());
+    }
+    Ok((PageHookAnswer { context }, level))
 }
 
 #[cfg(test)]

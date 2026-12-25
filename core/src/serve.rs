@@ -1,6 +1,8 @@
 //! The service (design §3): one core per data folder, started on demand,
 //! alive while anyone is connected, gone a minute after the last one left.
 
+pub(crate) mod slow;
+
 use crate::conn::{self, Link};
 use crate::store::Store;
 use crate::sys;
@@ -175,7 +177,11 @@ impl Core {
                             self.environment_starts.remove(id);
                         }
                     }
-                    align52_proto::Set::Projects(_) => {
+                    align52_proto::Set::Projects(rows) => {
+                        self.seams.made.retain(|id| {
+                            !rows.del.contains(id)
+                                && !rows.put.iter().any(|p| p.id == *id && !p.open)
+                        });
                         relaunch = true;
                     }
                     _ => {}
@@ -210,7 +216,10 @@ pub fn run(opts: Options) -> io::Result<()> {
         .enable_io()
         .enable_time()
         .build()?;
-    tokio::task::LocalSet::new().block_on(&rt, serve(opts, limit_error))
+    let result = tokio::task::LocalSet::new()
+        .block_on(&rt, slow::measured("serve", serve(opts, limit_error)));
+    slow::stop();
+    result
 }
 
 async fn serve(opts: Options, limit_error: Option<io::Error>) -> io::Result<()> {
@@ -252,6 +261,9 @@ async fn serve(opts: Options, limit_error: Option<io::Error>) -> io::Result<()> 
         Err(TryLockError::Error(e)) => return Err(e),
     }
     drop(moving);
+    if let Err(e) = slow::start(&opts.data) {
+        say(format_args!("Could not watch service polls: {e}"));
+    }
     let terminals = crate::terminal::Terminals::new(&opts.data)?;
     let db = opts.data.join("core.db");
     // On the first start the database and the bundled kit share only
@@ -341,7 +353,8 @@ async fn serve(opts: Options, limit_error: Option<io::Error>) -> io::Result<()> 
             fixture_check: opts.check,
         })
     });
-    crate::plan::pages::service::tidy_all(&mut core.borrow_mut());
+    slow::label("board.startup");
+    crate::plan::pages::service::tidy_all(&core).await;
     crate::plan::pages::service::tidy_hourly(&core.borrow());
     crate::plan::record::flush_runs(&mut core.borrow_mut());
     crate::plan::watch::start(&mut core.borrow_mut());
@@ -352,8 +365,10 @@ async fn serve(opts: Options, limit_error: Option<io::Error>) -> io::Result<()> 
     // Reopen terminals remembered from an update restart before sweeping
     // worktrees or pruning old sessions, so active copies and resuming
     // sessions stay intact.
+    slow::label("terminal.relaunch");
     crate::terminal::relaunch(&mut core.borrow_mut());
     // Before the first connection is taken, so no launch of this run is in it.
+    slow::label("worktree.sweep");
     crate::effects::sweep(&mut core.borrow_mut());
     // What the person keeps for a number of days and is older goes now,
     // and then once a day while this core runs.
@@ -362,6 +377,7 @@ async fn serve(opts: Options, limit_error: Option<io::Error>) -> io::Result<()> 
         crate::calls::agents_at_start(&core.borrow());
     }
     crate::agents::choices::start(&core.borrow());
+    slow::label("usage.start");
     crate::usage::start(&mut core.borrow_mut());
     tokio::pin!(terminated);
     let mut idle = None;
@@ -411,6 +427,7 @@ async fn serve(opts: Options, limit_error: Option<io::Error>) -> io::Result<()> 
     }
     // Nothing launches from here on: the holds end unfired, as a restart
     // would end them. Then the terminals end, so their clients see them end.
+    slow::label("shutdown");
     crate::effects::close(&mut core.borrow_mut());
     crate::terminal::remember_for_relaunch(&mut core.borrow_mut());
     crate::terminal::shutdown(&core).await;

@@ -405,20 +405,20 @@ impl Manager {
             let id = call.id;
             let mut started = false;
             let read = (|| -> io::Result<()> {
-                let mut stream = manager.owner_connection(&core, owner)?;
+                let stream = manager.owner_connection(&core, owner)?;
+                let (writes, _) = crate::page_write::Writes::start(stream.try_clone()?)?;
+                let first = encoded(Control::Call(call))?;
                 {
                     let mut reads = writer.linked.lock().unwrap();
                     let Some(slot) = reads.active.get_mut(&s) else { return Ok(()) };
-                    *slot = Some(stream.try_clone()?);
+                    // Publish only after the call. Page credit follows it on the very same FIFO.
+                    writes.frame(first);
+                    *slot = Some(writes);
                 }
-                stream.write_all(&encoded(Control::Call(call))?)?;
                 forward_file(stream, id, s, |bytes| writer.deliver(bytes), &mut started)
             })();
-            let removed = writer.linked.lock().unwrap().active.remove(&s);
-            if let Some(Some(stream)) = &removed {
-                let _ = stream.shutdown(std::net::Shutdown::Both);
-            }
-            if read.is_err() && removed.is_some() {
+            let removed = writer.linked.lock().unwrap().active.remove(&s).is_some();
+            if read.is_err() && removed {
                 let failure = if started {
                     Control::Close(align52_proto::Close {
                         s: align52_proto::StreamId(s),
@@ -471,22 +471,14 @@ impl Manager {
                 Control::Credit(mut credit) if credit.s.0 > i32::MAX as u32 => {
                     let s = credit.s.0;
                     credit.s.0 = 1;
-                    let stream = {
-                        let reads = writer.linked.lock().unwrap();
-                        reads.active.get(&s).and_then(Option::as_ref).and_then(|s| s.try_clone().ok())
-                    };
-                    if let Some(mut stream) = stream {
-                        let frame = encoded(Control::Credit(credit)).map_err(|e| e.to_string())?;
-                        if stream.write_all(&frame).is_err() {
-                            let _ = stream.shutdown(std::net::Shutdown::Both);
-                        }
+                    let frame = encoded(Control::Credit(credit)).map_err(|e| e.to_string())?;
+                    if let Some(Some(writes)) = writer.linked.lock().unwrap().active.get(&s) {
+                        writes.frame(frame);
                     }
                     true
                 }
                 Control::Close(close) if close.s.0 > i32::MAX as u32 => {
-                    if let Some(Some(stream)) = writer.linked.lock().unwrap().active.remove(&close.s.0) {
-                        let _ = stream.shutdown(std::net::Shutdown::Both);
-                    }
+                    writer.linked.lock().unwrap().active.remove(&close.s.0);
                     true
                 }
                 _ => false,

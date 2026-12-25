@@ -343,7 +343,7 @@ pub(crate) fn cell(cx: &mut Cx, mut args: PageCell) -> Option<Control> {
                     let mut changed = job.changed.subscribe();
                     let job = job.clone();
                     let (link, id) = (cx.link.clone(), cx.id);
-                    tokio::task::spawn_local(async move {
+                    crate::serve::slow::spawn("pages.run", async move {
                         let _ = changed.changed().await;
                         let next = job.out.lock().unwrap().clone();
                         link.send(&call::PagesCell::reply(id, Ok(Some(next))));
@@ -383,12 +383,11 @@ pub(crate) fn cell(cx: &mut Cx, mut args: PageCell) -> Option<Control> {
         }
         let kernel = (notebook && matches!(args.action, CellAction::Run { .. }))
             .then(|| {
-                cx.link
-                    .notebooks
-                    .borrow_mut()
-                    .entry(key)
-                    .or_default()
-                    .sender()
+                let mut notebooks = cx.link.notebooks.borrow_mut();
+                if notebooks.len() >= 32 && !notebooks.contains_key(&key) {
+                    return Err(super::super::outbox::full());
+                }
+                notebooks.entry(key).or_default().sender()
             })
             .transpose()?;
         cx.core
@@ -450,6 +449,11 @@ impl RunningCells {
                     && job.out.lock().unwrap().state == CellState::Running
                 {
                     return Err(invalid("This cell is already running."));
+                }
+                // Bound queued notebook work, processes and unsaved failed
+                // outputs together. Never evict a running cell or its result.
+                if jobs.len() >= 128 && !jobs.contains_key(&key) {
+                    return Err(super::super::outbox::full());
                 }
                 let spec = process::prepare(&target, database.clone())?;
                 let mut initial = output(CellState::Running, String::new());

@@ -48,6 +48,7 @@ pub mod stream;
 mod sys;
 pub use sys::Tree as ProcessTree;
 mod terminal;
+pub use terminal::own_command;
 #[cfg(unix)]
 pub mod terminal_owner;
 #[cfg(unix)]

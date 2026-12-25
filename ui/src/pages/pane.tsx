@@ -299,6 +299,7 @@ export function OpenedPage({
     ...stillPieces,
     form: display.form,
     answering: !running && !openedPiece ? answering : undefined,
+    headAnswers: canAnswerWhole,
   };
 
   // Answer tally in the page head, only when the page has answerable parts.

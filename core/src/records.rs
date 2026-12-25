@@ -155,6 +155,7 @@ impl Memory {
                 }
                 for id in &rows.del {
                     self.activity.remove(id);
+                    self.waiting.remove(id);
                 }
             }
         }
@@ -210,6 +211,11 @@ impl Core {
             self.memory.waiting.remove(&session);
         }
         self.publish_session_activity(session)
+    }
+
+    /// Whether something waits to be typed once the session's agent is ready.
+    pub(crate) fn prompt_waits(&self, session: SessionId) -> bool {
+        self.memory.waiting.contains_key(&session)
     }
 
     fn publish_session_activity(&mut self, session: SessionId) -> store::Result<()> {
@@ -476,10 +482,14 @@ impl Core {
         // ones. One that fails costs the next core what this one learned,
         // and nothing else.
         let newest = self.said.clone();
-        *newest.lock().unwrap_or_else(|e| e.into_inner()) = Some(said);
-        let keep = move || {
-            let mut newest = newest.lock().unwrap_or_else(|e| e.into_inner());
-            newest.take().map(|said| keep_said(&data, &said))
+        if !newest.lock().unwrap().submit(said) {
+            return;
+        }
+        let keep = move || loop {
+            let Some(rows) = newest.lock().unwrap().next() else {
+                break;
+            };
+            let _ = keep_said(&data, &rows);
         };
         crate::calls::aside(self, keep, |_, _| {});
     }

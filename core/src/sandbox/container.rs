@@ -65,18 +65,10 @@ pub fn runtime_program(runtime: Runtime) -> &'static str {
     }
 }
 
-/// A command of `program`, a container runtime: the very one [`detect_runtime`] finds, on the PATH
-/// it was found on, since Docker's program starts helpers of its own by name. An app opened from
-/// the Dock has the system's short PATH, which holds neither: by its bare name a runtime that runs
-/// would look stopped.
+/// A command of `program`, a container runtime: the very one [`detect_runtime`] finds. By its bare
+/// name a runtime that runs would look stopped in an app opened from the Dock.
 pub fn runtime_command(program: &str) -> Command {
-    let Some(path) = crate::terminal::search_path() else {
-        return Command::new(program);
-    };
-    let found = crate::roles::shim::find(program, &path, |_, _| true);
-    let mut cmd = Command::new(found.unwrap_or_else(|| program.into()));
-    cmd.env("PATH", path);
-    cmd
+    crate::terminal::command(program)
 }
 
 /// Selects Docker when available, falling back to Podman if Docker is absent.
@@ -107,18 +99,24 @@ pub fn answers(runtime: Runtime) -> bool {
 }
 
 /// The runtime a sandbox on this computer would start on, as a window is told it: installed or
-/// not, and whether it answers. Nothing is started to ask for a runtime that is not there.
-#[derive(Clone, Copy, Debug, serde::Serialize)]
+/// not, and whether it answers. Nothing is started to ask for a runtime that is not there, and
+/// this computer's Git is asked for only beside a runtime that answers.
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct RuntimeSaid {
     pub runtime: Option<Runtime>,
     pub running: bool,
+    /// As [`align52_proto::PlaceRuntime::git`] has it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub git: Option<String>,
 }
 
 pub fn runtime_said() -> RuntimeSaid {
     let runtime = detect_runtime();
+    let running = runtime.is_some_and(answers);
     RuntimeSaid {
         runtime,
-        running: runtime.is_some_and(answers),
+        running,
+        git: running.then(crate::isolate::unfit_for_sandboxes).flatten(),
     }
 }
 

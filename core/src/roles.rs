@@ -32,6 +32,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use align52_proto::call;
@@ -57,6 +58,12 @@ pub const TOKEN: &str = "ALIGN52_TOKEN";
 /// Longest a role waits for the core before it gives up: a hook never
 /// holds up its agent.
 pub const WAIT: Duration = Duration::from_secs(5);
+
+/// How long a report of readiness its role could not make is told on by a
+/// process of its own ([`Untold`]): what Claude Code and Codex let a hook run.
+const LATER: Duration = Duration::from_secs(30);
+/// How soon that process asks a core again that did not take it.
+const AGAIN: Duration = Duration::from_millis(250);
 
 /// The largest hook payload read; a tool's whole input may be in it.
 const MAX_PAYLOAD: u64 = 16 << 20;
@@ -92,14 +99,119 @@ pub fn exit(result: Result<(), Fail>) -> ExitCode {
 /// `align52 event <kind> [TEXT] [--id ID] [--turn N] [--subagent]`.
 pub fn event(args: Vec<OsString>) -> ExitCode {
     exit(described(args).and_then(|event| {
-        let _bound = Bound::new(UNREACHABLE.into());
-        report(&mut session("event", Vec::new())?, &event)
+        let untold = Untold::default();
+        untold.keep(&event);
+        let _bound = untold.bound();
+        untold.told(session("event", Vec::new()).and_then(|mut core| report(&mut core, &event)))
     }))
+}
+
+/// A report that the agent is ready, until the core has it. An agent makes it
+/// once, and a first prompt that is typed waits for it: lost, that prompt is
+/// never typed. Where the core is too busy to answer in time, the role gives
+/// up as ever, so that its agent is not held up, and leaves the report to
+/// [`event_later`]. What the core does with it then is what it would have
+/// done at once: it types nothing before the agent's prompt stands on the
+/// screen, and ignores a report it had already.
+#[derive(Clone, Default)]
+struct Untold(Arc<Mutex<Option<SessionEvent>>>);
+
+impl Untold {
+    fn keep(&self, event: &SessionEvent) {
+        if event.event == align52_proto::Event::Ready && !event.subagent {
+            *self.lock() = Some(event.clone());
+        }
+    }
+
+    /// The bound of the role that makes the report.
+    fn bound(&self) -> Bound {
+        let untold = self.clone();
+        Bound::before(WAIT, UNREACHABLE.into(), move || untold.hand_on())
+    }
+
+    /// How the role ended: with the core's answer, or without one. A report
+    /// the core refused fails alike, and is refused once more.
+    fn told(&self, ended: Result<(), Fail>) -> Result<(), Fail> {
+        match &ended {
+            Err(Fail(UNREACHABLE | FAILED, _)) => self.hand_on(),
+            _ => *self.lock() = None,
+        }
+        ended
+    }
+
+    /// Held until the process is started: the role ends right after.
+    fn hand_on(&self) {
+        let mut untold = self.lock();
+        if let Some(event) = untold.take() {
+            let _ = tell_later(&event);
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<SessionEvent>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// What [`tell_later`] writes to [`event_later`]. The token travels here
+/// resolved, since a process that outlived its agent's hook may no longer
+/// ask for it as one of the terminal's own.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Later {
+    token: Secret,
+    event: SessionEvent,
+}
+
+/// Starts [`event_later`] for `event`, where a core runs that may yet take it.
+fn tell_later(event: &SessionEvent) -> Option<()> {
+    let (data, hello) = session_hello("event", Vec::new()).ok()?;
+    let Some(Auth::Session { token }) = hello.auth else {
+        return None;
+    };
+    if !client::held(&data) {
+        return None;
+    }
+    let mut later = std::process::Command::new(program().ok()?);
+    later
+        .arg("event-later")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    crate::sys::detach(&mut later);
+    let mut child = later.spawn().ok()?;
+    let event = event.clone();
+    serde_json::to_writer(child.stdin.take()?, &Later { token, event }).ok()
+}
+
+/// `align52 event-later`, which only [`tell_later`] starts: tells the running
+/// core the report on standard input until it has taken it, for [`LATER`] at
+/// most.
+pub fn event_later() -> ExitCode {
+    let _bound = Bound::for_duration(LATER, UNREACHABLE.into());
+    exit((|| {
+        let Later { token, event } = serde_json::from_reader(io::stdin().take(MAX_PAYLOAD))
+            .map_err(|e| Fail(MALFORMED, e.to_string()))?;
+        let data = data_folder()?;
+        loop {
+            let hello = session_as("event", token.clone(), Vec::new());
+            match client::admit_running(&data, hello) {
+                Ok(Ok(mut core)) => {
+                    if core.call::<call::SessionEvent>(&event).is_ok() {
+                        return Ok(());
+                    }
+                }
+                Ok(Err(refused)) => return session_reply(&data, Ok(Err(refused))).map(drop),
+                Err(e) if !client::held(&data) => return session_reply(&data, Err(e)).map(drop),
+                Err(_) => {}
+            }
+            std::thread::sleep(AGAIN);
+        }
+    })())
 }
 
 /// `align52 hook <agent> [ARG]...`, with the agent's payload on standard input.
 pub fn hook(args: Vec<OsString>) -> ExitCode {
-    exit((|| {
+    let untold = Untold::default();
+    exit(untold.told((|| {
         let args = words(args)?;
         let Some((agent, args)) = args.split_first() else {
             return Err(usage("hook <agent>"));
@@ -108,7 +220,7 @@ pub fn hook(args: Vec<OsString>) -> ExitCode {
             .ok_or_else(|| Fail(USAGE, format!("no agent is called {agent}")))?;
         // Its agent writes the payload and closes the pipe; one that does
         // not is bounded like everything else.
-        let _bound = Bound::new(UNREACHABLE.into());
+        let _bound = untold.bound();
         let mut payload = Vec::new();
         let read = io::stdin().take(MAX_PAYLOAD + 1).read_to_end(&mut payload);
         let malformed = |why: String| Fail(MALFORMED, format!("{} hook: {why}", agent.id()));
@@ -145,6 +257,10 @@ pub fn hook(args: Vec<OsString>) -> ExitCode {
                 writeln!(io::stdout(), "{out}").map_err(|e| Fail(FAILED, e.to_string()))?;
             }
             return Ok(());
+        }
+        let heard = agent.event(args, &payload);
+        if let Ok(Some(Heard::Event(event))) = &heard {
+            untold.keep(event);
         }
         let mut connected: Option<Client> = None;
         let event: serde_json::Value = serde_json::from_slice(&payload).unwrap_or_default();
@@ -233,7 +349,7 @@ pub fn hook(args: Vec<OsString>) -> ExitCode {
                 .take()
                 .map_or_else(|| session("hook", Vec::new()), Ok)
         };
-        match agent.event(args, &payload).map_err(malformed)? {
+        match heard.map_err(malformed)? {
             None => Ok(()),
             Some(Heard::Event(event)) => report(&mut connect()?, &event),
             Some(Heard::Read { event, files, fill }) => {
@@ -252,7 +368,7 @@ pub fn hook(args: Vec<OsString>) -> ExitCode {
                 report(&mut connect()?, &filled.unwrap_or(event))
             }
         }
-    })())
+    })()))
 }
 
 /// The end of a file an agent keeps, as text: at most [`MAX_END`] of it,
@@ -272,14 +388,32 @@ pub(crate) fn end_of(file: &Path) -> Option<String> {
     Some(whole.to_owned())
 }
 
-fn session_hello(role: &str, abilities: Vec<String>) -> Result<(PathBuf, Hello), Fail> {
-    let outside = |name| {
-        Fail(
-            OUTSIDE,
-            format!("{name} is missing. Run the command in the Align52 terminal for this task."),
-        )
-    };
+fn outside(name: &str) -> Fail {
+    Fail(
+        OUTSIDE,
+        format!("{name} is missing. Run the command in the Align52 terminal for this task."),
+    )
+}
+
+/// The folder of the core of the terminal this runs in.
+fn data_folder() -> Result<PathBuf, Fail> {
     let socket = std::env::var_os(SOCKET).ok_or_else(|| outside(SOCKET))?;
+    let folder = Path::new(&socket).parent().unwrap_or(Path::new(""));
+    Ok(folder.to_owned())
+}
+
+fn session_as(role: &str, token: Secret, abilities: Vec<String>) -> Hello {
+    Hello {
+        v: Versions(VERSION, VERSION),
+        role: Role::Cli,
+        client: format!("align52 {role}"),
+        auth: Some(Auth::Session { token }),
+        abilities,
+    }
+}
+
+fn session_hello(role: &str, abilities: Vec<String>) -> Result<(PathBuf, Hello), Fail> {
+    let data = data_folder()?;
     let token = std::env::var_os(TOKEN).ok_or_else(|| outside(TOKEN))?;
     let not_token = || {
         Fail(
@@ -291,18 +425,7 @@ fn session_hello(role: &str, abilities: Vec<String>) -> Result<(PathBuf, Hello),
     #[cfg(unix)]
     let token = crate::terminal_owner::proof::resolve(token).map_err(|_| not_token())?;
     let token: Secret = serde_json::from_value(Value::String(token)).map_err(|_| not_token())?;
-    let data = Path::new(&socket)
-        .parent()
-        .unwrap_or(Path::new(""))
-        .to_owned();
-    let hello = Hello {
-        v: Versions(VERSION, VERSION),
-        role: Role::Cli,
-        client: format!("align52 {role}"),
-        auth: Some(Auth::Session { token }),
-        abilities,
-    };
-    Ok((data, hello))
+    Ok((data, session_as(role, token, abilities)))
 }
 
 fn session_reply(
@@ -524,9 +647,15 @@ impl Bound {
     }
 
     pub fn for_duration(limit: Duration, code: i32) -> Bound {
+        Self::before(limit, code, || {})
+    }
+
+    /// Does `last` before it ends the process.
+    fn before(limit: Duration, code: i32, last: impl FnOnce() + Send + 'static) -> Bound {
         let (armed, disarmed) = mpsc::channel::<()>();
         std::thread::spawn(move || {
             if disarmed.recv_timeout(limit) == Err(RecvTimeoutError::Timeout) {
+                last();
                 let secs = limit.as_secs();
                 let _ = writeln!(
                     io::stderr(),

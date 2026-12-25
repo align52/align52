@@ -108,6 +108,7 @@ fn main() -> ExitCode {
         #[cfg(feature = "fixtures")]
         Some("fixture-terminal") => align52_core::fixture_terminal(args),
         Some("event") => return roles::event(args.collect()),
+        Some("event-later") => return roles::event_later(),
         Some("hook") => return roles::hook(args.collect()),
         Some(role @ ("show" | "chosen" | "built" | "read" | "still-true" | "bin" | "note")) => {
             return roles::pages::run(role, args.collect());

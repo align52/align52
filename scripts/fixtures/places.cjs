@@ -111,12 +111,12 @@ function host({ local, dev, bench, ubuntu, sandbox, group, lost }, config) {
     if (name === 'host.environment_place_sandbox' && !args.start) window.__placesFixture.asked.push(args.target);
     // As the host: whether the runtime is there, and whether it answers (`stopped`). One that does not answer says
     // nothing about the sign-ins agents keep in it.
-    if (name === 'host.sandbox_runtime') return {runtime:config.runtime ?? null, running:!!config.runtime && !config.stopped};
+    if (name === 'host.sandbox_runtime') return {runtime:config.runtime ?? null, running:!!config.runtime && !config.stopped, git:config.git};
     if (name === 'host.sandbox_signins') return {kept:config.stopped ? null : (config.kept ?? []).map(agent => ({agent,name:agent,runtime:'docker'}))};
     if (name === 'host.environment_shared') return policy = args.set ?? policy;
     if (name === 'host.environment_place_sandbox') {
       if (args.target === ubuntu || config.noDocker) return {runtime:null, running:false};
-      if (!args.start) return {runtime:'docker', running:!config.dockerStopped};
+      if (!args.start) return {runtime:'docker', running:!config.dockerStopped, git:config.farGit};
       window.__placesFixture.created=args;
       window.__placesFixture.sandboxes.push({...args,network:policy.sandbox_network});
       const target = crypto.randomUUID(), project_id = crypto.randomUUID();

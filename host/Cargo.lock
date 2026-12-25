@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "align52-core"
-version = "4.1.0"
+version = "4.1.1"
 dependencies = [
  "align52-proto",
  "cap-fs-ext",
@@ -49,7 +49,7 @@ dependencies = [
 
 [[package]]
 name = "align52-host"
-version = "4.1.0"
+version = "4.1.1"
 dependencies = [
  "align52-core",
  "align52-proto",
@@ -88,7 +88,7 @@ dependencies = [
 
 [[package]]
 name = "align52-proto"
-version = "4.1.0"
+version = "4.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -97,7 +97,7 @@ dependencies = [
 
 [[package]]
 name = "align52-test-folder"
-version = "4.1.0"
+version = "4.1.1"
 dependencies = [
  "ctrlc",
  "tempfile",

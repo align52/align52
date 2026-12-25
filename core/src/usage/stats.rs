@@ -118,9 +118,10 @@ impl Facts {
 }
 
 /// Where the statistics stand.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct Stats {
-    facts: HashMap<ProjectId, Facts>,
+    facts: HashMap<ProjectId, std::sync::Arc<Facts>>,
+    gathered: Option<u64>,
     running: bool,
     again: bool,
     /// When each live session of Align52's entered its state, as this
@@ -140,7 +141,7 @@ pub(crate) fn touched(core: &mut Core) {
         return;
     }
     let me = core.me.clone();
-    tokio::task::spawn_local(async move {
+    crate::serve::slow::spawn("usage.changed", async move {
         let Some(core) = me.upgrade() else { return };
         let mut core = core.borrow_mut();
         core.usage.stats.touch = false;
@@ -242,6 +243,8 @@ pub(crate) fn gather(core: &mut Core) {
     }) else {
         return;
     };
+    let open: HashSet<_> = projects.iter().map(|p| p.id).collect();
+    core.usage.stats.facts.retain(|id, _| open.contains(id));
     core.usage.stats.running = true;
     let now = core.seams.now().get();
     let jobs: Vec<_> = (projects.into_iter().zip(heads))
@@ -278,10 +281,11 @@ pub(crate) fn gather(core: &mut Core) {
                         .map_err(effects::stored)
                     });
                 }
-                let old = core.usage.stats.facts.insert(id, facts);
+                let old = core.usage.stats.facts.insert(id, facts.into());
                 any |= old.is_none_or(|old| old.print() != core.usage.stats.facts[&id].print());
             }
             core.usage.stats.running = false;
+            core.usage.stats.gathered = Some(now.get());
             if any && core.usage.stats.asked {
                 changed(core);
             }
@@ -363,7 +367,7 @@ fn gathered(root: &Path, head: Option<String>, now: u64) -> (Facts, Git) {
 }
 
 fn run_git(root: &Path, args: &[&str]) -> Result<std::process::Output, String> {
-    let mut cmd = std::process::Command::new("git");
+    let mut cmd = crate::terminal::command("git");
     cmd.arg("-C")
         .arg(root)
         .args(args)
@@ -734,19 +738,29 @@ pub(crate) struct Found {
     pub project: Option<ProjectUsage>,
 }
 
+pub(super) fn snapshot(core: &mut Core, project: Option<ProjectId>) -> Stats {
+    core.usage.stats.asked = true;
+    if let Some(p) = project {
+        fresh(core, p);
+    } else if !core.usage.stats.running
+        && core.usage.stats.gathered.is_none_or(|at| {
+            core.seams.now().get().saturating_sub(at) >= KEEP_UP.as_millis() as u64
+        })
+    {
+        // Refresh on demand instead of opening every idle checkout on a timer.
+        gather(core);
+    }
+    core.usage.stats.clone()
+}
+
 pub(crate) fn read(
-    core: &mut Core,
+    stats: &Stats,
+    tx: &crate::store::Tx,
     r: Read,
     instrument: &mut UsageInstrument,
-) -> Result<Found, Error> {
-    core.usage.stats.asked = true;
-    if let Some(p) = r.project {
-        fresh(core, p);
-    }
-
-    let stats = &core.usage.stats;
+) -> crate::store::Result<Found> {
     let empty = Facts::default();
-    let facts = |p: &ProjectId| stats.facts.get(p).unwrap_or(&empty);
+    let facts = |p: &ProjectId| stats.facts.get(p).map_or(&empty, |f| f.as_ref());
     let mut writes: Vec<(ProjectId, &Facts, Write)> = vec![];
     for (p, f) in &stats.facts {
         if r.project.is_none_or(|asked| asked == *p) {
@@ -757,7 +771,7 @@ pub(crate) fn read(
                         (r.period.0 <= w.when && w.when < r.period.1)
                             || (r.day.0 <= w.when && w.when < r.day.1)
                     })
-                    .map(|w| (*p, f, w.clone())),
+                    .map(|w| (*p, f.as_ref(), w.clone())),
             );
         }
     }
@@ -781,9 +795,7 @@ pub(crate) fn read(
     }
     writes.sort_by_key(|(_, _, w)| w.when);
     let (wholes, of_row) = wholes(r.turns);
-    let tx = core.store.begin().map_err(effects::stored)?;
-    let stored = effects::stored;
-    let joined = join(&tx, &wholes, r.sessions, &writes).map_err(stored)?;
+    let joined = join(tx, &wholes, r.sessions, &writes)?;
     let mut by_turn: HashMap<usize, Vec<TurnWrite>> = HashMap::new();
     for ((_, f, w), j) in writes.iter().zip(&joined) {
         if let Some((i, by)) = j {
@@ -808,10 +820,10 @@ pub(crate) fn read(
 
     // Waits on the day, on the agent's own session.
     let mut waits: HashMap<(String, String), Vec<UsageWait>> = HashMap::new();
-    for w in tx.usage_waits(r.day.0, r.day.1).map_err(stored)? {
+    for w in tx.usage_waits(r.day.0, r.day.1)? {
         let own = match (&w.agent_session, w.session) {
             (Some(own), _) => Some(own.clone()),
-            (None, Some(id)) => tx.session(id).map_err(stored)?.and_then(|s| s.resume),
+            (None, Some(id)) => tx.session(id)?.and_then(|s| s.resume),
             _ => None,
         };
         if let Some(own) = own {
@@ -827,7 +839,7 @@ pub(crate) fn read(
     let mut workers = HashSet::new();
     let mut seen = HashSet::new();
     let terminals = (r.sessions.values().filter_map(|s| s.terminal)).collect::<Vec<_>>();
-    let live = match tx.live(Collection::Sessions).map_err(stored)? {
+    let live = match tx.live(Collection::Sessions)? {
         Some(Set::Sessions(rows)) => rows.put,
         _ => vec![],
     };
@@ -837,12 +849,10 @@ pub(crate) fn read(
     {
         if seen.insert(t)
             && tx
-                .terminal_session(t)
-                .map_err(stored)?
+                .terminal_session(t)?
                 .and_then(|s| s.thought_id)
                 .map(|id| tx.thought(id))
-                .transpose()
-                .map_err(stored)?
+                .transpose()?
                 .flatten()
                 .is_some_and(|thought| thought.workdir.is_some())
         {
@@ -851,10 +861,8 @@ pub(crate) fn read(
     }
 
     // Now: every live session of Align52's.
-    let open = tx.open_questions().map_err(stored)?;
-    let open_waits = tx
-        .usage_waits(r.now.get(), i64::MAX as u64)
-        .map_err(stored)?;
+    let open = tx.open_questions()?;
+    let open_waits = tx.usage_waits(r.now.get(), i64::MAX as u64)?;
     let mut now = vec![];
     for s in live.iter().filter(|s| s.state != SessionState::Ended) {
         let waiting =
@@ -866,7 +874,7 @@ pub(crate) fn read(
             _ => NowState::Prompt,
         };
         let usage = match &s.resume {
-            Some(own) => tx.usage_session(&s.agent, own).map_err(stored)?,
+            Some(own) => tx.usage_session(&s.agent, own)?,
             None => s.terminal_id.and_then(|tid| {
                 r.sessions
                     .values()
@@ -879,7 +887,7 @@ pub(crate) fn read(
             .as_deref()
             .or_else(|| usage.as_ref().map(|u| u.session.as_str()));
         let mut session_turns = match own_id {
-            Some(own) => tx.usage_session_turns(&s.agent, own).map_err(stored)?,
+            Some(own) => tx.usage_session_turns(&s.agent, own)?,
             None => vec![],
         };
         let any_excluded = session_turns
@@ -977,8 +985,7 @@ pub(crate) fn read(
     let ids = match r.project {
         Some(id) => vec![id],
         None => tx
-            .projects()
-            .map_err(stored)?
+            .projects()?
             .into_iter()
             .map(|p| p.id)
             .chain(projects.iter().filter_map(|s| s.project))
@@ -992,9 +999,11 @@ pub(crate) fn read(
         .iter()
         .filter(|(_, _, w)| w.page && in_period(w.when))
         .count() as u32;
+    let files = tx.usage_follows()?;
     for id in ids {
         let details = project_view(
-            &tx,
+            tx,
+            &files,
             id,
             facts(&id),
             &r,
@@ -1038,6 +1047,7 @@ pub(crate) fn read(
 #[allow(clippy::too_many_arguments)]
 fn project_view(
     tx: &crate::store::Tx,
+    files: &HashMap<String, Follow>,
     p: ProjectId,
     f: &Facts,
     r: &Read,
@@ -1048,8 +1058,7 @@ fn project_view(
     workers: &HashSet<TerminalId>,
     areas: &mut BTreeMap<Option<String>, align52_proto::UsageArea>,
     #[cfg(feature = "fixtures")] fixture_commits: &[align52_proto::FixtureCommit],
-) -> Result<ProjectUsage, Error> {
-    let stored = effects::stored;
+) -> crate::store::Result<ProjectUsage> {
     let (from, to) = r.period;
     let in_period = |t: u64| from <= t && t < to;
     let mine = |agent: &str, session: &str| {
@@ -1189,7 +1198,7 @@ fn project_view(
     let mut lines: BTreeMap<LineKey, UsageLines> = BTreeMap::new();
     let mut counted: HashMap<LineKey, HashSet<usize>> = HashMap::new();
     #[allow(unused_mut)]
-    let mut commits = tx.usage_commits(p, from, to).map_err(stored)?;
+    let mut commits = tx.usage_commits(p, from, to)?;
     #[cfg(feature = "fixtures")]
     commits.extend(
         (fixture_commits.iter())
@@ -1324,7 +1333,6 @@ fn project_view(
             e.main.add(&row.tokens);
         }
     }
-    let files = tx.usage_follows().map_err(stored)?;
     for file in files.values() {
         let Some(session) = &file.session else {
             continue;
@@ -1361,7 +1369,7 @@ fn project_view(
     let more_sessions = sessions.len().saturating_sub(SPENT) as u32;
     sessions.truncate(SPENT);
 
-    let lines_read = tx.usage_commits_read(p).map_err(stored)?;
+    let lines_read = tx.usage_commits_read(p)?;
     let (lines_known, lines_note) = match &f.no_lines {
         Some(why) => (Known::Unknown, Some(why.clone())),
         None if lines_read.is_none() && f.read == 0 => (

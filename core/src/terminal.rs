@@ -123,7 +123,7 @@ impl Kills {
             id
         };
         let kills = self.clone();
-        tokio::task::spawn_local(async move {
+        crate::serve::slow::spawn("terminal.kill", async move {
             tokio::time::sleep_until(at).await;
             let due = kills.0.borrow_mut().due.remove(&id);
             if let Some((_, doomed)) = due {
@@ -466,7 +466,7 @@ pub fn spawn_with(
         pending_command: None,
     };
     terminals.live.insert(t.id, live);
-    tokio::task::spawn_local(run(core.me.clone(), t.id, reports));
+    crate::serve::slow::spawn("terminal.report", run(core.me.clone(), t.id, reports));
     core.events.notify_one();
     schedule_relaunch(core);
     Ok(())
@@ -660,7 +660,7 @@ fn shell_after(core: &mut Core, id: TerminalId) -> bool {
     if written.is_err() {
         stop(core, id);
     }
-    tokio::task::spawn_local(run(core.me.clone(), id, reports));
+    crate::serve::slow::spawn("terminal.report", run(core.me.clone(), id, reports));
     core.events.notify_one();
     schedule_relaunch(core);
     true
@@ -694,7 +694,10 @@ async fn run(core: Weak<RefCell<Core>>, id: TerminalId, mut reports: mpsc::Recei
             {
                 let typed = format!("{cmd}\r");
                 let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-                let _ = live.term.borrow_mut().type_text(typed.as_bytes(), cancel);
+                let _ = live
+                    .term
+                    .borrow_mut()
+                    .type_text(typed.as_bytes(), cancel, None);
             }
             continue;
         }
@@ -702,23 +705,25 @@ async fn run(core: Weak<RefCell<Core>>, id: TerminalId, mut reports: mpsc::Recei
             unreachable!()
         };
         let exit = match report {
-            Some(Report::Output(bytes)) => {
+            Some(Report::Output { bytes, from }) => {
                 if let Some(project) = live.project
                     && live.exited.is_none()
                 {
                     live.detector.output(&bytes, &weak, project);
                 }
                 live.term.borrow_mut().push(&bytes);
-                let mut release = None;
+                live.process.drew(bytes.len());
                 let mut shown = None;
                 if let Some(watch) = &mut live.watch {
                     let before = watch.dialog;
-                    watch.draw(&bytes);
+                    watch.draw(&bytes, from);
+                    live.process.show(watch.stands());
                     if before != watch.dialog {
                         shown = watch.dialog;
                     }
-                    if watch.hook_can_release {
-                        release = watch.ready.take();
+                    if shown.is_some() && watch.released.is_some() {
+                        watch.asked += 1;
+                        watch.asks = true;
                     }
                 }
                 if live.pending_command.is_some() && !live.stopping && live.exited.is_none() {
@@ -730,13 +735,16 @@ async fn run(core: Weak<RefCell<Core>>, id: TerminalId, mut reports: mpsc::Recei
                 if let Some(prompt) = shown {
                     effects::shown(&mut core, id, prompt);
                 }
-                if let Some(report) = release {
-                    let _ = effects::startup_ready(&mut core, report);
-                }
+                look(&mut core, id);
                 continue;
             }
-            Some(Report::Wrote(whole)) => {
-                live.term.borrow_mut().wrote(whole);
+            Some(Report::Wrote { how, prompt }) => {
+                // What waited for the agent's prompt stands in it: the screen
+                // need not be watched any longer.
+                if prompt && how != process::Wrote::Overtaken {
+                    live.watch = None;
+                }
+                live.term.borrow_mut().wrote(how);
                 continue;
             }
             Some(Report::Unwritable(why)) => {
@@ -872,27 +880,131 @@ pub fn watch(
     }
 }
 
-pub(crate) fn watching(core: &Core, id: TerminalId) -> bool {
-    core.terminals
-        .live
-        .get(&id)
-        .and_then(|l| l.watch.as_ref())
-        .is_some()
+/// Whether text may go into the prompt of a terminal's agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Prompt {
+    /// The agent is past its start: nothing of its screen is read.
+    Unwatched,
+    /// It stands on the screen, and nothing the agent has written covers it.
+    Stands(startup::Sure),
+    /// The agent is not ready, asks something, or has written more than its
+    /// screen shows yet.
+    Covered,
 }
 
-pub(crate) fn defer_ready(core: &mut Core, report: &state::Report) -> bool {
-    if let Some(watch) = core
-        .terminals
-        .live
-        .get_mut(&report.terminal)
-        .and_then(|l| l.watch.as_mut())
-        && watch.session == report.session
-        && !watch.hook_can_release
-    {
-        watch.ready = Some(report.clone());
-        return true;
+impl Live {
+    fn prompt(&self) -> Prompt {
+        let Some(watch) = &self.watch else {
+            return Prompt::Unwatched;
+        };
+        (watch.sure(&self.process)).map_or(Prompt::Covered, Prompt::Stands)
     }
-    false
+}
+
+/// The prompt of an agent whose report that it is ready was let through.
+/// Where it is covered, [`shims.changed`](crate::shim::Shims) tells when to
+/// ask again.
+pub(crate) fn prompt(core: &mut Core, id: TerminalId) -> Prompt {
+    let Some(live) = core.terminals.live.get(&id) else {
+        return Prompt::Unwatched;
+    };
+    if live.watch.as_ref().is_some_and(|w| w.released.is_none()) {
+        return Prompt::Covered;
+    }
+    let prompt = live.prompt();
+    if prompt == Prompt::Covered {
+        look_again(core, id);
+    }
+    prompt
+}
+
+/// Holds back an agent's report that it is ready unless its prompt stands on
+/// a screen that shows everything the agent had written when it came: what is
+/// still on its way through the terminal may be a question.
+pub(crate) fn defer_ready(core: &mut Core, report: &state::Report) -> bool {
+    let id = report.terminal;
+    let Some(live) = core.terminals.live.get_mut(&id) else {
+        return false;
+    };
+    let Some(watch) = live.watch.as_mut().filter(|w| w.session == report.session) else {
+        return false;
+    };
+    watch.reported();
+    if matches!(live.prompt(), Prompt::Stands(_)) {
+        return false;
+    }
+    if let Some(watch) = &mut live.watch {
+        watch.ready = Some(report.clone());
+    }
+    look_again(core, id);
+    true
+}
+
+/// An agent's report that it is ready was let through. While something waits
+/// to be typed, or once it did, the screen is watched on until that is
+/// written: the agent may still open a question over its prompt.
+pub(crate) fn released(core: &mut Core, report: &state::Report, waits: bool) {
+    let Some(live) = core.terminals.live.get_mut(&report.terminal) else {
+        return;
+    };
+    match &mut live.watch {
+        Some(watch) if waits || watch.released.is_some() => watch.released = Some(report.clone()),
+        watch => *watch = None,
+    }
+}
+
+/// Judges the screen of an agent that starts: lets a report through that was
+/// held back, and tells what waits for the prompt that it stands.
+fn look(core: &mut Core, id: TerminalId) {
+    let Some(live) = core.terminals.live.get_mut(&id) else {
+        return;
+    };
+    let waits = |w: &startup::Startup| w.ready.is_some() || w.released.is_some();
+    if !live.watch.as_ref().is_some_and(waits) {
+        return;
+    }
+    if live.prompt() == Prompt::Covered {
+        return look_again(core, id);
+    }
+    let Some(watch) = &mut live.watch else { return };
+    let ready = watch.ready.take().or_else(|| {
+        // A dialog that came up after the report closes as one before it does.
+        let again = std::mem::take(&mut watch.asks).then(|| watch.released.clone());
+        again.flatten().map(|report| state::Report {
+            id: format!("{} after {}", report.id, watch.asked),
+            ..report
+        })
+    });
+    if let Some(report) = ready {
+        let _ = effects::startup_ready(core, report);
+    }
+    core.shims.changed.send_replace(());
+}
+
+/// [`look`]s once more shortly, where the prompt is on the screen and only
+/// not everything is seen yet. More output has it judged at once; this is for
+/// what no output ends: the rest a screen needs on Windows, a frame left open.
+fn look_again(core: &mut Core, id: TerminalId) {
+    const SOON: Duration = Duration::from_millis(25);
+    let live = core.terminals.live.get_mut(&id);
+    let Some(watch) = live.and_then(|l| l.watch.as_mut()) else {
+        return;
+    };
+    if !watch.hook_can_release || std::mem::replace(&mut watch.looking, true) {
+        return;
+    }
+    let me = core.me.clone();
+    crate::serve::slow::spawn("terminal.ready", async move {
+        tokio::time::sleep(SOON).await;
+        let Some(core) = me.upgrade() else { return };
+        let mut core = core.borrow_mut();
+        if let Some(live) = core.terminals.live.get_mut(&id)
+            && let Some(watch) = &mut live.watch
+        {
+            watch.looking = false;
+            look(&mut core, id);
+        }
+    });
 }
 
 pub fn unwatch(core: &mut Core, id: TerminalId) {
@@ -913,6 +1025,33 @@ pub(crate) fn search_path() -> Option<std::ffi::OsString> {
         Some(vars) => login::path(vars, None, None),
         None => process::path(None, None),
     })
+}
+
+/// A command of `program` as a terminal finds it, on the PATH it was found on, since what it starts
+/// in turn is looked for by name as well: Docker's helpers, the filters of a Git repository. An app
+/// opened from the Dock has the system's short PATH, which holds neither.
+pub(crate) fn command(program: &str) -> std::process::Command {
+    let Some(path) = search_path() else {
+        return std::process::Command::new(program);
+    };
+    let found = crate::roles::shim::find(program, &path, |_, _| true);
+    let mut cmd = std::process::Command::new(found.unwrap_or_else(|| program.into()));
+    cmd.env("PATH", path);
+    cmd
+}
+
+/// [`command`] for a program that stays the one of this process's own PATH, while what it starts by
+/// name is found as in a terminal: the system's SSH client reads the person's configuration, which
+/// another build of it may refuse, and that configuration may name a helper (a `ProxyCommand`).
+pub fn own_command(program: &str) -> std::process::Command {
+    let own = std::env::var_os("PATH")
+        .and_then(|path| crate::roles::shim::find(program, &path, |_, _| true));
+    let (Some(own), Some(path)) = (own, search_path()) else {
+        return std::process::Command::new(program);
+    };
+    let mut cmd = std::process::Command::new(own);
+    cmd.env("PATH", path);
+    cmd
 }
 
 /// The person's home folder, where a terminal with no project starts.
@@ -955,12 +1094,14 @@ pub fn foreground_is(core: &Core, id: TerminalId, pid: Option<u32>) -> bool {
 /// launcher types a follow-up (design §7), and says once the input thread
 /// has written it, or why it did not. `None`, with nothing typed, when its
 /// child has exited or is being stopped; `Some(Err)` when the terminal
-/// takes no input.
+/// takes no input. `prompt`: it is for one that stands on the screen
+/// ([`Prompt::Stands`]), and is written only while that still does.
 pub fn paste(
     core: &mut Core,
     id: TerminalId,
     text: &str,
     bracketed: bool,
+    prompt: Option<startup::Sure>,
 ) -> Option<Result<Typing, String>> {
     const PASTE: (&str, &str) = ("\x1b[200~", "\x1b[201~");
     let live = core.terminals.live.get(&id)?;
@@ -973,11 +1114,14 @@ pub fn paste(
     } else {
         text + "\r"
     };
+    if prompt.is_some() {
+        live.process.show(true);
+    }
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let done = live
         .term
         .borrow_mut()
-        .type_text(typed.as_bytes(), cancel.clone());
+        .type_text(typed.as_bytes(), cancel.clone(), prompt);
     Some(done.map(|done| Typing { done, cancel }))
 }
 
@@ -1260,7 +1404,7 @@ pub(crate) fn schedule_relaunch(core: &mut Core) {
         handle.abort();
     }
     let weak = core.me.clone();
-    let handle = tokio::task::spawn_local(async move {
+    let handle = crate::serve::slow::spawn("terminal.relaunch", async move {
         let Some(me) = weak.upgrade() else { return };
         let mut core = me.borrow_mut();
         core.terminals.relaunch_task = None;
@@ -1286,7 +1430,7 @@ fn schedule_relaunch_delayed(core: &mut Core) {
         handle.abort();
     }
     let weak = core.me.clone();
-    let handle = tokio::task::spawn_local(async move {
+    let handle = crate::serve::slow::spawn("terminal.relaunch", async move {
         tokio::time::sleep(RELAUNCH_RESIZE_COALESCE).await;
         let Some(me) = weak.upgrade() else { return };
         let mut core = me.borrow_mut();
@@ -1825,7 +1969,7 @@ fn start_shell_with_resume(
         pending_command: cmd,
     };
     core.terminals.live.insert(t.id, live);
-    tokio::task::spawn_local(run(core.me.clone(), t.id, reports));
+    crate::serve::slow::spawn("terminal.report", run(core.me.clone(), t.id, reports));
     core.events.notify_one();
     Ok(t.id)
 }

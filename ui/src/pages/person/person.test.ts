@@ -16,7 +16,9 @@ import {
 } from './give.ts';
 import { resolveSketchAddress } from './names.ts';
 import type { BoardNote, BoardPage } from '../../../../core/proto/protocol.ts';
-import { computeRemarkEditorPlacement, piecesForStill, pieceAtPoint, resolvePieceName, truncateAtWord } from './piece.ts';
+import {
+  computeRemarkEditorPlacement, coveredControls, piecesForStill, pieceAtPoint, placeCorners, resolvePieceName, truncateAtWord,
+} from './piece.ts';
 import { saveDrawing, saveSketchPage, UPLOAD_CHUNK, type PagesCaller } from './store.ts';
 import { parseHTML } from 'linkedom';
 import { promptTarget } from './workspace-bridge.ts';
@@ -352,7 +354,7 @@ test('remark editor stays inside compact and tall rows and snaps tiny rows to wh
   const host = { width: 928, height: 700 };
 
   assert.deepEqual(computeRemarkEditorPlacement(row1, [row2, tall], host), { mode: 'rail' });
-  assert.deepEqual(computeRemarkEditorPlacement(tall, [row1, row2], host), { mode: 'bottom' });
+  assert.deepEqual(computeRemarkEditorPlacement(tall, [row1, row2], host), { mode: 'corner' });
 
   // Tiny row (24px tall) followed by a 28px sibling row: snaps down to cover the whole second row (top 60 -> bottom 112), never slicing it.
   const tiny1 = { left: 24, top: 60, width: 880, height: 24 };
@@ -369,4 +371,40 @@ test('remark editor stays inside compact and tall rows and snaps tiny rows to wh
     mode: 'snap',
     rect: { left: 24, top: 84, width: 880, height: 56 },
   });
+});
+
+test('keys of a tall part stand in the top right corner of what can be seen of it', () => {
+  const field = { left: 0, top: 0, width: 900, height: 600 };
+  const box = (piece: string, left: number, top: number, width: number, height: number) =>
+    ({ piece, fullName: 'site/page/' + piece, rect: { left, top, width, height } });
+  const place = (boxes: ReturnType<typeof box>[], carries: string[] = [], pointed: string[] = []) =>
+    placeCorners(boxes, field, (p) => carries.includes(p), (p) => pointed.includes(p));
+
+  // A row has no corner. A tall part keeps the inset of a row, and the space to its right stays free.
+  const one = place([box('row', 24, 20, 800, 64), box('tall', 24, 100, 800, 400)]);
+  assert.equal(one.has('row'), false);
+  assert.deepEqual(one.get('tall'), { left: -16, width: 884, down: 8, beside: 76, room: 784, unseen: false });
+
+  // Scrolled: the line stays at the top of the visible piece. Out of sight it is told so.
+  assert.equal(place([box('tall', 24, -300, 800, 700)]).get('tall')!.down, 308);
+  assert.equal(place([box('tall', 24, -500, 800, 400)]).get('tall')!.unseen, true);
+  // Wider than the window: the right end of what is seen counts.
+  assert.equal(place([box('wide', -200, 0, 1500, 400)]).get('wide')!.beside, 0);
+
+  // A tall part inside another steps down a line once the outer one carries something, and not before.
+  const nested = [box('outer', 0, 40, 800, 500), box('inner', 16, 40, 768, 400)];
+  assert.equal(place(nested).get('inner')!.down, 8);
+  assert.equal(place(nested, ['outer']).get('inner')!.down, 40);
+  assert.equal(place(nested, ['outer']).get('outer')!.down, 8);
+  assert.deepEqual(place(nested, ['outer'], ['inner']), place(nested, ['outer']), 'pointing at a part moves nothing');
+
+  // Around flat rows the outer part takes the free space below the keys of the first row.
+  const list = [box('list', 0, 40, 800, 192), box('a', 0, 40, 800, 64), box('b', 0, 104, 800, 64), box('c', 0, 168, 800, 64)];
+  assert.equal(place(list, ['list']).get('list')!.down, 8);
+  assert.equal(place(list, ['a', 'b', 'c']).get('list')!.down, 48);
+});
+
+test('of controls that would cover one another the first keep standing', () => {
+  const at = (left: number, top: number) => ({ left, top, width: 90, height: 28 });
+  assert.deepEqual([...coveredControls([[at(0, 0)], [at(100, 0), at(200, 0)], [at(150, 10)], [], [at(150, 40)]])], [2]);
 });

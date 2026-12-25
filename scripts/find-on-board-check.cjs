@@ -606,6 +606,35 @@ async function run() {
       const restoredFocusKey = await page.evaluate(() => document.activeElement?.closest('[data-board-key]')?.dataset.boardKey);
       eq(restoredFocusKey, 'app/sidebar-head', 'Escape closes search and restores focus to prior card');
 
+      // Whoever goes on in the frame in which the search closes keeps the focus there: by the keyboard, and by the click
+      // that closes it.
+      const held = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() =>
+        done(document.activeElement?.closest('[data-board-key]')?.dataset.boardKey ?? document.activeElement?.className)))));
+      const others = await page.locator('[data-board-key] > .kit-tile').evaluateAll((tiles) => tiles.filter((tile) => {
+        const r = tile.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + 12;
+        return tile.contains(document.elementFromPoint(x, y));
+      }).map((tile) => tile.parentElement.dataset.boardKey));
+      const other = others.find((name) => name !== 'app/sidebar-head');
+      ok(other, 'another card is in sight');
+      const card = page.locator(`[data-board-key="${other}"] > .kit-tile`);
+      await page.keyboard.press('/');
+      await page.locator('.pb-find input').waitFor();
+      await card.evaluate((tile) => {
+        document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        tile.focus();
+      });
+      await page.locator('.pb-find').waitFor({ state: 'detached' });
+      eq(await held(), other, 'the search that closes takes no focus from the card a person moved on to');
+      await page.locator('[data-board-key="app/sidebar-head"] > .kit-tile').focus();
+      await page.keyboard.press('/');
+      await page.locator('.pb-find input').waitFor();
+      const at = await card.boundingBox();
+      await page.mouse.click(at.x + at.width / 2, at.y + 12);
+      await page.locator('.pb-find').waitFor({ state: 'detached' });
+      eq(await held(), other, 'the card whose click closed the search keeps the focus');
+      await page.keyboard.press('Escape');
+      await page.locator('[data-board-key="app/sidebar-head"] > .kit-tile').focus();
+
       // ─────────────────────────────────────────────────────────────────────────
       // 3. Matches & order: name, title, area, maker, note text (page + project),
       //    binned page folded last, no hit + Clear search

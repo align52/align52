@@ -2,6 +2,11 @@
 use align52_proto::{PageHook, PageHookAnswer};
 use serde_json::{Value, json};
 
+// The existing PageShellEnd wire shape carries just a call ID. Reserve
+// a leading NUL (not an agent ID) for "close without searching". Older
+// services ignore such ends, and normal call IDs stay wire-compatible.
+pub(crate) const CANCELLED: char = '\0';
+
 pub(crate) fn boundary(agent: &str, p: &Value) -> Option<PageHook> {
     if p["agent_id"].is_string()
         || p["parent_tool_call_id"].is_string()
@@ -19,7 +24,9 @@ pub(crate) fn boundary(agent: &str, p: &Value) -> Option<PageHook> {
         | ("agy", "PreInvocation")
         | ("pi", "before_agent_start")
         | ("opencode", "session.execution.started") => Some(PageHook::PageBegin),
-        ("claude", "StopFailure") => Some(PageHook::PageEnd { quiet: true }),
+        ("claude", "StopFailure") | ("codex", "Interrupt") => {
+            Some(PageHook::PageEnd { quiet: true })
+        }
         ("claude" | "codex", "Stop")
         | ("agy", "Stop")
         | ("pi", "agent_before_settle")
@@ -47,16 +54,19 @@ pub(crate) fn boundary(agent: &str, p: &Value) -> Option<PageHook> {
         ("agy" | "claude" | "codex", "PreToolUse")
         | ("opencode", "tool.started")
         | ("pi", "tool_call")
+        | ("claude", "PostToolUseFailure" | "PermissionDenied")
         | ("agy", "PostToolUse")
-        | ("opencode", "tool.completed")
+        | ("opencode", "tool.completed" | "tool.failed" | "tool.interrupted")
         | ("pi", "tool_result")
         | ("claude" | "codex", "PostToolUse") => {
-            if p["isError"] == true
+            let failed = matches!(
+                event,
+                "PostToolUseFailure" | "PermissionDenied" | "tool.failed" | "tool.interrupted"
+            ) || p["isError"] == true
+                || p["is_interrupt"] == true
                 || p["tool_response"]["is_error"] == true
-                || p["error"].as_str().is_some_and(|s| !s.is_empty())
-            {
-                return None;
-            }
+                || p["tool_response"]["interrupted"] == true
+                || p["error"].as_str().is_some_and(|s| !s.is_empty());
             let (tool, input) = match agent {
                 "agy" => (&p["toolCall"]["name"], &p["toolCall"]["args"]),
                 "pi" | "opencode" => (&p["tool"], &p["input"]),
@@ -64,6 +74,7 @@ pub(crate) fn boundary(agent: &str, p: &Value) -> Option<PageHook> {
             };
             let tool = tool.as_str()?;
             let before = matches!(event, "PreToolUse" | "tool.started" | "tool_call");
+            // Close the call before filtering unsuccessful edit receipts.
             if matches!(
                 tool,
                 "Bash" | "bash" | "exec_command" | "shell" | "run_command" | "run_shell_command"
@@ -74,13 +85,20 @@ pub(crate) fn boundary(agent: &str, p: &Value) -> Option<PageHook> {
                     .or(p["toolCall"]["id"].as_str())
                     .unwrap_or("shell")
                     .to_owned();
+                if call.starts_with(CANCELLED) {
+                    return None;
+                }
                 return Some(if before {
                     PageHook::PageShellBegin { call }
+                } else if failed {
+                    PageHook::PageShellEnd {
+                        call: format!("{CANCELLED}{call}"),
+                    }
                 } else {
                     PageHook::PageShellEnd { call }
                 });
             }
-            if before {
+            if before || failed {
                 return None;
             }
             let cwd = p["cwd"].as_str().map(std::path::PathBuf::from);
@@ -110,4 +128,56 @@ pub(crate) fn output(agent: &str, hook: &PageHook, answer: PageHookAnswer) -> Op
         "pi" | "opencode" => json!({"context":text}),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn unsuccessful_shells_close_the_call_but_failed_edits_never_count() {
+        for (agent, event) in [
+            (
+                "claude",
+                json!({"hook_event_name":"PostToolUseFailure","tool_name":"Bash","tool_use_id":"c","error":"Exit code 1","is_interrupt":true}),
+            ),
+            (
+                "claude",
+                json!({"hook_event_name":"PermissionDenied","tool_name":"Bash","tool_use_id":"c"}),
+            ),
+            (
+                "codex",
+                json!({"hook_event_name":"PostToolUse","tool_name":"Bash","tool_use_id":"c","tool_response":"exit code 1"}),
+            ),
+            (
+                "agy",
+                json!({"hookEventName":"PostToolUse","toolCall":{"name":"run_command","id":"c"},"error":"denied"}),
+            ),
+            (
+                "pi",
+                json!({"event":"tool_result","tool":"bash","call":"c","isError":true}),
+            ),
+            (
+                "opencode",
+                json!({"type":"tool.failed","tool":"shell","call":"c"}),
+            ),
+        ] {
+            assert_eq!(
+                boundary(agent, &event),
+                Some(PageHook::PageShellEnd {
+                    call: if agent == "codex" { "c" } else { "\0c" }.into()
+                })
+            );
+        }
+        assert_eq!(
+            boundary(
+                "pi",
+                &json!({"event":"tool_result","tool":"edit","isError":true})
+            ),
+            None
+        );
+        assert_eq!(
+            boundary("codex", &json!({"hook_event_name":"Interrupt"})),
+            Some(PageHook::PageEnd { quiet: true })
+        );
+    }
 }

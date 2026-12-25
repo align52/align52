@@ -107,30 +107,44 @@ pub(crate) fn folder_lock_until<T>(
     f: impl FnOnce(&Path) -> Result<T, Error>,
 ) -> Result<Option<T>, Error> {
     use std::sync::atomic::Ordering;
+    folder_lock_while(root, Some(deadline), &|| cancel.load(Ordering::Acquire), f)
+}
+
+/// Worker requests can wait for the writer without imposing a new timeout.
+/// Abandon a cancelled wait before recovery or any mutation begins.
+fn folder_lock_while<T>(
+    root: &Path,
+    deadline: Option<std::time::Instant>,
+    cancelled: &dyn Fn() -> bool,
+    f: impl FnOnce(&Path) -> Result<T, Error>,
+) -> Result<Option<T>, Error> {
     use std::time::{Duration, Instant};
 
-    if cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
+    if cancelled() || deadline.is_some_and(|end| Instant::now() >= end) {
         return Ok(None);
     }
     let locked_root = crate::terminal::folder(fs::canonicalize(root).map_err(files::read_err)?);
     let lock = open_folder_lock(&locked_root)?;
     loop {
-        if cancel.load(Ordering::Acquire) {
+        if cancelled() {
             return Ok(None);
         }
         match lock.try_lock() {
             Ok(()) => break,
             Err(fs::TryLockError::WouldBlock) => {
-                let now = Instant::now();
-                if now >= deadline {
+                let poll = Duration::from_millis(10);
+                let wait = deadline.map_or(poll, |end| {
+                    end.saturating_duration_since(Instant::now()).min(poll)
+                });
+                if wait.is_zero() {
                     return Ok(None);
                 }
-                std::thread::sleep((deadline - now).min(Duration::from_millis(10)));
+                std::thread::sleep(wait);
             }
             Err(fs::TryLockError::Error(e)) => return Err(files::write_err(e)),
         }
     }
-    if cancel.load(Ordering::Acquire) || Instant::now() >= deadline {
+    if cancelled() || deadline.is_some_and(|end| Instant::now() >= end) {
         return Ok(None);
     }
     let current = crate::terminal::folder(fs::canonicalize(root).map_err(files::read_err)?);

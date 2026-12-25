@@ -18,6 +18,7 @@ mod login;
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
 mod native;
 mod open;
+mod page_write;
 mod presence;
 mod sandbox;
 mod speech;
@@ -34,10 +35,9 @@ use align52_proto::{QuestionId, Role};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{BufRead, Write};
-use std::net::Shutdown;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
-use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody};
+use tauri::ipc::{Channel, Invoke, InvokeBody, InvokeMessage, InvokeResponseBody};
 use tauri::webview::{PermissionKind, PermissionResponse};
 #[cfg(target_os = "macos")]
 use tauri::Emitter;
@@ -134,32 +134,31 @@ fn read_arrived(input: &mut std::io::BufReader<impl std::io::Read>) -> std::io::
 struct LinkedReads {
     used: u32,
     stopped: bool,
-    active: HashMap<u32, Option<Connection>>,
+    active: HashMap<u32, Option<page_write::Writes>>,
 }
 
 struct PageWriter {
     out: Mutex<WindowFrames>,
     linked: Mutex<LinkedReads>,
-    received: std::sync::mpsc::SyncSender<(u64, bool)>,
+    received: Mutex<Option<std::sync::mpsc::SyncSender<(u64, bool)>>>,
     board_subscription: align52_proto::Uuid,
     board_group: Mutex<align52_proto::Uuid>,
     route: Option<(align52_proto::Uuid, u64)>,
-    stream: Mutex<Connection>,
-    stop: Mutex<Connection>,
+    core: Arc<Core>,
+    writes: page_write::Writes,
 }
 impl PageWriter {
     fn deliver(&self, bytes: Vec<u8>) -> bool {
         self.out.lock().unwrap().deliver(self.route.is_some(), bytes)
     }
 
-    fn shutdown(&self, how: Shutdown) -> std::io::Result<()> {
+    fn shutdown(&self) {
+        self.writes.close();
+        // Disconnect even if all four acknowledgement slots are occupied.
+        self.received.lock().unwrap().take();
         let mut linked = self.linked.lock().unwrap();
         linked.stopped = true;
-        for read in linked.active.drain().filter_map(|(_, read)| read) {
-            let _ = read.shutdown(how);
-        }
-        let _ = self.received.try_send((0, false));
-        self.stop.lock().unwrap().shutdown(how)
+        linked.active.clear(); // Dropping each writer interrupts its owner connection too.
     }
 }
 
@@ -277,7 +276,14 @@ fn bridge_open(
     if target.is_none() {
         reset_page(&app, &label);
     }
-    let asked = app.state::<Host>().pages.lock().unwrap().ask(&slot);
+    let (asked, old) = {
+        let host = app.state::<Host>();
+        let mut pages = host.pages.lock().unwrap();
+        (pages.ask(&slot), pages.held.remove(&slot))
+    };
+    if let Some(old) = old {
+        old.shutdown();
+    }
     std::thread::spawn(move || {
         let host = app.state::<Host>();
         let core = host.core.wait();
@@ -298,34 +304,36 @@ fn bridge_open(
         // Held first, then the window looked at: a window closed before the hold is found gone, one closed after it
         // lets go of it as its page is forgotten. Either way no connection the core would keep streams for is held
         // for a window that is gone.
-        let Ok(stop) = reader.try_clone() else { return };
+        let Ok((writes, _)) = page_write::Writes::start(stream) else {
+            let _ = frames.send(InvokeResponseBody::Raw(Vec::new()));
+            return;
+        };
         let (received, acknowledgements) = std::sync::mpsc::sync_channel(4);
         let writer = Arc::new(PageWriter {
             linked: Mutex::default(),
             out: Mutex::new(WindowFrames { frames: frames.clone(), acknowledgements, sent: 0, consumed: 0 }),
-            received,
+            received: Mutex::new(Some(received)),
             board_subscription: align52_proto::Uuid::new_v4(),
             board_group: Mutex::new(align52_proto::Uuid::new_v4()),
             route,
-            stop: Mutex::new(stop),
-            stream: Mutex::new(stream),
+            core: core.clone(),
+            writes,
         });
         let held = host.pages.lock().unwrap().hold(&slot, asked, writer.clone());
         let replaced = match held {
             Ok(replaced) => replaced,
             // A page that asked since holds the label's connection: this one is no one's.
             Err(superseded) => {
-                let _ = superseded.shutdown(Shutdown::Both);
+                superseded.shutdown();
                 return;
             }
         };
         if let Some(old) = replaced {
-            let _ = old.shutdown(Shutdown::Both);
+            old.shutdown();
         }
         if app.get_webview_window(&label).is_none() {
-            if let Some(stream) = host.pages.lock().unwrap().gone(&slot, asked) {
-                let _ = stream.shutdown(Shutdown::Both);
-            }
+            host.pages.lock().unwrap().gone(&slot, asked);
+            writer.shutdown();
             return;
         }
         let bound = route.is_none_or(|(target, generation)| {
@@ -352,9 +360,8 @@ fn bridge_open(
                 }
             }
         }
-        if let Some(stream) = host.pages.lock().unwrap().gone(&slot, asked) {
-            let _ = stream.shutdown(Shutdown::Both);
-        }
+        host.pages.lock().unwrap().gone(&slot, asked);
+        writer.shutdown();
         let _ = frames.send(InvokeResponseBody::Raw(Vec::new()));
     });
     Ok(())
@@ -373,7 +380,7 @@ fn reset_page(app: &AppHandle, label: &str) {
     let streams = pages.forget_window(label);
     drop(pages);
     for stream in streams {
-        let _ = stream.shutdown(Shutdown::Both);
+        stream.shutdown();
     }
 }
 
@@ -403,25 +410,49 @@ fn bridge_received(
     if pages.asked.get(page) == Some(&connection) {
         if let Some(writer) = pages.held.get(page).filter(|w| w.route.is_some()).cloned() {
             drop(pages);
-            let _ = writer.received.try_send((sequence, valid));
+            if let Some(received) = writer.received.lock().unwrap().as_ref() {
+                let _ = received.try_send((sequence, valid));
+            }
             if !valid {
                 if let Some((id, generation)) = writer.route {
                     host.targets.invalid_frame(id, generation);
                 }
-                let _ = writer.shutdown(Shutdown::Both);
+                writer.shutdown();
             }
         }
     }
 }
 
-/// Route board reads before sending the rest of the batch to the original core.
-#[tauri::command]
-fn bridge_send(
-    webview: tauri::Webview,
-    request: tauri::ipc::Request,
-    host: tauri::State<Host>,
-) -> Result<Vec<Value>, String> {
-    let InvokeBody::Raw(bytes) = request.body() else { return Err("frames travel as bytes".into()) };
+// Take ownership of the raw invocation. A command Request only lends its bytes, and
+// starting one async command per batch would let the runtime reorder adjacent writes.
+fn bridge_send(invoke: Invoke) {
+    let Invoke { message, resolver, .. } = invoke;
+    let InvokeBody::Raw(bytes) = message.payload() else { return resolver.reject("frames travel as bytes") };
+    let writer = match destination(&message) {
+        Ok(writer) => writer,
+        Err(error) => return resolver.reject(error),
+    };
+    let page = writer.clone();
+    if !writer.writes.send(bytes.len(), move |stream| {
+        let Some(stream) = stream else {
+            resolver.reject("The environment page is disconnected.");
+            return false;
+        };
+        let result = write_batch(&message, &page, stream);
+        let ok = result.is_ok();
+        if !ok {
+            page.shutdown();
+        }
+        resolver.respond(result.map_err(Into::into));
+        ok
+    }) {
+        writer.shutdown();
+    }
+}
+
+fn destination(request: &InvokeMessage) -> Result<Arc<PageWriter>, String> {
+    let webview = request.webview_ref();
+    let host = webview.state::<Host>();
     let target = request.headers().get("x-align52-target");
     let generation = request.headers().get("x-align52-generation");
     let route = match (target, generation) {
@@ -445,26 +476,33 @@ fn bridge_send(
     if route != writer.route {
         return Err("The page connection has changed.".into());
     }
+    Ok(writer)
+}
+
+fn write_batch(
+    request: &InvokeMessage,
+    writer: &Arc<PageWriter>,
+    stream: &mut Connection,
+) -> Result<Vec<Value>, String> {
+    let InvokeBody::Raw(bytes) = request.payload() else { unreachable!() };
+    let webview = request.webview_ref();
+    let host = webview.state::<Host>();
     let mut refused = Vec::new();
-    let routed = if workspace::is_window(webview.label()) {
-        host.targets.linked_reads(&writer, host.core.wait(), bytes, &mut refused)?
-    } else {
-        None
-    };
+    if !workspace::is_window(webview.label()) {
+        stream.write_all(bytes).map_err(|e| e.to_string())?;
+        return Ok(refused);
+    }
+    let routed = host.targets.linked_reads(writer, &writer.core, bytes, &mut refused)?;
     let bytes = routed.as_deref().unwrap_or(bytes);
-    let marked = if workspace::is_window(webview.label()) {
-        host.targets.board_frame(
-            route.map(|r| r.0).unwrap_or_default(),
-            writer.board_subscription,
-            &writer.board_group,
-            bytes,
-            &mut refused,
-        )?
-    } else {
-        None
-    };
-    let result = writer.stream.lock().unwrap().write_all(marked.as_deref().unwrap_or(bytes));
-    result.map(|()| refused).map_err(|e| e.to_string())
+    let marked = host.targets.board_frame(
+        writer.route.map(|r| r.0).unwrap_or_default(),
+        writer.board_subscription,
+        &writer.board_group,
+        bytes,
+        &mut refused,
+    )?;
+    stream.write_all(marked.as_deref().unwrap_or(bytes)).map_err(|e| e.to_string())?;
+    Ok(refused)
 }
 
 /// Native pickers run on the event loop. Remote requests can wait for mux
@@ -474,24 +512,28 @@ async fn bridge_host(webview: tauri::Webview, app: AppHandle, frame: String) -> 
     let page = webview.label().to_owned();
     let call = serde_json::from_str::<Value>(&frame).unwrap_or_default();
     let name = call["name"].as_str().unwrap_or("");
-    let explicit_env = call["args"]
-        .get("environment")
-        .and_then(|v| serde_json::from_value::<align52_proto::Uuid>(v.clone()).ok())
-        .is_some_and(|id| !id.is_nil());
+    if matches!(name, "host.capture_key" | "host.answer_key" | "host.talk_key") {
+        return reply_to(&call["id"], keys::call(&app, name, &call["args"]).await);
+    }
     if name.starts_with("host.environment")
         || name.starts_with("host.sandbox_")
         || matches!(name, "host.open" | "host.frame")
-            && (explicit_env || app.state::<Host>().targets.target(&page).is_some())
     {
         return tauri::async_runtime::spawn_blocking(move || host_call(&app, &page, &frame)).await.unwrap_or_default();
     }
-    let (answer, mut answered) = tauri::async_runtime::channel(1);
+    on_main(&app, move |app| Ok(host_call(app, &page, &frame)))
+        .await
+        .unwrap_or_else(|error| reply_to(&call["id"], Err(error)))
+}
+
+async fn on_main<T: Send + 'static>(
+    app: &AppHandle,
+    run: impl FnOnce(&AppHandle) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let (answer, answered) = tokio::sync::oneshot::channel();
     let to = app.clone();
-    let asked = app.run_on_main_thread(move || drop(answer.try_send(host_call(&to, &page, &frame))));
-    match (asked, answered.recv().await) {
-        (Ok(()), Some(reply)) => reply,
-        _ => json!({"t":"reply","id":call["id"],"err":{"code":"unknown","message":"The app is quitting."}}).to_string(),
-    }
+    app.run_on_main_thread(move || drop(answer.send(run(&to)))).map_err(|_| "The app is quitting.")?;
+    answered.await.map_err(|_| "The app is quitting.")?
 }
 
 /// `page` is the window whose page asks.
@@ -569,11 +611,6 @@ fn host_call(app: &AppHandle, page: &str, frame: &str) -> String {
             }
             None => Err(STARTING.into()),
         },
-        "host.capture_key" => keys::call(app, args),
-        // The keys that answer a waiting question from any app: the ones in use, or one changed (keys.rs).
-        "host.answer_key" => keys::answer_call(app, args),
-        // The key held to talk: asked of the system as it is recorded, so that one another app holds is refused.
-        "host.talk_key" => keys::talk_call(app, args),
         // Whether Align52 opens when the computer starts, as the system says; or set (login.rs).
         "host.login" => login::call(args),
         // Where Align52 shows itself; with `shows`, what the workspace window shows now (presence.rs).
@@ -987,18 +1024,6 @@ fn command(app: &AppHandle, line: &str) {
             ))
         }
         "click" => report(format!("(()=>{{const e=document.querySelector({arg:?});e?.click();return !!e}})()")),
-        "call" => {
-            let (name, args) = rest.split_once(' ').unwrap_or((rest, "{}"));
-            let name = name.to_owned();
-            match app.state::<Host>().link.get() {
-                Some(link) => {
-                    link.call(&name.clone(), serde_json::from_str(args).unwrap_or_default(), move |outcome| {
-                        log(json!({"event": "reply", "name": name, "outcome": outcome}))
-                    })
-                }
-                None => log(json!({"event": "reply", "name": name, "refused": STARTING})),
-            }
-        }
         "quit" => {
             workspace::quit();
             app.exit(0)
@@ -1112,18 +1137,27 @@ fn main() {
                 .with_handler(|app, s, event| shortcut_event(app, s, event.state))
                 .build(),
         )
-        .invoke_handler(tauri::generate_handler![
-            bridge_open,
-            bridge_received,
-            bridge_send,
-            bridge_host,
-            live_page::page_surface,
-            debug_report,
-            speech::speech_model,
-            speech::speech_listen,
-            speech::speech_audio,
-            speech::speech_end
-        ])
+        .invoke_handler({
+            let commands: fn(Invoke) -> bool = tauri::generate_handler![
+                bridge_open,
+                bridge_received,
+                bridge_host,
+                live_page::page_surface,
+                debug_report,
+                speech::speech_model,
+                speech::speech_listen,
+                speech::speech_audio,
+                speech::speech_end
+            ];
+            move |invoke: Invoke| {
+                if invoke.message.command() == "bridge_send" {
+                    bridge_send(invoke);
+                    true
+                } else {
+                    commands(invoke)
+                }
+            }
+        })
         // The person can start dictation, the microphone test or a voice effect in
         // Appearance. macOS shows the reason from Info.plist before granting access.
         .on_permission_request(|_, kind| match granted(std::env::var_os("ALIGN52_PASSIVE").is_some(), kind) {
@@ -1165,8 +1199,23 @@ fn main() {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
                     for line in std::io::stdin().lock().lines().map_while(Result::ok) {
-                        let inner = handle.clone();
-                        let _ = handle.run_on_main_thread(move || command(&inner, line.trim()));
+                        // Debug RPCs stay in stdin order on this reader, including a stalled write.
+                        if let Some(call) = line.trim().strip_prefix("call ") {
+                            let (name, args) = call.split_once(' ').unwrap_or((call, "{}"));
+                            let name = name.to_owned();
+                            if let Some(link) = handle.try_state::<Host>().and_then(|host| host.link.get().cloned()) {
+                                link.call(
+                                    &name.clone(),
+                                    serde_json::from_str(args).unwrap_or_default(),
+                                    move |outcome| log(json!({"event": "reply", "name": name, "outcome": outcome})),
+                                );
+                            } else {
+                                log(json!({"event": "reply", "name": name, "refused": STARTING}));
+                            }
+                        } else {
+                            let inner = handle.clone();
+                            let _ = handle.run_on_main_thread(move || command(&inner, line.trim()));
+                        }
                     }
                 });
             }

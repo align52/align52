@@ -600,7 +600,7 @@ impl stream::Endpoint for Delivery {
         let alive = std::sync::Arc::downgrade(&self.alive);
         let handle = self.handle.clone();
         let ready = self.ready.clone();
-        tokio::task::spawn_local(async move {
+        crate::serve::slow::spawn("pages.content", async move {
             if !handle.is_open() {
                 return;
             }
@@ -656,7 +656,7 @@ impl Link {
         // Calls from the same socket turn share a single observation, never
         // an unvalidated generation across turns. Failures belong to each call.
         let weak = Rc::downgrade(cx.link);
-        tokio::task::spawn_local(async move {
+        crate::serve::slow::spawn("pages.transfer", async move {
             let Some(link) = weak.upgrade().filter(|l| !l.is_closing()) else {
                 return;
             };

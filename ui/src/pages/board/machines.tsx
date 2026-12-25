@@ -41,7 +41,10 @@ function BoardPicture({ pages, stills }: Board) {
   </>;
 }
 
-function MapView({ machines, pages, stills, visit }: Board & { machines: ProjectMachine[]; visit: (next: Screen) => void }) {
+/** Without machines they are still being read: the board stands at once beside the outline of a machine. */
+const UNREAD = [{live:true,pending:0,places:[{sessions:[]}]}];
+function MapView({ machines: read, pages, stills, visit }: Board & { machines?: ProjectMachine[]; visit: (next: Screen) => void }) {
+  const machines = read ?? [];
   const port = useRef<HTMLDivElement>(null);
   const [size, resize] = useState({width:0,height:0});
   useLayoutEffect(() => {
@@ -56,10 +59,10 @@ function MapView({ machines, pages, stills, visit }: Board & { machines: Project
     measure();
     return () => { watch.disconnect(); update.cancel(); };
   }, []);
-  const map = machineMap(machines,size.width,size.height);
+  const map = machineMap(read ?? UNREAD,size.width,size.height);
   return <>
     {machines.map(m => !m.live && !m.removed && <MachineAnswer key={m.id} machine={m} offer={false}/>)}
-    <div ref={port} class="pm-map kit-ground" onKeyDown={e => {
+    <div ref={port} class="pm-map kit-ground" inert={!read} onKeyDown={e => {
     const card = e.target as HTMLElement;
     if (!card.matches('.pm-card') || e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === 'Enter' || e.key === ' ') {
@@ -88,9 +91,10 @@ function MapView({ machines, pages, stills, visit }: Board & { machines: Project
   }}>
     <div class="pm-plane" style={{width:map.w,height:map.h,transform:`translate(-50%,-50%) scale(${map.scale})`}}>
       <svg width={map.w} height={map.h} aria-hidden="true">
-        {map.cards.map((card,i) => <path key={machines[i]!.id} d={card.path}
-          stroke-dasharray={machines[i]!.live ? undefined : '4 3'}/>)}
+        {map.cards.map((card,i) => <path key={machines[i]?.id ?? i} d={card.path}
+          stroke-dasharray={machines[i]?.live ? undefined : '4 3'}/>)}
       </svg>
+      {!read && <div class="pm-unread" style={box(map.cards[0]!)}><i/><i/><i/></div>}
       {machines.map((machine,i) => {
         const card = map.cards[i]!;
         const rows = folders(machine.places);
@@ -200,8 +204,10 @@ export function Machines({ project, viewSwitch, ...board }: Board & { project:st
       {view && <Key data-machine="add" rank="primary" icon={<I n="plus"/>} onClick={() => visit('add')}>Add machine</Key>}
       {viewSwitch}
     </header>}
-    {failure && <div class="pm-error"><Failed>{failure}</Failed><Key onClick={() => retry(n=>n+1)}>Read machines again</Key></div>}
-    {!places || !view ? !failure && <Loading label="Reading machines"/> :
+    {failure && <div class="pm-error"><Failed>{failure}</Failed><Key onClick={() => { visit('map'); retry(n=>n+1); }}>Read machines again</Key></div>}
+    {!places || !view ? !failure && (screen === 'map' ? <>
+      <span class="sr" role="status">Reading machines</span><MapView visit={visit} {...board}/>
+    </> : <Loading label="Reading machines"/>) :
       screen === 'map' ? <MapView machines={view.machines} visit={visit} {...board}/> :
       <div class="pm-detail">
         <header class="pm-head">

@@ -94,9 +94,13 @@ const views = {
     + key(180, 158, 132, 'Open a folder…', true),
 };
 const view = (name) => `<div class="view"><svg viewBox="0 0 360 212">${views[name]}</svg></div>`;
+const PHONE = 448;
+// The app sets a part's keys, its mark and its remark into the part's right corner. On a phone they take the first line
+// whole, and of the second what a name leaves; the page's title is the window's there. A tile on the board is wider than that.
 const EMPTY = HEAD + `.feature{display:grid;grid-template-columns:240px 1fr;align-items:center;gap:26px;padding:14px 260px 14px 4px;border-top:1px solid var(--line)}
 h1+.feature{border-color:var(--line2)}b{display:block;font:600 15px/21px var(--ui);letter-spacing:-.012em}span{font:14px/20px var(--ui);color:var(--fg2)}
-@media(max-width:600px){body{padding:12px 16px}.feature{grid-template-columns:132px;gap:7px;padding:10px 0 12px 4px}.feature>div:last-child{order:-1}.feature span{display:none}}</style></head><body><h1>Empty window</h1>`
+@media(max-width:600px){body{padding:12px 16px}.feature{grid-template-columns:132px;gap:7px;padding:10px 0 12px 4px}.feature>div:last-child{order:-1}.feature span{display:none}}
+@media(max-width:${PHONE}px){body{padding:0}h1{display:none}.feature{grid-template-columns:118px 1fr;gap:7px 16px;padding:43px 16px 8px}h1+.feature{border-color:transparent}.feature>div:last-child{display:contents}.feature b{order:-1;grid-column:1/-1}.feature span{display:block}}</style></head><body><h1>Empty window</h1>`
   + [['held', 'Held', 'One mark, one line, one key.'], ['drop', 'Drop', 'The window takes a folder.'], ['resume', 'Resume', 'The last projects come back.']]
     .map(([piece, name, line]) => `<div class="feature" data-piece="${piece}">${view(piece)}<div><b>${name}</b><span>${line}</span></div></div>`).join('') + '</body></html>';
 const EMPTY_NEXT = HEAD + `@media(max-width:600px){main{grid-template-columns:1fr!important}body{padding:12px 16px}}main{display:grid;grid-template-columns:1fr 1fr;gap:22px;padding-top:16px;border-top:1px solid var(--line2)}p{margin:12px 0 0;font:600 15px/21px var(--ui);letter-spacing:-.012em}</style></head><body><h1>Empty window</h1><main>`
@@ -119,7 +123,6 @@ const PAGES = [
   ['release', 'sandbox-limits', 'Sandbox limits', 'codex', 'truth', 6, drawn('remote-targets-sandbox-limits')],
 ];
 const NOTES = [['app/session-model', 'claude', 'The effort stays per agent.'], ['core/usage-tables', 'you', 'One row per turn is enough.'], ['app/terminal-find', 'you', 'Good. Keep the count.']];
-const PHONE = 448;
 // What Codex is asked, as in the recording shown at that size.
 const TASK = narrow ? 'Lap rule' : 'Free shortcuts';
 const ASKED = narrow ? 'Where does timer.js decide that a lap is slower, and what happens when laps.txt is empty?' : 'Which keyboard shortcuts are still free in the terminal pane? Read only, change nothing.';
@@ -131,18 +134,25 @@ async function pages(core, folder) {
     const bytes = Buffer.from(source);
     for (let offset = 0; offset < bytes.length; offset += 49152) await core.rpc('pages.upload', { name, offset, bytes: [...bytes.subarray(offset, offset + 49152)] });
   };
-  const put = async ([area, name, title, , state, days, source, ending = '.html'], more = {}) => {
-    await core.rpc('fixture.clock', { now: more.at ?? NOW - days * 86400000 - PAGES.findIndex((x) => x[1] === name) * 1000 }); delete more.at;
+  // The day each page was shown, by its address.
+  const days = {};
+  const put = async ([area, name, title, , state, ago, source, ending = '.html'], { at, ...more } = {}) => {
+    days[area + '/' + name] = at ?? NOW - ago * 86400000 - PAGES.findIndex((x) => x[1] === name) * 1000;
     await upload(name + ending, source);
     await edit({ kind: 'show', files: [name + ending], area, name, title, anchors: [], pieces: [], threads: [], ...more });
     if (state === 'truth') await edit({ kind: 'built', name: area + '/' + name });
   };
-  // The service gives a page shown without an agent's token to the person: agents made these. An answerable page is
-  // kept by its time, so only the maker is written.
+  // The service gives a page shown without an agent's token to the person, and stamps it with this computer's clock: agents
+  // made these, on the days above. What can be answered on a page is kept beside the index and found by the page's time.
+  const details = path.join(folder, '.align52/project/pages/details.json');
   const sign = () => {
-    const rows = JSON.parse(fs.readFileSync(index, 'utf8'));
-    for (const [area, name, , agent] of PAGES) if (rows[area + '/' + name]) rows[area + '/' + name].maker = { agent, session: null };
-    fs.writeFileSync(index, JSON.stringify(rows, null, 2) + '\n');
+    const rows = JSON.parse(fs.readFileSync(index, 'utf8')), kept = fs.existsSync(details) ? JSON.parse(fs.readFileSync(details, 'utf8')) : { pages: {} };
+    for (const [area, name, , agent] of PAGES) {
+      const address = area + '/' + name, row = rows[address], more = kept.pages[address]; if (!row) continue;
+      if (more && more.time !== row.time) throw Error(address + ': its answers are of another time');
+      row.maker = { agent, session: null }; row.time = days[address]; if (more) more.time = row.time;
+    }
+    fs.writeFileSync(index, JSON.stringify(rows, null, 2) + '\n'); if (fs.existsSync(details)) fs.writeFileSync(details, JSON.stringify(kept, null, 2) + '\n');
   };
   for (const page of [...PAGES].reverse()) if (page[1] !== 'empty-window') await put(page);
   // In a phone's window a row has no room for its notes beside its name.
@@ -216,9 +226,14 @@ function recorder(p, name, selector = '.win', options = {}) {
     async take(state, more = {}) {
       await p.evaluate((n) => { __parts.name = n; }, name);
       await p.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
-      await still(p, name, selector);
-      await p.evaluate((s) => __parts.styles(s), [selector, ...(options.over ?? [])]);
-      const taken = await p.evaluate(([s, o]) => __parts.html(s, o), [selector, { casts: CASTS, keyed: narrow, ...options, ...more }]);
+      let taken;
+      // On a busy machine a page's picture can arrive while the others are photographed: then it is its turn.
+      for (let left = 4; !taken; left--) {
+        await still(p, name, selector);
+        await p.evaluate((s) => __parts.styles(s), [selector, ...(options.over ?? [])]);
+        taken = await p.evaluate(([s, o]) => __parts.html(s, o), [selector, { casts: CASTS, keyed: narrow, ...options, ...more }])
+          .catch((error) => { if (!left || !/An iframe without a picture/.test(error)) throw error; });
+      }
       for (const [from, to] of options.names ?? []) taken.html = taken.html.replaceAll(from, to);
       states.push({ state, ...taken });
       if (pictures) {

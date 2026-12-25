@@ -245,7 +245,7 @@ const say = {
     assert.match(open.said,/3 open/); assert.match(answered.said,/2 wanted 1 discarded/); assert.doesNotMatch(next.said,/wanted|discarded|\bopen\b/);
     // The three directions, asked in their order, by the names a reader hears.
     assert.deepEqual(['over-held','over-drop','over-resume'].map(state=>seen.states[state].keys.filter(k=>/^(Want|Discard) /.test(k))),['Held','Drop','Resume'].map(name=>['Want '+name,'Discard '+name]));
-    assert.equal(open.pieces.length,3); answered.pieces.forEach((p,i)=>assert.match(p,[/Wanted$/,RegExp('Wanted.*“'+story.remark+'”'),/Discarded$/][i]));
+    assert.equal(open.pieces.length,3); answered.pieces.forEach((p,i)=>assert.match(p,[/Wanted$/,RegExp('“'+story.remark+'”.*Wanted$'),/Discarded$/][i]));
     assert.deepEqual(remark.field,['[Write a remark]']); assert.deepEqual(seen.states['remark-typed'].field,[story.remark]);
     assert.deepEqual(compose.field,[story.answerSent]); assert.ok(compose.keys.includes('Send to Claude Code'),'the key says where the answer goes: '+compose.keys);
     assert.deepEqual(next.pieces,[],'the next draft asks nothing any more');

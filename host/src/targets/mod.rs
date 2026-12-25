@@ -1175,6 +1175,7 @@ impl Manager {
                 .ok()
                 .and_then(|v| serde_json::from_value::<align52_proto::ProjectId>(v).ok());
             let app2 = app.clone();
+            let (tell, told) = mpsc::channel();
             let _ = app.run_on_main_thread(move || {
                 if me.attempt(id, attempt, |a| {
                     a.folders.finish(Instant::now());
@@ -1188,8 +1189,12 @@ impl Manager {
                     let page = folder_page(&me.inner.lock().unwrap().pages, id, &detached);
                     page.is_some_and(|p| crate::workspace::show_remote_project(&app2, &p, project).is_ok())
                 });
-                let _ = if shown { mux.folder_opened(request) } else { mux.error(request, ErrorCode::Unavailable) };
+                let _ = tell.send(shown);
             });
+            // A full SSH queue may hold this worker, never the window it just showed.
+            if let Ok(shown) = told.recv() {
+                let _ = if shown { mux.folder_opened(request) } else { mux.error(request, ErrorCode::Unavailable) };
+            }
         });
         Ok(())
     }

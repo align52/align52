@@ -10,6 +10,9 @@ use std::rc::Rc;
 pub(crate) fn upload(cx: &mut Cx, args: UploadPage) -> Result<(), Error> {
     let mut uploads = cx.link.page_uploads.borrow_mut();
     if args.offset == Offset::ZERO {
+        if uploads.len() >= 1024 && !uploads.contains_key(&args.name) {
+            return Err(super::super::outbox::full());
+        }
         uploads.insert(
             args.name.clone(),
             tempfile::tempfile_in(cx.core.terminals.data()).map_err(files::write_err)?,
@@ -23,23 +26,82 @@ pub(crate) fn upload(cx: &mut Cx, args: UploadPage) -> Result<(), Error> {
     }
     file.write_all(&args.bytes).map_err(files::write_err)
 }
-fn checkout(cx: &mut Cx, root: &Path) -> PathBuf {
-    crate::plan_runs::session(cx)
-        .ok()
-        .and_then(|s| turns::checkout(root, Path::new(&s.cwd)).map(Path::to_owned))
-        .unwrap_or_else(|| root.to_owned())
+fn published(core: &mut Core, project: ProjectId, shown_by: Option<SessionId>) {
+    if let Some(id) = shown_by {
+        core.plan_runs.board_spoken.insert(id);
+    }
+    core.plans.signal(project);
+    answers::notify(core, project);
+    crate::usage::touched(core);
 }
+
+/// The socket keeps the next request behind publication. Send the short
+/// notification back to the service only after dropping the folder lock.
+pub(in crate::plan) fn ordered_edit<C: Call>(
+    cx: &mut Cx,
+    project: ProjectId,
+    shown_by: Option<SessionId>,
+    work: impl FnOnce() -> Result<C::Result, Error> + Send + 'static,
+) {
+    let core = cx.core.me.clone();
+    let (send, receive) = tokio::sync::oneshot::channel();
+    crate::serve::slow::spawn("pages.published", async move {
+        if let Ok(()) = receive.await
+            && let Some(core) = core.upgrade()
+        {
+            published(&mut core.borrow_mut(), project, shown_by);
+        }
+    });
+    cx.link.ordered::<C>(cx.id, false, move |_| {
+        let reply = work()?;
+        let _ = send.send(());
+        Ok(reply)
+    });
+}
+
+fn maker(cx: &mut Cx, id: ProjectId, writer: Option<Writer>) -> Result<PageMaker, Error> {
+    Ok(PageMaker {
+        target: writer.and_then(|_| {
+            cx.core
+                .boards
+                .saved
+                .get(&id)
+                .map(|s| s.bind.member_target.to_string())
+        }),
+        agent: record::actor(&super::super::author(cx)?).to_owned(),
+        session: writer.map(|w| w.session),
+    })
+}
+
+/// The ordinary handler only receives edits that need no source checkout.
 pub(crate) fn edit(cx: &mut Cx, args: EditPage) -> Result<String, Error> {
     let project = super::super::project(cx, args.project_id)?;
     let writer = super::super::writer(cx);
-    let agent = record::actor(&super::super::author(cx)?).to_owned();
-    let origin = board::local_origin(cx, project.id, &args.edit)?;
-    let maker = PageMaker {
-        target: writer.and_then(|_| origin.as_ref().map(|r| r.member.target.to_string())),
-        agent,
-        session: writer.map(|w| w.session),
-    };
-    let mut input = vec![];
+    let maker = maker(cx, project.id, writer)?;
+    let reply = locked(Path::new(&project.folder), |p| {
+        p.writing(writer).edit_pages(args.edit, vec![], maker)
+    })?;
+    published(cx.core, project.id, None);
+    Ok(reply)
+}
+
+pub(in crate::plan) fn source_edit(cx: &mut Cx, args: EditPage) -> Result<(), Error> {
+    let project = super::super::project(cx, args.project_id)?;
+    let writer = super::super::writer(cx);
+    let maker = maker(cx, project.id, writer)?;
+    let origin = board::local_origin(cx, project.id)?;
+    let binding = cx
+        .core
+        .boards
+        .saved
+        .get(&project.id)
+        .map(|s| s.bind.clone());
+    let session = crate::plan_runs::session(cx).ok();
+    let turn = session
+        .as_ref()
+        .and_then(|s| cx.core.plan_runs.page_turns.active(s.id, s.turn))
+        .cloned();
+    let mut staged = vec![];
     let show = match &args.edit {
         PageEdit::Show(show) => Some(show),
         PageEdit::Paper { show, .. } => Some(show.as_ref()),
@@ -48,48 +110,97 @@ pub(crate) fn edit(cx: &mut Cx, args: EditPage) -> Result<String, Error> {
     if let Some(show) = show {
         let mut uploads = cx.link.page_uploads.borrow_mut();
         for name in &show.files {
-            let mut f = uploads
-                .remove(name)
-                .ok_or_else(|| invalid(format!("Read {name} and upload it again.")))?;
-            f.rewind().map_err(files::read_err)?;
+            staged.push(
+                uploads
+                    .remove(name)
+                    .ok_or_else(|| invalid(format!("Read {name} and upload it again.")))?,
+            );
+        }
+    }
+    let shown_by = writer
+        .filter(|_| matches!(&args.edit, PageEdit::Show(_)))
+        .map(|w| w.session);
+    ordered_edit::<call::PagesEdit>(cx, project.id, shown_by, move || {
+        let root = Path::new(&project.folder);
+        let (folder, before) = locked(root, |p| {
+            let pages = snapshot::load(&p.root)?.pages.clone();
+            Ok((p.root, pages))
+        })?;
+        let (mut origin, source) = match origin()? {
+            Some((origin, path)) => (Some(origin), path),
+            None => (
+                None,
+                session
+                    .as_ref()
+                    .and_then(|s| turns::checkout(root, Path::new(&s.cwd)))
+                    .unwrap_or(root)
+                    .to_owned(),
+            ),
+        };
+        let mut input = vec![];
+        for mut file in staged {
+            file.rewind().map_err(files::read_err)?;
             let mut bytes = vec![];
-            f.read_to_end(&mut bytes).map_err(files::read_err)?;
+            file.read_to_end(&mut bytes).map_err(files::read_err)?;
             input.push(bytes);
         }
-    }
-    let shown_by = writer.filter(|_| matches!(&args.edit, PageEdit::Show(_)));
-    let source = checkout(cx, Path::new(&project.folder));
-    let turn = crate::plan_runs::session(cx)
-        .ok()
-        .and_then(|s| cx.core.plan_runs.page_turns.active(s.id, s.turn));
-    let reply = locked(Path::new(&project.folder), |mut p| {
-        p.remote_edit = origin;
-        p.writing(writer)
-            .edit_pages_from(&source, args.edit, input, maker, turn)
-    })?;
-    if let Some(w) = shown_by {
-        cx.core.plan_runs.board_spoken.insert(w.session);
-    }
-    cx.core.plans.signal(project.id);
-    answers::notify(cx.core, project.id);
-    crate::usage::touched(cx.core);
-    Ok(reply)
+        let prepared = Prepared::new(
+            root,
+            &source,
+            &args.edit,
+            &input,
+            turn.as_ref(),
+            origin.as_mut(),
+            before,
+        )?;
+        locked(root, |mut p| {
+            if p.root != folder {
+                return Err(conflict());
+            }
+            board::check_binding(project.id, binding.as_ref())?;
+            p.remote_edit = origin;
+            p.writing(writer).edit_pages_from(
+                &source,
+                args.edit,
+                input,
+                maker,
+                turn.as_ref(),
+                Some(prepared),
+            )
+        })
+    });
+    Ok(())
 }
-pub(crate) fn anchor_notes(cx: &mut Cx, args: PageAnchorNotes) -> Result<Vec<String>, Error> {
+#[allow(clippy::type_complexity)]
+pub(crate) fn prepare_notes(
+    cx: &mut Cx,
+    args: PageAnchorNotes,
+) -> Result<impl FnOnce(&dyn Fn() -> bool) -> Result<Vec<String>, Error> + Send + use<>, Error> {
     let p = super::super::project(cx, args.project_id)?;
-    let source = if cx.core.boards.saved.contains_key(&p.id) {
-        PathBuf::from(&p.folder)
-    } else {
-        checkout(cx, Path::new(&p.folder))
-    };
-    with_lock(Path::new(&p.folder), |root| {
-        let mut notes = anchors::notes(root, &source, &args.name, &args.version)?;
-        if cx.core.boards.saved.contains_key(&p.id) {
-            let mut index = decode(files::document(root, INDEX)?.as_deref())?;
-            let (key, _) = resolve_saved(root, &mut index, &args.name)?;
-            board::local_notes(cx.core, p.id, &index[&key].anchors, &mut notes)?;
-        }
-        Ok(notes)
+    let bound = cx.core.boards.saved.contains_key(&p.id);
+    let cwd = crate::plan_runs::session(cx).ok().map(|s| s.cwd);
+    let local = board::local_notes(cx.core, p.id)?;
+    Ok(move |cancel: &dyn Fn() -> bool| {
+        let project = Path::new(&p.folder);
+        let source = if bound {
+            project
+        } else {
+            cwd.as_deref()
+                .and_then(|c| turns::checkout(project, Path::new(c)))
+                .unwrap_or(project)
+        };
+        super::super::folder_lock_while(project, None, cancel, |root| {
+            board::guard(root)?;
+            super::super::transaction::recover(root, root)?;
+            let mut notes = anchors::notes(root, source, &args.name, &args.version)?;
+            if bound {
+                let mut index = decode(files::document(root, INDEX)?.as_deref())?;
+                let (key, _) = resolve_saved(root, &mut index, &args.name)?;
+                local(&index[&key].anchors, &mut notes);
+            }
+            Ok(notes)
+        })?
+        .ok_or_else(conflict)
     })
 }
 // Keep the project lookup on the service thread. Folder locks, journal
@@ -108,7 +219,7 @@ pub(super) fn read<C: Call + 'static>(
     let work = tokio::task::spawn_blocking(move || {
         C::reply(call, locked(Path::new(&project.folder), read))
     });
-    tokio::task::spawn_local(async move {
+    crate::serve::slow::spawn("pages.read", async move {
         let reply = work
             .await
             .unwrap_or_else(|e| C::reply(call, Err(files::read_err(e))));
@@ -158,7 +269,7 @@ pub(crate) fn list_for(
             // when the board is quiet, without changing ordinary local subscriptions.
             let (me, source, request, project) =
                 (cx.core.me.clone(), Rc::downgrade(cx.link), cx.id, p.id);
-            tokio::task::spawn_local(async move {
+            crate::serve::slow::spawn("pages.renew", async move {
                 tokio::time::sleep(align52_proto::board::RENEW_AFTER).await;
                 let (Some(core), Some(link)) = (me.upgrade(), source.upgrade()) else {
                     return;
@@ -343,8 +454,8 @@ pub(crate) fn tidy_view(
 }
 
 /// Time's sweep over every board this device holds, at the service's start and every hour.
-pub(crate) fn tidy_all(core: &mut Core) {
-    let projects = match effects::read(core, |tx| tx.projects()) {
+pub(crate) async fn tidy_all(service: &Rc<std::cell::RefCell<Core>>) {
+    let projects = match effects::read(&mut service.borrow_mut(), |tx| tx.projects()) {
         Ok(projects) => projects,
         Err(e) => {
             crate::serve::say(format_args!("Could not tidy the boards: {e}"));
@@ -352,18 +463,39 @@ pub(crate) fn tidy_all(core: &mut Core) {
         }
     };
     for p in projects {
-        let root = Path::new(&p.folder);
-        if core.boards.blocked(p.id)
-            || !(root.join(DIR).join(INDEX).is_file()
-                || root.join(DIR).join(notes::NOTES).is_file())
-        {
+        if service.borrow().boards.blocked(p.id) {
             continue;
         }
-        let result = tidy_since(core, p.id)
-            .and_then(|since| locked(root, |plan| plan.tidy(since, effects::wall())));
+        let folder = p.folder;
+        let found = tokio::task::spawn_blocking(move || {
+            let board = Path::new(&folder).join(DIR);
+            (board.join(INDEX).is_file() || board.join(notes::NOTES).is_file()).then_some(folder)
+        })
+        .await;
+        let Ok(Some(folder)) = found else { continue };
+        let since = {
+            let mut core = service.borrow_mut();
+            if core.boards.blocked(p.id)
+                || !effects::read(&mut core, |tx| tx.project(p.id))
+                    .ok()
+                    .flatten()
+                    .is_some_and(|row| row.folder == folder)
+            {
+                continue;
+            }
+            tidy_since(&mut core, p.id)
+        };
+        // One project at a time. Once admitted, recovery, the edit and its
+        // journal remain a single locked operation even during shutdown.
+        let result = tokio::task::spawn_blocking(move || {
+            let since = since?;
+            locked(Path::new(&folder), |plan| plan.tidy(since, effects::wall()))
+        })
+        .await
+        .unwrap_or_else(|e| Err(files::write_err(e)));
         match result {
             Ok(t) if t.binned.is_empty() && t.deleted.is_empty() => {}
-            Ok(_) => core.plans.signal(p.id),
+            Ok(_) => service.borrow().plans.signal(p.id),
             Err(e) => {
                 crate::serve::say(format_args!("Could not tidy the board of {}: {e}", p.name))
             }
@@ -374,11 +506,11 @@ pub(crate) fn tidy_all(core: &mut Core) {
 /// Sweeps every board once an hour while the service runs.
 pub(crate) fn tidy_hourly(core: &Core) {
     let me = core.me.clone();
-    tokio::task::spawn_local(async move {
+    crate::serve::slow::spawn("board.tidy", async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(60 * 60)).await;
             let Some(core) = me.upgrade() else { return };
-            tidy_all(&mut core.borrow_mut());
+            tidy_all(&core).await;
         }
     });
 }

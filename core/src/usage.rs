@@ -58,11 +58,13 @@ const MAX_RANGE_SESSIONS: usize = 500;
 pub struct State {
     running: bool,
     whole: bool,
-    pending: Vec<Job>,
     /// What turns' ends named while a reading was under way.
     again: Vec<Wanted>,
     whole_again: bool,
-    /// When the last whole pass finished.
+    /// One timer, even if a persistent failure coincides with more hooks.
+    retrying: bool,
+    failures: u8,
+    /// When the last whole pass succeeded.
     read: Option<Time>,
     /// When the figures last changed (`glance.usage`).
     pub changed: Time,
@@ -77,6 +79,32 @@ pub struct State {
     pub(crate) stats: stats::Stats,
     /// Cached LiteLLM model list prices.
     pub(crate) prices: prices::Prices,
+}
+
+impl State {
+    fn enqueue(&mut self, wanted: Option<Vec<Wanted>>) {
+        match wanted {
+            None => self.whole_again = true,
+            Some(w) => w.into_iter().for_each(|item| self.queue(item)),
+        }
+    }
+
+    fn queue(&mut self, w: Wanted) {
+        // Only a backlog of distinct transcripts needs space. A full pass
+        // finds overflow files without trusting a hook to name a valid path.
+        if self
+            .again
+            .iter()
+            .any(|old| old.kind == w.kind && old.path == w.path)
+        {
+            return;
+        }
+        if self.again.len() >= 256 || w.path.as_os_str().len() > 4096 {
+            self.whole_again = true;
+        } else {
+            self.again.push(w);
+        }
+    }
 }
 
 /// The session of Align52's whose hook named a file.
@@ -158,57 +186,82 @@ fn key_of(kind: Kind, path: &Path) -> String {
     }
 }
 
-fn dirs(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return vec![];
-    };
-    entries
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-        .map(|e| e.path())
-        .collect()
+// A missing optional directory or rotated file is normal. Continue past
+// other errors so independent transcripts can still advance their cursors.
+fn existing<T>(result: std::io::Result<T>, complete: &mut bool) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                *complete = false;
+            }
+            None
+        }
+    }
 }
 
-fn jsonl(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
+fn entries(
+    dir: &Path,
+    complete: &mut bool,
+    keep: impl Fn(&std::fs::DirEntry) -> std::io::Result<bool>,
+) -> Vec<PathBuf> {
+    let Some(entries) = existing(std::fs::read_dir(dir), complete) else {
         return vec![];
     };
-    entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
-        .collect()
+    let mut paths = Vec::new();
+    for entry in entries {
+        match entry.and_then(|e| Ok(keep(&e)?.then(|| e.path()))) {
+            Ok(Some(path)) => paths.push(path),
+            Ok(None) => {}
+            Err(_) => *complete = false,
+        }
+    }
+    paths
+}
+
+fn dirs(dir: &Path, complete: &mut bool) -> Vec<PathBuf> {
+    entries(dir, complete, |e| Ok(e.file_type()?.is_dir()))
+}
+
+fn jsonl(dir: &Path, complete: &mut bool) -> Vec<PathBuf> {
+    entries(dir, complete, |e| {
+        Ok(e.path().extension().is_some_and(|ext| ext == "jsonl"))
+    })
 }
 
 /// Every session file of the agents, in the shapes each keeps them in.
-fn scan() -> Vec<(Kind, PathBuf)> {
+fn scan(complete: &mut bool) -> Vec<(Kind, PathBuf, Option<Asker>)> {
     let mut out = vec![];
     for kind in Kind::ALL
         .into_iter()
         .filter(|k| crate::agents::find(k.id()).is_some())
     {
+        let mut add = |files: Vec<PathBuf>| out.extend(files.into_iter().map(|p| (kind, p, None)));
         for root in roots(kind) {
-            let found: Vec<PathBuf> = match kind {
-                Kind::Claude => dirs(&root)
-                    .iter()
-                    .flat_map(|project| {
-                        let subagents = dirs(project)
-                            .into_iter()
-                            .flat_map(|s| jsonl(&s.join("subagents")));
-                        jsonl(project).into_iter().chain(subagents)
-                    })
-                    .collect(),
-                Kind::Codex => {
-                    let months: Vec<PathBuf> = dirs(&root).iter().flat_map(|y| dirs(y)).collect();
-                    let days = months.iter().flat_map(|m| dirs(m)).flat_map(|d| jsonl(&d));
-                    jsonl(&root).into_iter().chain(days).collect()
+            match kind {
+                Kind::Claude => {
+                    for project in dirs(&root, complete) {
+                        add(jsonl(&project, complete));
+                        for session in dirs(&project, complete) {
+                            add(jsonl(&session.join("subagents"), complete));
+                        }
+                    }
                 }
-                Kind::Agy => dirs(&root)
+                Kind::Codex => {
+                    add(jsonl(&root, complete));
+                    for year in dirs(&root, complete) {
+                        for month in dirs(&year, complete) {
+                            for day in dirs(&month, complete) {
+                                add(jsonl(&day, complete));
+                            }
+                        }
+                    }
+                }
+                Kind::Agy => add(dirs(&root, complete)
                     .into_iter()
                     .map(|c| c.join(".system_generated/logs/transcript.jsonl"))
-                    .collect(),
-            };
-            out.extend(found.into_iter().map(|p| (kind, p)));
+                    .collect()),
+            }
         }
     }
     out
@@ -216,19 +269,27 @@ fn scan() -> Vec<(Kind, PathBuf)> {
 
 /// What a turn's end names, with what else belongs to its session: a Claude
 /// Code session's sub-agent files, the Codex threads written that day.
-fn expand(wanted: Vec<Wanted>) -> Vec<(Kind, PathBuf, Option<Asker>)> {
+fn expand(wanted: Vec<Wanted>, complete: &mut bool) -> Vec<(Kind, PathBuf, Option<Asker>)> {
     let mut out = vec![];
-    for w in wanted {
+    for mut w in wanted {
+        let Some(path) = accepted(w.kind, &w.path, complete) else {
+            continue;
+        };
+        w.path = path;
         match w.kind {
             Kind::Claude => {
                 if let (Some(dir), Some(stem)) = (w.path.parent(), w.path.file_stem()) {
                     let subagents = dir.join(stem).join("subagents");
-                    out.extend(jsonl(&subagents).into_iter().map(|p| (w.kind, p, None)));
+                    out.extend(
+                        jsonl(&subagents, complete)
+                            .into_iter()
+                            .map(|p| (w.kind, p, None)),
+                    );
                 }
             }
             Kind::Codex => {
                 if let Some(dir) = w.path.parent() {
-                    let others = jsonl(dir).into_iter().filter(|p| *p != w.path);
+                    let others = jsonl(dir, complete).into_iter().filter(|p| *p != w.path);
                     out.extend(others.map(|p| (w.kind, p, None)));
                 }
             }
@@ -241,24 +302,36 @@ fn expand(wanted: Vec<Wanted>) -> Vec<(Kind, PathBuf, Option<Asker>)> {
 
 /// The files to read: those changed since their last reading, and those a
 /// turn's end named, whose session it says.
-fn list(wanted: Option<Vec<Wanted>>, follows: HashMap<String, Follow>, now: u64) -> Vec<Job> {
+fn list(
+    wanted: Option<Vec<Wanted>>,
+    follows: HashMap<String, Follow>,
+    now: u64,
+    complete: &mut bool,
+) -> Vec<Job> {
     let since = now.saturating_sub(DAYS * DAY);
     let candidates = match wanted {
-        None => scan().into_iter().map(|(k, p)| (k, p, None)).collect(),
-        Some(w) => expand(w),
+        None => scan(complete),
+        Some(w) => expand(w, complete),
     };
-    let mut jobs: Vec<Job> = vec![];
+    let mut positions = HashMap::<String, usize>::new();
+    let mut jobs = Vec::<Job>::new();
     for (kind, path, from) in candidates {
-        let Ok(meta) = std::fs::metadata(&path) else {
+        let Some(meta) = existing(std::fs::metadata(&path), complete) else {
             continue;
         };
-        let modified = (meta.modified().ok())
-            .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+        let Ok(modified) = meta.modified() else {
+            *complete = false;
+            continue;
+        };
+        let modified = modified
+            .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis() as u64);
         if !meta.is_file() || (from.is_none() && modified < since) {
             continue;
         }
-        let path = path.canonicalize().unwrap_or(path);
+        let Some(path) = existing(path.canonicalize(), complete) else {
+            continue;
+        };
         let key = key_of(kind, &path);
         let follow = follows.get(&key).cloned().unwrap_or_default();
         if from.is_none()
@@ -268,18 +341,20 @@ fn list(wanted: Option<Vec<Wanted>>, follows: HashMap<String, Follow>, now: u64)
         {
             continue;
         }
-        match jobs.iter_mut().find(|j| j.key == key) {
-            Some(job) => job.from = job.from.or(from),
-            None => jobs.push(Job {
-                kind,
-                key,
-                path,
-                follow,
-                size: meta.len(),
-                from,
-                seen: HashMap::new(),
-            }),
+        if let Some(&i) = positions.get(&key) {
+            jobs[i].from = jobs[i].from.or(from);
+            continue;
         }
+        positions.insert(key.clone(), jobs.len());
+        jobs.push(Job {
+            kind,
+            key,
+            path,
+            follow,
+            size: meta.len(),
+            from,
+            seen: HashMap::new(),
+        });
     }
     // The newest last, so that they are read first.
     jobs.sort_by_key(|j| std::cmp::Reverse(j.size.saturating_sub(j.follow.offset)));
@@ -292,13 +367,12 @@ pub(crate) fn start(core: &mut Core) {
     stats::gather(core);
     prices::load_or_refresh(core, false);
     let me = core.me.clone();
-    tokio::task::spawn_local(async move {
+    crate::serve::slow::spawn("usage.timer", async move {
         loop {
             tokio::time::sleep(KEEP_UP).await;
             let Some(core) = me.upgrade() else { return };
             let mut core = core.borrow_mut();
             pass(&mut core, None);
-            stats::gather(&mut core);
             prices::load_or_refresh(&mut core, false);
         }
     });
@@ -309,72 +383,86 @@ pub(crate) fn start(core: &mut Core) {
 /// meanwhile runs after it.
 fn pass(core: &mut Core, wanted: Option<Vec<Wanted>>) {
     let s = &mut core.usage;
-    if s.running {
-        match wanted {
-            None => s.whole_again = true,
-            Some(w) => s.again.extend(w),
-        }
+    if s.running || s.retrying {
+        s.enqueue(wanted);
         return;
     }
-    let Ok(follows) = effects::read(core, |tx| tx.usage_follows()) else {
-        return;
-    };
     core.usage.running = true;
     core.usage.whole = wanted.is_none();
-    // Files' times are the system's.
-    let now = crate::effects::wall().get();
-    aside(
-        core,
-        move || list(wanted, follows, now),
-        |core, jobs| {
-            core.usage.pending = jobs.unwrap_or_default();
-            next(core);
-        },
-    );
-}
-
-/// Reads the next batch on a thread of its own and writes what it found.
-fn next(core: &mut Core) {
-    let mut batch = vec![];
-    let mut bytes = 0u64;
-    while bytes < BATCH
-        && batch.len() < 64
-        && let Some(job) = core.usage.pending.pop()
-    {
-        bytes += job.size.saturating_sub(job.follow.offset);
-        batch.push(job);
-    }
-    if batch.is_empty() {
-        if core.usage.whole {
-            return history_pass(core);
-        }
-        return finish(core);
-    }
-    for job in &mut batch {
-        if job.kind == Kind::Claude && job.follow.offset > 0 {
-            job.seen = effects::read(core, |tx| tx.usage_seen(&job.key)).unwrap_or_default();
-        }
-    }
+    let db = core.terminals.data().join("core.db");
     let now = core.seams.now().get();
-    aside(
-        core,
-        move || {
-            batch
-                .into_iter()
-                .map(|mut job| {
-                    let found =
-                        read::read(job.kind, &job.path, job.follow.clone(), &mut job.seen, now);
-                    (job, found.ok())
-                })
-                .collect::<Vec<_>>()
-        },
-        |core, done| {
-            if let Some(done) = done {
-                write(core, done);
+    let wall = crate::effects::wall().get();
+    let me = core.me.clone();
+    // One producer per service, one batch ahead. A scan, its follow and
+    // deduplication tables and all pending paths stay on the reader.
+    // Closing the channel alone cannot prove that the worker finished.
+    enum Batch {
+        Files(Vec<(Job, FileRead)>),
+        Complete,
+    }
+    let retry = wanted.clone();
+    let (batches, mut receive) = tokio::sync::mpsc::channel(1);
+    std::thread::spawn(move || {
+        let Ok(follows) = crate::store::Store::snapshot(&db, |tx| tx.usage_follows()) else {
+            return;
+        };
+        let mut complete = true;
+        let mut jobs = list(wanted, follows, wall, &mut complete);
+        while !jobs.is_empty() && !batches.is_closed() {
+            let mut batch = Vec::new();
+            let mut bytes = 0u64;
+            while bytes < BATCH
+                && batch.len() < 8
+                && let Some(mut job) = jobs.pop()
+            {
+                if batches.is_closed() {
+                    return;
+                }
+                bytes = bytes.saturating_add(job.size.saturating_sub(job.follow.offset));
+                if job.kind == Kind::Claude && job.follow.offset > 0 {
+                    let Ok(seen) = crate::store::Store::snapshot(&db, |tx| tx.usage_seen(&job.key))
+                    else {
+                        complete = false;
+                        continue;
+                    };
+                    job.seen = seen;
+                }
+                match read::read(job.kind, &job.path, job.follow.clone(), &mut job.seen, now) {
+                    Ok(found) => batch.push((job, found)),
+                    Err(_) => complete = false,
+                }
             }
-            next(core);
-        },
-    );
+            if !batch.is_empty() && batches.blocking_send(Batch::Files(batch)).is_err() {
+                return;
+            }
+        }
+        if complete {
+            let _ = batches.blocking_send(Batch::Complete);
+        }
+    });
+    crate::serve::slow::spawn("usage.batch", async move {
+        let complete = loop {
+            match receive.recv().await {
+                Some(Batch::Complete) => break true,
+                None => break false,
+                Some(Batch::Files(done)) => {
+                    let Some(core) = me.upgrade() else { return };
+                    if write(&mut core.borrow_mut(), done).is_err() {
+                        break false;
+                    }
+                    tokio::task::yield_now().await;
+                }
+            }
+        };
+        let Some(core) = me.upgrade() else { return };
+        let mut core = core.borrow_mut();
+        // Backfill only after all the transcript cursors are available.
+        if complete && core.usage.whole {
+            history_pass(&mut core);
+        } else {
+            finish(&mut core, complete, retry);
+        }
+    });
 }
 
 fn history_pass(core: &mut Core) {
@@ -382,61 +470,63 @@ fn history_pass(core: &mut Core) {
     let since = now.saturating_sub(DAYS * DAY);
     let wall_now = crate::effects::wall().get();
     let wall_since = wall_now.saturating_sub(DAYS * DAY);
-    let Ok((follows, seen_opencode, seen_codex, seen_agy)) = effects::read(core, |tx| {
-        let follows = tx.usage_follows()?;
-        let seen_opencode = tx.usage_seen(history::OPENCODE_KEY)?;
-        let seen_codex = tx.usage_seen(history::CODEX_DB_KEY)?;
-        let mut seen_agy = HashMap::new();
-        for key in follows.keys() {
-            if key.starts_with(history::AGY_DB_PREFIX) {
-                seen_agy.insert(key.clone(), tx.usage_seen(key)?);
-            }
-        }
-        Ok((follows, seen_opencode, seen_codex, seen_agy))
-    }) else {
-        return finish(core);
-    };
-    let snap = history::Snapshot {
-        home: crate::terminal::home(),
-        now,
-        since,
-        wall_now,
-        wall_since,
-        follows,
-        seen_opencode,
-        seen_codex,
-        seen_agy,
-        read_agy: crate::agents::find("agy").is_some(),
-        read_opencode: crate::agents::find("opencode").is_some(),
-        read_codex: crate::agents::find("codex").is_some(),
-    };
+    let db = core.terminals.data().join("core.db");
     aside(
         core,
-        move || history::read_all(snap),
+        move || {
+            let (follows, seen_opencode, seen_codex, seen_agy) =
+                crate::store::Store::snapshot(&db, |tx| {
+                    let follows = tx.usage_follows()?;
+                    let seen_opencode = tx.usage_seen(history::OPENCODE_KEY)?;
+                    let seen_codex = tx.usage_seen(history::CODEX_DB_KEY)?;
+                    let mut seen_agy = HashMap::new();
+                    for key in follows.keys() {
+                        if key.starts_with(history::AGY_DB_PREFIX) {
+                            seen_agy.insert(key.clone(), tx.usage_seen(key)?);
+                        }
+                    }
+                    Ok((follows, seen_opencode, seen_codex, seen_agy))
+                })
+                .ok()?;
+            let snap = history::Snapshot {
+                home: crate::terminal::home(),
+                now,
+                since,
+                wall_now,
+                wall_since,
+                follows,
+                seen_opencode,
+                seen_codex,
+                seen_agy,
+                read_agy: crate::agents::find("agy").is_some(),
+                read_opencode: crate::agents::find("opencode").is_some(),
+                read_codex: crate::agents::find("codex").is_some(),
+            };
+            Some(history::read_all(snap))
+        },
         |core, found| {
-            if let Some(sources) = found
-                && !sources.is_empty()
-            {
-                write_history(core, sources);
-            }
-            finish(core);
+            let complete = found.flatten().is_some_and(|(sources, complete)| {
+                (sources.is_empty() || write_history(core, sources).is_ok()) && complete
+            });
+            finish(core, complete, None);
         },
     );
 }
 
-fn write_history(core: &mut Core, sources: Vec<history::HistorySource>) {
+fn write_history(core: &mut Core, sources: Vec<history::HistorySource>) -> Result<(), Error> {
     let now = core.seams.now();
     let mut any = false;
-    let written = effects::write(core, |tx| {
+    effects::write(core, |tx| {
         let projects = tx.projects().map_err(effects::stored)?;
         for src in sources {
             any |= store_history(tx, src, now, &projects).map_err(effects::stored)?;
         }
         Ok(())
-    });
-    if written.is_ok() && any {
+    })?;
+    if any {
         changed(core);
     }
+    Ok(())
 }
 
 fn store_history(
@@ -523,19 +613,47 @@ fn store_history(
     Ok(changed)
 }
 
-fn finish(core: &mut Core) {
-    let now = core.seams.now();
-    if core.usage.whole {
-        core.usage.read = Some(now);
+fn finish(core: &mut Core, mut complete: bool, retry: Option<Vec<Wanted>>) {
+    if complete && core.usage.whole {
+        let now = core.seams.now();
         let turns = now.get().saturating_sub((DAYS + 1) * DAY);
         let files = now.get().saturating_sub((DAYS + 2) * DAY);
-        let _ = effects::write(core, |tx| {
+        complete = effects::write(core, |tx| {
             tx.usage_prune(turns, files).map_err(effects::stored)
-        });
+        })
+        .is_ok();
+        if complete {
+            core.usage.read = Some(now);
+        }
     }
-    core.usage.running = false;
+    let s = &mut core.usage;
+    s.running = false;
+    if complete {
+        s.failures = 0;
+        next(core);
+        return;
+    }
+    // Reuse the bounded hook backlog, including terminal attribution.
+    // Retry from committed offsets after 1, 2, 4, ... up to 32 seconds.
+    s.enqueue(retry);
+    s.retrying = true;
+    let delay = Duration::from_secs(1 << s.failures);
+    s.failures = (s.failures + 1).min(5);
+    let me = core.me.clone();
+    crate::serve::slow::spawn("usage.retry", async move {
+        tokio::time::sleep(delay).await;
+        let Some(core) = me.upgrade() else { return };
+        let mut core = core.borrow_mut();
+        core.usage.retrying = false;
+        next(&mut core);
+    });
+}
+
+fn next(core: &mut Core) {
     let again = std::mem::take(&mut core.usage.again);
-    if std::mem::take(&mut core.usage.whole_again) {
+    // Alternate on sustained overflow so a full scan cannot indefinitely
+    // displace the explicit session attributions already waiting.
+    if (!core.usage.whole || again.is_empty()) && std::mem::take(&mut core.usage.whole_again) {
         core.usage.again = again;
         pass(core, None);
     } else if !again.is_empty() {
@@ -578,20 +696,20 @@ fn note(kind: Kind, unread: u64) -> Option<String> {
     }
 }
 
-fn write(core: &mut Core, done: Vec<(Job, Option<FileRead>)>) {
+fn write(core: &mut Core, done: Vec<(Job, FileRead)>) -> Result<(), Error> {
     let now = core.seams.now();
     let mut any = false;
-    let written = effects::write(core, |tx| {
+    effects::write(core, |tx| {
         let projects = tx.projects().map_err(effects::stored)?;
         for (job, found) in done {
-            let Some(found) = found else { continue };
             any |= store(tx, &job, found, now, &projects).map_err(effects::stored)?;
         }
         Ok(())
-    });
-    if written.is_ok() && any {
+    })?;
+    if any {
         changed(core);
     }
+    Ok(())
 }
 
 /// Writes what one reading of one file found. True when a figure changed.
@@ -912,14 +1030,14 @@ fn merge_limits(
 }
 
 /// A file a hook named, when it is one of its agent's own session files.
-fn accepted(kind: Kind, named: &str) -> Option<PathBuf> {
-    let path = Path::new(named).canonicalize().ok()?;
+fn accepted(kind: Kind, named: &Path, complete: &mut bool) -> Option<PathBuf> {
+    let path = existing(named.canonicalize(), complete)?;
     if path.extension().is_none_or(|e| e != "jsonl") {
         return None;
     }
     let mut roots = roots(kind)
         .into_iter()
-        .filter_map(|r| r.canonicalize().ok());
+        .filter_map(|r| existing(r.canonicalize(), complete));
     roots.any(|r| path.starts_with(r)).then_some(path)
 }
 
@@ -972,8 +1090,7 @@ pub(crate) fn turn(cx: &mut Cx, args: TurnUsage) -> Result<(), Error> {
             Whose::Leave => {}
         }
     }
-    let path = args.transcript.and_then(|named| accepted(kind, &named));
-    if let Some(path) = path {
+    if let Some(path) = args.transcript.filter(|p| p.len() <= 4096) {
         let from = Asker {
             terminal: session.terminal_id,
             project: session.project_id,
@@ -982,7 +1099,7 @@ pub(crate) fn turn(cx: &mut Cx, args: TurnUsage) -> Result<(), Error> {
             cx.core,
             Some(vec![Wanted {
                 kind,
-                path,
+                path: path.into(),
                 from: Some(from),
             }]),
         );
@@ -1090,8 +1207,14 @@ fn note_answer(backoffs: &mut HashMap<String, Backoff>, folder: String, named: b
         backoffs.remove(&folder);
         return;
     }
+    if backoffs.len() >= 64
+        && !backoffs.contains_key(&folder)
+        && let Some((oldest, _)) = backoffs.iter().min_by_key(|(_, b)| b.until)
+    {
+        backoffs.remove(&oldest.clone());
+    }
     let b = backoffs.entry(folder).or_default();
-    b.failed += 1;
+    b.failed = (b.failed + 1).min(BACKOFF_MOST / BACKOFF);
     b.until = now + (BACKOFF * b.failed).min(BACKOFF_MOST);
 }
 
@@ -1105,6 +1228,11 @@ fn hold(held: &mut Option<Vec<UsageLimit>>, limits: Vec<UsageLimit>) -> bool {
     match held {
         Some(waiting) => {
             read::merge(waiting, limits);
+            // A stalled sign-in must not accumulate arbitrary window names.
+            if waiting.len() > 128 {
+                waiting.sort_by_key(|l| std::cmp::Reverse(l.read));
+                waiting.truncate(128);
+            }
             false
         }
         None => {
@@ -1396,7 +1524,11 @@ fn sources() -> Vec<UsageSource> {
 }
 
 /// `usage.read`.
-pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
+#[allow(clippy::type_complexity)]
+pub(crate) fn view(
+    cx: &mut Cx,
+    args: ReadUsage,
+) -> Result<impl FnOnce(&dyn Fn() -> bool) -> Result<UsageView, Error> + Send + use<>, Error> {
     if !(-840..=840).contains(&args.zone) {
         return Err(Error::new(
             Code::Invalid,
@@ -1445,6 +1577,75 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
             "Choose a date range within the retained months.",
         ));
     }
+    let stats = stats::snapshot(cx.core, args.project);
+    let choices = models::choices(cx.core);
+    let prices = cx.core.usage.prices.table.clone();
+    let claude_reading = cx.core.usage.claude_reading;
+    let read = cx.core.usage.read;
+    let reading = cx.core.usage.running;
+    let db = cx.core.terminals.data().join("core.db");
+    let view = View {
+        args,
+        now,
+        today,
+        day,
+        period_from,
+        period_to,
+        earliest,
+        explicit_range,
+        month,
+        stats,
+        choices,
+        prices,
+        claude_reading,
+        read,
+        reading,
+    };
+    Ok(move |cancel: &dyn Fn() -> bool| {
+        crate::store::Store::snapshot(&db, |tx| query(tx, view, cancel)).map_err(effects::stored)
+    })
+}
+
+struct View {
+    args: ReadUsage,
+    now: Time,
+    today: i64,
+    day: i64,
+    period_from: i64,
+    period_to: i64,
+    earliest: i64,
+    explicit_range: bool,
+    month: bool,
+    stats: stats::Stats,
+    choices: models::Choices,
+    prices: std::sync::Arc<prices::PriceTable>,
+    claude_reading: bool,
+    read: Option<Time>,
+    reading: bool,
+}
+
+fn query(
+    tx: &crate::store::Tx,
+    view: View,
+    cancel: &dyn Fn() -> bool,
+) -> crate::store::Result<UsageView> {
+    let View {
+        args,
+        now,
+        today,
+        day,
+        period_from,
+        period_to,
+        earliest,
+        explicit_range,
+        month,
+        stats,
+        choices,
+        prices,
+        claude_reading,
+        read,
+        reading,
+    } = view;
     let previous = if month {
         month_start(period_from, -1)
     } else {
@@ -1474,16 +1675,15 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
     };
     let multi_day_sessions = args.day.is_none() && explicit_range && period_to > period_from;
     let since = from.min(day_from);
-    let (sessions, mut turns, mut day_turns, mut limits, projects) =
-        effects::read(cx.core, |tx| {
-            Ok((
-                tx.usage_sessions_since(since)?,
-                tx.usage_turns(from, to)?,
-                tx.usage_turns(day_from, day_to)?,
-                tx.usage_limits()?,
-                tx.projects()?,
-            ))
-        })?;
+    let (sessions, mut turns, mut day_turns, mut limits, projects) = {
+        (
+            tx.usage_sessions_since(since)?,
+            tx.usage_turns(from, to)?,
+            tx.usage_turns(day_from, day_to)?,
+            tx.usage_limits()?,
+            tx.projects()?,
+        )
+    };
     turns.retain(|(agent, _, _, t)| !models::excluded_turn(agent, t.model.as_deref()));
     day_turns.retain(|(agent, _, _, t)| !models::excluded_turn(agent, t.model.as_deref()));
     let mut recorded_models: HashMap<String, Vec<String>> = HashMap::new();
@@ -1505,10 +1705,9 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
             }
         }
     }
-    let normalizer =
-        models::ModelNormalizer::build(cx.core, &recorded_models, &cx.core.usage.prices.table);
+    let normalizer = models::ModelNormalizer::build(&choices, &recorded_models, &prices);
     for (agent, _, key, t) in turns.iter_mut().chain(day_turns.iter_mut()) {
-        let base = normalizer.normalize_opt(agent, t.model.as_deref(), &cx.core.usage.prices.table);
+        let base = normalizer.normalize_opt(agent, t.model.as_deref(), &prices);
         if base != t.model {
             t.model = base;
             *key = models::rewrite_turn_key(key, t.model.as_deref());
@@ -1520,7 +1719,7 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
             if s.project.is_none() {
                 s.project = project_of(s.folder.as_deref(), &projects);
             }
-            s.models = normalizer.normalize_list(&s.agent, &s.models, &cx.core.usage.prices.table);
+            s.models = normalizer.normalize_list(&s.agent, &s.models, &prices);
             ((s.agent.clone(), s.session.clone()), s)
         })
         .collect();
@@ -1583,13 +1782,9 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
     }
     for (row, parts_known) in days.values_mut() {
         row.value_usd = if *parts_known {
-            row.model.as_deref().and_then(|m| {
-                cx.core
-                    .usage
-                    .prices
-                    .table
-                    .value_usd_for(Some(&row.agent), m, &row.tokens)
-            })
+            row.model
+                .as_deref()
+                .and_then(|m| prices.value_usd_for(Some(&row.agent), m, &row.tokens))
         } else {
             None
         };
@@ -1617,8 +1812,14 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
             None => ts.push((turn, t)),
         }
     }
+    if cancel() {
+        return Err(crate::store::Error::Io(
+            std::io::ErrorKind::Interrupted.into(),
+        ));
+    }
     let found = stats::read(
-        cx.core,
+        &stats,
+        tx,
         stats::Read {
             now,
             period: (
@@ -1657,7 +1858,7 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
     }
     let session_keys: Vec<(String, String)> = matched.iter().map(|(k, _, _)| k.clone()).collect();
     let all_session_turns: HashMap<(String, String), Vec<UsageTurn>> = if !session_keys.is_empty() {
-        effects::read(cx.core, |tx| {
+        {
             let mut map = HashMap::with_capacity(session_keys.len());
             for (agent, session) in &session_keys {
                 let rows = tx.usage_session_turns(agent, session)?;
@@ -1666,8 +1867,8 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
                     rows.into_iter().map(|(_, t)| t).collect(),
                 );
             }
-            Ok(map)
-        })?
+            map
+        }
     } else {
         HashMap::new()
     };
@@ -1682,11 +1883,7 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
                 .iter()
                 .filter(|t| !models::excluded_turn(&key.0, t.model.as_deref()))
                 .map(|t| UsageTurn {
-                    model: normalizer.normalize_opt(
-                        &key.0,
-                        t.model.as_deref(),
-                        &cx.core.usage.prices.table,
-                    ),
+                    model: normalizer.normalize_opt(&key.0, t.model.as_deref(), &prices),
                     ..t.clone()
                 })
                 .collect();
@@ -1722,13 +1919,8 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
                 s.first = first;
                 s.last = last;
             }
-            if !cx.core.usage.prices.table.is_empty() {
-                let computed = cx
-                    .core
-                    .usage
-                    .prices
-                    .table
-                    .session_value_usd(&s, &kept_turns);
+            if !prices.is_empty() {
+                let computed = prices.session_value_usd(&s, &kept_turns);
                 s.value_usd = computed.or(s.value_usd);
             }
         }
@@ -1770,19 +1962,19 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
     // The account each agent is signed in to now; an account with nothing
     // known left is not listed, unless it is the agent's only one or the
     // one signed in now.
-    let current: HashMap<String, Option<UsageAccount>> = effects::read(cx.core, |tx| {
+    let current: HashMap<String, Option<UsageAccount>> = {
         let mut out = HashMap::new();
         for l in &limits {
             if l.account.is_some() && !out.contains_key(&l.agent) {
                 out.insert(l.agent.clone(), signed_in(tx, &l.agent)?);
             }
         }
-        Ok(out)
-    })?;
+        out
+    };
     let count = listed(&mut limits, &current);
     // Populate `elsewhere` from each active window's persisted reading history
     // and this device's recorded turns of that agent in one consistent snapshot.
-    let (limit_histories, extra_limit_turns, switches) = effects::read(cx.core, |tx| {
+    let (limit_histories, extra_limit_turns, switches) = {
         let mut map = HashMap::new();
         let mut switches: HashMap<(String, String), Vec<u64>> = HashMap::new();
         let mut min_read: Option<u64> = None;
@@ -1824,8 +2016,8 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
         } else {
             None
         };
-        Ok((map, extra, switches))
-    })?;
+        (map, extra, switches)
+    };
     // A turn of Pi or OpenCode counts toward the agent whose plan paid for
     // it, where that is known ([`limits::paid_by`]).
     let mut agent_turns: HashMap<String, Vec<(u64, u64)>> = HashMap::new();
@@ -1862,7 +2054,7 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
             }
         }
     }
-    if cx.core.usage.claude_reading {
+    if claude_reading {
         // The account signed in now is the one being read.
         let at = (limits.iter())
             .position(|l| l.agent == "claude" && (l.current || l.account.is_none()))
@@ -1883,8 +2075,8 @@ pub(crate) fn view(cx: &mut Cx, args: ReadUsage) -> Result<UsageView, Error> {
     }
     Ok(UsageView {
         instrument: Some(instrument),
-        read: cx.core.usage.read,
-        reading: cx.core.usage.running,
+        read,
+        reading,
         sources: sources(),
         limits,
         days: days.into_values().map(|(row, _)| row).collect(),
@@ -1917,14 +2109,34 @@ fn from_host(cx: &Cx) -> Result<(), Error> {
 }
 
 /// `usage.export`: every session this core has usage of, with its turns; numbers, ids, model names and times only.
-pub(crate) fn export(cx: &mut Cx, _: Empty) -> Result<UsageExport, Error> {
+#[allow(clippy::type_complexity)]
+pub(crate) fn export(
+    cx: &mut Cx,
+    _: Empty,
+) -> Result<impl FnOnce(&dyn Fn() -> bool) -> Result<UsageExport, Error> + Send + use<>, Error> {
     from_host(cx)?;
-    effects::read(cx.core, exported)
+    let db = cx.core.terminals.data().join("core.db");
+    Ok(move |cancel: &dyn Fn() -> bool| {
+        crate::store::Store::snapshot(&db, |tx| export_until(tx, cancel)).map_err(effects::stored)
+    })
 }
 
+#[cfg(test)]
 fn exported(tx: &crate::store::Tx) -> crate::store::Result<UsageExport> {
+    export_until(tx, &|| false)
+}
+
+fn export_until(
+    tx: &crate::store::Tx,
+    cancelled: &dyn Fn() -> bool,
+) -> crate::store::Result<UsageExport> {
     let mut sessions = Vec::new();
     for mut session in tx.usage_sessions_since(0)? {
+        if cancelled() {
+            return Err(crate::store::Error::Io(
+                std::io::ErrorKind::Interrupted.into(),
+            ));
+        }
         let turns = tx.usage_session_turns(&session.agent, &session.session)?;
         // Where it ran and in which terminal stays with the core that ran it.
         session.folder = None;
@@ -2983,6 +3195,23 @@ mod accounts {
     }
 
     #[test]
+    fn loop_repair_bounds_pending_sign_in_readings() {
+        let mut held = None;
+        let mut folders = HashMap::new();
+        for i in 1..=512 {
+            let mut l = weekly(5., 400_000, i, LimitSource::StatusLine);
+            l.name = i.to_string();
+            hold(&mut held, vec![l]);
+            note_answer(&mut folders, i.to_string(), false, i);
+        }
+        let limits = held.unwrap();
+        assert_eq!(limits.len(), 128);
+        assert!(limits.iter().all(|l| l.read.get() > 384));
+        assert_eq!(folders.len(), 64);
+        assert!(folders.contains_key("512"));
+    }
+
+    #[test]
     fn one_sign_in_check_runs_at_a_time_and_a_reading_meanwhile_waits_for_its_answer() {
         let line = LimitSource::StatusLine;
         let mut held = None;
@@ -3269,4 +3498,23 @@ mod accounts {
             assert_eq!(crate::agents::folder_named(id, &w), None, "{w:?}");
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn loop_repair_bounds_repeat_transcripts_during_a_pass() {
+    let mut state = State {
+        running: true,
+        ..Default::default()
+    };
+    for n in 0..2048 {
+        let w = Wanted {
+            kind: Kind::Claude,
+            path: format!("{}.jsonl", n % 512).into(),
+            from: None,
+        };
+        state.queue(w);
+    }
+    assert!(state.again.len() <= 256, "{} queued", state.again.len());
+    assert!(state.whole_again);
 }

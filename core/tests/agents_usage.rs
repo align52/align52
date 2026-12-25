@@ -300,6 +300,201 @@ fn a_turns_end_reads_its_session_on_with_its_sub_agents_and_the_view_draws_it() 
     assert_eq!(view.sessions.len(), 1);
 }
 
+// Request exactly one refresh. Polling with refresh set would mask a
+// missing automatic retry. The fixture clock lets us compare timestamps.
+fn completed(
+    scene: &mut Scene,
+    refresh: bool,
+    newer_than: Option<align52_proto::Time>,
+) -> UsageView {
+    let mut args = ReadUsage {
+        day: None,
+        zone: 0,
+        refresh,
+        project: None,
+        from: None,
+        to: None,
+    };
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let v = scene.w.ok::<call::UsageRead>(&args);
+        args.refresh = false;
+        if !v.reading && newer_than.is_none_or(|t| v.read > Some(t)) {
+            return v;
+        }
+        assert!(std::time::Instant::now() < until, "usage pass hung");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn a_failed_history_snapshot_keeps_the_last_success_and_retries() {
+    let mut s = Scene::new("usage-history");
+    let last = completed(&mut s, true, None).read.unwrap();
+    s.tick(10_000);
+    let db = rusqlite::Connection::open(s.data.0.join("core.db")).unwrap();
+    // Only the history snapshot decodes this row.
+    db.execute(
+        "INSERT INTO usage_seen VALUES ('opencode-db','fault','broken')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(completed(&mut s, true, None).read, Some(last));
+    db.execute("DELETE FROM usage_seen WHERE id='fault'", [])
+        .unwrap();
+    let recovered = completed(&mut s, false, Some(last));
+    assert_eq!(recovered.read.unwrap().get(), s.now);
+}
+
+#[test]
+fn an_unreadable_agent_database_cannot_advance_its_cursor() {
+    let mut s = Scene::new("usage-db");
+    let last = completed(&mut s, true, None).read.unwrap();
+    s.tick(10_000);
+    let path = agent_file(&s, ".local/share/opencode/opencode.db", &[]);
+    fs::write(&path, b"incomplete database").unwrap();
+    let partial = completed(&mut s, true, None);
+    assert_eq!(partial.read, Some(last));
+    let db = rusqlite::Connection::open(s.data.0.join("core.db")).unwrap();
+    let rows: u32 = db
+        .query_row(
+            "SELECT count(*) FROM usage_files WHERE key='opencode-db'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rows, 0);
+    fs::remove_file(path).unwrap();
+    assert_eq!(
+        completed(&mut s, false, Some(last)).read.unwrap().get(),
+        s.now
+    );
+}
+
+#[test]
+fn a_skipped_transcript_retries_without_counting_its_neighbor_twice() {
+    let mut s = Scene::new("usage-partial");
+    let message = |id: &str| json!({"type":"assistant","message":{"id":id,"model":"claude-o","usage":{"input_tokens":10,"output_tokens":1}}});
+    let file = agent_file(&s, ".claude/projects/p/first.jsonl", &[message("a")]);
+    let first = completed(&mut s, true, None);
+    assert_eq!(first.sessions[0].tokens.total, 11);
+    s.tick(10_000);
+    let db = rusqlite::Connection::open(s.data.0.join("core.db")).unwrap();
+    let changed = db.execute(
+        "INSERT INTO usage_seen SELECT key,'fault','broken' FROM usage_files WHERE key LIKE 'claude:%'",
+        [],
+    ).unwrap();
+    assert_eq!(changed, 1);
+    writeln!(
+        fs::OpenOptions::new().append(true).open(file).unwrap(),
+        "{}",
+        message("b")
+    )
+    .unwrap();
+    agent_file(&s, ".claude/projects/p/other.jsonl", &[message("c")]);
+    let partial = completed(&mut s, true, None);
+    assert_eq!(
+        partial.sessions.iter().map(|r| r.tokens.total).sum::<u64>(),
+        22
+    );
+    assert_eq!(partial.read, first.read);
+    db.execute("DELETE FROM usage_seen WHERE id='fault'", [])
+        .unwrap();
+    let retried = completed(&mut s, false, first.read);
+    assert_eq!(
+        retried.sessions.iter().map(|r| r.tokens.total).sum::<u64>(),
+        33
+    );
+    assert_eq!(retried.sessions.len(), 2);
+}
+
+fn reject_transcript(s: &Scene) -> (rusqlite::Connection, std::path::PathBuf) {
+    let db = rusqlite::Connection::open(s.data.0.join("core.db")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER reject_batch BEFORE INSERT ON usage_files
+        BEGIN SELECT RAISE(ABORT, 'fixture rollback'); END;",
+    )
+    .unwrap();
+    let file = agent_file(
+        s,
+        ".claude/projects/p/turn.jsonl",
+        &[
+            json!({"type":"assistant","message":{"id":"a","model":"claude-o","usage":{"input_tokens":3,"output_tokens":1}}}),
+        ],
+    );
+    (db, file)
+}
+
+#[test]
+fn a_rolled_back_batch_cannot_make_usage_fresh() {
+    let mut s = Scene::new("usage-rollback");
+    let last = completed(&mut s, true, None).read.unwrap();
+    s.tick(10_000);
+    let (db, _) = reject_transcript(&s);
+    let failed = completed(&mut s, true, None);
+    assert!(failed.sessions.is_empty());
+    assert_eq!(failed.read, Some(last));
+    db.execute_batch("DROP TRIGGER reject_batch").unwrap();
+    let retried = completed(&mut s, false, Some(last));
+    assert_eq!(retried.sessions[0].tokens.total, 4);
+}
+
+#[test]
+fn a_failed_turn_retries_with_its_terminal() {
+    let mut s = Scene::new("usage-hook-retry");
+    let (_, sid, _) = s.launch_as("Retry a turn", Some("claude"));
+    let token = s
+        .log()
+        .launched
+        .into_iter()
+        .find(|r| r.session == sid)
+        .unwrap()
+        .token;
+    let last = completed(&mut s, true, None).read;
+    s.tick(10_000);
+    let (db, file) = reject_transcript(&s);
+    hook(
+        &s,
+        "claude",
+        &token,
+        &json!({"hook_event_name":"Stop","session_id":"turn","transcript_path":file}),
+    );
+    assert!(completed(&mut s, false, None).sessions.is_empty());
+    db.execute_batch("DROP TRIGGER reject_batch").unwrap();
+    let view = view_when(
+        &mut s,
+        &ReadUsage {
+            day: None,
+            zone: 0,
+            refresh: false,
+            project: None,
+            from: None,
+            to: None,
+        },
+        |v| !v.sessions.is_empty(),
+    );
+    assert_eq!(view.read, last);
+    assert_eq!(view.sessions.len(), 1);
+    assert_eq!(view.sessions[0].tokens.total, 4);
+    assert!(view.sessions[0].terminal.is_some());
+    assert_eq!(view.sessions[0].project, Some(s.project));
+}
+
+#[test]
+fn an_unreadable_transcript_directory_keeps_the_last_success() {
+    let mut s = Scene::new("usage-directory");
+    let last = completed(&mut s, true, None).read.unwrap();
+    s.tick(10_000);
+    // read_dir must distinguish a missing optional root from an error.
+    let projects = agent_file(&s, ".claude/projects", &[]);
+    assert_eq!(completed(&mut s, true, None).read, Some(last));
+    fs::remove_file(projects).unwrap();
+    assert_eq!(
+        completed(&mut s, false, Some(last)).read.unwrap().get(),
+        s.now
+    );
+}
+
 #[test]
 fn sessions_run_outside_align52_are_found_by_the_background_pass() {
     let mut s = Scene::new("p8outside");

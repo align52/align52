@@ -149,6 +149,12 @@ pub fn admit_running(data: &Path, hello: Hello) -> io::Result<Result<Client, Ref
     }
 }
 
+/// Whether a core holds `data`, asked without making a file there.
+pub(crate) fn held(data: &Path) -> bool {
+    File::open(data.join("core.lock"))
+        .is_ok_and(|file| matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)))
+}
+
 /// Connects, with `start.lock` held until the caller lets it go. A client
 /// holds it shared while it connects, and a starting core holds it alone
 /// until it listens, so a client waits for a core that is starting. A client

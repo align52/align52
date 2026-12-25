@@ -183,6 +183,28 @@ async function assertLaidOut(stats, still = true) {
   assert.deepEqual(got.lines, [], 'nothing wraps');
   if (still) assert.equal(got.animations, 0, 'nothing moves with reduced motion');
 }
+/** The tab gets narrower at once, as when the sidebar opens or its window is dragged. Read in the same task, before
+ *  anything could measure anew, and at the start of the next frame, while the last one still stands on the screen. */
+async function assertNarrows(tab, where) {
+  const got = await tab.evaluate((el) => new Promise((done) => {
+    const view = el.closest('.statistics'), bar = el.querySelector('.st-mainbar');
+    const read = () => ({
+      over: view.scrollWidth - view.clientWidth,
+      bar: bar.lastElementChild ? Math.round(bar.lastElementChild.getBoundingClientRect().right - bar.getBoundingClientRect().right) : 0,
+    });
+    requestAnimationFrame(() => {
+      const wide = view.clientWidth;
+      view.style.width = wide - 46 + 'px';
+      const at = read().over, narrower = wide - view.clientWidth;
+      requestAnimationFrame(() => {
+        const painted = read();
+        view.style.width = '';
+        done({ narrower, at, painted });
+      });
+    });
+  }));
+  assert.deepEqual(got, { narrower: 46, at: 0, painted: { over: 0, bar: 0 } }, where + ': a narrower tab holds its figures from the first frame');
+}
 /** Each type the figures carry has its entry in its own colour; a type without tokens has none. */
 async function assertTypes(scope, expected) {
   const got = await scope.locator('.st-clabs [data-type]').evaluateAll((els) => els.map((e) => [e.dataset.type, getComputedStyle(e.querySelector('.st-sw')).backgroundColor, e.querySelector('.st-od-t').textContent]));
@@ -874,6 +896,7 @@ async function gallery(browser, temp) {
         const where = scenario + ' at ' + width;
         await assertNoPlaceholders(tab);
         await assertLaidOut(tab);
+        await assertNarrows(tab, where);
         const panels = await titles(tab);
         if (scenario === 'empty') {
           assert.deepEqual(panels, ['Total', 'Tokens over time', 'Usage', 'Projects']);

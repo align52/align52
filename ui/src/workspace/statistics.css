@@ -124,8 +124,9 @@
 .st-vrow.more > span:first-child { font:400 12px/16px var(--ui); color:var(--fg2); }
 .st-vbar { display:block; height:10px; min-width:2px; background:var(--stat-bar); }
 /* Allow three pairs of labels in the stacked breakdown. Lines, when present, remain
-   44px tall and end exactly at the bar, even with a single row of labels. */
-.st-callout { margin-top:var(--sp1); min-width:0; height:160px; display:flex; flex-direction:column; justify-content:flex-end; }
+   44px tall and end exactly at the bar, even with a single row of labels. All of it is placed by the width measured last:
+   until the next measure it ends where its panel does, and never makes the tab wider. */
+.st-callout { margin-top:var(--sp1); min-width:0; height:160px; display:flex; flex-direction:column; justify-content:flex-end; overflow-x:clip; }
 .st-callout > * { flex:none; }
 .st-clabs { position:relative; height:40px; }
 .st-clabs > span { position:absolute; top:0; display:flex; flex-direction:column; gap:var(--optical-inset); }

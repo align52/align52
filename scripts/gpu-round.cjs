@@ -509,7 +509,7 @@ async function held() {
   if (agent !== 'none') return;
   await call('put', { c: 'prefs', id: 'hold', patch: 900 });
   thought = await js('__ws.uuid7()');
-  await js(`(__ws.call('thought.capture', { id: '${thought}', text: 'Measure what the light costs', strokes: [], source: 'typed', project_id: '${project}' }), 1)`);
+  await js(`(__ws.call('thought.capture', { id: '${thought}', text: 'Measure what the light costs', strokes: [], source: 'typed', project_id: '${project}', agent: 'fixture' }), 1)`);
   if (!(await has(phase(), 'routed', 15))) throw new Error(`the thought is not held on its way (its phase: ${last})`);
   agent = 'held';
 }
@@ -731,7 +731,6 @@ async function main() {
     if (!(await event((x) => x.event === 'ready', 45000))) throw new Error('the app did not start');
     await workspaceRuns();
     say('INFO', "the microphone is taken away from both of the app's pages: asking for it fails there before the system is asked");
-    await call('put', { c: 'prefs', id: 'agent', patch: 'fixture' });
     await call('agents.detect', {});
     await js(`(__ws.call('project.add', { id: __ws.uuid7(), folder: ${JSON.stringify(path.join(tmp, 'Tea card'))} }), 1)`);
     for (let i = 0; i < 20 && !project; i++) { project = String((await js("[...__ws.records.projects.values()].find(p => p.kind === 'folder')?.id ?? ''")) ?? ''); if (!project) await sleep(300); }

@@ -170,7 +170,7 @@
     await s.move(row(1)); s.to('over-drop'); await s.move('=Want'); await s.press(); s.to('drop');
     await s.wait(140); await s.move('=Add remark'); await s.press(); s.to('remark');
     await s.wait(160); s.to('remark-typed'); s.pointer.style.opacity = 0;
-    await s.type([...s.box.querySelectorAll('[data-value]')].find((el) => el.textContent.includes('only while')) ?? '[data-value]', own, 40);
+    await s.type('.person-remark-editor a52-input', own, 40);
     s.pointer.style.opacity = 1; await s.move('=Save remark'); await s.press(); s.to('over-resume');
     await s.move('=Discard'); await s.press(); s.to('answered');
     await s.wait(180); await s.move('=Send to agent'); await s.press(); s.to('compose');

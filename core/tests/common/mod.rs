@@ -1008,6 +1008,14 @@ impl Screen {
         }
     }
 
+    /// Reads until a shell shows its prompt. What is typed before can be dropped while the shell sets up its terminal.
+    pub fn prompt(&mut self) {
+        while !["$ ", "% ", "# "].iter().any(|p| self.text().contains(p)) {
+            let gone = self.closed || !self.pump();
+            assert!(!gone, "it ended before its prompt: {:?}", self.text());
+        }
+    }
+
     /// Types `line` and Enter.
     pub fn line(&mut self, line: &str) {
         self.c

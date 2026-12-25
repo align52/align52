@@ -211,7 +211,7 @@ impl Endpoint for Ear {
             audio.told = true;
             // The connection holds the core while it hands over bytes.
             let (core, id) = (self.core.clone(), self.id);
-            tokio::task::spawn_local(async move {
+            crate::serve::slow::spawn("dictation.level", async move {
                 if let Some(core) = core.upgrade() {
                     told(&mut core.borrow_mut(), id);
                 }
@@ -256,7 +256,7 @@ fn carry(core: &mut Core, effect: Heard) {
         }
         Heard::Deadline { id, seconds } => {
             let (me, wait) = (core.me.clone(), core.speech.second * seconds);
-            let task = tokio::task::spawn_local(async move {
+            let task = crate::serve::slow::spawn("dictation.deadline", async move {
                 tokio::time::sleep(wait).await;
                 if let Some(core) = me.upgrade() {
                     let _ = apply(&mut core.borrow_mut(), Spoken::Deadline { id });
@@ -668,7 +668,7 @@ fn transcribe(core: &mut Core, id: DictationId) {
             audio,
         );
         let me = core.me.clone();
-        let task = tokio::task::spawn_local(async move {
+        let task = crate::serve::slow::spawn("dictation.transcribe", async move {
             let transcript = match request {
                 Ok(r) => r.await,
                 Err(e) => Err(e),

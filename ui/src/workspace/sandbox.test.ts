@@ -488,9 +488,17 @@ test('a new sandbox says the one fact in its way, the nearest first, and only wh
   assert.deepEqual(sandboxWay({ ...here, runtime: { runtime: 'docker', running: false } }), { can: false, why: 'Docker is not running' });
   assert.deepEqual(sandboxWay({ ...here, runtime: { runtime: 'podman', running: false } }), { can: false, why: 'Podman is not running' });
   assert.deepEqual(sandboxWay({ ...here, agent: { id: 'pi', name: 'Pi' } }), { can: false, why: 'Pi does not run in sandboxes' });
+  // The runtime first, then the Git that would review what a sandbox changed.
+  assert.deepEqual(sandboxWay({ ...here, runtime: { runtime: 'docker', running: true, git: '2.39.5' } }), { can: false, why: 'Git 2.39.5 is older than 2.41' });
+  assert.deepEqual(sandboxWay({ ...here, runtime: { runtime: 'docker', running: true, git: '' } }), { can: false, why: 'Git is not installed' });
+  assert.equal(sandboxWay({ ...here, runtime: { runtime: 'docker', running: false, git: '2.39.5' } }).why, 'Docker is not running');
+  assert.deepEqual(sandboxWay({ ...here, runtime: { runtime: 'docker', running: true, git: null } }), { can: true });
   // Another machine is not this computer's to change.
   assert.deepEqual(sandboxWay({ ...here, here: false, machine: 'devbox', runtime: { runtime: null } }), { can: false, why: 'No Docker on devbox' });
   assert.deepEqual(sandboxWay({ ...here, here: false, machine: 'devbox', runtime: { runtime: 'podman', running: false } }), { can: false, why: 'Podman is not running on devbox' });
+  const far = { ...here, here: false, machine: 'devbox' };
+  assert.equal(sandboxWay({ ...far, runtime: { runtime: 'docker', running: true, git: '2.39.5' } }).why, 'Git 2.39.5 on devbox is older than 2.41');
+  assert.equal(sandboxWay({ ...far, runtime: { runtime: 'docker', running: true, git: '' } }).why, 'No Git on devbox');
   // An older machine does not say whether its runtime runs, and one not asked yet says nothing: the start asks it.
   assert.deepEqual(sandboxWay({ ...here, here: false, machine: 'devbox', runtime: { runtime: 'docker', running: null } }), { can: true });
   assert.deepEqual(sandboxWay({ ...here, runtime: undefined }), { can: true });

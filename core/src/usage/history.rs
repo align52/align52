@@ -81,23 +81,23 @@ pub(crate) struct Snapshot {
     pub read_codex: bool,
 }
 
-/// Runs all enabled agent database readers off the main loop.
-pub(crate) fn read_all(snap: Snapshot) -> Vec<HistorySource> {
+type ReadResult<T> = Result<T, Box<dyn std::error::Error>>;
+
+/// A missing or unchanged source is normal. If an existing snapshot
+/// cannot be read, keep other sources but never advance the failed cursor.
+pub(crate) fn read_all(snap: Snapshot) -> (Vec<HistorySource>, bool) {
     let mut out = Vec::new();
+    let mut complete = true;
     if snap.read_agy {
-        out.extend(read_agy_dbs(&snap));
+        complete &= read_agy_dbs(&snap, &mut out).is_ok();
     }
-    if snap.read_opencode
-        && let Some(src) = read_opencode_db(&snap)
-    {
-        out.push(src);
+    if snap.read_opencode {
+        complete &= read_opencode_db(&snap, &mut out).is_ok();
     }
-    if snap.read_codex
-        && let Some(src) = read_codex_state_db(&snap)
-    {
-        out.push(src);
+    if snap.read_codex {
+        complete &= read_codex_state_db(&snap, &mut out).is_ok();
     }
-    out
+    (out, complete)
 }
 
 /// Resolves an optional environment-variable path override (ignored in
@@ -146,14 +146,14 @@ fn opencode_db_path(home: &Path) -> PathBuf {
 /// Query a private snapshot so the agent's directory is only ever read. Copy
 /// the WAL as well so committed turns are visible before the next checkpoint.
 /// A writer changing either file during the copy leaves this scan for later.
-fn open_readonly(path: &Path) -> Option<(tempfile::TempDir, Connection)> {
+fn open_readonly(path: &Path) -> ReadResult<(tempfile::TempDir, Connection)> {
     let mut builder = tempfile::Builder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         builder.permissions(fs::Permissions::from_mode(0o700));
     }
-    let dir = builder.prefix("align52-history-").tempdir().ok()?;
+    let dir = builder.prefix("align52-history-").tempdir()?;
     let db = dir.path().join("history.db");
     let sources = ["", "-wal", "-journal"].map(|suffix| {
         let mut name = path.as_os_str().to_owned();
@@ -171,42 +171,46 @@ fn open_readonly(path: &Path) -> Option<(tempfile::TempDir, Connection)> {
             })
             .collect::<std::io::Result<Vec<_>>>()
     };
-    let before = stamps().ok()?;
+    let before = stamps()?;
     let destinations = ["history.db", "history.db-wal", "history.db-journal"];
     for ((file, stamp), name) in sources.iter().zip(&before).zip(destinations) {
         if stamp.is_some() {
-            fs::copy(file, dir.path().join(name)).ok()?;
+            fs::copy(file, dir.path().join(name))?;
         }
     }
-    if before != stamps().ok()? {
-        return None;
+    if before != stamps()? {
+        return Err("Database changed during snapshot".into());
     }
     let con = Connection::open_with_flags(
         db,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .ok()?;
-    Some((dir, con))
+    )?;
+    Ok((dir, con))
+}
+
+fn file_metadata(path: &Path) -> std::io::Result<Option<Metadata>> {
+    match fs::metadata(path) {
+        Ok(meta) => Ok(meta.is_file().then_some(meta)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Fast change fingerprint combining size and mtime of `db` and `db-wal`.
-fn db_stamp(path: &Path) -> Option<(u64, u64)> {
-    let meta = fs::metadata(path).ok()?;
-    if !meta.is_file() {
-        return None;
-    }
+fn db_stamp(path: &Path) -> std::io::Result<Option<(u64, u64)>> {
+    let Some(meta) = file_metadata(path)? else {
+        return Ok(None);
+    };
     let mtime = modified_ms(&meta);
     let mut h = mix_meta(&meta);
     let mut wal = path.as_os_str().to_owned();
     wal.push("-wal");
     let mut latest = mtime;
-    if let Ok(wm) = fs::metadata(Path::new(&wal))
-        && wm.is_file()
-    {
+    if let Some(wm) = file_metadata(Path::new(&wal))? {
         h = h.wrapping_mul(0x100000001b3) ^ mix_meta(&wm);
         latest = latest.max(modified_ms(&wm));
     }
-    Some((h.max(1), latest))
+    Ok(Some((h.max(1), latest)))
 }
 
 fn modified_ms(meta: &Metadata) -> u64 {
@@ -227,33 +231,15 @@ fn mix_meta(meta: &Metadata) -> u64 {
     h
 }
 
-fn table_set(con: &Connection) -> HashSet<String> {
-    let mut out = HashSet::new();
-    let Ok(mut stmt) = con.prepare("SELECT name FROM sqlite_master WHERE type='table'") else {
-        return out;
-    };
-    let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) else {
-        return out;
-    };
-    for name in rows.flatten() {
-        out.insert(name);
-    }
-    out
+fn table_set(con: &Connection) -> rusqlite::Result<HashSet<String>> {
+    let mut stmt = con.prepare("SELECT name FROM sqlite_master WHERE type='table'")?;
+    stmt.query_map([], |r| r.get(0))?.collect()
 }
 
-fn table_columns(con: &Connection, table: &str) -> HashSet<String> {
-    let mut out = HashSet::new();
+fn table_columns(con: &Connection, table: &str) -> rusqlite::Result<HashSet<String>> {
     let sql = format!("PRAGMA table_info(\"{table}\")");
-    let Ok(mut stmt) = con.prepare(&sql) else {
-        return out;
-    };
-    let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(1)) else {
-        return out;
-    };
-    for name in rows.flatten() {
-        out.insert(name);
-    }
-    out
+    let mut stmt = con.prepare(&sql)?;
+    stmt.query_map([], |r| r.get(1))?.collect()
 }
 
 fn normalize_ts_ms(v: i64) -> u64 {
@@ -268,24 +254,20 @@ fn normalize_ts_ms(v: i64) -> u64 {
     }
 }
 
-fn file_contains(path: &Path, needle: &[u8]) -> bool {
-    let Ok(mut file) = fs::File::open(path) else {
-        return false;
-    };
+fn file_contains(path: &Path, needle: &[u8]) -> std::io::Result<bool> {
+    let mut file = fs::File::open(path)?;
     let finder = memmem::Finder::new(needle);
     let mut buf = [0u8; 64 * 1024];
     let overlap = needle.len().saturating_sub(1);
     let mut carry = 0usize;
     loop {
-        let Ok(n) = file.read(&mut buf[carry..]) else {
-            return false;
-        };
+        let n = file.read(&mut buf[carry..])?;
         if n == 0 {
-            return false;
+            return Ok(false);
         }
         let end = carry + n;
         if finder.find(&buf[..end]).is_some() {
-            return true;
+            return Ok(true);
         }
         if overlap > 0 && end >= overlap {
             buf.copy_within(end - overlap..end, 0);
@@ -305,14 +287,16 @@ struct AgySummary {
     parent: Option<String>,
 }
 
-fn load_agy_summaries(root: &Path) -> HashMap<String, AgySummary> {
+fn load_agy_summaries(root: &Path) -> ReadResult<HashMap<String, AgySummary>> {
     let mut out = HashMap::new();
-    let Some((_snapshot, con)) = open_readonly(&root.join("conversation_summaries.db")) else {
-        return out;
-    };
-    let cols = table_columns(&con, "conversation_summaries");
+    let path = root.join("conversation_summaries.db");
+    if !path.try_exists()? {
+        return Ok(out);
+    }
+    let (_snapshot, con) = open_readonly(&path)?;
+    let cols = table_columns(&con, "conversation_summaries")?;
     if !cols.contains("conversation_id") {
-        return out;
+        return Ok(out);
     }
     let ws_col = if cols.contains("workspace_uris") {
         "workspace_uris"
@@ -325,24 +309,21 @@ fn load_agy_summaries(root: &Path) -> HashMap<String, AgySummary> {
         "''"
     };
     let sql = format!("SELECT conversation_id, {ws_col}, {par_col} FROM conversation_summaries");
-    let Ok(mut stmt) = con.prepare(&sql) else {
-        return out;
-    };
-    let Ok(rows) = stmt.query_map([], |r| {
+    let mut stmt = con.prepare(&sql)?;
+    let rows = stmt.query_map([], |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, Option<String>>(1)?.unwrap_or_default(),
             r.get::<_, Option<String>>(2)?.unwrap_or_default(),
         ))
-    }) else {
-        return out;
-    };
-    for (id, ws, parent) in rows.flatten() {
+    })?;
+    for row in rows {
+        let (id, ws, parent) = row?;
         let folder = parse_workspace_uris(&ws);
         let parent = (!parent.trim().is_empty()).then_some(parent);
         out.insert(id, AgySummary { folder, parent });
     }
-    out
+    Ok(out)
 }
 
 fn parse_workspace_uris(raw: &str) -> Option<String> {
@@ -424,15 +405,17 @@ fn resolve_root<'a>(id: &'a str, parent_of: impl Fn(&str) -> Option<&'a str>) ->
     cur.to_owned()
 }
 
-fn read_agy_dbs(snap: &Snapshot) -> Vec<HistorySource> {
+fn read_agy_dbs(snap: &Snapshot, out: &mut Vec<HistorySource>) -> ReadResult<()> {
     let root = agy_root(&snap.home);
     let conv_dir = root.join("conversations");
-    let Ok(entries) = fs::read_dir(&conv_dir) else {
-        return Vec::new();
-    };
+    if !conv_dir.try_exists()? {
+        return Ok(());
+    }
+    let entries = fs::read_dir(&conv_dir)?;
     let brain_dir = root.join("brain");
     let mut candidates: Vec<(String, PathBuf, u64)> = Vec::new();
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = entry?;
         let path = entry.path();
         if path.extension().is_none_or(|e| e != "db") {
             continue;
@@ -443,7 +426,7 @@ fn read_agy_dbs(snap: &Snapshot) -> Vec<HistorySource> {
         if id.is_empty() {
             continue;
         }
-        let Some((stamp, latest_mtime)) = db_stamp(&path) else {
+        let Some((stamp, latest_mtime)) = db_stamp(&path)? else {
             continue;
         };
         if latest_mtime < snap.wall_since {
@@ -464,15 +447,15 @@ fn read_agy_dbs(snap: &Snapshot) -> Vec<HistorySource> {
             .join(".system_generated")
             .join("logs")
             .join("transcript.jsonl");
-        if transcript.is_file() {
-            if file_contains(&transcript, br#""input_tokens""#) {
+        if file_metadata(&transcript)?.is_some() {
+            if file_contains(&transcript, br#""input_tokens""#)? {
                 continue;
             }
             // If a brand-new transcript exists with no PLANNER_RESPONSE yet,
             // wait briefly so a live Antigravity run writes its tokenized
             // transcript line first instead of racing with the DB backfill.
             if latest_mtime.saturating_add(60_000) > snap.wall_now
-                && !file_contains(&transcript, br#""PLANNER_RESPONSE""#)
+                && !file_contains(&transcript, br#""PLANNER_RESPONSE""#)?
             {
                 continue;
             }
@@ -480,10 +463,10 @@ fn read_agy_dbs(snap: &Snapshot) -> Vec<HistorySource> {
         candidates.push((id.to_owned(), path, stamp));
     }
     if candidates.is_empty() {
-        return Vec::new();
+        return Ok(());
     }
-    let summaries = load_agy_summaries(&root);
-    let mut out = Vec::new();
+    let summaries = load_agy_summaries(&root)?;
+    let mut result = Ok(());
     for (id, path, stamp) in candidates {
         let follow_key = format!("{AGY_DB_PREFIX}{id}");
         let seen_before = snap.seen_agy.get(&follow_key);
@@ -495,7 +478,7 @@ fn read_agy_dbs(snap: &Snapshot) -> Vec<HistorySource> {
             .get(&id)
             .and_then(|s| s.folder.clone())
             .or_else(|| summaries.get(&root_id).and_then(|s| s.folder.clone()));
-        if let Some(src) = read_one_agy_db(
+        match read_one_agy_db(
             &id,
             &root_id,
             sub_agent,
@@ -506,10 +489,11 @@ fn read_agy_dbs(snap: &Snapshot) -> Vec<HistorySource> {
             snap.since,
             seen_before,
         ) {
-            out.push(src);
+            Ok(src) => out.extend(src),
+            Err(error) => result = Err(error),
         }
     }
-    out
+    result
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -523,45 +507,41 @@ fn read_one_agy_db(
     now: u64,
     since: u64,
     seen_before: Option<&HashMap<String, Count>>,
-) -> Option<HistorySource> {
+) -> ReadResult<Option<HistorySource>> {
     let (_snapshot, con) = open_readonly(path)?;
-    let tables = table_set(&con);
+    let tables = table_set(&con)?;
     if !tables.contains("steps") {
-        return None;
+        return Ok(None);
     }
 
     // Build model_enum -> model_name map from `gen_metadata` (if present).
     let mut enum_to_model: HashMap<u64, String> = HashMap::new();
-    if tables.contains("gen_metadata")
-        && let Ok(mut stmt) = con.prepare("SELECT data FROM gen_metadata WHERE data IS NOT NULL")
-        && let Ok(rows) = stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))
-    {
-        for blob in rows.flatten() {
-            if let Some((model_enum, model)) = parse_agy_gen_metadata(&blob) {
+    if tables.contains("gen_metadata") {
+        let mut stmt = con.prepare("SELECT data FROM gen_metadata WHERE data IS NOT NULL")?;
+        let rows = stmt.query_map([], |r| r.get::<_, Vec<u8>>(0))?;
+        for blob in rows {
+            if let Some((model_enum, model)) = parse_agy_gen_metadata(&blob?) {
                 enum_to_model.entry(model_enum).or_insert(model);
             }
         }
     }
 
-    let mut stmt = con
-        .prepare("SELECT idx, step_type, metadata FROM steps ORDER BY idx")
-        .ok()?;
-    let rows = stmt
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, Option<Vec<u8>>>(2)?,
-            ))
-        })
-        .ok()?;
+    let mut stmt = con.prepare("SELECT idx, step_type, metadata FROM steps ORDER BY idx")?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, Option<Vec<u8>>>(2)?,
+        ))
+    })?;
 
     let mut current_turn = String::from("0");
     let mut changed_seen: Vec<(String, Count)> = Vec::new();
     let mut turns: Vec<HistoryTurn> = Vec::new();
     let mut last_model: Option<String> = None;
 
-    for row in rows.flatten() {
+    for row in rows {
+        let row = row?;
         let (idx, step_type, metadata) = row;
         // Step type 14 is USER_INPUT; starts a new turn.
         if step_type == 14 {
@@ -659,12 +639,12 @@ fn read_one_agy_db(
             backfill_only: !sub_agent && seen_before.is_none_or(HashMap::is_empty),
         }]
     };
-    Some(HistorySource {
+    Ok(Some(HistorySource {
         follow_key: format!("{AGY_DB_PREFIX}{id}"),
         follow,
         seen: changed_seen,
         sessions,
-    })
+    }))
 }
 
 struct AgyStepMeta {
@@ -865,17 +845,19 @@ struct OcSessionMeta {
     directory: Option<String>,
 }
 
-fn read_opencode_db(snap: &Snapshot) -> Option<HistorySource> {
+fn read_opencode_db(snap: &Snapshot, out: &mut Vec<HistorySource>) -> ReadResult<()> {
     let path = opencode_db_path(&snap.home);
-    let (stamp, _) = db_stamp(&path)?;
+    let Some((stamp, _)) = db_stamp(&path)? else {
+        return Ok(());
+    };
     if let Some(prev) = snap.follows.get(OPENCODE_KEY)
         && prev.read > 0
         && prev.offset == stamp
     {
-        return None;
+        return Ok(());
     }
     let (_snapshot, con) = open_readonly(&path)?;
-    let tables = table_set(&con);
+    let tables = table_set(&con)?;
 
     // Load sessions from `session_v2` first, filling any older sessions from `session`.
     let mut sessions_meta: HashMap<String, OcSessionMeta> = HashMap::new();
@@ -883,7 +865,7 @@ fn read_opencode_db(snap: &Snapshot) -> Option<HistorySource> {
         if !tables.contains(tbl) {
             continue;
         }
-        let cols = table_columns(&con, tbl);
+        let cols = table_columns(&con, tbl)?;
         if !cols.contains("id") {
             continue;
         }
@@ -898,19 +880,16 @@ fn read_opencode_db(snap: &Snapshot) -> Option<HistorySource> {
             "NULL"
         };
         let sql = format!("SELECT id, {parent_col}, {dir_col} FROM {tbl}");
-        let Ok(mut stmt) = con.prepare(&sql) else {
-            continue;
-        };
-        let Ok(rows) = stmt.query_map([], |r| {
+        let mut stmt = con.prepare(&sql)?;
+        let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, Option<String>>(1)?,
                 r.get::<_, Option<String>>(2)?,
             ))
-        }) else {
-            continue;
-        };
-        for (id, parent_id, directory) in rows.flatten() {
+        })?;
+        for row in rows {
+            let (id, parent_id, directory) = row?;
             sessions_meta.entry(id).or_insert(OcSessionMeta {
                 parent_id: parent_id.filter(|s| !s.trim().is_empty()),
                 directory: directory.filter(|s| !s.trim().is_empty()),
@@ -923,14 +902,14 @@ fn read_opencode_db(snap: &Snapshot) -> Option<HistorySource> {
     let mut by_session: HashMap<String, HistorySession> = HashMap::new();
 
     // 1. Newer schema: `session_message` (strict superset of `message` when present).
-    if tables.contains("session_message")
-        && let Ok(mut stmt) = con.prepare(
+    if tables.contains("session_message") {
+        let mut stmt = con.prepare(
             "SELECT id, session_id, type, time_created, time_updated, data
              FROM session_message
              WHERE type IN ('user', 'assistant')
              ORDER BY session_id, seq, time_created, id",
-        )
-        && let Ok(rows) = stmt.query_map([], |r| {
+        )?;
+        let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
@@ -939,10 +918,10 @@ fn read_opencode_db(snap: &Snapshot) -> Option<HistorySource> {
                 r.get::<_, Option<i64>>(4)?.unwrap_or(0),
                 r.get::<_, String>(5)?,
             ))
-        })
-    {
+        })?;
         let mut current_turn: HashMap<String, String> = HashMap::new();
-        for (id, session_id, kind, created, updated, data) in rows.flatten() {
+        for row in rows {
+            let (id, session_id, kind, created, updated, data) = row?;
             if kind == "user" {
                 current_turn.insert(session_id, id);
                 continue;
@@ -971,13 +950,13 @@ fn read_opencode_db(snap: &Snapshot) -> Option<HistorySource> {
     }
 
     // 2. Older schema: `message` (for older OpenCode DBs or rows absent from `session_message`).
-    if tables.contains("message")
-        && let Ok(mut stmt) = con.prepare(
+    if tables.contains("message") {
+        let mut stmt = con.prepare(
             "SELECT id, session_id, time_created, time_updated, data
              FROM message
              ORDER BY session_id, time_created, id",
-        )
-        && let Ok(rows) = stmt.query_map([], |r| {
+        )?;
+        let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
@@ -985,9 +964,9 @@ fn read_opencode_db(snap: &Snapshot) -> Option<HistorySource> {
                 r.get::<_, Option<i64>>(3)?.unwrap_or(0),
                 r.get::<_, String>(4)?,
             ))
-        })
-    {
-        for (id, session_id, created, updated, data) in rows.flatten() {
+        })?;
+        for row in rows {
+            let (id, session_id, created, updated, data) = row?;
             if processed_msg_ids.contains(&id) {
                 continue;
             }
@@ -1019,12 +998,13 @@ fn read_opencode_db(snap: &Snapshot) -> Option<HistorySource> {
         read: snap.now,
         ..Default::default()
     };
-    Some(HistorySource {
+    out.push(HistorySource {
         follow_key: OPENCODE_KEY.into(),
         follow,
         seen: changed_seen,
         sessions: by_session.into_values().collect(),
-    })
+    });
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1203,10 +1183,14 @@ fn extract_opencode_model(v: &Value) -> Option<String> {
 // 3. Codex state_*.sqlite backfill for pruned rollout files
 // ---------------------------------------------------------------------------
 
-fn find_codex_state_db(codex_dir: &Path) -> Option<PathBuf> {
-    let entries = fs::read_dir(codex_dir).ok()?;
+fn find_codex_state_db(codex_dir: &Path) -> std::io::Result<Option<PathBuf>> {
+    if !codex_dir.try_exists()? {
+        return Ok(None);
+    }
+    let entries = fs::read_dir(codex_dir)?;
     let mut best: Option<(u64, u64, PathBuf)> = None;
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = entry?;
         let path = entry.path();
         let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
             continue;
@@ -1220,9 +1204,7 @@ fn find_codex_state_db(codex_dir: &Path) -> Option<PathBuf> {
         let Ok(ver) = num_str.parse::<u64>() else {
             continue;
         };
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
+        let meta = entry.metadata()?;
         if !meta.is_file() {
             continue;
         }
@@ -1234,7 +1216,7 @@ fn find_codex_state_db(codex_dir: &Path) -> Option<PathBuf> {
             best = Some((ver, mtime, path));
         }
     }
-    best.map(|(_, _, p)| p)
+    Ok(best.map(|(_, _, p)| p))
 }
 
 struct CodexThreadRow {
@@ -1248,24 +1230,28 @@ struct CodexThreadRow {
     parent_from_source: Option<String>,
 }
 
-fn read_codex_state_db(snap: &Snapshot) -> Option<HistorySource> {
+fn read_codex_state_db(snap: &Snapshot, out: &mut Vec<HistorySource>) -> ReadResult<()> {
     let codex_dir = codex_root(&snap.home);
-    let path = find_codex_state_db(&codex_dir)?;
-    let (stamp, _) = db_stamp(&path)?;
+    let Some(path) = find_codex_state_db(&codex_dir)? else {
+        return Ok(());
+    };
+    let Some((stamp, _)) = db_stamp(&path)? else {
+        return Ok(());
+    };
     if let Some(prev) = snap.follows.get(CODEX_DB_KEY)
         && prev.read > 0
         && prev.offset == stamp
     {
-        return None;
+        return Ok(());
     }
     let (_snapshot, con) = open_readonly(&path)?;
-    let tables = table_set(&con);
+    let tables = table_set(&con)?;
     if !tables.contains("threads") {
-        return None;
+        return Ok(());
     }
-    let cols = table_columns(&con, "threads");
+    let cols = table_columns(&con, "threads")?;
     if !cols.contains("id") || !cols.contains("tokens_used") {
-        return None;
+        return Ok(());
     }
 
     // Collect thread ids and rollout filenames already read from live `.jsonl`
@@ -1289,13 +1275,12 @@ fn read_codex_state_db(snap: &Snapshot) -> Option<HistorySource> {
     }
 
     let mut spawn_edges: HashMap<String, String> = HashMap::new();
-    if tables.contains("thread_spawn_edges")
-        && let Ok(mut stmt) =
-            con.prepare("SELECT child_thread_id, parent_thread_id FROM thread_spawn_edges")
-        && let Ok(rows) =
-            stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-    {
-        for (child, parent) in rows.flatten() {
+    if tables.contains("thread_spawn_edges") {
+        let mut stmt =
+            con.prepare("SELECT child_thread_id, parent_thread_id FROM thread_spawn_edges")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows {
+            let (child, parent) = row?;
             if !child.is_empty() && !parent.is_empty() {
                 spawn_edges.insert(child, parent);
             }
@@ -1316,46 +1301,45 @@ fn read_codex_state_db(snap: &Snapshot) -> Option<HistorySource> {
         col("model", "NULL"),
         col("source", "''"),
     );
-    let mut stmt = con.prepare(&sql).ok()?;
-    let rows = stmt
-        .query_map([], |r| {
-            let id = r.get::<_, String>(0)?;
-            let rollout_path = r.get::<_, Option<String>>(1)?.unwrap_or_default();
-            let created_at = r.get::<_, Option<i64>>(2)?.unwrap_or(0);
-            let updated_at = r.get::<_, Option<i64>>(3)?.unwrap_or(0);
-            let created_at_ms = r.get::<_, Option<i64>>(4)?;
-            let updated_at_ms = r.get::<_, Option<i64>>(5)?;
-            let cwd = r
-                .get::<_, Option<String>>(6)?
-                .filter(|s| !s.trim().is_empty());
-            let tokens_used = r.get::<_, Option<i64>>(7)?.unwrap_or(0).max(0) as u64;
-            let model = r
-                .get::<_, Option<String>>(8)?
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty());
-            let source = r.get::<_, Option<String>>(9)?.unwrap_or_default();
-            let created_ms = created_at_ms
-                .filter(|&v| v > 0)
-                .map_or_else(|| normalize_ts_ms(created_at), |v| v as u64);
-            let updated_ms = updated_at_ms
-                .filter(|&v| v > 0)
-                .map_or_else(|| normalize_ts_ms(updated_at), |v| v as u64)
-                .max(created_ms);
-            Ok(CodexThreadRow {
-                id,
-                rollout_path,
-                created_ms,
-                updated_ms,
-                cwd,
-                tokens_used,
-                model,
-                parent_from_source: parse_codex_parent_source(&source),
-            })
+    let mut stmt = con.prepare(&sql)?;
+    let rows = stmt.query_map([], |r| {
+        let id = r.get::<_, String>(0)?;
+        let rollout_path = r.get::<_, Option<String>>(1)?.unwrap_or_default();
+        let created_at = r.get::<_, Option<i64>>(2)?.unwrap_or(0);
+        let updated_at = r.get::<_, Option<i64>>(3)?.unwrap_or(0);
+        let created_at_ms = r.get::<_, Option<i64>>(4)?;
+        let updated_at_ms = r.get::<_, Option<i64>>(5)?;
+        let cwd = r
+            .get::<_, Option<String>>(6)?
+            .filter(|s| !s.trim().is_empty());
+        let tokens_used = r.get::<_, Option<i64>>(7)?.unwrap_or(0).max(0) as u64;
+        let model = r
+            .get::<_, Option<String>>(8)?
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        let source = r.get::<_, Option<String>>(9)?.unwrap_or_default();
+        let created_ms = created_at_ms
+            .filter(|&v| v > 0)
+            .map_or_else(|| normalize_ts_ms(created_at), |v| v as u64);
+        let updated_ms = updated_at_ms
+            .filter(|&v| v > 0)
+            .map_or_else(|| normalize_ts_ms(updated_at), |v| v as u64)
+            .max(created_ms);
+        Ok(CodexThreadRow {
+            id,
+            rollout_path,
+            created_ms,
+            updated_ms,
+            cwd,
+            tokens_used,
+            model,
+            parent_from_source: parse_codex_parent_source(&source),
         })
-        .ok()?;
+    })?;
 
     let mut threads: HashMap<String, CodexThreadRow> = HashMap::new();
-    for row in rows.flatten() {
+    for row in rows {
+        let row = row?;
         threads.insert(row.id.clone(), row);
     }
 
@@ -1370,7 +1354,7 @@ fn read_codex_state_db(snap: &Snapshot) -> Option<HistorySource> {
         // read from a `.jsonl` rollout file.
         if !t.rollout_path.is_empty() {
             let rp = Path::new(&t.rollout_path);
-            if rp.is_file() {
+            if file_metadata(rp)?.is_some() {
                 continue;
             }
             if let Some(name) = rp.file_name().and_then(|s| s.to_str())
@@ -1461,12 +1445,13 @@ fn read_codex_state_db(snap: &Snapshot) -> Option<HistorySource> {
         read: snap.now,
         ..Default::default()
     };
-    Some(HistorySource {
+    out.push(HistorySource {
         follow_key: CODEX_DB_KEY.into(),
         follow,
         seen: changed_seen,
         sessions: by_session.into_values().collect(),
-    })
+    });
+    Ok(())
 }
 
 fn parse_codex_parent_source(source: &str) -> Option<String> {
@@ -1709,7 +1694,8 @@ mod tests {
             read_opencode: false,
             read_codex: false,
         };
-        let found = read_all(snap);
+        let (found, complete) = read_all(snap);
+        assert!(complete);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].follow_key, "agy-db:conv-old");
         assert_eq!(found[0].sessions.len(), 1);
@@ -1732,7 +1718,7 @@ mod tests {
             found[0].follow_key.clone(),
             found[0].seen.iter().cloned().collect(),
         );
-        let second = read_all(Snapshot {
+        let (second, complete) = read_all(Snapshot {
             home: home.clone(),
             now: now + 1000,
             since: 0,
@@ -1746,6 +1732,7 @@ mod tests {
             read_opencode: false,
             read_codex: false,
         });
+        assert!(complete);
         assert!(second.is_empty());
         let _ = fs::remove_dir_all(&home);
     }
@@ -1826,7 +1813,7 @@ mod tests {
         drop(con);
 
         let now = (t1 as u64) + 86_400_000;
-        let found = read_all(Snapshot {
+        let (found, complete) = read_all(Snapshot {
             home: home.clone(),
             now,
             since: 0,
@@ -1840,6 +1827,7 @@ mod tests {
             read_opencode: true,
             read_codex: false,
         });
+        assert!(complete);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].sessions.len(), 2);
         let legacy = found[0]
@@ -1950,7 +1938,7 @@ mod tests {
             },
         );
         let now = (t_ms as u64) + 86_400_000;
-        let found = read_all(Snapshot {
+        let (found, complete) = read_all(Snapshot {
             home: home.clone(),
             now,
             since: 0,
@@ -1964,6 +1952,7 @@ mod tests {
             read_opencode: false,
             read_codex: true,
         });
+        assert!(complete);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].sessions.len(), 1);
         let s = &found[0].sessions[0];

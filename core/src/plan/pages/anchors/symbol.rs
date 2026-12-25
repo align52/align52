@@ -9,77 +9,91 @@ struct Token<'a> {
     end: usize,
 }
 
-fn tokens(text: &str, python: bool, rust: bool) -> Vec<Token<'_>> {
+fn tokens(text: &str, python: bool, rust: bool) -> impl Iterator<Item = Token<'_>> {
     let bytes = text.as_bytes();
-    let mut out = Vec::new();
     let mut i = 0;
-    while i < bytes.len() {
-        let start = i;
-        let c = bytes[i];
-        i += 1;
-        if c.is_ascii_whitespace() {
-            continue;
-        }
-        if (!python && bytes[start..].starts_with(b"//")) || (python && c == b'#') {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
+    std::iter::from_fn(move || {
+        while i < bytes.len() {
+            let start = i;
+            let c = bytes[i];
+            i += 1;
+            if c.is_ascii_whitespace() {
+                continue;
             }
-            continue;
-        }
-        if !python && bytes[start..].starts_with(b"/*") {
-            i = text[start + 2..]
-                .find("*/")
-                .map_or(bytes.len(), |n| start + 4 + n);
-            continue;
-        }
-        if c == b'"'
-            || c == b'\x60'
-            || c == b'\''
-                && (!rust
-                    || !bytes.get(i).is_some_and(u8::is_ascii_alphabetic)
-                    || bytes.get(i + 1) == Some(&b'\''))
-        {
-            let triple = python && bytes.get(i..i + 2) == Some(&[c, c]);
-            if triple {
-                i += 2;
-            }
-            while i < bytes.len() {
-                if bytes[i] == b'\\' {
-                    i = (i + 2).min(bytes.len());
-                    continue;
+            if (!python && bytes[start..].starts_with(b"//")) || (python && c == b'#') {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
                 }
-                if bytes[i] == c && (!triple || bytes.get(i + 1..i + 3) == Some(&[c, c])) {
-                    i += if triple { 3 } else { 1 };
-                    break;
-                }
-                i += 1;
+                continue;
             }
-        } else if c.is_ascii_alphanumeric() || c == b'_' || c >= 128 {
-            while i < bytes.len()
-                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] >= 128)
+            if !python && bytes[start..].starts_with(b"/*") {
+                i = text[start + 2..]
+                    .find("*/")
+                    .map_or(bytes.len(), |n| start + 4 + n);
+                continue;
+            }
+            if c == b'"'
+                || c == b'\x60'
+                || c == b'\''
+                    && (!rust
+                        || !bytes.get(i).is_some_and(u8::is_ascii_alphabetic)
+                        || bytes.get(i + 1) == Some(&b'\''))
             {
-                i += 1;
+                let triple = python && bytes.get(i..i + 2) == Some(&[c, c]);
+                if triple {
+                    i += 2;
+                }
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i = (i + 2).min(bytes.len());
+                        continue;
+                    }
+                    if bytes[i] == c && (!triple || bytes.get(i + 1..i + 3) == Some(&[c, c])) {
+                        i += if triple { 3 } else { 1 };
+                        break;
+                    }
+                    i += 1;
+                }
+            } else if c.is_ascii_alphanumeric() || c == b'_' || c >= 128 {
+                while i < bytes.len()
+                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] >= 128)
+                {
+                    i += 1;
+                }
             }
+            return Some(Token {
+                word: &text[start..i],
+                start,
+                end: i,
+            });
         }
-        out.push(Token {
-            word: &text[start..i],
-            start,
-            end: i,
-        });
-    }
-    out
+        None
+    })
+}
+
+// A dense generated file can have one token per byte. Hash the whole file
+// with one token of lookahead, and bound the optional declaration index.
+fn declarations(text: &str, python: bool, rust: bool) -> Option<Vec<Token<'_>>> {
+    const MAX: usize = 512 * 1024;
+    let mut iter = tokens(text, python, rust);
+    let list = iter.by_ref().take(MAX).collect();
+    iter.next().is_none().then_some(list)
 }
 
 pub(super) fn fingerprint(text: &str, path: &str) -> String {
     let python = path.ends_with(".py") || path.ends_with(".pyi");
-    let ts = tokens(text, python, path.ends_with(".rs"));
+    use sha2::{Digest, Sha256};
+    let mut ts = tokens(text, python, path.ends_with(".rs"))
+        .enumerate()
+        .peekable();
+    let mut hash = Sha256::new();
     let mut normalized = Vec::new();
     let mut indents = vec![0];
     let mut nesting: i32 = 0;
     let mut end = 0;
     let js =
         ["js", "mjs", "cjs", "ts", "jsx", "tsx"].contains(&path.rsplit('.').next().unwrap_or(""));
-    for (i, token) in ts.iter().enumerate() {
+    while let Some((i, token)) = ts.next() {
         if python && nesting == 0 && text[end..token.start].contains('\n') {
             let prefix = &text[line_start(text, token.start)..token.start];
             let indent = prefix.chars().fold(0, |col, c| {
@@ -104,14 +118,14 @@ pub(super) fn fingerprint(text: &str, path: &str) -> String {
             ")" | "]" | "}" => nesting -= 1,
             _ => {}
         }
-        if js && token.word == ";" && ts.get(i + 1).is_none_or(|next| next.word == "}") {
+        if js && token.word == ";" && ts.peek().is_none_or(|(_, next)| next.word == "}") {
             continue;
         }
         if !python
             && token.word == ","
             && ts
-                .get(i + 1)
-                .is_some_and(|next| matches!(next.word, "]" | "}" | ")"))
+                .peek()
+                .is_some_and(|(_, next)| matches!(next.word, "]" | "}" | ")"))
         {
             continue;
         }
@@ -119,8 +133,13 @@ pub(super) fn fingerprint(text: &str, path: &str) -> String {
             normalized.push(0);
         }
         normalized.extend(token.word.as_bytes());
+        if normalized.len() >= 65536 {
+            hash.update(&normalized);
+            normalized.clear();
+        }
     }
-    agreement::digest(&normalized)
+    hash.update(&normalized);
+    agreement::hex(&hash.finalize())
 }
 
 fn line_start(text: &str, offset: usize) -> usize {
@@ -217,13 +236,17 @@ fn declaration(text: &str, ts: &[Token], index: usize, python: bool) -> Range<us
 
 pub(crate) fn locate(text: &str, path: &str, name: &str) -> Result<Option<Range<usize>>, Error> {
     let python = path.ends_with(".py") || path.ends_with(".pyi");
-    let ts = tokens(text, python, path.ends_with(".rs"));
+    let Some(ts) = declarations(text, python, path.ends_with(".rs")) else {
+        return Ok(None);
+    };
     locate_tokens(text, path, name, python, &ts)
 }
 
 pub(super) fn mentioned(text: &str, path: &str, names: &BTreeSet<&str>) -> Vec<String> {
     let python = path.ends_with(".py") || path.ends_with(".pyi");
-    let ts = tokens(text, python, path.ends_with(".rs"));
+    let Some(ts) = declarations(text, python, path.ends_with(".rs")) else {
+        return Vec::new();
+    };
     let candidates: BTreeSet<_> = ts
         .iter()
         .map(|t| t.word)

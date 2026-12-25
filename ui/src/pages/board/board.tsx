@@ -368,6 +368,9 @@ function ProjectPages({project, projectName, openPage, statistics, statisticsVie
   const restoreFocus = () => {
     const prev = returnFocusRef.current;
     returnFocusRef.current = null;
+    // The person may have gone on since the search closed, by a click that closed it or by the keyboard.
+    const at = document.activeElement;
+    if (at && at !== document.body && !at.closest('.pb-find,.pb-find-key')) return;
     if (prev && prev.isConnected && prev.getClientRects().length) {
       prev.focus({ preventScroll: true });
       return;

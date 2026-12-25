@@ -248,64 +248,104 @@ fn store(app: &AppHandle, id: PrefKey, key: &Option<Key>) -> Result<(), String> 
     let Some(link) = app.state::<Host>().link.get().cloned() else {
         return Err("Align52's core is still starting, so the key was not changed".into());
     };
-    link.call(name, stored, move |outcome| drop(tell.send(outcome)));
-    match told.recv_timeout(Duration::from_secs(2)) {
+    let end = std::time::Instant::now() + Duration::from_secs(2);
+    let request = link.tracked_call(name, stored, Some(end), move |outcome| drop(tell.send(outcome)));
+    match told.recv_timeout(end.saturating_duration_since(std::time::Instant::now())) {
         Ok(Outcome::Ok(_)) => Ok(()),
         Ok(Outcome::Err(e)) => Err(e.message),
-        Err(_) => Err("The core did not answer, so the key was not changed".into()),
+        Err(_) => {
+            link.cancel_waiter(request);
+            Err("The core did not answer, so the key was not changed".into())
+        }
     }
 }
 
-/// `host.capture_key {key?}`. With `key`, a shortcut or null for this system's own: `take_capture`, and only when the
-/// system took it the preference is stored (or deleted, for null); the core's refusal, or its silence, puts back what
-/// was registered before. The reply is `{key, takes}`: the key registered now, or null when none is, and whether this
-/// copy takes global keys at all.
-pub fn call(app: &AppHandle, args: &Value) -> Result<Value, String> {
-    let Some(key) = args.get("key") else {
-        return Ok(json!({"key": *CAPTURE.lock().unwrap(), "takes": TAKES}));
+/// Serialize changes across all three shortcuts so that conflict checks and rollback
+/// still see the previous registration. Only the OS operations run on the event loop.
+pub async fn call(app: &AppHandle, name: &str, args: &Value) -> Result<Value, String> {
+    static CHANGES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _change = CHANGES.lock().await;
+    let id = match name {
+        "host.capture_key" if args.get("key").is_none() => {
+            return Ok(json!({"key": *CAPTURE.lock().unwrap(), "takes": TAKES}))
+        }
+        "host.talk_key" if args.get("key").is_none() => return Ok(json!({"key": *TALK.lock().unwrap()})),
+        "host.capture_key" => PrefKey::CaptureKey,
+        "host.talk_key" => PrefKey::TalkKey,
+        "host.answer_key" => match args["which"].as_str() {
+            None => return Ok(QUESTION.lock().unwrap().told()),
+            Some("question") => PrefKey::QuestionKey,
+            Some(other) => return Err(format!("there is no answer key {other}")),
+        },
+        _ => unreachable!(),
     };
-    let key: Option<Key> = serde_json::from_value(key.clone()).map_err(|e| e.to_string())?;
-    let others = others(PrefKey::CaptureKey);
-    let before = take_capture(&mut CAPTURE.lock().unwrap(), key.clone(), &others, register(app, "capture-key"))?;
-    let now = CAPTURE.lock().unwrap().clone();
-    match store(app, PrefKey::CaptureKey, &key) {
-        Ok(()) => {
+    let key: Option<Key> = serde_json::from_value(args["key"].clone()).map_err(|e| e.to_string())?;
+    let at = std::time::Instant::now();
+    let wanted = key.clone();
+    let taken = crate::on_main(app, move |app| {
+        let others = others(id);
+        match id {
+            PrefKey::CaptureKey => {
+                take_capture(&mut CAPTURE.lock().unwrap(), wanted, &others, register(app, "capture-key"))
+            }
+            PrefKey::TalkKey => take_talk(&mut TALK.lock().unwrap(), wanted, &others, register(app, "talk-key")),
+            PrefKey::QuestionKey => QUESTION.lock().unwrap().try_key(wanted, &others, register(app, "answer-keys")),
+            _ => unreachable!(),
+        }
+    })
+    .await;
+    let result = match taken {
+        Err(why) => Err(why),
+        Ok(before) => {
+            let (owner, stored) = (app.clone(), key.clone());
+            let saved = tauri::async_runtime::spawn_blocking(move || store(&owner, id, &stored))
+                .await
+                .unwrap_or_else(|_| Err("The app is quitting.".into()));
+            if saved.is_err() {
+                crate::on_main(app, move |app| {
+                    match id {
+                        PrefKey::CaptureKey => back(&mut CAPTURE.lock().unwrap(), before, register(app, "capture-key")),
+                        PrefKey::TalkKey => *TALK.lock().unwrap() = before,
+                        PrefKey::QuestionKey => QUESTION.lock().unwrap().put_back(before, register(app, "answer-keys")),
+                        _ => unreachable!(),
+                    }
+                    Ok(())
+                })
+                .await?;
+            }
+            saved
+        }
+    };
+    match id {
+        PrefKey::CaptureKey => {
+            result?;
+            let now = CAPTURE.lock().unwrap().clone();
             crate::log(json!({"event": "capture-key", "ok": true, "key": now}));
             Ok(json!({"key": now, "takes": TAKES}))
         }
-        Err(refused) => {
-            back(&mut CAPTURE.lock().unwrap(), before, register(app, "capture-key"));
-            Err(refused)
+        PrefKey::QuestionKey => {
+            result?;
+            let answers = QUESTION.lock().unwrap();
+            crate::log(json!({"event": "answer-keys", "keys": answers.told(), "on": answers.asking, "ok": true}));
+            Ok(answers.told())
         }
-    }
-}
-
-/// `host.talk_key {key?}`. With `key`, a shortcut or null for the pages' own: `take_talk`, then the preference stored
-/// (or deleted, for null); the core's refusal puts back the key before. The reply is `{key}`, the talk key now. Each
-/// change goes to the log as `talk-key`, with what was asked when it was refused and how long it took.
-pub fn talk_call(app: &AppHandle, args: &Value) -> Result<Value, String> {
-    let Some(key) = args.get("key") else {
-        return Ok(json!({"key": *TALK.lock().unwrap()}));
-    };
-    let key: Option<Key> = serde_json::from_value(key.clone()).map_err(|e| e.to_string())?;
-    let others = others(PrefKey::TalkKey);
-    let at = std::time::Instant::now();
-    // (The lock is let go before the store: the core's link may hand the changed preference to `talk` before it hands
-    // over the answer, and `talk` takes the lock.)
-    let taken = take_talk(&mut TALK.lock().unwrap(), key.clone(), &others, register(app, "talk-key"));
-    let done =
-        taken.and_then(|before| store(app, PrefKey::TalkKey, &key).inspect_err(|_| *TALK.lock().unwrap() = before));
-    let now = TALK.lock().unwrap().clone();
-    let ms = at.elapsed().as_millis() as u64;
-    match done {
-        Ok(()) => {
-            crate::log(json!({"event": "talk-key", "ok": true, "key": now, "ms": ms}));
-            Ok(json!({"key": now}))
+        PrefKey::TalkKey => {
+            let now = TALK.lock().unwrap().clone();
+            let ms = at.elapsed().as_millis() as u64;
+            match result {
+                Ok(()) => {
+                    crate::log(json!({"event": "talk-key", "ok": true, "key": now, "ms": ms}));
+                    Ok(json!({"key": now}))
+                }
+                Err(why) => {
+                    crate::log(
+                        json!({"event": "talk-key", "ok": false, "asked": key, "key": now, "why": why, "ms": ms}),
+                    );
+                    Err(why)
+                }
+            }
         }
-        Err(why) => {
-            crate::log(json!({"event": "talk-key", "ok": false, "asked": key, "key": now, "why": why, "ms": ms}));
-            Err(why)
-        }
+        _ => unreachable!(),
     }
 }
 
@@ -395,32 +435,6 @@ pub fn asking(app: &AppHandle, on: bool) {
 
 pub fn question_pressed(shortcut: &Shortcut) -> bool {
     QUESTION.lock().unwrap().held.as_ref().and_then(system).as_ref() == Some(shortcut)
-}
-
-/// `host.answer_key {which?, key?}`. With `which` (`question`) and `key`, a shortcut or null for this
-/// system's own: `QuestionShortcut::try_key`, and only when the system took it the preference is stored (or deleted, for
-/// null); the core's refusal, or its silence, puts back the key before. The reply is the keys in use,
-/// `{question, takes}`.
-pub fn answer_call(app: &AppHandle, args: &Value) -> Result<Value, String> {
-    let which = match args["which"].as_str() {
-        None => return Ok(QUESTION.lock().unwrap().told()),
-        Some("question") => Which::Question,
-        Some(other) => return Err(format!("there is no answer key {other}")),
-    };
-    let key: Option<Key> = serde_json::from_value(args["key"].clone()).map_err(|e| e.to_string())?;
-    let others = others(which.pref());
-    let before = QUESTION.lock().unwrap().try_key(key.clone(), &others, register(app, "answer-keys"))?;
-    match store(app, which.pref(), &key) {
-        Ok(()) => {
-            let answers = QUESTION.lock().unwrap();
-            crate::log(json!({"event": "answer-keys", "keys": answers.told(), "on": answers.asking, "ok": true}));
-            Ok(answers.told())
-        }
-        Err(refused) => {
-            QUESTION.lock().unwrap().put_back(before, register(app, "answer-keys"));
-            Err(refused)
-        }
-    }
 }
 
 #[cfg(test)]

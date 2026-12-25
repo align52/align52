@@ -46,7 +46,7 @@ fn has_reader(id: &str) -> bool {
 /// never keeps an idle core alive.
 pub(crate) fn start(core: &Core) {
     let me = core.me.clone();
-    tokio::task::spawn_local(async move {
+    crate::serve::slow::spawn("agents.choices", async move {
         loop {
             tokio::time::sleep(POLL_INTERVAL).await;
             let Some(core) = me.upgrade() else { return };

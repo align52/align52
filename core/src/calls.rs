@@ -77,11 +77,11 @@ fn handler(name: Name) -> Option<Handler> {
         Name::RemoteBoardApply => {
             |cx, args| later::<call::RemoteBoardApply>(cx, args, crate::plan::board::apply)
         }
-        Name::RemoteBoardAnchor => {
-            |cx, args| now::<call::RemoteBoardAnchor>(cx, args, crate::plan::board::check_anchor)
-        }
+        Name::RemoteBoardAnchor => |cx, args| {
+            ordered::<call::RemoteBoardAnchor, _>(cx, args, crate::plan::board::check_anchor)
+        },
         Name::RemoteBoardTransfer => {
-            |cx, args| now::<call::RemoteBoardTransfer>(cx, args, crate::plan::board::transfer)
+            |cx, args| later::<call::RemoteBoardTransfer>(cx, args, crate::plan::board::transfer)
         }
         Name::RemoteBoardPending => {
             |cx, args| later::<call::RemoteBoardPending>(cx, args, crate::plan::board::pending)
@@ -288,8 +288,10 @@ fn handler(name: Name) -> Option<Handler> {
             |cx, args| now::<call::PagesTakeBack>(cx, args, crate::plan::take_back)
         }
         Name::AgentsUsage => |cx, args| now::<call::AgentsUsage>(cx, args, crate::usage::usage),
-        Name::UsageRead => |cx, args| now::<call::UsageRead>(cx, args, crate::usage::view),
-        Name::UsageExport => |cx, args| now::<call::UsageExport>(cx, args, crate::usage::export),
+        Name::UsageRead => |cx, args| ordered::<call::UsageRead, _>(cx, args, crate::usage::view),
+        Name::UsageExport => {
+            |cx, args| ordered::<call::UsageExport, _>(cx, args, crate::usage::export)
+        }
         Name::UsageKeep => |cx, args| now::<call::UsageKeep>(cx, args, crate::usage::keep),
         Name::ProjectStartup => |cx, args| now::<call::ProjectStartup>(cx, args, startup_project),
         Name::PagesList => {
@@ -306,7 +308,11 @@ fn handler(name: Name) -> Option<Handler> {
             |cx, args| later::<call::PagesCell>(cx, args, crate::plan::pages::run::cell)
         }
         Name::PagesAnchorNotes => |cx, args| {
-            now::<call::PagesAnchorNotes>(cx, args, crate::plan::pages::service::anchor_notes)
+            ordered::<call::PagesAnchorNotes, _>(
+                cx,
+                args,
+                crate::plan::pages::service::prepare_notes,
+            )
         },
         Name::PagesContent => {
             |cx, args| later::<call::PagesContent>(cx, args, crate::plan::pages::service::content)
@@ -415,7 +421,22 @@ pub fn supported(v: u32) -> Vec<String> {
 /// and nowhere else.
 pub fn call(core: &mut Core, link: &Rc<Link>, peer: Peer, request: Request) {
     let Request { id, name, args } = request;
-    let reply = match Name::parse(&name).filter(|&n| offered(n, peer.v)) {
+    let parsed = Name::parse(&name);
+    let label = match parsed {
+        Some(Name::SessionPageHook) => match args.get("kind").and_then(Value::as_str) {
+            Some("page_begin") => "page_begin",
+            Some("page_shell_begin") => "page_shell_begin",
+            Some("page_shell_end") => "page_shell_end",
+            Some("page_writes") => "page_writes",
+            Some("page_end") => "page_end",
+            Some("start") => "session.start",
+            _ => "session.page_hook",
+        },
+        Some(n) => n.as_str(),
+        None => "unknown",
+    };
+    crate::serve::slow::label(label);
+    let reply = match parsed.filter(|&n| offered(n, peer.v)) {
         None => Some(refuse(id, Code::Unknown, format!("no call {name}"))),
         Some(n) if !permitted(n, &peer) => Some(refuse(
             id,
@@ -493,6 +514,25 @@ fn later<C: Call>(
     }
 }
 
+/// Keep the synchronous dispatch boundary for large read-only answers.
+/// Authentication and capture of live inputs happen before yielding.
+fn ordered<C: Call, F>(
+    cx: &mut Cx,
+    args: Value,
+    prepare: impl FnOnce(&mut Cx, C::Args) -> Result<F, Error>,
+) -> Option<Control>
+where
+    F: FnOnce(&dyn Fn() -> bool) -> Result<C::Result, Error> + Send + 'static,
+{
+    match C::args(args).and_then(|a| prepare(cx, a)) {
+        Err(e) => Some(C::reply(cx.id, Err(e))),
+        Ok(work) => {
+            cx.link.ordered::<C>(cx.id, true, work);
+            None
+        }
+    }
+}
+
 /// Folder checks running at once.
 const CHECKS: usize = 4;
 
@@ -540,7 +580,7 @@ pub fn aside<T: Send + 'static>(
         let _ = found.send(work());
     });
     let me = core.me.clone();
-    tokio::task::spawn_local(async move {
+    crate::serve::slow::spawn("worker.reply", async move {
         let found = report.await.ok();
         let Some(core) = me.upgrade() else { return };
         then(&mut core.borrow_mut(), found);
@@ -776,7 +816,7 @@ fn add_project(cx: &mut Cx, args: AddProject) -> Option<Control> {
         let made = made.map_err(|why| Error::new(Code::Failed, why))?;
         let project = add_found(core, args, (path, git))?;
         // Made here for a task: Undo takes it back while it is still empty.
-        if made {
+        if made && !core.seams.made.contains(&project) {
             core.seams.made.push(project);
         }
         if let Ok(Some(row)) = effects::read(core, |tx| tx.project(project)) {
