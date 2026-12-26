@@ -108,6 +108,24 @@ fn soon(mut ready: impl FnMut() -> bool) -> bool {
     false
 }
 
+/// A file written in the clock tick in which a turn begins cannot be told from
+/// one the turn wrote, so it counts. Wait by the file system's own clock until
+/// that tick (16 ms on Windows) has surely passed.
+fn before_the_turn(file: &Path, data: &Path) {
+    let stamp = |path: &Path| path.metadata().unwrap().modified().unwrap();
+    let written = stamp(file);
+    let probe = data.join("clock-probe");
+    assert!(
+        soon(|| {
+            std::fs::write(&probe, "tick").unwrap();
+            stamp(&probe)
+                .duration_since(written)
+                .is_ok_and(|passed| passed > Duration::from_millis(32))
+        }),
+        "the file system's clock stands still"
+    );
+}
+
 // event
 
 #[cfg(unix)]
@@ -1305,6 +1323,7 @@ fn board_levels_in_five_dialects() {
                 );
             }
             std::fs::write(root.join("timer.ts"), "same").unwrap();
+            before_the_turn(&root.join("timer.ts"), &data);
             hook(&begin);
             hook(&write);
             assert!(hook(&end).is_empty(), "{agent}: an untouched file");
@@ -1433,6 +1452,7 @@ fn shell_edits_are_observed_only_inside_the_reported_tool_call() {
     };
     event("UserPromptSubmit");
     std::fs::write(dir.join("timer.ts"), "someone else").unwrap();
+    before_the_turn(&dir.join("timer.ts"), &scene.data.0);
     event("PreToolUse");
     event("PostToolUse");
     assert!(event("Stop").is_empty());

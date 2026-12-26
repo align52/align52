@@ -54,10 +54,15 @@ fn append(path: &Path, hold: Hold) -> io::Result<()> {
     if path.symlink_metadata().is_ok_and(|m| !m.is_file()) {
         return Ok(());
     }
-    let mut file = File::options().create(true).append(true).open(path)?;
-    if file.metadata()?.len().saturating_add(line.len() as u64) > CAP {
-        file.set_len(0)?;
-    }
+    let full = path
+        .metadata()
+        .is_ok_and(|m| m.len().saturating_add(line.len() as u64) > CAP);
+    // Windows lets a handle opened to append grow a file, never cut it.
+    let mut file = if full {
+        File::create(path)?
+    } else {
+        File::options().create(true).append(true).open(path)?
+    };
     file.write_all(line.as_bytes())
 }
 
