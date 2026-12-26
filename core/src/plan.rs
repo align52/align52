@@ -9,6 +9,7 @@ pub(crate) mod record;
 mod service;
 mod transaction;
 pub(crate) mod watch;
+#[cfg(any(test, target_os = "macos"))]
 pub(crate) use agreement::file_digest;
 use align52_proto::*;
 use files::DIR;

@@ -9,6 +9,7 @@ pub(super) fn digest(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
+#[cfg(any(test, target_os = "macos"))]
 pub(crate) fn file_digest(path: &Path) -> io::Result<String> {
     digest_until(path, &|| false)
 }
